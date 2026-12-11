@@ -223,6 +223,66 @@ function drawMarkOnContext(ctx, mark, width, height) {
   ctx.restore();
 }
 
+// Claude artifact downloads capability. Resolves to null outside Claude (or when
+// the viewer cannot save), in which case a standard anchor download is used.
+let claudeDownloadsPromise = null;
+function isInsideClaudeArtifactHost() {
+  try {
+    return Boolean(typeof window !== "undefined" && window.claude && typeof window.claude.use === "function");
+  } catch {
+    return false;
+  }
+}
+
+function getClaudeDownloads() {
+  if (!claudeDownloadsPromise) {
+    try {
+      const host = typeof window !== "undefined" ? window.claude : null;
+      claudeDownloadsPromise =
+        host && typeof host.use === "function"
+          ? Promise.resolve(host.use("downloads")).catch(() => null)
+          : Promise.resolve(null);
+    } catch {
+      claudeDownloadsPromise = Promise.resolve(null);
+    }
+  }
+  return claudeDownloadsPromise;
+}
+
+function dataUrlToBytes(dataUrl) {
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function anchorDownload(href, filename) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  a.click();
+}
+
+async function saveViaClaudeOrAnchor(filename, data, makeHref) {
+  const downloads = await getClaudeDownloads();
+  if (downloads) {
+    try {
+      await downloads.save({ filename, data });
+      return "saved";
+    } catch (err) {
+      return (err && err.code) || "unavailable";
+    }
+  }
+  if (isInsideClaudeArtifactHost()) {
+    return "unavailable";
+  }
+  const { href, revoke } = makeHref();
+  anchorDownload(href, filename);
+  if (revoke) setTimeout(revoke, 1000);
+  return "anchor";
+}
+
 function VibeEditMark({ dark }) {
   const gradId = dark ? "ve-mark-dark" : "ve-mark-light";
   return (
@@ -306,6 +366,8 @@ export default function VibeEditFeedback() {
   const [activePromptTab, setActivePromptTab] = useState("feedback");
   const [copiedId, setCopiedId] = useState(null);
   const [demoLoading, setDemoLoading] = useState(false);
+  const [statusToast, setStatusToast] = useState(null);
+  const [lightboxImage, setLightboxImage] = useState(null);
 
   const videoRef = useRef(null);
   const compareVideoRef = useRef(null);
@@ -769,15 +831,39 @@ export default function VibeEditFeedback() {
     setDraftMarks(note.marks || []);
   };
 
-  const downloadPng = (dataUrl, filename) => {
-    if (!dataUrl) return;
-    const a = document.createElement("a");
-    a.href = dataUrl;
-    a.download = filename;
-    a.click();
+  // Resolve Claude downloads capability early so clicks save immediately
+  useEffect(() => {
+    getClaudeDownloads();
+  }, []);
+
+  const flashToast = (msg) => {
+    setStatusToast(msg);
+    setTimeout(() => setStatusToast((curr) => (curr === msg ? null : curr)), 2600);
   };
 
-  const downloadJsonExport = () => {
+  const downloadPng = async (dataUrl, filename) => {
+    if (!dataUrl) return;
+    const bytes = dataUrlToBytes(dataUrl);
+    const outcome = await saveViaClaudeOrAnchor(filename, bytes, () => ({ href: dataUrl }));
+    if (outcome === "saved" || outcome === "anchor") {
+      flashToast(`Saved ${filename}`);
+      return;
+    }
+    // External Claude Explore viewer blocks downloads: try image clipboard, and always open copyable lightbox
+    try {
+      if (navigator.clipboard && window.ClipboardItem) {
+        const blob = new Blob([bytes], { type: "image/png" });
+        await navigator.clipboard.write([new window.ClipboardItem({ "image/png": blob })]);
+        flashToast("Annotated frame copied to clipboard (paste into Claude)");
+        return;
+      }
+    } catch {
+      // Fallback to interactive lightbox preview below
+    }
+    setLightboxImage({ dataUrl, filename });
+  };
+
+  const downloadJsonExport = async () => {
     const payload = {
       tool: "Vibe Edit Feedback",
       schemaVersion: "1.0.0",
@@ -801,13 +887,20 @@ export default function VibeEditFeedback() {
         promotedToRule: n.promotedToRule,
       })),
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(videoName || "vibe-edit").replace(/\.[^.]+$/, "")}-feedback.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const json = JSON.stringify(payload, null, 2);
+    const filename = `${(videoName || "vibe-edit").replace(/\.[^.]+$/, "")}-feedback.json`;
+    const outcome = await saveViaClaudeOrAnchor(filename, json, () => {
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      return { href: url, revoke: () => URL.revokeObjectURL(url) };
+    });
+    if (outcome === "saved" || outcome === "anchor") {
+      flashToast(`Saved ${filename}`);
+      return;
+    }
+    // External Claude Explore viewer blocks downloads: copy JSON straight to clipboard instead of dead click
+    await copyText(json, "json");
+    flashToast("Downloads restricted in shared viewer: JSON copied to clipboard");
   };
 
   const masterFeedbackPrompt = useMemo(() => {
@@ -1437,8 +1530,8 @@ export default function VibeEditFeedback() {
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border ${t.chip}`}
                   title="Export JSON directly compatible with Vibe Edit Studio"
                 >
-                  <Download className="w-3 h-3" />
-                  <span>JSON</span>
+                  {copiedId === "json" ? <Check className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+                  <span>{copiedId === "json" ? "JSON Copied" : "JSON"}</span>
                 </button>
               )}
             </div>
@@ -1587,6 +1680,45 @@ export default function VibeEditFeedback() {
           </div>
         </section>
       </main>
+
+      {statusToast && (
+        <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F583D] text-[#F2F0EF] border border-[#72DFA5]/40 shadow-lg">
+          {statusToast}
+        </div>
+      )}
+
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div
+            className={`max-w-3xl w-full rounded-2xl border p-4 ${t.surface}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm font-semibold">{lightboxImage.filename}</h3>
+                <p className={`text-xs ${t.muted}`}>
+                  Right-click the image and choose Copy Image (or drag it directly into Claude).
+                </p>
+              </div>
+              <button
+                onClick={() => setLightboxImage(null)}
+                className={`p-1.5 rounded-lg border ${t.chip}`}
+                aria-label="Close image preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.dataUrl}
+              alt={lightboxImage.filename}
+              className="w-full rounded-xl border border-white/10 max-h-[70vh] object-contain bg-black"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

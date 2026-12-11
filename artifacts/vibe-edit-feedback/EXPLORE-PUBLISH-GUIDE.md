@@ -1,6 +1,8 @@
-# Publishing Vibe Edit Feedback to Claude Artifacts, Claude Explore & Claude Desktop
+# Vibe Edit Feedback: Claude Artifact & Offline Single-File App
 
-**Vibe Edit Feedback** (`VibeEditFeedback.jsx`) is a zero-dependency, 100% sandbox-safe React Artifact built specifically for `claude.ai`, **Claude Explore**, and **Claude Desktop ("Install as App")**.
+- **Live Public Claude Artifact**: [https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a)
+- **Self-Contained Offline HTML Bundle**: `index.html` (211 KB, zero CDN/API requests)
+- **React Source**: `VibeEditFeedback.jsx` (supports `window.claude.use("downloads")` inside Claude Desktop/App, standard downloads in browsers, and automatic clipboard/preview fallbacks in restricted shared viewers)
 
 Why it is separate from the full local editor:
 - Browser sandboxes on `claude.ai` block `localhost` APIs and cap WASM memory, so heavy FFmpeg cutting, DeepFilterNet audio mastering, and 4K motion rendering live in the local **Vibe Edit** repo and Desktop App.

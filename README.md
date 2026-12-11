@@ -14,7 +14,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-0F583D.svg" /></a>
   <a href="https://github.com/paytonbilodeau/vibe-edit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/paytonbilodeau/vibe-edit/actions/workflows/ci.yml/badge.svg" /></a>
-  <a href="artifacts/vibe-edit-feedback/VibeEditFeedback.jsx"><img alt="Claude Artifact: Vibe Edit Feedback" src="https://img.shields.io/badge/Claude%20Artifact-Vibe%20Edit%20Feedback-3F7F5E.svg" /></a>
+  <a href="https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a"><img alt="Open Vibe Edit Feedback in Claude" src="https://img.shields.io/badge/Claude%20Artifact-Open%20Vibe%20Edit%20Feedback-3F7F5E.svg" /></a>
   <a href="https://vibeeditors.com"><img alt="Vibe Editors" src="https://img.shields.io/badge/Community-Vibe%20Editors-252525.svg" /></a>
 </p>
 
@@ -76,7 +76,9 @@ Vibe Edit detects speech relative to your clip's actual room-tone floor, tighten
 
 Want ultra-clean timestamped + circled video feedback right inside **Claude Web**, **Claude Explore**, or **Claude Desktop ("Install as App")** without installing anything locally?
 
-Open [`artifacts/vibe-edit-feedback/VibeEditFeedback.jsx`](artifacts/vibe-edit-feedback/VibeEditFeedback.jsx) and follow [`artifacts/vibe-edit-feedback/EXPLORE-PUBLISH-GUIDE.md`](artifacts/vibe-edit-feedback/EXPLORE-PUBLISH-GUIDE.md).
+- **Open live in Claude**: **[https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a)**
+- **Run offline in any browser**: download [`artifacts/vibe-edit-feedback/index.html`](artifacts/vibe-edit-feedback/index.html) (single 211 KB zero-CDN file) and double-click it.
+- **Source & publish guide**: [`artifacts/vibe-edit-feedback/VibeEditFeedback.jsx`](artifacts/vibe-edit-feedback/VibeEditFeedback.jsx) and [`artifacts/vibe-edit-feedback/EXPLORE-PUBLISH-GUIDE.md`](artifacts/vibe-edit-feedback/EXPLORE-PUBLISH-GUIDE.md).
 
 What it includes (100% browser-local, sandbox-safe):
 - Drop any local video + optional `v2` clip for synchronized side-by-side comparison.
