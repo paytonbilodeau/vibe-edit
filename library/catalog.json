@@ -1,0 +1,530 @@
+[
+  {
+    "id": "opening-statement",
+    "slug": "opening-statement",
+    "name": "Opening statement",
+    "category": "hook",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Open with a single claim viewers can read before the first cut.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=opening-statement",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Start with the sound.",
+      "detail": "A cleaner cut begins here."
+    }
+  },
+  {
+    "id": "question-window",
+    "slug": "question-window",
+    "name": "Question window",
+    "category": "hook",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Introduce a question that the next spoken line will answer.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=question-window",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "What makes a cut feel natural?",
+      "detail": "Listen to the pause."
+    }
+  },
+  {
+    "id": "chapter-cover",
+    "slug": "chapter-cover",
+    "name": "Chapter cover",
+    "category": "hook",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Mark a new chapter when the subject or setting changes.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=chapter-cover",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Room tone",
+      "detail": "Field notes"
+    }
+  },
+  {
+    "id": "bar-study",
+    "slug": "bar-study",
+    "name": "Bar study",
+    "category": "data",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Compare three measured quantities with clearly labeled bars.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=bar-study",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Listening time",
+      "detail": "Raw,Trimmed,Master"
+    }
+  },
+  {
+    "id": "count-up",
+    "slug": "count-up",
+    "name": "Count up",
+    "category": "data",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Give one important number the full frame as it is spoken.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=count-up",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Seconds recovered",
+      "detail": "24"
+    }
+  },
+  {
+    "id": "signal-trace",
+    "slug": "signal-trace",
+    "name": "Signal trace",
+    "category": "data",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Show how one measurement changes over a continuous interval.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=signal-trace",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Signal level",
+      "detail": "Time in seconds"
+    }
+  },
+  {
+    "id": "step-sequence",
+    "slug": "step-sequence",
+    "name": "Step sequence",
+    "category": "process",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Walk through a short sequence whose order matters.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=step-sequence",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "From footage to film",
+      "detail": "Import,Trim,Master"
+    }
+  },
+  {
+    "id": "route-map",
+    "slug": "route-map",
+    "name": "Route map",
+    "category": "process",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Trace the path between three connected stages.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=route-map",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "The signal path",
+      "detail": "Source,Bus,Output"
+    }
+  },
+  {
+    "id": "checklist",
+    "slug": "checklist",
+    "name": "Checklist",
+    "category": "process",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Confirm the steps that must be complete before moving on.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=checklist",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Before export",
+      "detail": "Listen through,Review cuts,Check levels"
+    }
+  },
+  {
+    "id": "split-verdict",
+    "slug": "split-verdict",
+    "name": "Split verdict",
+    "category": "compare",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Place two options side by side while explaining their difference.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=split-verdict",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Two approaches",
+      "detail": "Raw take,Final cut"
+    }
+  },
+  {
+    "id": "delta-meter",
+    "slug": "delta-meter",
+    "name": "Delta meter",
+    "category": "compare",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Quantify the change between a baseline and a new value.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=delta-meter",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Room noise",
+      "detail": "Before,After"
+    }
+  },
+  {
+    "id": "overlay-wipe",
+    "slug": "overlay-wipe",
+    "name": "Overlay wipe",
+    "category": "compare",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Reveal a revised composition against its starting point.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=overlay-wipe",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Compare the frame",
+      "detail": "Original,Revised"
+    }
+  },
+  {
+    "id": "command-palette",
+    "slug": "command-palette",
+    "name": "Command palette",
+    "category": "ui",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Show a named command as the narration explains an action.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=command-palette",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Find a command",
+      "detail": "Split at playhead"
+    }
+  },
+  {
+    "id": "panel-focus",
+    "slug": "panel-focus",
+    "name": "Panel focus",
+    "category": "ui",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Direct attention to a single control within an interface.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=panel-focus",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Input settings",
+      "detail": "Dialogue gain"
+    }
+  },
+  {
+    "id": "shortcut-chord",
+    "slug": "shortcut-chord",
+    "name": "Shortcut chord",
+    "category": "ui",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Introduce a keyboard shortcut the viewer can try immediately.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=shortcut-chord",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Split the clip",
+      "detail": "Shift,S"
+    }
+  },
+  {
+    "id": "margin-note",
+    "slug": "margin-note",
+    "name": "Margin note",
+    "category": "emphasis",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Add a brief editorial aside beside the main idea.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=margin-note",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Leave a breath.",
+      "detail": "Pacing note"
+    }
+  },
+  {
+    "id": "focus-ring",
+    "slug": "focus-ring",
+    "name": "Focus ring",
+    "category": "emphasis",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Isolate a small detail in a crowded visual field.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=focus-ring",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Focus on the join",
+      "detail": "Detail view"
+    }
+  },
+  {
+    "id": "quote-sheet",
+    "slug": "quote-sheet",
+    "name": "Quote sheet",
+    "category": "emphasis",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Give an exact quotation time and space on screen.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=quote-sheet",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "The pause carries meaning.",
+      "detail": "Editing notes"
+    }
+  },
+  {
+    "id": "phrase-reveal",
+    "slug": "phrase-reveal",
+    "name": "Phrase reveal",
+    "category": "captions",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Reveal a short spoken phrase in meaningful word groups.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=phrase-reveal",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Keep the natural rhythm.",
+      "detail": "Dialogue"
+    }
+  },
+  {
+    "id": "speaker-strap",
+    "slug": "speaker-strap",
+    "name": "Speaker strap",
+    "category": "captions",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Identify a speaker without covering the center of the frame.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=speaker-strap",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Alex Reed",
+      "detail": "Sound editor"
+    }
+  },
+  {
+    "id": "keyword-track",
+    "slug": "keyword-track",
+    "name": "Keyword track",
+    "category": "captions",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Emphasize the current word in a compact caption track.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=keyword-track",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Let the edit breathe",
+      "detail": "Captions"
+    }
+  },
+  {
+    "id": "page-turn",
+    "slug": "page-turn",
+    "name": "Page turn",
+    "category": "transition",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Shift between two distinct topics using a single editorial page change.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=page-turn",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Next chapter",
+      "detail": "The assembly"
+    }
+  },
+  {
+    "id": "track-slide",
+    "slug": "track-slide",
+    "name": "Track slide",
+    "category": "transition",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Bridge adjacent scenes with parallel sliding edit tracks.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=track-slide",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "Into the timeline",
+      "detail": "Sequence two"
+    }
+  },
+  {
+    "id": "iris-cut",
+    "slug": "iris-cut",
+    "name": "Iris cut",
+    "category": "transition",
+    "aspects": [
+      "16:9",
+      "9:16"
+    ],
+    "engine": "hyperframes",
+    "whenToUse": "Close one scene and introduce the next through a circular aperture.",
+    "defaultDurationSec": 4,
+    "previewPath": "/library/templates/viewer.html?slug=iris-cut",
+    "propsSchema": {
+      "title": "string",
+      "detail": "string"
+    },
+    "defaults": {
+      "title": "A fresh frame",
+      "detail": "Next scene"
+    }
+  }
+]

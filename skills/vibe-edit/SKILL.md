@@ -1,0 +1,46 @@
+---
+name: vibe-edit
+description: Edit recorded videos end to end with Vibe Edit's local 3-tab pipeline (single-pass acoustic cutting, free 4-mic audio mastering, auto-Log color grading, motion graphics library, deterministic QA, and NLE export) using your existing AI subscription.
+---
+
+# Vibe Edit — Open AI Video Editing Skill
+
+Use this skill when editing a recorded talking-head, tutorial, YouTube video, or short-form clip inside a Vibe Edit workspace via MCP (`vibe-edit`) or the local CLI (`vibe-edit`).
+
+## Core Pipeline (3 Strict Stages)
+
+Never jump straight to motion graphics before locking the A-cut.
+
+### Stage 1: Submit & First Cut (Tab 1)
+1. Confirm the four starter settings from the user or project config:
+   - **Cut Level**: `conservative` (keeps natural breathing room, cuts mistakes/dead air), `balanced` (default clean YouTube/short pacing), or `tight` (fast-paced short-form).
+   - **Mic Profile**: `no_mic`, `wireless`, `dynamic`, `shotgun`, or `off`.
+   - **Color Grade**: `off`, `light`, `normal`, or `heavy` (plus optional `.cube` LUT).
+   - **Aspect Ratio**: `16:9`, `9:16`, or `1:1`.
+2. Call `vibe_run_first_cut` (or `POST /api/projects/:id/first-cut`).
+3. Verify the engine ran:
+   - Room-tone-adaptive sound detection (never a fixed global dB threshold).
+   - Spoken marker stripping (`"cut cut"`, `"full stop restart"`, `"command ... command"`).
+   - Single-pass FFmpeg `filter_complex` concat (prevents ~20ms/cut cumulative AAC lip-sync drift).
+
+### Stage 2: Review, Cut Lock & Mastering (Tab 2)
+1. Present the first cut (`v1`) and join/breath diagnostics (`joinMetrics`) so the user can review at `1x–3x` speed.
+2. Apply any queued timestamped notes or restored cut ranges via `vibe_apply_cut_feedback`. Never silently discard spoken segments the user asked to restore.
+3. Once the user locks the cut (`vibe_lock_cut`), run **one deterministic mastering pass**:
+   - **Free 4-Mic Local Audio Mastering**: `-6 dB` headroom -> DeepFilterNet3 (or FFmpeg `arnndn`/`afftdn` fallback) -> mic-matched HPF, vocal body/presence EQ, de-ess, compression -> two-pass loudness measurement + fixed linear gain (`volume=<gain>dB`) + lookahead true-peak limiter (`-2.0 dBTP`) -> `-16.0 LUFS` mono `48 kHz` (`aac_at` on macOS). Never use FFmpeg `loudnorm` dynamic output mode on speech.
+   - **Color Grading**: Auto-detect Log profiles (`S-Log3`, `Apple Log`, `D-Log M`, `V-Log`, `C-Log`) before applying the chosen grade tier or user `.cube` LUT.
+
+### Stage 3: Motion Graphics, Style Locking & Final QA (Tab 3)
+1. For videos longer than 2 minutes, lock visual taste on the **first 60 seconds** (`sixtySecondTest: true`) before planning or rendering the full timeline.
+2. Choose beats from the live **Motion Graphics Library** (`vibe_list_templates`) using the locked Style (`vibe_get_style`).
+3. Obey pacing anti-slop laws:
+   - Never stack more than 2–3 consecutive motion graphics without returning to clean A-roll breathing room.
+   - Author motion scenes at `1080p` logical CSS/canvas coordinates and render final plates at target resolution (`1080p` or `4K`).
+   - Place SFX selectively (max 1–2 cues per 30s, mixed `-14` to `-18 LU` below dialogue).
+4. Run `vibe_run_qa` before presenting any motion version (`flashFrames === 0`, zero blank first frames, safe zones clear, audio `-16.0 +/- 0.5 LUFS`, true peak `<= -1.5 dBTP`).
+5. Export finished MP4, transparent ProRes 4444 motion plates (`prores_ks -profile:v 4444 -pix_fmt yuva444p10le`), FCPXML, OTIO, or SRT on request.
+
+## Safety & Learning Rules
+- Keep renders outside cloud-synced folders (OneDrive / iCloud Desktop) when possible to avoid file-lock stalls.
+- Whenever a user promotes a feedback note via the **Bike Method** (`what failed` / `why it hurts` / `permanent rule`), persist it to `.vibe-edit/rules.md` with today's date and read `.vibe-edit/rules.md` before every new edit.
+- Keep all private credentials, API keys, and local media paths strictly local. Never upload user footage externally without explicit consent.

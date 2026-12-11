@@ -1,0 +1,379 @@
+import { existsSync, promises as fs } from "node:fs";
+import path from "node:path";
+import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { ZodError } from "zod";
+import type { JobStatus, ProjectConfig, ToolCheckResult } from "@vibe-edit/shared";
+import { runEngine } from "./engine.js";
+import { JobRunner } from "./jobs.js";
+import { Library } from "./library.js";
+import { extractWaveform, safeJoin, serveFile } from "./media.js";
+import type { Paths } from "./paths.js";
+import { connectMcp, detectAgents } from "./runners.js";
+import * as S from "./schemas.js";
+import { ensureSfx } from "./sfx.js";
+import { ProjectStore } from "./store.js";
+import * as W from "./workflows.js";
+
+export const VERSION = "1.0.0";
+
+export interface AppContext {
+  paths: Paths;
+  store: ProjectStore;
+  library: Library;
+  jobs: JobRunner;
+  port: number;
+}
+
+export function createContext(paths: Paths, port = 4173): AppContext {
+  return { paths, store: new ProjectStore(paths), library: new Library(paths), jobs: new JobRunner(), port };
+}
+
+const COMPUTE_TIPS = {
+  local: "Runs on this computer with FFmpeg; Apple Silicon uses VideoToolbox for fast H.264 encodes.",
+  modal: "For long 4K renders, run the same engine commands on a Modal GPU container and copy the result back.",
+  boat: "On a slow connection, upload proxies and keep originals local; the cut map re-applies to the originals.",
+  vps: "On a VPS, run `vibe-edit serve --host 0.0.0.0` behind a VPN or SSH tunnel; never expose it publicly.",
+};
+
+export function createApp(ctx: AppContext): Hono {
+  const { paths, store, library, jobs } = ctx;
+  const app = new Hono();
+  const wf: W.Ctx = { paths, store, library };
+
+  app.onError((err, c) => {
+    if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
+    if (err instanceof ZodError) return c.json({ error: "invalid request", issues: err.issues }, 400);
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+  });
+
+  const project = async (id: string) => {
+    const p = await store.get(id);
+    if (!p) throw new HTTPException(404, { message: `project ${id} not found` });
+    return p;
+  };
+  const body = async (c: { req: { json: () => Promise<unknown> } }) => {
+    try {
+      return (await c.req.json()) as unknown;
+    } catch {
+      return {};
+    }
+  };
+  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => jobs.start(id, kind, fn);
+
+  // ------------------------------------------------------------------ projects and media
+  app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, port: ctx.port, workspaceRoot: paths.home }));
+
+  app.get("/api/projects", async (c) => c.json({ projects: await store.list() }));
+
+  app.post("/api/projects", async (c) => {
+    const type = c.req.header("content-type") ?? "";
+    if (type.includes("multipart/form-data")) {
+      const form = await c.req.parseBody();
+      const file = form.video;
+      if (!(file instanceof File)) throw new HTTPException(400, { message: "multipart upload needs a `video` file field" });
+      const config = typeof form.config === "string" && form.config ? S.projectConfigPatch.parse(JSON.parse(form.config)) : undefined;
+      const uploads = path.join(paths.home, "uploads");
+      await fs.mkdir(uploads, { recursive: true });
+      const dest = path.join(uploads, `${Date.now()}-${path.basename(file.name).replace(/[^\w.-]+/g, "_")}`);
+      const handle = await fs.open(dest, "w");
+      try {
+        const reader = file.stream().getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          await handle.write(value);
+        }
+      } finally {
+        await handle.close();
+      }
+      const p = await store.create({ name: String(form.name || file.name), sourceVideoPath: dest, config: config as Partial<ProjectConfig> });
+      return c.json({ project: p }, 201);
+    }
+    const input = S.createProjectJson.parse(await body(c));
+    const p = await store.create({ ...input, config: input.config as Partial<ProjectConfig> });
+    return c.json({ project: p }, 201);
+  });
+
+  app.get("/api/projects/:id", async (c) => c.json({ project: await project(c.req.param("id")) }));
+
+  app.patch("/api/projects/:id/config", async (c) => {
+    const patch = S.projectConfigPatch.parse(await body(c));
+    await project(c.req.param("id"));
+    const p = await store.update(c.req.param("id"), (proj) => {
+      proj.config = { ...proj.config, ...(patch as Partial<ProjectConfig>) };
+    });
+    return c.json({ project: p });
+  });
+
+  app.get("/api/projects/:id/media/*", async (c) => {
+    const p = await project(c.req.param("id"));
+    const prefix = `/api/projects/${p.id}/media/`;
+    const rest = c.req.path.slice(c.req.path.indexOf(prefix) + prefix.length);
+    const file = rest === "source" ? p.sourceVideoPath : safeJoin(store.dir(p.id), rest);
+    if (!file) throw new HTTPException(403, { message: "path outside project" });
+    return serveFile(file, c.req.header("range"));
+  });
+
+  app.get("/api/projects/:id/waveform", async (c) => {
+    const p = await project(c.req.param("id"));
+    const versionId = c.req.query("versionId");
+    const v = versionId ? p.versions.find((x) => x.id === versionId) : null;
+    const file = v?.videoPath ?? p.sourceVideoPath;
+    const key = v ? v.sha256 : "source";
+    const cache = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
+    if (cache[key]) return c.json(cache[key]);
+    const wave = await extractWaveform(file, 1000);
+    cache[key] = wave;
+    await store.writeSide(p.id, "waveforms.json", cache);
+    return c.json(wave);
+  });
+
+  // ------------------------------------------------------------------ cutting, review, mastering
+  app.post("/api/projects/:id/first-cut", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const b = (await body(c)) as { config?: unknown };
+    if (b.config) {
+      const patch = S.projectConfigPatch.parse(b.config);
+      await store.update(id, (proj) => {
+        proj.config = { ...proj.config, ...(patch as Partial<ProjectConfig>) };
+      });
+    }
+    return c.json({ job: startJob(id, "first_cut", (j) => W.firstCut(wf, id, j)) }, 202);
+  });
+
+  app.patch("/api/projects/:id/cuts/:rangeId", async (c) => {
+    const id = c.req.param("id");
+    const p = await project(id);
+    const patch = S.cutPatch.parse(await body(c));
+    const ranges = W.applyRangePatch(p.cutRanges, c.req.param("rangeId"), patch);
+    const updated = await store.update(id, (proj) => {
+      proj.cutRanges = ranges;
+    });
+    await store.logDecision(id, `Range ${c.req.param("rangeId")} edited: ${JSON.stringify(patch)}`);
+    return c.json({ project: updated });
+  });
+
+  app.post("/api/projects/:id/apply-cut-feedback", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const b = (await body(c)) as { noteIds?: string[]; prompt?: string };
+    return c.json({ job: startJob(id, "apply_cut_feedback", (j) => W.applyCutFeedback(wf, id, j, b)) }, 202);
+  });
+
+  app.post("/api/projects/:id/lock-cut", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const b = S.lockCut.parse(await body(c));
+    return c.json({ job: startJob(id, "master_audio_color", (j) => W.lockCut(wf, id, j, b)) }, 202);
+  });
+
+  // ------------------------------------------------------------------ notes and versions
+  app.get("/api/projects/:id/notes", async (c) => c.json({ notes: (await project(c.req.param("id"))).notes }));
+
+  app.post("/api/projects/:id/notes", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const { annotatedPngDataUrl, ...note } = S.createNote.parse(await body(c));
+    const saved = await store.addNote(id, note, annotatedPngDataUrl);
+    return c.json({ note: saved }, 201);
+  });
+
+  app.patch("/api/projects/:id/notes/:noteId", async (c) => {
+    const id = c.req.param("id");
+    const noteId = c.req.param("noteId");
+    const p = await project(id);
+    const patch = S.patchNote.parse(await body(c));
+    const existing = p.notes.find((n) => n.id === noteId);
+    if (!existing) throw new HTTPException(404, { message: `note ${noteId} not found` });
+    if (patch.promotedToRule && !existing.promotedToRule) {
+      await store.promoteRule(id, existing.bikeMethod?.invariantRule || patch.text || existing.text, noteId);
+    }
+    const updated = await store.update(id, (proj) => {
+      const n = proj.notes.find((x) => x.id === noteId)!;
+      Object.assign(n, patch);
+    });
+    return c.json({ note: updated.notes.find((n) => n.id === noteId), project: updated });
+  });
+
+  app.delete("/api/projects/:id/notes/:noteId", async (c) => {
+    const id = c.req.param("id");
+    const noteId = c.req.param("noteId");
+    const p = await project(id);
+    const n = p.notes.find((x) => x.id === noteId);
+    if (!n) throw new HTTPException(404, { message: `note ${noteId} not found` });
+    await store.update(id, (proj) => {
+      proj.notes = proj.notes.filter((x) => x.id !== noteId);
+    });
+    if (n.annotatedFramePath) await fs.rm(n.annotatedFramePath, { force: true });
+    await store.logDecision(id, `Note ${noteId} deleted`);
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/projects/:id/versions/:versionId/restore", async (c) => {
+    await project(c.req.param("id"));
+    return c.json({ project: await store.restore(c.req.param("id"), c.req.param("versionId")) });
+  });
+
+  // ------------------------------------------------------------------ motion library, style lab, SFX
+  app.get("/api/library/templates", async (c) => c.json({ templates: await library.templates() }));
+
+  app.patch("/api/library/templates/:id", async (c) => {
+    const b = (await body(c)) as { curation?: "keep" | "cut" | "unmarked"; note?: string };
+    if (b.curation && !["keep", "cut", "unmarked"].includes(b.curation)) throw new HTTPException(400, { message: "bad curation" });
+    const t = await library.curate(c.req.param("id"), { curation: b.curation, note: b.note });
+    if (!t) throw new HTTPException(404, { message: "template not found" });
+    return c.json({ template: t });
+  });
+
+  app.get("/api/library/styles", async (c) => c.json({ styles: await library.styles() }));
+
+  app.post("/api/library/styles", async (c) => {
+    const style = S.styleTokens.parse(await body(c));
+    const saved = await library.saveStyle(style);
+    return c.json({ style: saved.style }, 201);
+  });
+
+  app.get("/api/library/styles/:id/export-skill", async (c) => {
+    const res = await library.exportSkill(c.req.param("id"));
+    if (!res) throw new HTTPException(404, { message: "style not found" });
+    return c.json(res);
+  });
+
+  app.post("/api/projects/:id/plan-beats", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const b = (await body(c)) as { styleId?: string; prompt?: string; sixtySecondTest?: boolean };
+    return c.json({ job: startJob(id, "plan_beats", (j) => W.planBeats(wf, id, j, b)) }, 202);
+  });
+
+  app.patch("/api/projects/:id/beats/:beatId", async (c) => {
+    const id = c.req.param("id");
+    const p = await project(id);
+    const patch = S.motionBeatPatch.parse(await body(c));
+    if (!p.beats.some((b) => b.id === c.req.param("beatId"))) throw new HTTPException(404, { message: "beat not found" });
+    const updated = await store.update(id, (proj) => {
+      Object.assign(proj.beats.find((b) => b.id === c.req.param("beatId"))!, patch);
+    });
+    return c.json({ project: updated });
+  });
+
+  app.post("/api/projects/:id/render-motion", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const b = (await body(c)) as { beatIds?: string[]; engine?: "hyperframes" | "remotion" | "canvas" };
+    if (b.engine) S.renderEngine.parse(b.engine);
+    return c.json({ job: startJob(id, "render_motion", (j) => W.renderMotion(wf, id, j, b)) }, 202);
+  });
+
+  app.post("/api/projects/:id/apply-motion-feedback", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const b = (await body(c)) as { noteIds?: string[]; prompt?: string; agent?: string };
+    const agent = b.agent ? S.agentRuntimeId.parse(b.agent) : undefined;
+    return c.json({ job: startJob(id, "agent_run", (j) => W.applyMotionFeedback(wf, id, j, { noteIds: b.noteIds ?? [], prompt: b.prompt, agent })) }, 202);
+  });
+
+  app.get("/api/library/sfx", async (c) => {
+    const sounds = await ensureSfx(paths.sfxDir);
+    const approvals = await readJson<Record<string, "yes" | "maybe" | "no">>(path.join(paths.sfxDir, "approvals.json"), {});
+    return c.json({
+      sounds: sounds.map((s) => ({ id: s.id, name: s.name, category: s.category, durationSec: s.durationSec, url: `/api/library/sfx/${s.id}.wav`, approved: approvals[s.id] })),
+    });
+  });
+
+  app.get("/api/library/sfx/:file", async (c) => {
+    await ensureSfx(paths.sfxDir);
+    const file = safeJoin(paths.sfxDir, c.req.param("file"));
+    if (!file || !file.endsWith(".wav")) throw new HTTPException(404, { message: "not found" });
+    return serveFile(file, c.req.header("range"));
+  });
+
+  app.patch("/api/library/sfx/:id", async (c) => {
+    const b = (await body(c)) as { approved?: "yes" | "maybe" | "no" };
+    if (!b.approved || !["yes", "maybe", "no"].includes(b.approved)) throw new HTTPException(400, { message: "approved must be yes, maybe or no" });
+    const file = path.join(paths.sfxDir, "approvals.json");
+    const approvals = await readJson<Record<string, string>>(file, {});
+    approvals[c.req.param("id")] = b.approved;
+    await fs.mkdir(paths.sfxDir, { recursive: true });
+    await fs.writeFile(file, JSON.stringify(approvals, null, 2));
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/projects/:id/export", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const { format } = S.exportBody.parse(await body(c));
+    return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format))) }, 202);
+  });
+
+  // ------------------------------------------------------------------ setup, agents, jobs
+  app.get("/api/setup/tools", async (c) => {
+    const res = await runEngine<{ tools: ToolCheckResult[] }>(paths, "setup_tools", ["check"]);
+    return c.json({ tools: res.tools, computeTips: COMPUTE_TIPS });
+  });
+
+  app.post("/api/setup/tools/:toolId/install", async (c) => {
+    const toolId = c.req.param("toolId");
+    if (!/^[\w-]+$/.test(toolId)) throw new HTTPException(400, { message: "bad tool id" });
+    const job = startJob("setup", "setup_tool", async (j) => {
+      j.progress(10, `Installing ${toolId}`);
+      const res = await runEngine<{ ok: boolean; message: string; commands: string[][] }>(paths, "setup_tools", ["install", toolId], (l) => j.log(l)).catch((e: Error) => ({
+        ok: false, message: e.message, commands: [],
+      }));
+      j.log(res.message);
+      if (!res.ok) throw new Error(res.message);
+    });
+    return c.json({ job }, 202);
+  });
+
+  app.get("/api/setup/agents", async (c) => c.json({ agents: await detectAgents(paths) }));
+
+  app.post("/api/setup/agents/:agentId/connect-mcp", async (c) => c.json(await connectMcp(c.req.param("agentId"), paths)));
+
+  app.get("/api/jobs/:jobId", (c) => {
+    const job = jobs.get(c.req.param("jobId"));
+    if (!job) throw new HTTPException(404, { message: "job not found" });
+    return c.json({ job });
+  });
+
+  // ------------------------------------------------------------------ static Studio + library
+  app.get("/library/*", async (c) => {
+    const rel = c.req.path.slice("/library/".length);
+    const builtFile = safeJoin(path.join(paths.webDist, "library"), rel);
+    if (builtFile && existsSync(builtFile) && (await fs.stat(builtFile)).isFile()) {
+      return serveFile(builtFile, c.req.header("range"));
+    }
+    const file = safeJoin(paths.libraryDir, rel);
+    if (!file) throw new HTTPException(403, { message: "forbidden" });
+    return serveFile(file, c.req.header("range"));
+  });
+
+  app.get("*", async (c) => {
+    if (c.req.path.startsWith("/api/")) throw new HTTPException(404, { message: "no such endpoint" });
+    const index = path.join(paths.webDist, "index.html");
+    if (!existsSync(index)) {
+      return c.html(`<!doctype html><title>Vibe Edit</title><body style="font-family:system-ui;padding:3rem">
+<h1>Vibe Edit server is running</h1><p>The Studio UI is not built yet. Run <code>npm run build</code> in the repo, then reload.</p>
+<p>API health: <a href="/api/health">/api/health</a></p></body>`);
+    }
+    const file = c.req.path === "/" ? index : safeJoin(paths.webDist, c.req.path.slice(1));
+    if (file && existsSync(file) && (await fs.stat(file)).isFile()) {
+      const cache: Record<string, string> = file.includes(`${path.sep}assets${path.sep}`) ? { "Cache-Control": "public, max-age=31536000, immutable" } : {};
+      return serveFile(file, c.req.header("range"), cache);
+    }
+    return serveFile(index);
+  });
+
+  return app;
+}
+
+async function readJson<T>(file: string, fallback: T): Promise<T> {
+  try {
+    return JSON.parse(await fs.readFile(file, "utf8")) as T;
+  } catch {
+    return fallback;
+  }
+}

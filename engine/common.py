@@ -1,0 +1,177 @@
+"""Shared helpers: FFmpeg/ffprobe calls, probing, loudness measurement, encoder choice."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+FFMPEG = os.environ.get("VIBE_FFMPEG", "ffmpeg")
+FFPROBE = os.environ.get("VIBE_FFPROBE", "ffprobe")
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+def log(msg: str) -> None:
+    """Progress lines go to stderr so stdout stays clean JSON for callers."""
+    print(msg, file=sys.stderr, flush=True)
+
+
+def progress(pct: float, label: str) -> None:
+    log(f"PROGRESS {pct:.0f} {label}")
+
+
+def run(cmd: list[str], *, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess:
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE if capture else None,
+                          stderr=subprocess.PIPE if capture else None, text=True)
+    if check and proc.returncode != 0:
+        tail = (proc.stderr or "")[-2000:]
+        raise EngineError(f"command failed ({proc.returncode}): {' '.join(cmd[:6])} ...\n{tail}")
+    return proc
+
+
+def ffmpeg(args: list[str], **kw: Any) -> subprocess.CompletedProcess:
+    return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *args], **kw)
+
+
+def which(name: str) -> str | None:
+    return shutil.which(name)
+
+
+def _rate(value: str | None) -> float:
+    if not value or value in ("0/0", "N/A"):
+        return 0.0
+    try:
+        return float(Fraction(value))
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def probe(path: str | Path) -> dict[str, Any]:
+    """Return a compact probe: duration, fps, size, audio info and color tags."""
+    out = run([FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]).stdout
+    data = json.loads(out)
+    video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+    audio = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+    fmt = data.get("format", {})
+    info: dict[str, Any] = {
+        "path": str(path),
+        "durationSec": float(fmt.get("duration") or 0.0),
+        "hasVideo": video is not None,
+        "hasAudio": audio is not None,
+        "raw": data,
+    }
+    if video:
+        info.update({
+            "width": int(video.get("width") or 0),
+            "height": int(video.get("height") or 0),
+            "fps": _rate(video.get("avg_frame_rate")) or _rate(video.get("r_frame_rate")),
+            "fpsRational": video.get("r_frame_rate") or video.get("avg_frame_rate") or "30/1",
+            "videoCodec": video.get("codec_name"),
+            "pixFmt": video.get("pix_fmt"),
+            "colorTransfer": video.get("color_transfer"),
+            "colorPrimaries": video.get("color_primaries"),
+            "colorSpace": video.get("color_space"),
+            "videoStart": float(video.get("start_time") or 0.0),
+            "videoDuration": float(video.get("duration") or fmt.get("duration") or 0.0),
+        })
+    if audio:
+        info.update({
+            "sampleRate": int(audio.get("sample_rate") or 0),
+            "channels": int(audio.get("channels") or 0),
+            "audioCodec": audio.get("codec_name"),
+            "audioStart": float(audio.get("start_time") or 0.0),
+            "audioDuration": float(audio.get("duration") or fmt.get("duration") or 0.0),
+        })
+    return info
+
+
+def encoders() -> set[str]:
+    out = run([FFMPEG, "-hide_banner", "-encoders"], check=False).stdout or ""
+    names = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and len(parts[0]) == 6 and parts[0][0] in "VAS":
+            names.add(parts[1])
+    return names
+
+
+def filters() -> set[str]:
+    out = run([FFMPEG, "-hide_banner", "-filters"], check=False).stdout or ""
+    names = set()
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and re.fullmatch(r"[TSC.]{2,3}", parts[0]):
+            names.add(parts[1])
+    return names
+
+
+def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True) -> list[str]:
+    """h264_videotoolbox on macOS when available, libx264 elsewhere."""
+    enc = encoders()
+    if prefer_hw and sys.platform == "darwin" and "h264_videotoolbox" in enc and os.environ.get("VIBE_NO_HW") != "1":
+        bits = max(4_000_000, int(width * height * max(fps, 24.0) * 0.2))
+        return ["-c:v", "h264_videotoolbox", "-b:v", str(bits), "-maxrate", str(int(bits * 1.5)),
+                "-bufsize", str(bits * 2), "-allow_sw", "1", "-pix_fmt", "yuv420p", "-tag:v", "avc1"]
+    if "libx264" in enc:
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p"]
+    return ["-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p"]
+
+
+def audio_encoder_args(bitrate: str = "320k") -> list[str]:
+    if sys.platform == "darwin" and "aac_at" in encoders():
+        return ["-c:a", "aac_at", "-b:a", bitrate]
+    return ["-c:a", "aac", "-b:a", bitrate]
+
+
+_LOUDNORM_JSON = re.compile(r"\{[^{}]*\"input_i\"[^{}]*\}", re.S)
+
+
+def measure_loudness(path: str | Path, start: float | None = None, duration: float | None = None) -> dict[str, float]:
+    """Integrated LUFS, true peak (dBTP) and LRA through loudnorm's analysis pass (no output stage)."""
+    args: list[str] = []
+    if start is not None:
+        args += ["-ss", f"{start:.3f}"]
+    if duration is not None:
+        args += ["-t", f"{duration:.3f}"]
+    args += ["-i", str(path), "-vn", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"]
+    proc = ffmpeg(args)
+    match = _LOUDNORM_JSON.search(proc.stderr or "")
+    if not match:
+        raise EngineError("loudnorm measurement returned no JSON")
+    data = json.loads(match.group(0))
+
+    def num(key: str) -> float:
+        try:
+            return float(data[key])
+        except (KeyError, ValueError):
+            return float("-inf")
+
+    return {"integratedLufs": num("input_i"), "truePeakDbtp": num("input_tp"), "lra": num("input_lra"),
+            "thresholdLufs": num("input_thresh")}
+
+
+def extract_wav(src: str | Path, dst: str | Path, sr: int = 24000, af: str | None = None) -> Path:
+    args = ["-i", str(src), "-vn", "-ac", "1", "-ar", str(sr)]
+    if af:
+        args += ["-af", af]
+    args += ["-c:a", "pcm_s16le", str(dst)]
+    ffmpeg(args)
+    return Path(dst)
+
+
+def write_json(path: str | Path, data: Any) -> None:
+    Path(path).write_text(json.dumps(data, indent=2))
+
+
+def emit(data: Any) -> None:
+    """Final machine-readable result on stdout."""
+    print(json.dumps(data))

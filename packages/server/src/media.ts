@@ -1,0 +1,171 @@
+import { spawn } from "node:child_process";
+import { createReadStream, promises as fs } from "node:fs";
+import path from "node:path";
+import { Readable } from "node:stream";
+
+const MIME: Record<string, string> = {
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+  ".m4a": "audio/mp4",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".css": "text/css",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".srt": "application/x-subrip",
+  ".fcpxml": "application/xml",
+  ".otio": "application/json",
+  ".woff2": "font/woff2",
+  ".ico": "image/x-icon",
+};
+
+export function mimeOf(file: string): string {
+  return MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+}
+
+/** Resolve `rel` inside `root`, refusing anything that escapes it. */
+export function safeJoin(root: string, rel: string): string | null {
+  const target = path.resolve(root, "." + path.sep + decodeURIComponent(rel).replace(/^[/\\]+/, ""));
+  const base = path.resolve(root);
+  return target === base || target.startsWith(base + path.sep) ? target : null;
+}
+
+/** Serve a file with byte-range support (206 Partial Content) for instant scrubbing. */
+export async function serveFile(filePath: string, rangeHeader?: string | null, extraHeaders: Record<string, string> = {}): Promise<Response> {
+  let stat;
+  try {
+    stat = await fs.stat(filePath);
+  } catch {
+    return new Response("Not found", { status: 404 });
+  }
+  if (!stat.isFile()) return new Response("Not found", { status: 404 });
+  const size = stat.size;
+  const headers: Record<string, string> = {
+    "Content-Type": mimeOf(filePath),
+    "Accept-Ranges": "bytes",
+    "Last-Modified": stat.mtime.toUTCString(),
+    ...extraHeaders,
+  };
+  const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
+  if (rangeHeader && !m) {
+    return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
+  }
+  if (m) {
+    let start: number;
+    let end: number;
+    if (m[1] === "") {
+      const suffix = Number(m[2]);
+      start = Math.max(0, size - suffix);
+      end = size - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === "" ? size - 1 : Math.min(Number(m[2]), size - 1);
+    }
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= size) {
+      return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
+    }
+    const body = Readable.toWeb(createReadStream(filePath, { start, end })) as unknown as ReadableStream;
+    return new Response(body, {
+      status: 206,
+      headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
+    });
+  }
+  const body = Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream;
+  return new Response(body, { status: 200, headers: { ...headers, "Content-Length": String(size) } });
+}
+
+export interface MediaInfo {
+  durationSec: number;
+  fps: number;
+  width: number;
+  height: number;
+  hasVideo: boolean;
+  hasAudio: boolean;
+}
+
+function run(cmd: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args);
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`${cmd} exited ${code}: ${err.slice(-400)}`))));
+  });
+}
+
+function rate(v?: string): number {
+  if (!v || v === "0/0") return 0;
+  const [a, b] = v.split("/").map(Number);
+  return b ? a / b : a;
+}
+
+export async function probeMedia(file: string): Promise<MediaInfo> {
+  const out = await run(process.env.VIBE_FFPROBE ?? "ffprobe", [
+    "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file,
+  ]);
+  const data = JSON.parse(out) as { format?: { duration?: string }; streams?: Array<Record<string, string | number>> };
+  const streams = data.streams ?? [];
+  const v = streams.find((s) => s.codec_type === "video");
+  const a = streams.find((s) => s.codec_type === "audio");
+  return {
+    durationSec: Number(data.format?.duration ?? 0),
+    fps: v ? rate(String(v.avg_frame_rate)) || rate(String(v.r_frame_rate)) : 0,
+    width: v ? Number(v.width) : 0,
+    height: v ? Number(v.height) : 0,
+    hasVideo: Boolean(v),
+    hasAudio: Boolean(a),
+  };
+}
+
+export interface Waveform {
+  peaks: number[];
+  durationSec: number;
+  sampleRate: number;
+}
+
+/** Normalized peak envelope (default 1000 buckets) decoded at 8 kHz mono. */
+export async function extractWaveform(file: string, buckets = 1000): Promise<Waveform> {
+  const info = await probeMedia(file);
+  const sampleRate = 8000;
+  const total = Math.max(1, Math.ceil(info.durationSec * sampleRate));
+  const perBucket = Math.max(1, Math.ceil(total / buckets));
+  const peaks = new Array<number>(buckets).fill(0);
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(process.env.VIBE_FFMPEG ?? "ffmpeg", [
+      "-hide_banner", "-nostdin", "-i", file, "-vn", "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "-",
+    ]);
+    let index = 0;
+    let carry: Buffer | null = null;
+    child.stdout.on("data", (chunk: Buffer) => {
+      const data: Buffer = carry ? Buffer.concat([carry, chunk]) : chunk;
+      const usable = data.length - (data.length % 2);
+      for (let i = 0; i < usable; i += 2) {
+        const b = Math.min(buckets - 1, Math.floor(index / perBucket));
+        const v = Math.abs(data.readInt16LE(i)) / 32768;
+        if (v > peaks[b]) peaks[b] = v;
+        index++;
+      }
+      carry = usable < data.length ? data.subarray(usable) : null;
+    });
+    child.stderr.resume();
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg waveform exited ${code}`))));
+  });
+  const max = Math.max(...peaks, 1e-6);
+  return { peaks: peaks.map((p) => Math.round((p / max) * 1000) / 1000), durationSec: info.durationSec, sampleRate };
+}

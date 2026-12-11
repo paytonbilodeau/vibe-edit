@@ -1,0 +1,70 @@
+{
+  "updated_at": "2026-12-11 02:19 UTC",
+  "entries": [
+    {
+      "repo": "Forward-Future/scarlet",
+      "stars": 1869,
+      "default_branch": "main",
+      "latest_tag": "v0.1.1321",
+      "release_date": "2026-12-11T01:33:15Z",
+      "head_sha": "dd022fae96",
+      "head_commit": "Merge pull request #1483 from Forward-Future/codex/scarlet-website-readme-57ad",
+      "release_summary": "Download the DMG for your Mac\u2019s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64. The macOS apps are signed with Developer ID and notarized by Apple. Both Windows in",
+      "description": "Scarlet is an AI video editor for macOS and Windows.",
+      "role": "Open desktop editor UX, canvas feedback, MCP ergonomics",
+      "license": "MIT / Open"
+    },
+    {
+      "repo": "agentnativeinc/v2",
+      "stars": 750,
+      "default_branch": "main",
+      "latest_tag": "untagged",
+      "release_date": "2026-12-10T19:22:35Z",
+      "head_sha": "3db4d922e3",
+      "head_commit": "docs(verify-v2): recipes match what v2 does today (#36)",
+      "release_summary": "",
+      "description": "Version control for video projects made with coding agents",
+      "role": "Content-addressed edit versioning, annotation framing, agent bridge",
+      "license": "Open Source"
+    },
+    {
+      "repo": "heygen-com/hyperframes",
+      "stars": 98408,
+      "default_branch": "main",
+      "latest_tag": "v0.10.33",
+      "release_date": "2026-12-10T21:51:40Z",
+      "head_sha": "c3cf6da1ea",
+      "head_commit": "perf(studio-server): eliminate sync fs calls and O(N) prefix walks in preview pipeline (#9934)",
+      "release_summary": "# HyperFrames v0.10.33 Released on 2026-12-10. Single-file snapshots now serve only the files the page names, and seeking the player cancels a held play. WebM, HDR, audio mixing, and Google Font fetches also run faster i",
+      "description": "Open-source AI video editor: edit your own footage, or create and remake any video with Claude Code, Codex or the free Studio app. Write HTML, render MP4. By HeyGen.",
+      "role": "Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry",
+      "license": "Apache-2.0"
+    },
+    {
+      "repo": "Leonxlnx/earshot",
+      "stars": 6882,
+      "default_branch": "main",
+      "latest_tag": "v1.0.0",
+      "release_date": "2026-11-20T21:33:07Z",
+      "head_sha": "7a7f7c5c70",
+      "head_commit": "release: 1.0.0 (#51)",
+      "release_summary": "earshot makes sound effects for a coding agent, which cannot hear them. Until now earshot listened. 1.0 makes the sounds too: the agent asks in words, and earshot renders a new take of a design from its catalogue, on you",
+      "description": "Sound effects for coding agents: ask in plain words and earshot renders the sound in code. CPU-only, no audio model, open source.",
+      "role": "MIT open-source SFX catalog for selective voice-safe accents",
+      "license": "MIT"
+    },
+    {
+      "repo": "Rikorose/DeepFilterNet",
+      "stars": 5212,
+      "default_branch": "main",
+      "latest_tag": "v0.5.6",
+      "release_date": "2023-08-31T18:33:46Z",
+      "head_sha": "7b14b895fe",
+      "head_commit": "Update license section to include model weights",
+      "release_summary": "Fixes #421 and #293",
+      "description": "Noise supression using deep filtering",
+      "role": "Free local Rust neural denoiser for 4-mic audio mastering",
+      "license": "MIT / Apache-2.0"
+    }
+  ]
+}

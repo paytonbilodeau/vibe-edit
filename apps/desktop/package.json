@@ -1,0 +1,14 @@
+{
+  "name": "@vibe-edit/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vibe Edit standalone desktop app powered by Tauri 2",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

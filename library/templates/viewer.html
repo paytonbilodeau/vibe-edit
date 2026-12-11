@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vibe Edit motion preview</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body,
+      #stage {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+      }
+      body {
+        background: #0b0f0d;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #stage {
+        background: var(--bg);
+      }
+      svg text {
+        font-family: var(--display);
+      }
+      svg .body {
+        font-family: var(--body);
+      }
+      svg .mono {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.05em;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="stage" aria-label="Motion template preview"></main>
+    <!-- motion-runtime -->
+    <script src="./scenes.js"></script>
+    <script src="../kit.js"></script>
+  </body>
+</html>

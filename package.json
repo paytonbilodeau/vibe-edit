@@ -1,0 +1,34 @@
+{
+  "name": "vibe-edit",
+  "version": "1.0.0",
+  "description": "Vibe Edit: Free, open-source AI video editor for any AI subscription. 3-tab cutting, free 4-mic audio mastering, color grading, circle-to-feedback, motion graphics library, and portable style locking.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/web"
+  ],
+  "bin": {
+    "vibe-edit": "./packages/server/dist/cli.js"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace=@vibe-edit/server",
+    "dev:web": "npm run dev --workspace=@vibe-edit/web",
+    "build": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run build --workspace=@vibe-edit/mcp && npm run build --workspace=@vibe-edit/web",
+    "typecheck": "npm run typecheck --workspace=@vibe-edit/shared && npm run typecheck --workspace=@vibe-edit/server && npm run typecheck --workspace=@vibe-edit/mcp && npm run typecheck --workspace=@vibe-edit/web",
+    "test": "npm run test:node && npm run test:python",
+    "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp",
+    "test:python": "python3 -m unittest discover -s engine/tests -v",
+    "test:e2e": "python3 scripts/smoke_e2e.py",
+    "start": "node packages/server/dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/paytonbilodeau/VibeEdit.git"
+  },
+  "homepage": "https://github.com/paytonbilodeau/VibeEdit"
+}

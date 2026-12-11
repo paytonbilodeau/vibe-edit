@@ -1,0 +1,136 @@
+import { useRef, useState } from "react";
+import { Upload, FolderOpen, FileVideo2, ArrowUpRight } from "lucide-react";
+import type { ProjectState, ProjectConfig } from "@vibe-edit/shared";
+import { api, useStudio } from "./studio";
+export function ImportSource({
+  close,
+  config,
+}: {
+  close?: () => void;
+  config?: Partial<ProjectConfig>;
+}) {
+  const { select, run, busy } = useStudio(),
+    input = useRef<HTMLInputElement>(null);
+  const [name, setName] = useState(""),
+    [path, setPath] = useState(""),
+    [file, setFile] = useState<File>(),
+    [drag, setDrag] = useState(false),
+    [showPath, setShowPath] = useState(false);
+  async function create() {
+    let body: FormData | object;
+    const projectName =
+      name.trim() ||
+      file?.name.replace(/\.[^.]+$/, "") ||
+      path.split(/[\\/]/).pop() ||
+      "Untitled project";
+    if (file) {
+      const f = new FormData();
+      f.append("video", file);
+      f.append("name", projectName);
+      f.append("config", JSON.stringify(config || {}));
+      body = f;
+    } else
+      body = {
+        name: projectName,
+        sourceVideoPath: path.trim(),
+        config: config || {},
+      };
+    const { project } = await api<{ project: ProjectState }>(
+      "projects",
+      "POST",
+      body,
+    );
+    select(project);
+    close?.();
+  }
+  return (
+    <div className="import">
+      <div
+        className={"drop " + (drag ? "drag" : "")}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setDrag(true);
+        }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDrag(false);
+          const f = e.dataTransfer.files[0];
+          if (f) {
+            setFile(f);
+            setPath("");
+          }
+        }}
+      >
+        <div className="film-stack" aria-hidden="true">
+          <span />
+          <span />
+          <div>
+            <FileVideo2 size={36} strokeWidth={1.3} />
+          </div>
+        </div>
+        <h3>{file ? file.name : "Drop your footage here"}</h3>
+        <p>
+          {file
+            ? (file.size / 1048576).toFixed(1) + " MB"
+            : "Drag in a video, or select it from your computer."}
+        </p>
+        <button onClick={() => input.current?.click()}>
+          <Upload size={15} />
+          {file ? "Change video" : "Choose video"}
+        </button>
+        <input
+          ref={input}
+          type="file"
+          accept="video/*,.mov,.mkv,.mxf"
+          hidden
+          onChange={(e) => {
+            setFile(e.target.files?.[0]);
+            setPath("");
+          }}
+        />
+      </div>
+      <button
+        className="path-toggle"
+        onClick={() => setShowPath(!showPath)}
+        aria-expanded={showPath}
+      >
+        <FolderOpen size={15} />
+        Use a local file path <ArrowUpRight size={13} />
+      </button>
+      {showPath && (
+        <label>
+          Local video path
+          <input
+            value={path}
+            placeholder="/path/to/footage.mov"
+            onChange={(e) => {
+              setPath(e.target.value);
+              setFile(undefined);
+            }}
+          />
+          <small>Import in place without copying the video.</small>
+        </label>
+      )}
+      {(file || showPath || close) && (
+        <label>
+          Project name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Use the filename"
+          />
+        </label>
+      )}
+      {(file || showPath || close) && (
+        <button
+          className="primary"
+          disabled={busy || (!file && !path.trim())}
+          onClick={() => void run(create)}
+        >
+          Import source
+        </button>
+      )}
+    </div>
+  );
+}

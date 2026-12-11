@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, Test, Privacy Guard & FFmpeg E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+
+      - name: Install Node dependencies
+        run: npm ci || npm install
+
+      - name: Privacy, Secret & License Boundary Guard
+        run: python3 scripts/privacy_guard.py
+
+      - name: Typecheck TypeScript workspaces
+        run: npm run typecheck
+
+      - name: Build all workspaces
+        run: npm run build
+
+      - name: Run Node & MCP tests
+        run: npm run test:node
+
+      - name: Run Python media engine tests
+        run: npm run test:python
+
+      - name: Run real FFmpeg & live server E2E smoke test
+        run: npm run test:e2e

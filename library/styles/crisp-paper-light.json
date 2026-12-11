@@ -1,0 +1,34 @@
+{
+  "id": "crisp-paper-light",
+  "name": "Crisp Paper Light",
+  "mode": "light",
+  "palette": {
+    "bg": "#F2F0E9",
+    "surface": "#FBFEFF",
+    "ink": "#16221D",
+    "muted": "#525F57",
+    "accent": "#0F583D",
+    "accentDeep": "#D2E2D6"
+  },
+  "fonts": {
+    "display": "Instrument Sans, Arial, sans-serif",
+    "body": "Inter, Arial, sans-serif",
+    "mono": "JetBrains Mono, monospace"
+  },
+  "cardStyle": "flat",
+  "backgroundTexture": "flat",
+  "faceCamSlot": false,
+  "neverList": [
+    "Captions outside safe margins",
+    "Flashing transitions"
+  ],
+  "pacingRules": {
+    "maxConsecutiveAnimations": 2,
+    "minHoldSec": 1.5,
+    "maxSfxPer30s": 3,
+    "sfxLevelLuUnderVoice": [
+      -24,
+      -16
+    ]
+  }
+}

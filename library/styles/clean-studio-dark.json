@@ -1,0 +1,34 @@
+{
+  "id": "clean-studio-dark",
+  "name": "Clean Studio Dark",
+  "mode": "dark",
+  "palette": {
+    "bg": "#0B0F0D",
+    "surface": "#18201B",
+    "ink": "#F2F0EF",
+    "muted": "#A5B8AC",
+    "accent": "#72DFA5",
+    "accentDeep": "#184C35"
+  },
+  "fonts": {
+    "display": "Instrument Sans, Arial, sans-serif",
+    "body": "Inter, Arial, sans-serif",
+    "mono": "JetBrains Mono, monospace"
+  },
+  "cardStyle": "flat",
+  "backgroundTexture": "flat",
+  "faceCamSlot": false,
+  "neverList": [
+    "Captions outside safe margins",
+    "Flashing transitions"
+  ],
+  "pacingRules": {
+    "maxConsecutiveAnimations": 2,
+    "minHoldSec": 1.5,
+    "maxSfxPer30s": 3,
+    "sfxLevelLuUnderVoice": [
+      -24,
+      -16
+    ]
+  }
+}
