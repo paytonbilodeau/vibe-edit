@@ -6,6 +6,9 @@ import {
   PenLine,
   MoveUpRight,
   MapPin,
+  Download,
+  Copy,
+  Check,
 } from "lucide-react";
 import type {
   FrameMark,
@@ -13,7 +16,7 @@ import type {
   ProjectState,
   VersionRecord,
 } from "@vibe-edit/shared";
-import { useStudio } from "./studio";
+import { api, useStudio } from "./studio";
 import { Player } from "./Player";
 import { Choices, Empty } from "./components";
 import { Library } from "./Library";
@@ -111,6 +114,21 @@ export function MotionTab() {
     </>
   );
 }
+interface ExportItem {
+  name: string;
+  sizeBytes: number;
+  format: string;
+  createdAt: string;
+  url: string;
+  filePath: string;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1048576).toFixed(1)} MB`;
+}
+
 function MotionStage({
   p,
   version,
@@ -118,7 +136,7 @@ function MotionStage({
   p: ProjectState;
   version: VersionRecord;
 }) {
-  const { launch, endpoint, busy, run } = useStudio(),
+  const { launch, endpoint, busy, run, job } = useStudio(),
     { add, remove } = useNotes(p);
   const video = useRef<HTMLVideoElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
@@ -129,7 +147,22 @@ function MotionStage({
     [color, setColor] = useState("#72DFA5"),
     [time, setTime] = useState(0),
     [anchor, setAnchor] = useState(0),
-    [format, setFormat] = useState("fcpxml");
+    [playing, setPlaying] = useState(false),
+    [format, setFormat] = useState("fcpxml"),
+    [exportsList, setExportsList] = useState<ExportItem[]>([]),
+    [copiedPath, setCopiedPath] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    api<{ exports: ExportItem[] }>("projects/" + p.id + "/exports")
+      .then((res) => {
+        if (active) setExportsList(res.exports);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [p.id, job?.id, job?.status]);
   const frameNotes = p.notes.filter(
     (n) =>
       n.versionId === version.id &&
@@ -313,9 +346,10 @@ function MotionStage({
           time={time}
           onTime={setTime}
           onPause={setAnchor}
+          onPlayingChange={setPlaying}
           overlay={
             <canvas
-              className="draw-overlay"
+              className={"draw-overlay" + (playing ? " playing-hide" : "")}
               ref={canvas}
               width={version.width || 1280}
               height={version.height || 720}
@@ -405,6 +439,49 @@ function MotionStage({
             Export timeline
           </button>
         </div>
+        {exportsList.length > 0 && (
+          <div className="export-list">
+            <div className="between export-list-head">
+              <strong>Ready to download ({exportsList.length})</strong>
+              <small>Saved inside .vibe-edit/projects/{p.id}/exports</small>
+            </div>
+            {exportsList.map((item) => (
+              <div className="export-row" key={item.name}>
+                <div className="export-meta">
+                  <small className="tag">{item.format.toUpperCase()}</small>
+                  <code>{item.name}</code>
+                  <small>{formatBytes(item.sizeBytes)}</small>
+                </div>
+                <div className="export-actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(item.filePath);
+                      setCopiedPath(item.name);
+                      setTimeout(() => setCopiedPath(""), 1600);
+                    }}
+                  >
+                    {copiedPath === item.name ? (
+                      <>
+                        <Check size={12} />
+                        Copied path
+                      </>
+                    ) : (
+                      <>
+                        <Copy size={12} />
+                        Copy path
+                      </>
+                    )}
+                  </button>
+                  <a className="export-dl" href={item.url} download={item.name}>
+                    <Download size={12} />
+                    Download
+                  </a>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

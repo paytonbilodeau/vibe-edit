@@ -372,6 +372,26 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     const root = await req("/");
     assert.equal(root.status, 200);
   });
+
+  test("project exports listing, attachment download, and traversal guard", async () => {
+    const expDir = path.join(ctx.store.dir(projectId), "exports");
+    mkdirSync(path.join(expDir, "plates"), { recursive: true });
+    writeFileSync(path.join(expDir, "captions.vtt"), "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n");
+    writeFileSync(path.join(expDir, "plates", "p1.mov"), "fake-mov");
+    const listed = await json<{ exports: Array<{ name: string; format: string; url: string }> }>(
+      await req(`/api/projects/${projectId}/exports`),
+    );
+    assert.equal(listed.exports.length, 2);
+    const vtt = listed.exports.find((e) => e.name === "captions.vtt")!;
+    assert.equal(vtt.format, "vtt");
+    const dl = await req(vtt.url);
+    assert.equal(dl.status, 200);
+    assert.match(dl.headers.get("content-type") ?? "", /text\/vtt/);
+    assert.match(dl.headers.get("content-disposition") ?? "", /attachment; filename="captions\.vtt"/);
+    assert.match(await dl.text(), /^WEBVTT/);
+    const escape = await req(`/api/projects/${projectId}/exports/..%2Fproject.json`);
+    assert.ok([403, 404].includes(escape.status));
+  });
 });
 
 describe("websocket", () => {

@@ -5,10 +5,21 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Play, Pause, Columns2, StepBack, StepForward } from "lucide-react";
+import {
+  Play,
+  Pause,
+  Columns2,
+  StepBack,
+  StepForward,
+  ArrowLeftRight,
+  Frame,
+} from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { editable, timecode } from "./studio";
 import { recordTime, sourceTime } from "./timeline";
+
+type GuideMode = "off" | "9:16" | "16:9";
+
 export function Player({
   project: p,
   version,
@@ -17,6 +28,7 @@ export function Player({
   onTime,
   overlay,
   onPause,
+  onPlayingChange,
 }: {
   project: ProjectState;
   version?: VersionRecord;
@@ -25,15 +37,47 @@ export function Player({
   onTime: (t: number) => void;
   overlay?: ReactNode;
   onPause?: (t: number) => void;
+  onPlayingChange?: (playing: boolean) => void;
 }) {
   const [speed, setSpeed] = useState(1),
     [playing, setPlaying] = useState(false),
     [compare, setCompare] = useState(false),
-    [against, setAgainst] = useState(version?.parentId || "raw");
+    [against, setAgainst] = useState(version?.parentId || "raw"),
+    [showRaw, setShowRaw] = useState(false),
+    [flashAfter, setFlashAfter] = useState(false),
+    [guide, setGuide] = useState<GuideMode>("off"),
+    [skipToast, setSkipToast] = useState("");
   const other = useRef<HTMLVideoElement>(null);
+  const pendingSeek = useRef<{ time: number; play: boolean } | null>(null);
+  const prevTime = useRef(0);
+  const skipTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const canFlipRaw = Boolean(
+    version && version.stage !== "raw" && p.sourceVideoUrl,
+  );
   const refVer = p.versions.find((v) => v.id === against);
-  const duration = version?.durationSec || p.sourceDurationSec,
+  const duration = showRaw
+      ? p.sourceDurationSec || version?.durationSec || 1
+      : version?.durationSec || p.sourceDurationSec || 1,
     fps = version?.fps || p.sourceFps || 30;
+  const activeNotes = p.notes.filter((n) => !n.resolvedInVersion);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(skipTimer.current);
+      clearTimeout(flashTimer.current);
+    };
+  }, []);
+
+  function updatePlaying(next: boolean) {
+    setPlaying(next);
+    onPlayingChange?.(next);
+  }
+
   function step(frames: number) {
     const v = video.current;
     if (v) {
@@ -51,10 +95,33 @@ export function Player({
       else v.pause();
     }
   }
+  function flipRaw() {
+    if (!canFlipRaw || !version) return;
+    const v = video.current;
+    const nextRaw = !showRaw;
+    if (v) {
+      const cur = v.currentTime;
+      const target = nextRaw
+        ? sourceTime(cur, version)
+        : recordTime(cur, version);
+      pendingSeek.current = { time: Math.max(0, target), play: !v.paused };
+    }
+    setShowRaw(nextRaw);
+    if (!nextRaw) {
+      setFlashAfter(true);
+      clearTimeout(flashTimer.current);
+      flashTimer.current = setTimeout(() => setFlashAfter(false), 1400);
+    } else {
+      setFlashAfter(false);
+    }
+  }
+  function cycleGuide() {
+    setGuide((g) => (g === "off" ? "9:16" : g === "9:16" ? "16:9" : "off"));
+  }
   useEffect(() => {
     const v = video.current;
     if (v) v.playbackRate = speed;
-  }, [speed, video, version?.id]);
+  }, [speed, video, version?.id, showRaw]);
   useEffect(() => {
     const v = video.current,
       o = other.current;
@@ -62,7 +129,8 @@ export function Player({
     let raf = 0;
     function sync() {
       if (!v || !o) return;
-      const target = recordTime(sourceTime(v.currentTime, version), refVer);
+      const srcT = showRaw ? v.currentTime : sourceTime(v.currentTime, version);
+      const target = recordTime(srcT, refVer);
       if (
         o.readyState > 0 &&
         Math.abs(o.currentTime - target) > (v.paused ? 0.012 : 0.09)
@@ -75,7 +143,7 @@ export function Player({
     }
     sync();
     return () => cancelAnimationFrame(raf);
-  }, [compare, against, version, video, refVer]);
+  }, [compare, against, version, video, refVer, showRaw]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (
@@ -88,7 +156,9 @@ export function Player({
         return;
       const v = video.current;
       if (!v) return;
-      if ([" ", "ArrowLeft", "ArrowRight", "j", "k", "l"].includes(e.key)) {
+      if (
+        [" ", "ArrowLeft", "ArrowRight", "j", "k", "l", "\\"].includes(e.key)
+      ) {
         e.preventDefault();
         if (e.key === " ") toggle();
         if (e.key === "ArrowLeft") step(-1);
@@ -96,11 +166,33 @@ export function Player({
         if (e.key === "k") v.pause();
         if (e.key === "j") step(-fps);
         if (e.key === "l") void v.play().catch(() => {});
+        if (e.key === "\\") flipRaw();
       }
     }
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
+
+  function handleTimeUpdate(cur: number) {
+    if (!showRaw && version?.cutMap?.removedSpans?.length) {
+      const prev = prevTime.current;
+      if (cur > prev && cur - prev < 0.7) {
+        const crossed = version.cutMap.removedSpans.find(
+          (c) => c.outputSec > prev && c.outputSec <= cur && c.removedSec >= 0.2,
+        );
+        if (crossed) {
+          setSkipToast(`Skipped ${crossed.removedSec.toFixed(1)}s cut`);
+          clearTimeout(skipTimer.current);
+          skipTimer.current = setTimeout(() => setSkipToast(""), 1600);
+        }
+      }
+    }
+    prevTime.current = cur;
+    onTime(showRaw && version ? recordTime(cur, version) : cur);
+  }
+
+  const displayTime = showRaw && version ? sourceTime(time, version) : time;
+
   return (
     <div className="player">
       <div className={"screens " + (compare ? "compare" : "")}>
@@ -117,21 +209,66 @@ export function Player({
             <video
               playsInline
               ref={video}
-              src={version?.videoUrl || p.sourceVideoUrl}
+              src={showRaw ? p.sourceVideoUrl : version?.videoUrl || p.sourceVideoUrl}
               preload="metadata"
-              onTimeUpdate={(e) => onTime(e.currentTarget.currentTime)}
+              onLoadedMetadata={(e) => {
+                const pending = pendingSeek.current;
+                if (pending) {
+                  e.currentTarget.currentTime = Math.min(
+                    e.currentTarget.duration || pending.time,
+                    pending.time,
+                  );
+                  e.currentTarget.playbackRate = speed;
+                  if (pending.play) void e.currentTarget.play().catch(() => {});
+                  pendingSeek.current = null;
+                }
+              }}
+              onTimeUpdate={(e) => handleTimeUpdate(e.currentTarget.currentTime)}
               onSeeked={(e) => {
-                const t = e.currentTarget.currentTime;
-                onTime(t);
-                onPause?.(t);
+                const cur = e.currentTarget.currentTime;
+                const mapped = showRaw && version ? recordTime(cur, version) : cur;
+                onTime(mapped);
+                onPause?.(mapped);
               }}
-              onPlay={() => setPlaying(true)}
+              onPlay={() => updatePlaying(true)}
               onPause={(e) => {
-                setPlaying(false);
-                onPause?.(e.currentTarget.currentTime);
+                updatePlaying(false);
+                const cur = e.currentTarget.currentTime;
+                onPause?.(showRaw && version ? recordTime(cur, version) : cur);
               }}
+              onEnded={() => updatePlaying(false)}
             />
-            {overlay}
+            {guide !== "off" && (
+              <div
+                className={"safe-guide safe-" + guide.replace(":", "-")}
+                aria-hidden="true"
+              >
+                {guide === "9:16" ? (
+                  <>
+                    <div className="sg-band sg-top">Top 14% header</div>
+                    <div className="sg-band sg-bottom">
+                      Bottom 22% captions &amp; CTA
+                    </div>
+                    <div className="sg-band sg-right">UI</div>
+                    <div className="sg-box sg-social" />
+                  </>
+                ) : (
+                  <>
+                    <div className="sg-box sg-action" />
+                    <div className="sg-box sg-title">Title safe 90%</div>
+                  </>
+                )}
+              </div>
+            )}
+            {(showRaw || flashAfter) && (
+              <span
+                className={"before-after-pill " + (showRaw ? "raw" : "edited")}
+              >
+                {showRaw ? "BEFORE · RAW" : `AFTER · ${version?.id || "EDIT"}`}
+              </span>
+            )}
+            {skipToast && <span className="skip-toast">{skipToast}</span>}
+            {!showRaw && overlay}
           </div>
         </div>
         {compare && (
@@ -156,25 +293,58 @@ export function Player({
           <StepForward size={15} />
         </button>
         <code>
-          {timecode(time)} / {timecode(duration)}
+          {timecode(displayTime)} / {timecode(duration)}
         </code>
-        <input
-          aria-label="Seek video"
-          type="range"
-          min="0"
-          max={duration || 1}
-          step={1 / fps}
-          value={time}
-          onChange={(e) => {
-            const v = video.current;
-            if (v) {
-              v.pause();
-              v.currentTime = Number(e.target.value);
-              onTime(v.currentTime);
-              onPause?.(v.currentTime);
-            }
-          }}
-        />
+        <div className="scrubber-wrap">
+          <input
+            aria-label="Seek video"
+            type="range"
+            min="0"
+            max={duration || 1}
+            step={1 / fps}
+            value={Math.min(duration || 1, displayTime)}
+            onChange={(e) => {
+              const v = video.current;
+              if (v) {
+                v.pause();
+                v.currentTime = Number(e.target.value);
+                const mapped =
+                  showRaw && version ? recordTime(v.currentTime, version) : v.currentTime;
+                onTime(mapped);
+                onPause?.(mapped);
+              }
+            }}
+          />
+          {!showRaw && duration > 0 && activeNotes.length > 0 && (
+            <div className="scrubber-pins" aria-label="Timeline feedback notes">
+              {activeNotes.map((n) => {
+                const pct = Math.min(99, Math.max(1, (n.timestampSec / duration) * 100));
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    className="note-pin"
+                    style={{ left: `${pct}%` }}
+                    aria-label={`Jump to note at ${timecode(n.timestampSec)}: ${n.text}`}
+                    onClick={() => {
+                      const v = video.current;
+                      if (v) {
+                        v.pause();
+                        v.currentTime = n.timestampSec;
+                        onTime(n.timestampSec);
+                        onPause?.(n.timestampSec);
+                      }
+                    }}
+                  >
+                    <span className="note-pin-tip">
+                      {timecode(n.timestampSec)} · {n.text.slice(0, 44)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
       <div className="toolbar">
         <div className="segments" aria-label="Playback speed">
@@ -188,6 +358,27 @@ export function Player({
             </button>
           ))}
         </div>
+        {canFlipRaw && (
+          <button
+            type="button"
+            aria-pressed={showRaw}
+            title="Press \ to flip instantly between raw and edited"
+            onClick={flipRaw}
+          >
+            <ArrowLeftRight size={14} />
+            {showRaw ? "Before (Raw)" : "After (Edit)"}
+            <kbd>\</kbd>
+          </button>
+        )}
+        <button
+          type="button"
+          aria-pressed={guide !== "off"}
+          title="Toggle non-destructive safe-zone framing guides"
+          onClick={cycleGuide}
+        >
+          <Frame size={14} />
+          {guide === "off" ? "Safe guides" : `Guide · ${guide}`}
+        </button>
         <button aria-pressed={compare} onClick={() => setCompare(!compare)}>
           <Columns2 size={15} />
           Compare

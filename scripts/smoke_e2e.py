@@ -265,11 +265,18 @@ def run_server_checks(src_mp4: Path, workspace_dir: Path) -> None:
         wait_for_job(base_url, vtt_job["job"]["id"])
         wav_job = http_json(f"{base_url}/api/projects/{pid}/export", method="POST", payload={"format": "wav_stem"})
         wait_for_job(base_url, wav_job["job"]["id"])
+        exports_res = http_json(f"{base_url}/api/projects/{pid}/exports")
+        exp_names = [e["name"] for e in exports_res["exports"]]
+        assert any(n.endswith(".vtt") for n in exp_names), f"Missing .vtt in exports list: {exp_names}"
+        assert any(n.endswith(".wav") for n in exp_names), f"Missing .wav in exports list: {exp_names}"
+        first_url = exports_res["exports"][0]["url"]
+        with urllib.request.urlopen(f"{base_url}{first_url}", timeout=15) as dl_resp:
+            assert dl_resp.status == 200 and len(dl_resp.read()) > 0, "Expected non-empty export download"
 
         print(
             f"   live server E2E OK: versions={len(final_proj['versions'])}, "
             f"LUFS={final_proj['audioMetrics']['integratedLufs']:.2f}, notes={len(final_proj['notes'])}, "
-            f"sampleWords={len(sample_proj['words'])}, vtt+wav+vibe-kit=OK"
+            f"sampleWords={len(sample_proj['words'])}, exports={len(exp_names)}, vtt+wav+vibe-kit=OK"
         )
     finally:
         proc.terminate()

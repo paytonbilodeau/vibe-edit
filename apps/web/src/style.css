@@ -79,8 +79,10 @@ button {
     transform 160ms var(--ease-out),
     opacity 160ms var(--ease-out);
 }
-button:hover:not(:disabled) {
-  border-color: var(--subtle);
+@media (hover: hover) and (pointer: fine) {
+  button:hover:not(:disabled) {
+    border-color: var(--subtle);
+  }
 }
 button:active:not(:disabled) {
   transform: scale(0.97);
@@ -160,8 +162,10 @@ a {
   color: var(--accent);
   text-decoration: none;
 }
-a:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  a:hover {
+    text-decoration: underline;
+  }
 }
 input:not([type="checkbox"], [type="range"], [type="file"], [type="color"]),
 textarea,
@@ -1150,4 +1154,274 @@ html[data-keyboard="true"] *::before {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
+}
+:root[data-desktop="true"] .studio-header {
+  padding-left: 88px;
+}
+.draw-overlay {
+  transition: opacity 160ms var(--ease-out);
+}
+.draw-overlay.playing-hide {
+  opacity: 0;
+}
+.before-after-pill {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 4;
+  pointer-events: none;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(8px);
+}
+.before-after-pill.raw {
+  background: rgba(128, 80, 22, 0.88);
+  color: #fff6e5;
+  border: 1px solid rgba(229, 179, 106, 0.6);
+}
+.before-after-pill.edited {
+  background: rgba(15, 88, 61, 0.88);
+  color: #e4fff0;
+  border: 1px solid rgba(114, 223, 165, 0.55);
+}
+.skip-toast {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  z-index: 4;
+  pointer-events: none;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(11, 12, 12, 0.84);
+  border: 1px solid rgba(114, 223, 165, 0.45);
+  color: #72dfa5;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 11px;
+  backdrop-filter: blur(8px);
+}
+.safe-guide {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  overflow: hidden;
+}
+.safe-guide .sg-band {
+  position: absolute;
+  background: rgba(255, 90, 95, 0.14);
+  color: rgba(255, 255, 255, 0.82);
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+.safe-guide .sg-top {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14%;
+  border-bottom: 1px dashed rgba(255, 90, 95, 0.65);
+}
+.safe-guide .sg-bottom {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 22%;
+  border-top: 1px dashed rgba(255, 90, 95, 0.65);
+}
+.safe-guide .sg-right {
+  top: 14%;
+  bottom: 22%;
+  right: 0;
+  width: 14%;
+  border-left: 1px dashed rgba(255, 90, 95, 0.65);
+}
+.safe-guide .sg-box {
+  position: absolute;
+  border: 1px dashed rgba(114, 223, 165, 0.72);
+  color: rgba(114, 223, 165, 0.9);
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 10px;
+  padding: 4px 6px;
+}
+.safe-guide .sg-social {
+  top: 14%;
+  bottom: 22%;
+  left: 6%;
+  right: 14%;
+}
+.safe-guide .sg-action {
+  inset: 5%;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.safe-guide .sg-title {
+  inset: 10%;
+}
+.scrubber-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 60px;
+}
+.scrubber-wrap > input[type="range"] {
+  width: 100%;
+  margin: 0;
+}
+.scrubber-pins {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: -6px;
+  height: 10px;
+  pointer-events: none;
+}
+.note-pin {
+  position: absolute;
+  top: 1px;
+  transform: translateX(-50%);
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 1px solid var(--canvas);
+  pointer-events: auto;
+}
+.note-pin .note-pin-tip {
+  display: none;
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--chrome);
+  border: 1px solid var(--edge);
+  color: var(--ink);
+  font-size: 11px;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  z-index: 10;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .note-pin:hover .note-pin-tip,
+  .note-pin:focus-visible .note-pin-tip {
+    display: block;
+  }
+}
+.nudge-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.nudge-group > span {
+  font-size: 11px;
+  color: var(--subtle);
+  margin-left: 6px;
+}
+.nudge-group > button {
+  padding: 4px 7px;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 11px;
+}
+.export-list {
+  border-top: 1px solid var(--line);
+  padding: 14px 21px 18px;
+  display: grid;
+  gap: 8px;
+}
+.export-list-head {
+  margin-bottom: 4px;
+}
+.export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+}
+.export-meta,
+.export-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.export-meta code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.export-actions button,
+.export-dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 560;
+}
+.export-dl {
+  background: var(--deep);
+  color: #fbfeff;
+  border: 1px solid #367c57;
+}
+@media (hover: hover) and (pointer: fine) {
+  .export-dl:hover {
+    text-decoration: none;
+    filter: brightness(1.08);
+  }
+}
+.shortcuts-grid {
+  display: grid;
+  gap: 8px;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.shortcut-row kbd {
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--raised);
+  border: 1px solid var(--edge);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.toolbar kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--chrome);
+  border: 1px solid var(--edge);
+  font-size: 10px;
+  color: var(--subtle);
+}
+@starting-style {
+  dialog[open] {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }

@@ -43,6 +43,8 @@ All endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>` (de
 - `POST /api/projects/:id/apply-motion-feedback` -> `{ noteIds: string[], prompt?: string, agent?: AgentRuntimeId }` -> `202 { job: JobStatus }`
 - `GET /api/library/sfx` -> `{ sounds: { id: string, name: string, category: string, durationSec: number, url: string, approved?: "yes" | "maybe" | "no" }[] }`
 - `POST /api/projects/:id/export` -> `{ format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "srt" | "vtt" | "wav_stem" }` -> `202 { job: JobStatus }`
+- `GET /api/projects/:id/exports` -> `{ exports: { name: string, sizeBytes: number, format: string, createdAt: string, url: string, filePath: string }[] }`
+- `GET /api/projects/:id/exports/*` -> Safe attachment download (`Content-Disposition: attachment`) for any exported artifact in `.vibe-edit/projects/<id>/exports/`.
 
 ## 5. Setup, Free Tools, AI Connections & Jobs
 - `GET /api/setup/tools` -> `{ tools: ToolCheckResult[], computeTips: { local: string, modal: string, boat: string, vps: string } }`

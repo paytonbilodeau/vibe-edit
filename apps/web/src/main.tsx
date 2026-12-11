@@ -10,6 +10,7 @@ import {
   Check,
   Folder,
   SlidersHorizontal,
+  Keyboard,
 } from "lucide-react";
 import type { ProjectState } from "@vibe-edit/shared";
 import {
@@ -59,6 +60,15 @@ function App() {
     localStorage.setItem("vibe.theme", theme);
   }, [theme]);
   useEffect(() => {
+    const w = window as unknown as {
+      __VIBE_DESKTOP__?: boolean;
+      __TAURI_INTERNALS__?: unknown;
+    };
+    if (w.__VIBE_DESKTOP__ || w.__TAURI_INTERNALS__) {
+      document.documentElement.dataset.desktop = "true";
+    }
+  }, []);
+  useEffect(() => {
     api<SetupData>("setup/tools")
       .then((d) =>
         setReady(
@@ -79,6 +89,11 @@ function App() {
         e.repeat
       )
         return;
+      if (e.key === "?" && !sheet) {
+        e.preventDefault();
+        setSheet("shortcuts");
+        return;
+      }
       const idx = ["1", "2", "3"].indexOf(e.key);
       if (idx >= 0) {
         e.preventDefault();
@@ -90,7 +105,7 @@ function App() {
   }, [sheet, setTab]);
   return (
     <>
-      <header className="studio-header">
+      <header className="studio-header" data-tauri-drag-region>
         <div className="brand-group">
           <img
             className="brand"
@@ -158,6 +173,14 @@ function App() {
           </button>
           <button
             className="icon-button"
+            title="Keyboard shortcuts (?)"
+            aria-label="Open keyboard shortcuts"
+            onClick={() => setSheet("shortcuts")}
+          >
+            <Keyboard size={16} />
+          </button>
+          <button
+            className="icon-button"
             title={
               "Switch to " + (theme === "dark" ? "light" : "dark") + " mode"
             }
@@ -209,6 +232,31 @@ function App() {
           <div className="sheet-body">
             <ImportSource close={() => setSheet("")} />
             {error && <p role="alert">{error}</p>}
+          </div>
+        </Sheet>
+      )}
+      {sheet === "shortcuts" && (
+        <Sheet modal title="Keyboard shortcuts" close={() => setSheet("")}>
+          <div className="sheet-body stack">
+            <div className="shortcuts-grid">
+              {[
+                ["Space", "Play or pause video"],
+                ["J / K / L", "Back 1s / Pause / Play"],
+                ["← / →", "Step 1 frame back or forward"],
+                ["\\", "Flip instantly between Before (Raw) and After (Edit)"],
+                ["Q / W", "Jump to previous or next cut span"],
+                ["S", "Toggle selected cut (Cut / Put back)"],
+                ["Hold V", "Dictate a voice feedback note"],
+                ["/", "Open quick skill chips inside feedback box"],
+                ["1 / 2 / 3", "Switch between Studio workflow tabs"],
+                ["?", "Show this keyboard shortcuts reference"],
+              ].map(([k, desc]) => (
+                <div className="shortcut-row" key={k}>
+                  <kbd>{k}</kbd>
+                  <span>{desc}</span>
+                </div>
+              ))}
+            </div>
           </div>
         </Sheet>
       )}
@@ -273,6 +321,7 @@ const rapidKeys = new Set([
   "q",
   "w",
   "s",
+  "\\",
   "ArrowLeft",
   "ArrowRight",
   "1",

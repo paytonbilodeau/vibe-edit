@@ -352,6 +352,51 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format))) }, 202);
   });
 
+  app.get("/api/projects/:id/exports", async (c) => {
+    const p = await project(c.req.param("id"));
+    const root = path.join(store.dir(p.id), "exports");
+    if (!existsSync(root)) return c.json({ exports: [] });
+    const items: Array<{ name: string; sizeBytes: number; format: string; createdAt: string; url: string; filePath: string }> = [];
+    const scan = async (dir: string, prefix: string) => {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          await scan(full, rel);
+        } else if (entry.isFile()) {
+          const stat = await fs.stat(full);
+          const ext = path.extname(entry.name).toLowerCase().replace(/^\./, "") || "file";
+          const urlPath = rel.split("/").map(encodeURIComponent).join("/");
+          items.push({
+            name: rel,
+            sizeBytes: stat.size,
+            format: ext,
+            createdAt: stat.mtime.toISOString(),
+            url: `/api/projects/${p.id}/exports/${urlPath}`,
+            filePath: full,
+          });
+        }
+      }
+    };
+    await scan(root, "");
+    items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return c.json({ exports: items });
+  });
+
+  app.get("/api/projects/:id/exports/*", async (c) => {
+    const p = await project(c.req.param("id"));
+    const prefix = `/api/projects/${p.id}/exports/`;
+    const rest = c.req.path.slice(c.req.path.indexOf(prefix) + prefix.length);
+    const root = path.join(store.dir(p.id), "exports");
+    const file = safeJoin(root, rest);
+    if (!file) throw new HTTPException(403, { message: "path outside exports" });
+    const safeName = path.basename(file).replace(/["\r\n]/g, "");
+    return serveFile(file, c.req.header("range"), {
+      "Content-Disposition": `attachment; filename="${safeName}"`,
+    });
+  });
+
   // ------------------------------------------------------------------ setup, agents, jobs
   app.get("/api/setup/tools", async (c) => {
     const res = await runEngine<{ tools: ToolCheckResult[] }>(paths, "setup_tools", ["check"]);

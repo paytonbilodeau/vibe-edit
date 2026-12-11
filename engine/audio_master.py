@@ -1,8 +1,9 @@
 """Free local dialogue mastering by microphone type, ending at an exact -16 LUFS.
 
-Chain: -6 dB headroom -> denoise (DeepFilterNet3 `deep-filter` if installed, else FFmpeg
-afftdn, or arnndn when an RNNoise model is supplied) -> mic EQ -> de-esser / dynamics ->
-measured constant gain -> lookahead limiter at -2 dBFS -> 48 kHz mono AAC -> verify.
+Chain: -6 dB headroom + pre-denoise high-pass filter -> adaptive denoise (DeepFilterNet3
+`deep-filter` if installed, else FFmpeg afftdn, or arnndn when an RNNoise model is supplied) ->
+mic EQ -> de-esser / dynamics -> measured constant gain -> lookahead limiter at -2 dBFS ->
+48 kHz mono AAC -> verify (loudness, true peak, post-master noise floor & SNR).
 
 Loudness rule: loudnorm is used ONLY to measure. The output stage is a deterministic
 `volume=<gain>dB` computed from the measurement, followed by a limiter. The encoded file is
@@ -49,10 +50,15 @@ PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
-def eq_chain(profile: str) -> str:
+def hpf_filter(profile: str) -> str:
+    hpf = PROFILES[profile]["hpf"]
+    return f"highpass=f={hpf}:poles=2" if hpf else ""
+
+
+def eq_chain(profile: str, include_hpf: bool = False) -> str:
     p = PROFILES[profile]
     parts = []
-    if p["hpf"]:
+    if include_hpf and p["hpf"]:
         parts.append(f"highpass=f={p['hpf']}:poles=2")
     parts += [f"equalizer=f={f}:t=q:w=1.0:g={g}" for f, g in p["eq"]]
     if p["deess"]:
@@ -64,15 +70,29 @@ def eq_chain(profile: str) -> str:
     return ",".join(parts) or "anull"
 
 
-def noise_floor(wav: Path, tmp: Path) -> float:
-    small = extract_wav(wav, tmp / "floor.wav", 24000)
+def noise_floor(wav: Path, tmp: Path, tag: str = "floor") -> float:
+    small = extract_wav(wav, tmp / f"{tag}.wav", 24000)
     return sounddet.detect_wav(small)[0]["roomToneMedianDbfs"]
 
 
-def denoise(src: Path, dst: Path, profile: str, floor_db: float) -> str:
+def adaptive_nr(profile: str, pre_lufs: float, target: float) -> int:
+    """Scale noise reduction gently when quiet recordings need heavy gain boost to hit target LUFS."""
+    base_nr = int(PROFILES[profile]["nr"])
+    if base_nr <= 0 or pre_lufs == float("-inf"):
+        return base_nr
+    # pre_lufs is measured after -6 dB headroom, so natural source loudness is pre_lufs + 6.
+    expected_boost = max(0.0, target - (pre_lufs + 6.0))
+    if expected_boost <= 10.0:
+        return base_nr
+    extra = int(min(4.0, round((expected_boost - 10.0) * 0.5)))
+    return min(20, base_nr + extra)
+
+
+def denoise(src: Path, dst: Path, profile: str, floor_db: float, nr_override: int | None = None) -> str:
     """Write the denoised signal to dst and return the denoiser id used."""
     p = PROFILES[profile]
-    if not p["nr"] or (p.get("bypass_floor_dbfs") is not None and floor_db < p["bypass_floor_dbfs"]):
+    nr = p["nr"] if nr_override is None else nr_override
+    if not nr or (p.get("bypass_floor_dbfs") is not None and floor_db < p["bypass_floor_dbfs"]):
         ffmpeg(["-i", str(src), "-c:a", "pcm_f32le", str(dst)])
         return "bypass"
     deep = which("deep-filter")
@@ -81,7 +101,7 @@ def denoise(src: Path, dst: Path, profile: str, floor_db: float) -> str:
         out_dir.mkdir(exist_ok=True)
         pcm = dst.parent / "df_in.wav"
         ffmpeg(["-i", str(src), "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(pcm)])
-        for extra in (["--atten-lim-db", str(p["nr"] + 8)], []):
+        for extra in (["--atten-lim-db", str(nr + 8)], []):
             proc = run([deep, *extra, "-o", str(out_dir), str(pcm)], check=False)
             produced = out_dir / pcm.name
             if proc.returncode == 0 and produced.exists():
@@ -93,7 +113,7 @@ def denoise(src: Path, dst: Path, profile: str, floor_db: float) -> str:
         ffmpeg(["-i", str(src), "-af", f"arnndn=m='{model}':mix=0.85", "-c:a", "pcm_f32le", str(dst)])
         return "rnnoise_arnndn"
     nf = max(-80.0, min(-20.0, floor_db + 3.0))
-    ffmpeg(["-i", str(src), "-af", f"afftdn=nr={p['nr']}:nf={nf:.1f}:tn=1", "-c:a", "pcm_f32le", str(dst)])
+    ffmpeg(["-i", str(src), "-af", f"afftdn=nr={nr}:nf={nf:.1f}:tn=1", "-c:a", "pcm_f32le", str(dst)])
     return "ffmpeg_afftdn"
 
 
@@ -182,10 +202,14 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
     with tempfile.TemporaryDirectory(prefix="vibe-master-") as tmpd:
         tmp = Path(tmpd)
         pre = tmp / "pre.wav"
-        progress(8, "Headroom and mono 48 kHz")
-        ffmpeg(["-i", str(src), "-vn", "-ac", "1", "-ar", "48000", "-af", "volume=-6dB", "-c:a", "pcm_f32le", str(pre)])
+        hpf = hpf_filter(mic)
         key = os.environ.get("AUPHONIC_API_KEY")
+        hpf_before_denoise = bool(hpf and not (use_auphonic and key))
+        pre_af = f"volume=-6dB,{hpf}" if hpf_before_denoise else "volume=-6dB"
+        progress(8, "Headroom, high-pass, and mono 48 kHz")
+        ffmpeg(["-i", str(src), "-vn", "-ac", "1", "-ar", "48000", "-af", pre_af, "-c:a", "pcm_f32le", str(pre)])
         chain = ""
+        effective_nr = int(PROFILES[mic]["nr"])
         if use_auphonic and key:
             progress(20, "Uploading to Auphonic")
             ext_src = tmp / "auphonic_in.wav"
@@ -193,20 +217,24 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
             processed_raw = auphonic_master(ext_src, tmp / "auphonic_out.wav", key)
             processed = tmp / "proc.wav"
             ffmpeg(["-i", str(processed_raw), "-ac", "1", "-ar", "48000", "-c:a", "pcm_f32le", str(processed)])
-            denoiser, floor = "auphonic", noise_floor(pre, tmp)
+            denoiser, floor = "auphonic", noise_floor(pre, tmp, "floor_pre")
         else:
-            progress(15, "Measuring room tone")
-            floor = noise_floor(pre, tmp)
+            progress(15, "Measuring room tone and gain headroom")
+            floor = noise_floor(pre, tmp, "floor_pre")
+            pre_lufs = measure_loudness(pre)["integratedLufs"]
+            effective_nr = adaptive_nr(mic, pre_lufs, target)
             progress(30, "Denoising")
             den = tmp / "den.wav"
-            denoiser = denoise(pre, den, mic, floor)
+            denoiser = denoise(pre, den, mic, floor, nr_override=effective_nr)
             progress(55, "Mic EQ and dynamics")
-            chain = eq_chain(mic)
+            eq_str = eq_chain(mic, include_hpf=False)
+            chain = f"{hpf} -> [{denoiser}] -> {eq_str}" if hpf_before_denoise else eq_str
             processed = tmp / "proc.wav"
-            ffmpeg(["-i", str(den), "-af", chain, "-c:a", "pcm_f32le", str(processed)])
+            ffmpeg(["-i", str(den), "-af", eq_str, "-c:a", "pcm_f32le", str(processed)])
         progress(70, "Exact gain to target loudness")
         audio_out = tmp / "master.m4a"
         gain, final, passes = loudness_stage(processed, audio_out, target)
+        post_floor = noise_floor(audio_out, tmp, "floor_post")
         progress(90, "Writing deliverable")
         if video_src and out.suffix.lower() in (".mp4", ".mov", ".m4v"):
             ffmpeg(["-i", str(video_src), "-i", str(audio_out), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
@@ -216,6 +244,7 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
     verify = measure_loudness(out)
     oinfo = probe(out)
     passed = abs(verify["integratedLufs"] - target) <= TOLERANCE_LU and verify["truePeakDbtp"] <= -1.0
+    snr_db = round(verify["integratedLufs"] - post_floor, 2)
     result = {
         "integratedLufs": round(verify["integratedLufs"], 2),
         "truePeakDbtp": round(verify["truePeakDbtp"], 2),
@@ -227,6 +256,10 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         "gainDb": round(gain, 3),
         "loudnessPasses": passes,
         "noiseFloorDbfs": round(floor, 2),
+        "postNoiseFloorDbfs": round(post_floor, 2),
+        "snrDb": snr_db,
+        "hpfBeforeDenoise": hpf_before_denoise,
+        "effectiveNrDb": effective_nr,
         "chain": chain,
         "passed": passed,
         "outputPath": str(out),

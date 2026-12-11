@@ -237,6 +237,18 @@ class AudioMasterTests(EngineTestBase):
             self.assertNotIn("loudnorm", audio_master.eq_chain(mic))
         self.assertIn("alimiter=limit=-2dB", audio_master.LIMITER)
 
+    def test_hpf_before_denoise_and_snr_metrics(self) -> None:
+        out = self.tmp / "master_hpf_check.m4a"
+        res = audio_master.master(self.wav, out, "shotgun")
+        self.assertTrue(res["hpfBeforeDenoise"])
+        self.assertIn("highpass=f=70", res["chain"])
+        self.assertIn("postNoiseFloorDbfs", res)
+        self.assertIn("snrDb", res)
+        self.assertGreater(res["snrDb"], 15.0)
+        # Quiet recording (e.g. -38 LUFS pre-headroom -> natural -32 LUFS -> 16 dB boost) gets extra NR headroom
+        self.assertGreater(audio_master.adaptive_nr("shotgun", -38.0, -16.0), audio_master.PROFILES["shotgun"]["nr"])
+        self.assertEqual(audio_master.adaptive_nr("shotgun", -22.0, -16.0), audio_master.PROFILES["shotgun"]["nr"])
+
     def test_audio_only_output(self) -> None:
         out = self.tmp / "master.m4a"
         res = audio_master.master(self.wav, out, "wireless")

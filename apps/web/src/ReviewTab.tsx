@@ -127,7 +127,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           {chosen && (
             <div className="toolbar">
               <code>
-                {timecode(chosen.srcStart)} – {timecode(chosen.srcEnd)}
+                {timecode(chosen.srcStart)} - {timecode(chosen.srcEnd)}
               </code>
               <button
                 disabled={busy}
@@ -139,6 +139,65 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               >
                 {chosen.kept ? "Cut" : "Put it back"}
               </button>
+              {(() => {
+                const frame = 1 / (version.fps || p.sourceFps || 30);
+                const nudge = (edge: "srcStart" | "srcEnd", frames: number) => {
+                  const delta = frames * frame;
+                  const next =
+                    edge === "srcStart"
+                      ? Math.max(
+                          0,
+                          Math.min(chosen.srcEnd - frame, chosen.srcStart + delta),
+                        )
+                      : Math.min(
+                          p.sourceDurationSec || chosen.srcEnd + frame,
+                          Math.max(chosen.srcStart + frame, chosen.srcEnd + delta),
+                        );
+                  void run(() =>
+                    patch("cuts/" + chosen.id, {
+                      [edge]: Number(next.toFixed(4)),
+                    }),
+                  );
+                };
+                return (
+                  <div className="nudge-group" aria-label="Frame-accurate edge nudge">
+                    <span>In</span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Nudge cut start 1 frame earlier"
+                      onClick={() => nudge("srcStart", -1)}
+                    >
+                      -1f
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Nudge cut start 1 frame later"
+                      onClick={() => nudge("srcStart", 1)}
+                    >
+                      +1f
+                    </button>
+                    <span>Out</span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Nudge cut end 1 frame earlier"
+                      onClick={() => nudge("srcEnd", -1)}
+                    >
+                      -1f
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      title="Nudge cut end 1 frame later"
+                      onClick={() => nudge("srcEnd", 1)}
+                    >
+                      +1f
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           )}
         </section>

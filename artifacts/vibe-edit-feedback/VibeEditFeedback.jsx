@@ -27,7 +27,31 @@ import {
   Film,
   Image as ImageIcon,
   BookOpen,
+  Mic,
+  MicOff,
+  Frame,
+  Keyboard,
+  ArrowLeftRight,
+  CheckCircle2,
+  Eye,
+  EyeOff,
 } from "lucide-react";
+
+const QUICK_CHIPS = [
+  { label: "Trim dead air", category: "cut", text: "Trim dead air at this join." },
+  { label: "Cut breath", category: "cut", text: "Remove audible breath before this phrase." },
+  { label: "Hold +0.8s", category: "pacing", text: "Hold this beat 0.8s longer so the viewer can read it." },
+  { label: "Fix safe zone", category: "caption", text: "Move text/graphic inside safe zone away from platform UI bars." },
+  { label: "Punch in 1.1x", category: "pacing", text: "Add a subtle 1.1x punch-in cut on this emphasis point." },
+  { label: "Lower music", category: "audio", text: "Duck music bed 4 dB further under speech here." },
+  { label: "Fix audio pop", category: "audio", text: "Clean edit click/pop with a 15ms audio crossfade." },
+];
+
+const PROMPT_TARGETS = [
+  { id: "claude", label: "Claude / Vibe Edit" },
+  { id: "scarlet", label: "Scarlet" },
+  { id: "human", label: "Human Editor" },
+];
 
 const CATEGORIES = [
   { id: "cut", label: "Cut / Breath", color: "#72DFA5" },
@@ -332,7 +356,11 @@ export default function VibeEditFeedback() {
   const [videoName, setVideoName] = useState("");
   const [compareUrl, setCompareUrl] = useState(null);
   const [compareName, setCompareName] = useState("");
-  const [compareMode, setCompareMode] = useState(false);
+  const [compareView, setCompareView] = useState("single"); // "single" | "side" | "wipe"
+  const [flipToV2, setFlipToV2] = useState(false);
+  const [wipePct, setWipePct] = useState(50);
+  const [isDraggingWipe, setIsDraggingWipe] = useState(false);
+  const [safeGuide, setSafeGuide] = useState("off"); // "off" | "9:16" | "16:9"
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -354,6 +382,7 @@ export default function VibeEditFeedback() {
   // Composer state
   const [noteText, setNoteText] = useState("");
   const [noteCategory, setNoteCategory] = useState("motion");
+  const [rangeStartSec, setRangeStartSec] = useState(null);
   const [rangeEndSec, setRangeEndSec] = useState(null);
   const [bikeOpen, setBikeOpen] = useState(false);
   const [bikeFailed, setBikeFailed] = useState("");
@@ -363,16 +392,24 @@ export default function VibeEditFeedback() {
 
   // Stored notes & UI feedback
   const [notes, setNotes] = useState([]);
+  const [hideResolved, setHideResolved] = useState(false);
+  const [hoveredPinId, setHoveredPinId] = useState(null);
   const [activePromptTab, setActivePromptTab] = useState("feedback");
+  const [promptTarget, setPromptTarget] = useState("claude");
   const [copiedId, setCopiedId] = useState(null);
   const [demoLoading, setDemoLoading] = useState(false);
   const [statusToast, setStatusToast] = useState(null);
   const [lightboxImage, setLightboxImage] = useState(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [isDictating, setIsDictating] = useState(false);
 
   const videoRef = useRef(null);
   const compareVideoRef = useRef(null);
   const canvasRef = useRef(null);
+  const wipeStageRef = useRef(null);
   const noteInputRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const importJsonRef = useRef(null);
 
   // Sync dark preference when storage is permitted
   useEffect(() => {
@@ -417,7 +454,7 @@ export default function VibeEditFeedback() {
 
   useEffect(() => {
     redrawCanvas();
-  }, [redrawCanvas, videoUrl, compareMode]);
+  }, [redrawCanvas, videoUrl, compareView, flipToV2]);
 
   useEffect(() => {
     const onResize = () => redrawCanvas();
@@ -428,7 +465,7 @@ export default function VibeEditFeedback() {
   const syncCompare = useCallback((time, shouldPlay) => {
     const cv = compareVideoRef.current;
     if (!cv) return;
-    if (Math.abs(cv.currentTime - time) > 0.12) {
+    if (Math.abs(cv.currentTime - time) > 0.08) {
       cv.currentTime = Math.min(cv.duration || time, Math.max(0, time));
     }
     cv.playbackRate = playbackRate;
@@ -438,6 +475,27 @@ export default function VibeEditFeedback() {
       cv.pause();
     }
   }, [playbackRate]);
+
+  useEffect(() => {
+    if (!compareUrl || compareView === "single") return;
+    let raf = 0;
+    const tick = () => {
+      const v = videoRef.current;
+      const cv = compareVideoRef.current;
+      if (v && cv && cv.readyState > 0) {
+        const tol = v.paused ? 0.015 : 0.09;
+        if (Math.abs(cv.currentTime - v.currentTime) > tol) {
+          cv.currentTime = Math.min(cv.duration || v.currentTime, v.currentTime);
+        }
+        cv.playbackRate = v.playbackRate;
+        if (v.paused && !cv.paused) cv.pause();
+        if (!v.paused && cv.paused && !cv.ended) cv.play().catch(() => {});
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  }, [compareUrl, compareView]);
 
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
@@ -484,11 +542,111 @@ export default function VibeEditFeedback() {
     if (compareVideoRef.current) compareVideoRef.current.playbackRate = rate;
   };
 
+  const flashToast = useCallback((msg) => {
+    setStatusToast(msg);
+    setTimeout(() => setStatusToast((curr) => (curr === msg ? null : curr)), 2600);
+  }, []);
+
+  const stopDictation = useCallback(() => {
+    const rec = recognitionRef.current;
+    if (rec) {
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop race
+      }
+      recognitionRef.current = null;
+    }
+    setIsDictating(false);
+  }, []);
+
+  const startDictation = useCallback(() => {
+    if (recognitionRef.current) return;
+    const SR =
+      typeof window !== "undefined" &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (!SR) {
+      flashToast("Voice dictation needs Chrome/Safari SpeechRecognition support.");
+      return;
+    }
+    try {
+      if (videoRef.current && !videoRef.current.paused) {
+        videoRef.current.pause();
+        syncCompare(videoRef.current.currentTime, false);
+      }
+      const rec = new SR();
+      rec.continuous = false;
+      rec.interimResults = false;
+      rec.lang = "en-US";
+      rec.onresult = (ev) => {
+        const spoken = Array.from(ev.results || [])
+          .map((r) => r[0]?.transcript || "")
+          .join(" ")
+          .trim();
+        if (spoken) {
+          setNoteText((prev) => (prev ? `${prev.trim()} ${spoken}` : spoken));
+          noteInputRef.current?.focus();
+        }
+      };
+      rec.onerror = () => {
+        recognitionRef.current = null;
+        setIsDictating(false);
+      };
+      rec.onend = () => {
+        recognitionRef.current = null;
+        setIsDictating(false);
+      };
+      recognitionRef.current = rec;
+      setIsDictating(true);
+      rec.start();
+    } catch {
+      recognitionRef.current = null;
+      setIsDictating(false);
+      flashToast("Microphone permission unavailable in this browser frame.");
+    }
+  }, [flashToast, syncCompare]);
+
+  const markRangeIn = useCallback(() => {
+    if (!videoUrl) return;
+    const t = Number(currentTime.toFixed(2));
+    setRangeStartSec(t);
+    if (rangeEndSec !== null && rangeEndSec <= t) {
+      setRangeEndSec(null);
+    }
+    flashToast(`In point set @ ${formatTime(t)}`);
+  }, [videoUrl, currentTime, rangeEndSec, flashToast]);
+
+  const markRangeOut = useCallback(() => {
+    if (!videoUrl) return;
+    const t = Number(currentTime.toFixed(2));
+    const start = rangeStartSec !== null ? rangeStartSec : Math.max(0, t - 2);
+    if (t < start) {
+      setRangeStartSec(t);
+      setRangeEndSec(start);
+      flashToast(`Range set ${formatTime(t)} -> ${formatTime(start)}`);
+    } else {
+      setRangeStartSec(start);
+      setRangeEndSec(t);
+      flashToast(`Range set ${formatTime(start)} -> ${formatTime(t)}`);
+    }
+  }, [videoUrl, currentTime, rangeStartSec, flashToast]);
+
   // Keyboard shortcuts when not typing in an input
   useEffect(() => {
     const onKeyDown = (e) => {
       const tag = (e.target && e.target.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Escape") {
+        if (shortcutsOpen) setShortcutsOpen(false);
+        if (lightboxImage) setLightboxImage(null);
+        return;
+      }
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
+        return;
+      }
+      if (shortcutsOpen || lightboxImage) return;
       if (e.code === "Space") {
         e.preventDefault();
         togglePlay();
@@ -502,6 +660,21 @@ export default function VibeEditFeedback() {
         seekTo(currentTime - 5);
       } else if (e.key === "l" || e.key === "L") {
         seekTo(currentTime + 5);
+      } else if (e.key === "i" || e.key === "I") {
+        e.preventDefault();
+        markRangeIn();
+      } else if (e.key === "o" || e.key === "O") {
+        e.preventDefault();
+        markRangeOut();
+      } else if (e.key === "\\") {
+        if (compareUrl) {
+          e.preventDefault();
+          setCompareView("single");
+          setFlipToV2((f) => !f);
+        }
+      } else if ((e.key === "v" || e.key === "V") && !e.repeat) {
+        e.preventDefault();
+        startDictation();
       } else if (e.key === "c" || e.key === "C") {
         if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
         setDrawEnabled(true);
@@ -518,15 +691,40 @@ export default function VibeEditFeedback() {
         if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
         setDrawEnabled(true);
         setActiveTool("arrow");
+      } else if (e.key === "m" || e.key === "M") {
+        if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+        setDrawEnabled(true);
+        setActiveTool("point");
       } else if (e.key === "n" || e.key === "N") {
         e.preventDefault();
         if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
         noteInputRef.current?.focus();
       }
     };
+    const onKeyUp = (e) => {
+      if (e.key === "v" || e.key === "V") {
+        stopDictation();
+      }
+    };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [togglePlay, stepFrame, seekTo, currentTime]);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [
+    togglePlay,
+    stepFrame,
+    seekTo,
+    currentTime,
+    compareUrl,
+    shortcutsOpen,
+    lightboxImage,
+    markRangeIn,
+    markRangeOut,
+    startDictation,
+    stopDictation,
+  ]);
 
   const handleVideoFile = (file, isCompare = false) => {
     if (!file) return;
@@ -535,15 +733,58 @@ export default function VibeEditFeedback() {
       if (compareUrl) URL.revokeObjectURL(compareUrl);
       setCompareUrl(url);
       setCompareName(file.name);
-      setCompareMode(true);
+      setCompareView("wipe");
+      setFlipToV2(false);
     } else {
       if (videoUrl) URL.revokeObjectURL(videoUrl);
       setVideoUrl(url);
       setVideoName(file.name);
       setCurrentTime(0);
       setDraftMarks([]);
+      setRangeStartSec(null);
       setRangeEndSec(null);
     }
+  };
+
+  const handleImportJson = async (file) => {
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const incoming = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.notes) ? parsed.notes : [];
+      if (!incoming.length) {
+        flashToast("No notes found in JSON file.");
+        return;
+      }
+      if (parsed?.video?.goal) setProjectGoal(String(parsed.video.goal));
+      const normalized = incoming.map((n, i) => ({
+        id: n.id || `imported-${Date.now()}-${i}`,
+        timestampSec: Number(n.timestampSec || 0),
+        endTimestampSec: n.endTimestampSec != null ? Number(n.endTimestampSec) : null,
+        spokenQuote: n.spokenQuote || undefined,
+        category: n.category || "other",
+        text: String(n.text || "Imported note"),
+        marks: Array.isArray(n.marks) ? n.marks : [],
+        annotatedPng: n.annotatedPng || null,
+        bikeMethod: n.bikeMethod || null,
+        promotedToRule: Boolean(n.promotedToRule),
+        resolved: Boolean(n.resolved),
+        createdAt: n.createdAt || new Date().toISOString(),
+      }));
+      setNotes((prev) =>
+        [...prev, ...normalized].sort((a, b) => a.timestampSec - b.timestampSec)
+      );
+      flashToast(`Imported ${normalized.length} feedback ${normalized.length === 1 ? "note" : "notes"}`);
+    } catch {
+      flashToast("Could not parse JSON file.");
+    }
+  };
+
+  const updateWipeFromPointer = (clientX) => {
+    const el = wipeStageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const pct = Math.max(2, Math.min(98, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
+    setWipePct(pct);
   };
 
   // Generate a quick synthetic 10s sample video right in the browser for Claude Explore visitors
@@ -657,6 +898,7 @@ export default function VibeEditFeedback() {
             invariantRule: "Never animate idle float on data cards while a key stat is being read.",
           },
           promotedToRule: true,
+          resolved: false,
         },
         {
           id: "demo-2",
@@ -679,6 +921,7 @@ export default function VibeEditFeedback() {
           annotatedPng: null,
           bikeMethod: null,
           promotedToRule: false,
+          resolved: false,
         },
       ]);
     } catch {
@@ -785,11 +1028,13 @@ export default function VibeEditFeedback() {
           }
         : null;
 
+    const startTs =
+      rangeStartSec !== null ? Number(rangeStartSec.toFixed(2)) : Number(currentTime.toFixed(2));
     const entry = {
       id: `note-${Date.now()}`,
-      timestampSec: Number(currentTime.toFixed(2)),
+      timestampSec: startTs,
       endTimestampSec:
-        rangeEndSec !== null && rangeEndSec > currentTime + 0.1
+        rangeEndSec !== null && rangeEndSec > startTs + 0.1
           ? Number(rangeEndSec.toFixed(2))
           : null,
       spokenQuote: currentQuote || undefined,
@@ -799,12 +1044,14 @@ export default function VibeEditFeedback() {
       annotatedPng: png,
       bikeMethod: bike,
       promotedToRule: Boolean(bike && bike.invariantRule),
+      resolved: false,
       createdAt: new Date().toISOString(),
     };
 
     setNotes((prev) => [...prev, entry].sort((a, b) => a.timestampSec - b.timestampSec));
     setNoteText("");
     setDraftMarks([]);
+    setRangeStartSec(null);
     setRangeEndSec(null);
     setBikeFailed("");
     setBikeWhy("");
@@ -823,6 +1070,12 @@ export default function VibeEditFeedback() {
     );
   };
 
+  const toggleResolved = (id) => {
+    setNotes((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, resolved: !n.resolved } : n))
+    );
+  };
+
   const jumpToNote = (note) => {
     seekTo(note.timestampSec);
     if (videoRef.current && !videoRef.current.paused) {
@@ -835,11 +1088,6 @@ export default function VibeEditFeedback() {
   useEffect(() => {
     getClaudeDownloads();
   }, []);
-
-  const flashToast = (msg) => {
-    setStatusToast(msg);
-    setTimeout(() => setStatusToast((curr) => (curr === msg ? null : curr)), 2600);
-  };
 
   const downloadPng = async (dataUrl, filename) => {
     if (!dataUrl) return;
@@ -903,22 +1151,38 @@ export default function VibeEditFeedback() {
     flashToast("Downloads restricted in shared viewer: JSON copied to clipboard");
   };
 
+  const openNotes = useMemo(() => notes.filter((n) => !n.resolved), [notes]);
+  const visibleNotes = useMemo(
+    () => (hideResolved ? openNotes : notes),
+    [hideResolved, openNotes, notes]
+  );
+
   const masterFeedbackPrompt = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
+    const introLine =
+      promptTarget === "scarlet"
+        ? "Apply every open timestamped note below inside this Scarlet project using the relevant skill (dialogue-pass, clean-up-audio, or motion-graphics). Inspect each modified cut or frame before rendering the next version."
+        : promptTarget === "human"
+          ? "Please address the open timestamped revision notes below on the next cut and confirm each timecode when exported."
+          : "Apply every open timestamped fix below in one pass. Keep cuts single-pass so audio never drifts, inspect changed beats before finishing, and report what changed at each timestamp.";
     const header = [
       `# Video Revision Brief: ${videoName || "Current Cut"}`,
       `Date: ${today}`,
       `Resolution: ${videoMeta.width}x${videoMeta.height} | Duration: ${formatTime(duration)}`,
       `Target Outcome: ${projectGoal}`,
       "",
-      "Apply every timestamped fix below in one pass. Keep cuts single-pass so audio never drifts, inspect changed beats before finishing, and report what changed at each timestamp.",
+      introLine,
       "",
       "## Timestamped Changes",
     ];
-    if (!notes.length) {
-      header.push("- (Pause the video and add notes on the left to build this brief.)");
+    if (!openNotes.length) {
+      header.push(
+        notes.length
+          ? "- (All queued notes are marked resolved.)"
+          : "- (Pause the video and add notes on the left to build this brief.)"
+      );
     } else {
-      notes.forEach((n, idx) => {
+      openNotes.forEach((n, idx) => {
         const span = n.endTimestampSec
           ? `${formatTime(n.timestampSec)} -> ${formatTime(n.endTimestampSec)}`
           : formatTime(n.timestampSec);
@@ -934,14 +1198,14 @@ export default function VibeEditFeedback() {
             header.push(`   - Annotated frame attached: note-${idx + 1}-${formatTime(n.timestampSec).replace(/[:.]/g, "-")}.png`);
           }
         }
-        if (n.bikeMethod) {
+        if (n.bikeMethod && promptTarget !== "human") {
           header.push(`   - Root cause: ${n.bikeMethod.whatFailed} -> ${n.bikeMethod.whyItHurts}`);
         }
       });
     }
 
-    const rules = notes.filter((n) => n.promotedToRule);
-    if (rules.length > 0) {
+    const rules = openNotes.filter((n) => n.promotedToRule);
+    if (rules.length > 0 && promptTarget !== "human") {
       header.push("", "## Permanent Rules to Save (Learning Pass)");
       rules.forEach((r) => {
         const ruleText = r.bikeMethod?.invariantRule || r.text;
@@ -949,7 +1213,7 @@ export default function VibeEditFeedback() {
       });
     }
     return header.join("\n");
-  }, [notes, videoName, videoMeta, duration, projectGoal]);
+  }, [openNotes, notes.length, videoName, videoMeta, duration, projectGoal, promptTarget]);
 
   const learningPassPrompt = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
@@ -1053,15 +1317,36 @@ export default function VibeEditFeedback() {
             )}
 
             {compareUrl && (
-              <button
-                onClick={() => setCompareMode((m) => !m)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition active:scale-[0.97] ${
-                  compareMode ? t.accentBtn : t.chip
-                }`}
-              >
-                <Columns className="w-3.5 h-3.5" />
-                <span>{compareMode ? "Side by Side: On" : "Side by Side"}</span>
-              </button>
+              <div className="inline-flex items-center rounded-lg border overflow-hidden border-[#2C3531]">
+                {[
+                  ["single", flipToV2 ? "v2" : "v1"],
+                  ["wipe", "Wipe"],
+                  ["side", "Side"],
+                ].map(([mode, lbl]) => (
+                  <button
+                    key={mode}
+                    onClick={() => {
+                      if (mode === "single" && compareView === "single") {
+                        setFlipToV2((f) => !f);
+                      } else {
+                        setCompareView(mode);
+                      }
+                    }}
+                    title={
+                      mode === "single"
+                        ? "Single view (press \\ to flip v1 / v2)"
+                        : mode === "wipe"
+                          ? "Draggable Wipe Curtain comparison"
+                          : "Side-by-side comparison"
+                    }
+                    className={`px-2 py-1.5 text-xs font-medium transition ${
+                      compareView === mode ? t.accentBtn : t.chip
+                    } border-0 rounded-none`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
             )}
 
             <button
@@ -1075,6 +1360,15 @@ export default function VibeEditFeedback() {
               <span className="hidden sm:inline">
                 {transcriptEntries.length > 0 ? `SRT (${transcriptEntries.length})` : "Add SRT"}
               </span>
+            </button>
+
+            <button
+              onClick={() => setShortcutsOpen(true)}
+              className={`p-2 rounded-lg border transition active:scale-[0.97] ${t.chip}`}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+            >
+              <Keyboard className="w-4 h-4" />
             </button>
 
             <button
@@ -1163,14 +1457,20 @@ export default function VibeEditFeedback() {
               <div>
                 {/* Video + Canvas Stage */}
                 <div
+                  ref={wipeStageRef}
+                  onPointerMove={(e) => {
+                    if (isDraggingWipe) updateWipeFromPointer(e.clientX);
+                  }}
+                  onPointerUp={() => setIsDraggingWipe(false)}
+                  onPointerLeave={() => setIsDraggingWipe(false)}
                   className={`relative bg-black select-none ${
-                    compareMode && compareUrl ? "grid grid-cols-2 gap-0.5" : ""
+                    compareView === "side" && compareUrl ? "grid grid-cols-2 gap-0.5" : ""
                   }`}
                 >
                   <div className="relative w-full">
                     <video
                       ref={videoRef}
-                      src={videoUrl}
+                      src={compareView === "single" && flipToV2 && compareUrl ? compareUrl : videoUrl}
                       className="w-full max-h-[430px] object-contain bg-black block"
                       playsInline
                       onClick={() => {
@@ -1189,14 +1489,78 @@ export default function VibeEditFeedback() {
                       onPause={() => setIsPlaying(false)}
                     />
 
-                    {/* Frame Annotation Overlay Canvas */}
+                    {/* Frame.io-style Wipe Curtain Overlay */}
+                    {compareView === "wipe" && compareUrl && (
+                      <>
+                        <video
+                          ref={compareVideoRef}
+                          src={compareUrl}
+                          muted
+                          playsInline
+                          style={{ clipPath: `inset(0 ${100 - wipePct}% 0 0)` }}
+                          className="absolute inset-0 w-full h-full max-h-[430px] object-contain bg-black pointer-events-none"
+                        />
+                        <div
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            setIsDraggingWipe(true);
+                            updateWipeFromPointer(e.clientX);
+                          }}
+                          style={{ left: `${wipePct}%` }}
+                          className="absolute top-0 bottom-0 -translate-x-1/2 w-6 cursor-ew-resize z-20 flex items-center justify-center"
+                          title="Drag to wipe between v2 (left) and v1 (right)"
+                        >
+                          <div className="w-0.5 h-full bg-[#72DFA5] shadow-[0_0_8px_rgba(114,223,165,0.8)]" />
+                          <div className="absolute w-7 h-7 rounded-full bg-[#0F583D] border border-[#72DFA5] text-[#F2F0EF] flex items-center justify-center shadow-lg">
+                            <ArrowLeftRight className="w-3.5 h-3.5" />
+                          </div>
+                        </div>
+                        <span className="absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md text-[11px] font-mono bg-black/75 text-[#72DFA5] border border-[#72DFA5]/40 pointer-events-none">
+                          v2 · {compareName}
+                        </span>
+                        <span className="absolute bottom-2.5 right-2.5 z-10 px-2 py-0.5 rounded-md text-[11px] font-mono bg-black/75 text-[#F2F0EF] border border-white/15 pointer-events-none">
+                          v1 · {videoName}
+                        </span>
+                      </>
+                    )}
+
+                    {/* Safe-Zone Framing Guides */}
+                    {safeGuide !== "off" && (
+                      <div className="absolute inset-0 pointer-events-none overflow-hidden z-10">
+                        {safeGuide === "9:16" ? (
+                          <>
+                            <div className="absolute top-0 left-0 right-0 h-[14%] bg-[#FF4D4D]/15 border-b border-dashed border-[#FF4D4D]/70 flex items-center justify-center text-[10px] font-mono text-white/85">
+                              Top 14% header
+                            </div>
+                            <div className="absolute bottom-0 left-0 right-0 h-[22%] bg-[#FF4D4D]/15 border-t border-dashed border-[#FF4D4D]/70 flex items-center justify-center text-[10px] font-mono text-white/85">
+                              Bottom 22% captions &amp; CTA
+                            </div>
+                            <div className="absolute top-[14%] bottom-[22%] right-0 w-[14%] bg-[#FF4D4D]/15 border-l border-dashed border-[#FF4D4D]/70 flex items-center justify-center text-[10px] font-mono text-white/85">
+                              UI
+                            </div>
+                            <div className="absolute top-[14%] bottom-[22%] left-[6%] right-[14%] border border-dashed border-[#72DFA5]/80" />
+                          </>
+                        ) : (
+                          <>
+                            <div className="absolute inset-[5%] border border-dashed border-white/35" />
+                            <div className="absolute inset-[10%] border border-dashed border-[#72DFA5]/80 p-1.5 text-[10px] font-mono text-[#72DFA5]">
+                              Title safe 90%
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Frame Annotation Overlay Canvas (auto-hides during playback) */}
                     <canvas
                       ref={canvasRef}
                       onPointerDown={handleCanvasPointerDown}
                       onPointerMove={handleCanvasPointerMove}
                       onPointerUp={handleCanvasPointerUp}
                       onPointerLeave={handleCanvasPointerUp}
-                      className={`absolute inset-0 w-full h-full ${
+                      className={`absolute inset-0 w-full h-full z-10 transition-opacity duration-150 ${
+                        isPlaying && !drawEnabled ? "opacity-0" : "opacity-100"
+                      } ${
                         drawEnabled
                           ? "cursor-crosshair pointer-events-auto"
                           : "pointer-events-none"
@@ -1204,10 +1568,21 @@ export default function VibeEditFeedback() {
                     />
 
                     {/* Subtle status badge */}
-                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5 pointer-events-none">
+                    <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5 pointer-events-none">
                       <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-black/75 text-[#72DFA5] border border-white/10 tabular-nums">
                         {formatTime(currentTime)} / {formatTime(duration)}
                       </span>
+                      {compareView === "single" && compareUrl && (
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border ${
+                            flipToV2
+                              ? "bg-[#0F583D]/90 text-[#F2F0EF] border-[#72DFA5]/50"
+                              : "bg-amber-900/80 text-amber-100 border-amber-400/40"
+                          }`}
+                        >
+                          {flipToV2 ? "AFTER · v2" : "BEFORE · v1"}
+                        </span>
+                      )}
                       {drawEnabled && (
                         <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[#0F583D] text-white">
                           Draw: {activeTool}
@@ -1216,7 +1591,7 @@ export default function VibeEditFeedback() {
                     </div>
                   </div>
 
-                  {compareMode && compareUrl && (
+                  {compareView === "side" && compareUrl && (
                     <div className="relative w-full border-l border-[#252525]">
                       <video
                         ref={compareVideoRef}
@@ -1232,9 +1607,18 @@ export default function VibeEditFeedback() {
                   )}
                 </div>
 
-                {/* Scrub Timeline with Note Pins */}
+                {/* Scrub Timeline with In/Out Highlight + Hover Preview Note Pins */}
                 <div className={`px-3.5 pt-3 pb-2 border-t ${t.surfaceAlt}`}>
-                  <div className="relative h-6 flex items-center">
+                  <div className="relative h-7 flex items-center">
+                    {duration > 0 && rangeStartSec !== null && rangeEndSec !== null && rangeEndSec > rangeStartSec && (
+                      <div
+                        style={{
+                          left: `${(rangeStartSec / duration) * 100}%`,
+                          width: `${((rangeEndSec - rangeStartSec) / duration) * 100}%`,
+                        }}
+                        className="absolute top-2.5 h-2 rounded-full bg-[#72DFA5]/35 border border-[#72DFA5]/70 pointer-events-none"
+                      />
+                    )}
                     <input
                       type="range"
                       min={0}
@@ -1242,18 +1626,31 @@ export default function VibeEditFeedback() {
                       step={0.05}
                       value={currentTime}
                       onChange={(e) => seekTo(Number(e.target.value))}
-                      className="w-full accent-[#72DFA5] cursor-pointer"
+                      className="w-full accent-[#72DFA5] cursor-pointer relative z-10"
                     />
-                    {/* Timestamp pins along scrubber */}
+                    {/* Timestamp pins along scrubber with rich hover preview */}
                     {duration > 0 &&
                       notes.map((n) => (
-                        <button
+                        <div
                           key={n.id}
-                          onClick={() => jumpToNote(n)}
-                          title={`${formatTime(n.timestampSec)} — ${n.text}`}
-                          style={{ left: `${Math.min(99, (n.timestampSec / duration) * 100)}%` }}
-                          className="absolute -top-0.5 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[#72DFA5] border border-black hover:scale-125 transition"
-                        />
+                          style={{ left: `${Math.min(98, Math.max(2, (n.timestampSec / duration) * 100))}%` }}
+                          className="absolute -top-0.5 -translate-x-1/2 z-20"
+                          onMouseEnter={() => setHoveredPinId(n.id)}
+                          onMouseLeave={() => setHoveredPinId((id) => (id === n.id ? null : id))}
+                        >
+                          <button
+                            onClick={() => jumpToNote(n)}
+                            aria-label={`Jump to ${formatTime(n.timestampSec)}: ${n.text}`}
+                            className={`w-2.5 h-2.5 rounded-full border border-black hover:scale-125 transition block ${
+                              n.resolved ? "bg-[#6B7670]" : "bg-[#72DFA5]"
+                            }`}
+                          />
+                          {hoveredPinId === n.id && (
+                            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 whitespace-nowrap max-w-[240px] truncate px-2 py-1 rounded-md text-[11px] font-mono bg-[#0B0D0C] text-[#F2F0EF] border border-[#3F7F5E] shadow-xl pointer-events-none z-30">
+                              {formatTime(n.timestampSec)} · {n.text}
+                            </div>
+                          )}
+                        </div>
                       ))}
                   </div>
 
@@ -1297,6 +1694,19 @@ export default function VibeEditFeedback() {
                           </button>
                         ))}
                       </div>
+                      {/* Safe-Zone Guide Cycle */}
+                      <button
+                        onClick={() =>
+                          setSafeGuide((g) => (g === "off" ? "9:16" : g === "9:16" ? "16:9" : "off"))
+                        }
+                        title="Toggle non-destructive safe-zone framing guides (9:16 social / 16:9 title safe)"
+                        className={`px-2 py-1 rounded-md text-[11px] font-medium border inline-flex items-center gap-1 ml-1 transition active:scale-[0.97] ${
+                          safeGuide !== "off" ? t.accentBtn : t.chip
+                        }`}
+                      >
+                        <Frame className="w-3 h-3" />
+                        <span>{safeGuide === "off" ? "Guides" : safeGuide}</span>
+                      </button>
                     </div>
 
                     {/* Drawing Tool Strip */}
@@ -1389,23 +1799,44 @@ export default function VibeEditFeedback() {
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <div className="flex items-center gap-2">
                 <span className={`px-2 py-0.5 rounded-md text-xs font-mono font-semibold border tabular-nums ${t.timeBadge}`}>
-                  @ {formatTime(currentTime)}
-                  {rangeEndSec !== null && rangeEndSec > currentTime
+                  @ {formatTime(rangeStartSec !== null ? rangeStartSec : currentTime)}
+                  {rangeEndSec !== null && rangeEndSec > (rangeStartSec !== null ? rangeStartSec : currentTime)
                     ? ` -> ${formatTime(rangeEndSec)}`
                     : ""}
                 </span>
 
                 {videoUrl && (
-                  <button
-                    onClick={() =>
-                      setRangeEndSec((prev) =>
-                        prev === null ? Math.min(duration, currentTime + 2) : null
-                      )
-                    }
-                    className={`text-[11px] px-2 py-0.5 rounded-md border ${t.chip}`}
-                  >
-                    {rangeEndSec !== null ? "Clear Range" : "+ End Time"}
-                  </button>
+                  <>
+                    <button
+                      onClick={markRangeIn}
+                      className={`text-[11px] px-2 py-0.5 rounded-md border font-mono ${
+                        rangeStartSec !== null ? t.accentBtn : t.chip
+                      }`}
+                      title="Mark In point (I)"
+                    >
+                      In (I)
+                    </button>
+                    <button
+                      onClick={markRangeOut}
+                      className={`text-[11px] px-2 py-0.5 rounded-md border font-mono ${
+                        rangeEndSec !== null ? t.accentBtn : t.chip
+                      }`}
+                      title="Mark Out point (O)"
+                    >
+                      Out (O)
+                    </button>
+                    {(rangeStartSec !== null || rangeEndSec !== null) && (
+                      <button
+                        onClick={() => {
+                          setRangeStartSec(null);
+                          setRangeEndSec(null);
+                        }}
+                        className={`text-[11px] px-1.5 py-0.5 rounded-md border ${t.chip}`}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </>
                 )}
 
                 {draftMarks.length > 0 && (
@@ -1415,16 +1846,28 @@ export default function VibeEditFeedback() {
                 )}
               </div>
 
-              <button
-                onClick={() => setBikeOpen((b) => !b)}
-                className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border transition ${
-                  bikeOpen ? t.accentBtn : t.chip
-                }`}
-                title="Bike Method: turn this feedback into a permanent editing rule"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Bike Method Rule</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => (isDictating ? stopDictation() : startDictation())}
+                  className={`inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg border transition ${
+                    isDictating ? "bg-[#FF4D4D] text-white border-[#FF4D4D]" : t.chip
+                  }`}
+                  title="Click or hold V to dictate voice feedback"
+                >
+                  {isDictating ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                  <span>{isDictating ? "Listening..." : "Voice (V)"}</span>
+                </button>
+                <button
+                  onClick={() => setBikeOpen((b) => !b)}
+                  className={`inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border transition ${
+                    bikeOpen ? t.accentBtn : t.chip
+                  }`}
+                  title="Bike Method: turn this feedback into a permanent editing rule"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Bike Method Rule</span>
+                </button>
+              </div>
             </div>
 
             {currentQuote && (
@@ -1434,7 +1877,7 @@ export default function VibeEditFeedback() {
             )}
 
             {/* Category selector chips */}
-            <div className="flex flex-wrap gap-1.5 mb-2.5">
+            <div className="flex flex-wrap gap-1.5 mb-2">
               {CATEGORIES.map((cat) => (
                 <button
                   key={cat.id}
@@ -1444,6 +1887,24 @@ export default function VibeEditFeedback() {
                   }`}
                 >
                   {cat.label}
+                </button>
+              ))}
+            </div>
+
+            {/* 1-Click Quick Critique Presets */}
+            <div className="flex flex-wrap gap-1 mb-2.5">
+              {QUICK_CHIPS.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => {
+                    setNoteCategory(chip.category);
+                    setNoteText((prev) => (prev.trim() ? `${prev.trim()} ${chip.text}` : chip.text));
+                    noteInputRef.current?.focus();
+                  }}
+                  className={`px-2 py-0.5 rounded-md text-[11px] border transition active:scale-[0.97] ${t.surfaceAlt} ${t.muted} hover:border-[#72DFA5]`}
+                >
+                  + {chip.label}
                 </button>
               ))}
             </div>
@@ -1488,7 +1949,7 @@ export default function VibeEditFeedback() {
 
             <div className="mt-3 flex items-center justify-between gap-2">
               <span className={`text-[11px] ${t.muted}`}>
-                Keys: Space play · [ / ] frame · C circle · B box · A arrow · N note
+                Keys: Space play · [ / ] frame · I/O range · \ flip · Hold V voice · ? all keys
               </span>
               <button
                 onClick={addNote}
@@ -1519,36 +1980,73 @@ export default function VibeEditFeedback() {
 
           {/* Notes List */}
           <div className={`rounded-2xl border p-4 flex-1 flex flex-col min-h-[220px] max-h-[340px] ${t.surface}`}>
-            <div className="flex items-center justify-between mb-2.5">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
               <h2 className="text-sm font-semibold">
                 Queued Feedback{" "}
-                <span className={`font-mono text-xs tabular-nums ${t.muted}`}>({notes.length})</span>
+                <span className={`font-mono text-xs tabular-nums ${t.muted}`}>
+                  ({openNotes.length}/{notes.length})
+                </span>
               </h2>
-              {notes.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                {notes.some((n) => n.resolved) && (
+                  <button
+                    onClick={() => setHideResolved((h) => !h)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border ${
+                      hideResolved ? t.accentBtn : t.chip
+                    }`}
+                    title="Hide or show resolved notes"
+                  >
+                    {hideResolved ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    <span>{hideResolved ? "Open" : "All"}</span>
+                  </button>
+                )}
                 <button
-                  onClick={downloadJsonExport}
+                  onClick={() => importJsonRef.current?.click()}
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border ${t.chip}`}
-                  title="Export JSON directly compatible with Vibe Edit Studio"
+                  title="Import a previous Vibe Edit feedback JSON session"
                 >
-                  {copiedId === "json" ? <Check className="w-3 h-3" /> : <Download className="w-3 h-3" />}
-                  <span>{copiedId === "json" ? "JSON Copied" : "JSON"}</span>
+                  <Upload className="w-3 h-3" />
+                  <span>Import</span>
                 </button>
-              )}
+                <input
+                  ref={importJsonRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleImportJson(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+                {notes.length > 0 && (
+                  <button
+                    onClick={downloadJsonExport}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border ${t.chip}`}
+                    title="Export JSON directly compatible with Vibe Edit Studio"
+                  >
+                    {copiedId === "json" ? <Check className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+                    <span>{copiedId === "json" ? "JSON Copied" : "JSON"}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            {notes.length === 0 ? (
+            {visibleNotes.length === 0 ? (
               <div className={`flex-1 flex flex-col items-center justify-center text-center py-6 ${t.muted}`}>
                 <p className="text-xs max-w-xs">
-                  Pause anywhere on your video, optionally circle the issue, and add a note. Every
-                  note auto-stamps its exact timecode.
+                  {notes.length > 0
+                    ? "All queued notes are marked resolved."
+                    : "Pause anywhere on your video, optionally circle the issue, and add a note. Every note auto-stamps its exact timecode."}
                 </p>
               </div>
             ) : (
               <div className="space-y-2 overflow-y-auto pr-1">
-                {notes.map((n, idx) => (
+                {visibleNotes.map((n, idx) => (
                   <div
                     key={n.id}
-                    className={`rounded-xl border p-2.5 transition ${t.surfaceAlt}`}
+                    className={`rounded-xl border p-2.5 transition ${t.surfaceAlt} ${
+                      n.resolved ? "opacity-55" : ""
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <button
@@ -1557,6 +2055,7 @@ export default function VibeEditFeedback() {
                       >
                         <span className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold border tabular-nums ${t.timeBadge}`}>
                           {formatTime(n.timestampSec)}
+                          {n.endTimestampSec ? ` -> ${formatTime(n.endTimestampSec)}` : ""}
                         </span>
                         <span className={`text-[11px] uppercase tracking-wide font-semibold ${t.muted}`}>
                           {n.category}
@@ -1569,6 +2068,13 @@ export default function VibeEditFeedback() {
                       </button>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => toggleResolved(n.id)}
+                          className={`p-1 rounded border ${n.resolved ? t.accentBtn : t.chip}`}
+                          title={n.resolved ? "Mark as open" : "Mark as resolved"}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                        </button>
                         {n.annotatedPng && (
                           <button
                             onClick={() =>
@@ -1606,7 +2112,7 @@ export default function VibeEditFeedback() {
                       </div>
                     </div>
 
-                    <p className="text-xs mt-1.5 leading-relaxed">{n.text}</p>
+                    <p className={`text-xs mt-1.5 leading-relaxed ${n.resolved ? "line-through" : ""}`}>{n.text}</p>
                     {n.spokenQuote && (
                       <p className={`text-[11px] mt-1 italic truncate ${t.muted}`}>
                         "{n.spokenQuote}"
@@ -1628,7 +2134,7 @@ export default function VibeEditFeedback() {
 
           {/* 1-Click Master Prompt Output */}
           <div className={`rounded-2xl border p-4 flex flex-col ${t.surface}`}>
-            <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => setActivePromptTab("feedback")}
@@ -1649,22 +2155,38 @@ export default function VibeEditFeedback() {
                 </button>
               </div>
 
-              <button
-                onClick={() => copyText(activePromptText, activePromptTab)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition active:scale-[0.97] ${t.accentBtn}`}
-              >
-                {copiedId === activePromptTab ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Prompt</span>
-                  </>
+              <div className="flex items-center gap-1.5">
+                {activePromptTab === "feedback" && (
+                  <select
+                    aria-label="Prompt target format"
+                    value={promptTarget}
+                    onChange={(e) => setPromptTarget(e.target.value)}
+                    className={`px-2 py-1 rounded-lg text-[11px] border outline-none ${t.input}`}
+                  >
+                    {PROMPT_TARGETS.map((pt) => (
+                      <option key={pt.id} value={pt.id}>
+                        {pt.label}
+                      </option>
+                    ))}
+                  </select>
                 )}
-              </button>
+                <button
+                  onClick={() => copyText(activePromptText, activePromptTab)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition active:scale-[0.97] ${t.accentBtn}`}
+                >
+                  {copiedId === activePromptTab ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Prompt</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             <pre
@@ -1673,9 +2195,9 @@ export default function VibeEditFeedback() {
               {activePromptText}
             </pre>
 
-            <div className={`mt-2.5 flex items-center justify-between text-[11px] ${t.muted}`}>
-              <span>Works in Claude, Claude Code, Codex, Antigravity &amp; Vibe Edit Studio</span>
-              <span className="font-medium">github.com/paytonbilodeau/vibe-edit</span>
+            <div className={`mt-2.5 flex items-center justify-between gap-3 text-[11px] ${t.muted}`}>
+              <span className="truncate">Works in Claude, Codex, Antigravity &amp; Vibe Edit</span>
+              <span className="font-medium whitespace-nowrap shrink-0">github.com/paytonbilodeau/vibe-edit</span>
             </div>
           </div>
         </section>
@@ -1684,6 +2206,53 @@ export default function VibeEditFeedback() {
       {statusToast && (
         <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-xl text-xs font-medium bg-[#0F583D] text-[#F2F0EF] border border-[#72DFA5]/40 shadow-lg">
           {statusToast}
+        </div>
+      )}
+
+      {shortcutsOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShortcutsOpen(false)}
+        >
+          <div
+            className={`max-w-lg w-full rounded-2xl border p-4 ${t.surface}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h3 className="text-sm font-semibold">Keyboard Shortcuts</h3>
+              <button
+                onClick={() => setShortcutsOpen(false)}
+                className={`p-1.5 rounded-lg border ${t.chip}`}
+                aria-label="Close shortcuts"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-1.5 text-xs">
+              {[
+                ["Space", "Play or pause video"],
+                ["[ / ] or , / .", "Step 1 frame back or forward"],
+                ["J / L", "Jump 5 seconds back or forward"],
+                ["I / O", "Mark range In and Out timestamps"],
+                ["\\", "Flip instantly between v1 and v2"],
+                ["C / P / B / A / M", "Circle, Freehand, Box, Arrow, or Pin markup"],
+                ["Hold V", "Dictate a voice feedback note"],
+                ["N", "Pause and jump straight to note input"],
+                ["Cmd/Ctrl + Enter", "Add note to queue"],
+                ["?", "Toggle this keyboard shortcuts modal"],
+              ].map(([k, desc]) => (
+                <div
+                  key={k}
+                  className={`flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-lg border ${t.surfaceAlt}`}
+                >
+                  <kbd className={`px-1.5 py-0.5 rounded text-[11px] font-mono border ${t.timeBadge}`}>
+                    {k}
+                  </kbd>
+                  <span className={t.muted}>{desc}</span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 

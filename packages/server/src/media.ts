@@ -26,6 +26,7 @@ const MIME: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
   ".srt": "application/x-subrip",
+  ".vtt": "text/vtt; charset=utf-8",
   ".fcpxml": "application/xml",
   ".otio": "application/json",
   ".woff2": "font/woff2",

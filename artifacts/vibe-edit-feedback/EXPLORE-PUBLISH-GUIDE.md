@@ -1,12 +1,12 @@
 # Vibe Edit Feedback: Claude Artifact & Offline Single-File App
 
 - **Live Public Claude Artifact**: [https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a)
-- **Self-Contained Offline HTML Bundle**: `index.html` (211 KB, zero CDN/API requests)
+- **Self-Contained Offline HTML Bundle**: `index.html` (zero CDN/API requests, works offline on double-click)
 - **React Source**: `VibeEditFeedback.jsx` (supports `window.claude.use("downloads")` inside Claude Desktop/App, standard downloads in browsers, and automatic clipboard/preview fallbacks in restricted shared viewers)
 
 Why it is separate from the full local editor:
 - Browser sandboxes on `claude.ai` block `localhost` APIs and cap WASM memory, so heavy FFmpeg cutting, DeepFilterNet audio mastering, and 4K motion rendering live in the local **Vibe Edit** repo and Desktop App.
-- **Vibe Edit Feedback** solves the single highest-leverage workflow inside Claude itself: scrubbing any AI-edited video up to `3x`, pausing to auto-stamp timestamps, quoting SRT transcripts, circling visual bugs right on the frame, exporting annotated PNGs, comparing v1 vs v2 side by side, and copying one clean Revision + Bike Method Learning Pass prompt.
+- **Vibe Edit Feedback** solves the single highest-impact workflow inside Claude itself: scrubbing any AI-edited video up to `3x`, pausing to auto-stamp timestamps or `I` / `O` ranges, quoting SRT transcripts, circling visual bugs right on the frame, toggling `9:16` / `16:9` safe-zone guides, exporting annotated PNGs, comparing v1 vs v2 with a draggable Wipe Curtain slider, side-by-side view, or `\` instant flip, dictating notes by voice (`Hold V`), and copying one clean Revision + Bike Method Learning Pass prompt tailored for Claude/Vibe Edit, Scarlet, or human editors.
 
 ## Step 1: Create the Artifact in Claude Web (`claude.ai`)
 
