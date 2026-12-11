@@ -17,6 +17,7 @@
   <a href="#editing-skills">Skills</a> ·
   <a href="#desktop-app">Desktop app</a> ·
   <a href="https://github.com/paytonbilodeau/vibe-feedback">Vibe Feedback</a> ·
+  <a href="https://github.com/paytonbilodeau/vibe-package">Vibe Package</a> ·
   <a href="docs/API_CONTRACT.md">Docs</a>
 </p>
 
@@ -152,11 +153,12 @@ Type `/` in the feedback box or copy any portable Markdown skill from [`skills/`
 
 [Browse all skills ->](skills/README.md)
 
-## Need lightweight browser video review? Try Vibe Feedback
+## Companion free tools
 
-Vibe Edit is the full local AI video editor. If you only want a fast zero-install browser tool (or Claude Artifact + universal AI skill) to watch a cut at `3x`, circle issues on the frame, compare `v1` vs `v2` with a wipe slider, and copy a revision brief for either an **AI Editor** or a **Human Editor**, check out its companion repo:
+Vibe Edit is the full local AI video editor. Pair it with the two other free open-source tools built for the same AI workflow:
 
-- [**paytonbilodeau/vibe-feedback**](https://github.com/paytonbilodeau/vibe-feedback)
+- [**Vibe Feedback**](https://github.com/paytonbilodeau/vibe-feedback) ([open live Claude Artifact](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a)): zero-install browser video review tool and cross-AI skill to watch cuts up to `3x`, circle issues on the frame, hold `V` to dictate notes, compare `v1` vs `v2` with a wipe slider, and copy a revision brief for either an **AI Editor** or a **Human Editor**.
+- [**Vibe Package**](https://github.com/paytonbilodeau/vibe-package) ([open live Claude Artifact](https://claude.ai/artifact/98WuK2yd9jo1yGYh1XohER)): YouTube thumbnail and packaging studio with pixel-accurate 2026 YouTube feeds, visual diagnostic lenses, BENS+IS and multi-expert scoring, video-context truth checks, circle-to-feedback, and a 9-tool MCP server.
 
 ## "Wait, what are you selling me?"
 
