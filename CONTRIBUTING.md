@@ -1,33 +1,36 @@
 # Contributing to Vibe Edit
 
-Contributions that make AI-backed video editing faster, simpler, or cleaner are welcome.
+Small, focused fixes and clear bug reports are the easiest to review and merge. For large new features, open an issue first so we can agree on the simplest design before writing code.
 
-## Development Setup
+## Local Development
 
 ```bash
 git clone https://github.com/paytonbilodeau/vibe-edit.git
 cd vibe-edit
 npm install
 npm run build
+npm start
 ```
 
-Run tests locally before opening a pull request:
+Before opening a pull request, run the full local check suite:
 
 ```bash
 python3 scripts/privacy_guard.py
 npm run typecheck
+npm run build
 npm run test
 npm run test:e2e
 ```
 
-## Adding Motion Graphics Templates
+If you touch the desktop shell in `apps/desktop/`, also verify:
 
-1. Author templates in `library/templates/` using pure HTML/CSS/SVG/Canvas or Apache-2.0 HyperFrames primitives that expose a deterministic `window.__vibeSeek(t)` (or `seek(t)`) timeline function.
-2. Author at logical `1080p` (`1920x1080` or `1080x1920`) coordinates and read colors/fonts from the active `StyleTokens` object.
-3. Verify the first frame (`t = 0.0s`) is never blank and text stays clear of platform safe zones.
+```bash
+cd apps/desktop/src-tauri && cargo check
+```
 
-## License & Scope Boundaries
+## Guidelines
 
-- All new code contributed to Vibe Edit core must be MIT-compatible.
-- Do not bundle, wrap, or reverse-engineer proprietary third-party video editors with restrictive non-compete terms.
-- Never commit API keys, personal file paths, or copyrighted media assets.
+- Keep changes small, direct, and easy to read.
+- Do not commit `package-lock.json` (macOS/Linux optional Rollup/Tailwind binaries differ across platforms).
+- Keep all editing workflows 100% local-first with zero required paid APIs and zero telemetry.
+- Never commit private footage, credentials, API keys, or proprietary third-party code.

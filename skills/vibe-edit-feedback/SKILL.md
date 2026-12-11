@@ -1,11 +1,11 @@
 ---
 name: vibe-edit-feedback
-description: Process timestamped video review notes, circled frame annotations, and Bike Method rules from Vibe Edit Studio or the Vibe Edit Feedback Claude Artifact into deterministic single-pass revisions and permanent editing rules.
+description: Process timestamped video review notes, circled frame annotations, and Bike Method rules from Vibe Edit Studio or Vibe Feedback into single-pass revisions and permanent editing rules.
 ---
 
-# Vibe Edit — Timestamped Feedback & Learning Pass Skill
+# Vibe Edit: Timestamped Feedback & Learning Pass Skill
 
-Use this skill whenever the user pastes a **Video Revision Brief** from the **Vibe Edit Feedback** Claude Artifact or queues notes inside Vibe Edit Studio (Tab 2 or Tab 3).
+Use this skill whenever the user pastes a **Video Revision Brief** from [**Vibe Feedback**](https://github.com/paytonbilodeau/vibe-feedback) or queues notes inside Vibe Edit Studio (Tab 2 or Tab 3).
 
 ## Execution Protocol
 

@@ -82,7 +82,7 @@ export function MotionTab() {
       <div className="page-title">
         <div>
           <h1>Motion &amp; style</h1>
-          <p>Review the frame, plan each graphic, and save the style.</p>
+          <p>Circle fixes right on the frame, browse 24 live motion templates, lock your style, and export.</p>
         </div>
       </div>
       <div className="subnav">

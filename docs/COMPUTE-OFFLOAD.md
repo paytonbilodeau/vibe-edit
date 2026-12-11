@@ -12,7 +12,7 @@
 
 If you render heavy 4K multi-layer motion videos all day or have an older laptop, you can optionally point your own AI CLI or render scripts at external compute on your own account:
 
-1. **Modal (`modal.com`) — Serverless Burst Rendering**
+1. **Modal (`modal.com`): Serverless Burst Rendering**
    - Great when you want parallel browser/FFmpeg containers that spin up in seconds and shut down to `$0` when idle.
    - Modal offers a generous monthly free tier for individual developers, making occasional heavy 4K motion renders effectively free.
 2. **Hetzner / Cheap Dedicated VPS**

@@ -16,7 +16,7 @@ export function ReviewTab() {
       <div className="page-title">
         <div>
           <h1>Review &amp; lock cut</h1>
-          <p>Listen to each join and queue changes against the exact frame.</p>
+          <p>Watch at up to 3x, flip Before and After with \, and lock the cut before mastering audio and color.</p>
         </div>
       </div>
       {project && version && version.stage !== "raw" ? (
@@ -337,7 +337,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
             )
           }
         >
-          Confirm Cut → Master Audio &amp; Color
+          Lock Cut &amp; Master Audio + Color
         </button>
       </div>
     </>

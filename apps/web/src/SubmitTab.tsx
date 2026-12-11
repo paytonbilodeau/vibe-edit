@@ -20,19 +20,19 @@ const cuts: [CutLevel, string, string, string][] = [
     "tight",
     "Tight",
     "Short-form",
-    "Remove inter-phrase breaths and dead air. Target joins near 0.05s.",
+    "Cuts dead air and breaths between phrases for fast short-form pacing.",
   ],
   [
     "balanced",
     "Balanced",
     "Long-form",
-    "Keep natural beats and duck breaths for a steady pace.",
+    "Trims dead air while keeping natural pauses and breaths. Best default for YouTube.",
   ],
   [
     "conservative",
     "Conservative",
     "Mistakes only",
-    "Remove long silences and spoken markers such as “cut cut” and “full stop restart”.",
+    "Only removes long dead air and spoken retakes like \"cut cut\" or \"full stop restart\".",
   ],
 ];
 function MicArt({ type }: { type: MicProfile }) {
@@ -103,7 +103,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
       <div className="page-title">
         <div>
           <h1>Submit &amp; first cut</h1>
-          <p>Choose your footage and shape the first pass.</p>
+          <p>Drop your clip, pick your mic and pacing, and run your first cut. Original footage stays untouched.</p>
         </div>
       </div>
       <div className="submit-grid">
@@ -225,10 +225,10 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
               <p>
                 {
                   {
-                    off: "Preserve source color.",
-                    light: "Subtle Rec.709 correction.",
-                    normal: "Balanced contrast and color.",
-                    heavy: "Cinematic contrast with optional .cube LUT.",
+                    off: "Keep the original camera color.",
+                    light: "Clean, subtle Rec.709 correction.",
+                    normal: "Balanced contrast and natural skin tones.",
+                    heavy: "Stronger cinematic contrast, with an optional .cube LUT.",
                   }[cfg.colorGrade || "normal"]
                 }
               </p>

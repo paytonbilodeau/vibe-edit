@@ -3,7 +3,7 @@ name: vibe-edit-captions
 description: Generate accurate, readable SRT and WebVTT caption tracks or burned-in styled captions aligned to retained speech with strict 16:9 and 9:16 safe-zone margins.
 ---
 
-# Vibe Edit — Captions Skill (`/add-captions`)
+# Vibe Edit: Captions Skill (`/add-captions`)
 
 Use this skill when the user asks to generate, restyle, or burn captions onto a locked cut.
 

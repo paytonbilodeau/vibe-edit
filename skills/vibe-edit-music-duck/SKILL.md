@@ -3,7 +3,7 @@ name: vibe-edit-music-duck
 description: Mix a background music track cleanly under spoken dialogue using FFmpeg sidechain compression so music dips automatically under every word and swells naturally in pauses.
 ---
 
-# Vibe Edit — Music Under Speech Skill (`/music-under-speech`)
+# Vibe Edit: Music Under Speech Skill (`/music-under-speech`)
 
 Use this skill when the user wants a background music bed added under a mastered talking-head or explainer video.
 

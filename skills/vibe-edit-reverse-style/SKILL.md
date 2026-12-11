@@ -3,7 +3,7 @@ name: vibe-edit-reverse-style
 description: Reverse-engineer the structural motion, palette, typography, card geometry, and pacing rhythm of any reference video into a reusable Vibe Edit style-tokens.json and portable SKILL.md using free local tools and your existing AI subscription.
 ---
 
-# Vibe Edit — Reverse Any Reference Video Into a Style (REA Method)
+# Vibe Edit: Reverse Any Reference Video Into a Style (REA Method)
 
 Use this skill when the user shares a reference video clip, URL, or set of reference frames and says "make my motion graphics look like this", "reverse this editing style", or "turn this reference into a Vibe Edit style".
 

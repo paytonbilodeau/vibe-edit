@@ -3,7 +3,7 @@ name: vibe-edit-clips
 description: Find the strongest 15 to 60 second standalone moments in a locked long-form Vibe Edit video and export vertical 9:16 short-form clips with safe-zone-verified captions, without modifying the main edit.
 ---
 
-# Vibe Edit — Short-Form Clips Skill (`/clips`)
+# Vibe Edit: Short-Form Clips Skill (`/clips`)
 
 Use this skill when the user asks to pull Shorts, Reels, or TikTok clips from an already-edited long-form video.
 

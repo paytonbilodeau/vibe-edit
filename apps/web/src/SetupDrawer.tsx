@@ -106,16 +106,12 @@ export function SetupDrawer({
                 )}
               </article>
             ))}
-            <p>
-              Want 3D compositing? You can optionally evaluate and install
-              Mirage Tesseract separately under Mirage’s own terms.
-            </p>
           </>
         )}
         {tab === "AI connections" && (
           <>
             <h3>Connect an AI subscription</h3>
-            <p>Connect through MCP using your existing subscription.</p>
+            <p>Use the AI plan you already pay for. Vibe Edit never resells tokens or asks for extra API keys.</p>
             {agents.map((a) => (
               <article className="setup-item" key={a.id + a.name}>
                 <div className="between">

@@ -3,7 +3,7 @@ name: vibe-edit-style-lock
 description: Build, test, and lock a reusable visual editing style from reference frames or Style Lab selections into a portable SKILL.md and style-tokens.json usable across Claude, Codex, Antigravity, Cursor, and Vibe Edit.
 ---
 
-# Vibe Edit — Style Locking Skill
+# Vibe Edit: Style Locking Skill
 
 Use this skill when the user wants to capture a consistent visual identity for motion graphics, captions, cards, and pacing, and save it as a portable skill.
 

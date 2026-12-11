@@ -3,7 +3,7 @@ name: vibe-edit
 description: Edit recorded videos end to end with Vibe Edit's local 3-tab pipeline (single-pass acoustic cutting, free 4-mic audio mastering, auto-Log color grading, motion graphics library, deterministic QA, and NLE export) using your existing AI subscription.
 ---
 
-# Vibe Edit — Open AI Video Editing Skill
+# Vibe Edit: Open AI Video Editing Skill
 
 Use this skill when editing a recorded talking-head, tutorial, YouTube video, or short-form clip inside a Vibe Edit workspace via MCP (`vibe-edit`) or the local CLI (`vibe-edit`).
 

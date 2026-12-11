@@ -3,7 +3,7 @@ name: vibe-edit-punch-in
 description: Add clean framing punch-ins (1.0x to 1.12x) on jump cuts and key emphasis lines so single-camera talking-head edits feel intentional and dynamic without jarring zooms.
 ---
 
-# Vibe Edit — Talking-Head Punch-In Skill (`/punch-in`)
+# Vibe Edit: Talking-Head Punch-In Skill (`/punch-in`)
 
 Use this skill when the user asks to smooth visible jump cuts or add subtle emphasis framing on a single-camera talking-head video.
 
