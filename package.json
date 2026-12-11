@@ -16,7 +16,7 @@
     "dev": "npm run dev --workspace=@vibe-edit/server",
     "dev:web": "npm run dev --workspace=@vibe-edit/web",
     "build": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run build --workspace=@vibe-edit/mcp && npm run build --workspace=@vibe-edit/web",
-    "typecheck": "npm run build --workspace=@vibe-edit/shared && npm run typecheck --workspace=@vibe-edit/server && npm run typecheck --workspace=@vibe-edit/mcp && npm run typecheck --workspace=@vibe-edit/web",
+    "typecheck": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run typecheck --workspace=@vibe-edit/mcp && npm run typecheck --workspace=@vibe-edit/web",
     "test": "npm run test:node && npm run test:python",
     "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp",
     "test:python": "python3 -m unittest discover -s engine/tests -v",
