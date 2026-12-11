@@ -5,8 +5,8 @@ Contributions that make AI-backed video editing faster, simpler, or cleaner are 
 ## Development Setup
 
 ```bash
-git clone https://github.com/paytonbilodeau/VibeEdit.git
-cd VibeEdit
+git clone https://github.com/paytonbilodeau/vibe-edit.git
+cd vibe-edit
 npm install
 npm run build
 ```

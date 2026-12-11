@@ -1582,7 +1582,7 @@ export default function VibeEditFeedback() {
 
             <div className={`mt-2.5 flex items-center justify-between text-[11px] ${t.muted}`}>
               <span>Works in Claude, Claude Code, Codex, Antigravity &amp; Vibe Edit Studio</span>
-              <span className="font-medium">github.com/paytonbilodeau/VibeEdit</span>
+              <span className="font-medium">github.com/paytonbilodeau/vibe-edit</span>
             </div>
           </div>
         </section>

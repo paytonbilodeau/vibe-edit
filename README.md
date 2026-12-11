@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-0F583D.svg" /></a>
-  <a href="https://github.com/paytonbilodeau/VibeEdit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/paytonbilodeau/VibeEdit/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="https://github.com/paytonbilodeau/vibe-edit/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/paytonbilodeau/vibe-edit/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="artifacts/vibe-edit-feedback/VibeEditFeedback.jsx"><img alt="Claude Artifact: Vibe Edit Feedback" src="https://img.shields.io/badge/Claude%20Artifact-Vibe%20Edit%20Feedback-3F7F5E.svg" /></a>
   <a href="https://vibeeditors.com"><img alt="Vibe Editors" src="https://img.shields.io/badge/Community-Vibe%20Editors-252525.svg" /></a>
 </p>
@@ -29,14 +29,14 @@ Most AI video editors lock you into per-minute credit bills, ship 300-button clu
 ### Paste This One Line Into Your AI Agent to Set Up
 
 ```text
-Clone https://github.com/paytonbilodeau/VibeEdit, install dependencies, build Vibe Edit, connect the vibe-edit MCP server to my AI client, and launch Vibe Edit Studio in my browser.
+Clone https://github.com/paytonbilodeau/vibe-edit, install dependencies, build Vibe Edit, connect the vibe-edit MCP server to my AI client, and launch Vibe Edit Studio in my browser.
 ```
 
 Or run it yourself in three commands:
 
 ```bash
-git clone https://github.com/paytonbilodeau/VibeEdit.git
-cd VibeEdit
+git clone https://github.com/paytonbilodeau/vibe-edit.git
+cd vibe-edit
 npm install && npm run build && npm start
 ```
 
@@ -113,7 +113,7 @@ Click **Setup** inside the top bar of Vibe Edit Studio to inspect and connect yo
 ## Architecture
 
 ```text
-VibeEdit/
+vibe-edit/
 ├── apps/
 │   ├── web/                       # 3-Tab Vibe Edit Studio UI (React + Vite + Tailwind, dark & light)
 │   └── desktop/                   # Tauri 2 native desktop wrapper (macOS / Windows / Linux)
