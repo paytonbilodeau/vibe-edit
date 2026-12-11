@@ -327,7 +327,14 @@ Instead, pause right where the pacing dips, circle the exact spot,
 and hand Claude one clean list of timestamped fixes with permanent rules.`;
 
 export default function VibeEditFeedback() {
-  const [dark, setDark] = useState(true);
+  // Read the saved theme before the first paint so light-mode users never see a dark flash
+  const [dark, setDark] = useState(() => {
+    try {
+      return window.localStorage.getItem("vibe-edit-feedback-theme") !== "light";
+    } catch {
+      return true; // Sandbox may block storage; keep default dark
+    }
+  });
   const [videoUrl, setVideoUrl] = useState(null);
   const [videoName, setVideoName] = useState("");
   const [compareUrl, setCompareUrl] = useState(null);
@@ -374,15 +381,14 @@ export default function VibeEditFeedback() {
   const canvasRef = useRef(null);
   const noteInputRef = useRef(null);
 
-  // Sync dark preference when storage is permitted
+  // Keep the page background behind the app in step with the theme (no dark edges on overscroll in light mode)
   useEffect(() => {
     try {
-      const saved = window.localStorage.getItem("vibe-edit-feedback-theme");
-      if (saved === "light") setDark(false);
+      document.documentElement.style.backgroundColor = dark ? "#000000" : "#F2F0EF";
     } catch {
-      // Sandbox may block storage; keep default dark
+      // Ignore
     }
-  }, []);
+  }, [dark]);
 
   const toggleTheme = () => {
     setDark((prev) => {
@@ -849,6 +855,8 @@ export default function VibeEditFeedback() {
       flashToast(`Saved ${filename}`);
       return;
     }
+    // The viewer cancelled the save dialog, or one is already open: respect that, no fallback
+    if (outcome === "declined" || outcome === "rate_limited") return;
     // External Claude Explore viewer blocks downloads: try image clipboard, and always open copyable lightbox
     try {
       if (navigator.clipboard && window.ClipboardItem) {
@@ -898,6 +906,8 @@ export default function VibeEditFeedback() {
       flashToast(`Saved ${filename}`);
       return;
     }
+    // The viewer cancelled the save dialog, or one is already open: respect that, no fallback
+    if (outcome === "declined" || outcome === "rate_limited") return;
     // External Claude Explore viewer blocks downloads: copy JSON straight to clipboard instead of dead click
     await copyText(json, "json");
     flashToast("Downloads restricted in shared viewer: JSON copied to clipboard");
@@ -1004,6 +1014,8 @@ export default function VibeEditFeedback() {
         accentBtn: "bg-[#0F583D] hover:bg-[#176E4E] text-[#F2F0EF]",
         mintText: "text-[#72DFA5]",
         timeBadge: "bg-[#0F583D]/25 text-[#72DFA5] border-[#3F7F5E]/40",
+        markCount: "text-[#81B58C]",
+        swatchIdle: "border-white/30 opacity-75",
       }
     : {
         page: "bg-[#F2F0EF] text-[#141715]",
@@ -1015,6 +1027,8 @@ export default function VibeEditFeedback() {
         accentBtn: "bg-[#0F583D] hover:bg-[#0B4530] text-[#FFFFFF]",
         mintText: "text-[#0F583D]",
         timeBadge: "bg-[#0F583D]/12 text-[#0F583D] border-[#0F583D]/25",
+        markCount: "text-[#3F7F5E]",
+        swatchIdle: "border-[#B8B2AD] opacity-90",
       };
 
   const activePromptText =
@@ -1339,7 +1353,7 @@ export default function VibeEditFeedback() {
                             className={`w-4 h-4 rounded-full border transition ${
                               activeColor === hex
                                 ? "ring-2 ring-[#72DFA5] scale-110 border-black"
-                                : "border-white/30 opacity-75"
+                                : t.swatchIdle
                             }`}
                             aria-label={`Color ${hex}`}
                           />
@@ -1562,7 +1576,7 @@ export default function VibeEditFeedback() {
                           {n.category}
                         </span>
                         {n.marks?.length > 0 && (
-                          <span className="text-[11px] text-[#81B58C]">
+                          <span className={`text-[11px] ${t.markCount}`}>
                             · {n.marks.length} mark{n.marks.length > 1 ? "s" : ""}
                           </span>
                         )}
@@ -1673,9 +1687,9 @@ export default function VibeEditFeedback() {
               {activePromptText}
             </pre>
 
-            <div className={`mt-2.5 flex items-center justify-between text-[11px] ${t.muted}`}>
+            <div className={`mt-2.5 flex items-center justify-between gap-3 text-[11px] ${t.muted}`}>
               <span>Works in Claude, Claude Code, Codex, Antigravity &amp; Vibe Edit Studio</span>
-              <span className="font-medium">github.com/paytonbilodeau/vibe-edit</span>
+              <span className="font-medium text-right">github.com/paytonbilodeau/vibe-edit</span>
             </div>
           </div>
         </section>

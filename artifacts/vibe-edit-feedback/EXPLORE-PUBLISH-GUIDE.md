@@ -1,7 +1,7 @@
 # Vibe Edit Feedback: Claude Artifact & Offline Single-File App
 
 - **Live Public Claude Artifact**: [https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a)
-- **Self-Contained Offline HTML Bundle**: `index.html` (211 KB, zero CDN/API requests)
+- **Self-Contained Offline HTML Bundle**: `index.html` (215 KB, zero CDN/API requests)
 - **React Source**: `VibeEditFeedback.jsx` (supports `window.claude.use("downloads")` inside Claude Desktop/App, standard downloads in browsers, and automatic clipboard/preview fallbacks in restricted shared viewers)
 
 Why it is separate from the full local editor:
@@ -31,3 +31,11 @@ Render the exact React component below as a single React Artifact titled "Vibe E
 1. Open the published **Vibe Edit Feedback** Artifact inside **Claude Desktop**.
 2. Click the **Install as App** (or desktop launcher) menu on the Artifact header.
 3. Pin it next to **Vibe Edit.app** or your AI terminal so you can review any render in seconds and paste the generated brief straight into Claude Code, Codex, Antigravity, or Cursor.
+
+## Step 4: Ship Updates to the Public Link
+
+Republishing the artifact does not move the public link. Visitors (including Claude Explore) stay on the version the link is pinned to until you update it:
+
+1. Republish the artifact with the new `index.html`.
+2. Open the artifact's **Share** menu and move the shared version forward to the latest one.
+3. Open the public link in a signed-out or private window to confirm visitors see the new version.
