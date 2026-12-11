@@ -23,7 +23,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -51,7 +50,7 @@ jobs:
 
       - name: Install Node dependencies (only when changed)
         if: steps.diff.outputs.changed == 'true'
-        run: npm ci || npm install
+        run: npm install --no-audit --no-fund
 
       - name: Run full verification gate before auto-push
         if: steps.diff.outputs.changed == 'true'

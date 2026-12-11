@@ -21,7 +21,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -34,7 +33,7 @@ jobs:
           sudo apt-get install -y -qq ffmpeg
 
       - name: Install Node dependencies
-        run: npm ci || npm install
+        run: npm install --no-audit --no-fund
 
       - name: Privacy, Secret & License Boundary Guard
         run: python3 scripts/privacy_guard.py
