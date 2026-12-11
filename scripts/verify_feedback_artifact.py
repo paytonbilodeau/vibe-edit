@@ -38,8 +38,10 @@ def main() -> int:
          "Missing light-mode visible border token (swatchIdle) for white markup swatch"),
         ("markCount" in jsx and "text-[#3F7F5E]" in jsx,
          "Missing light-mode contrast token (markCount) for mark count label"),
-        ("compareView" in jsx and "safeGuide" in jsx and "markRangeIn" in jsx and "PROMPT_TARGETS" in jsx,
-         "Missing v1.2 features (wipe compare, safe guides, I/O range, prompt targets)"),
+        ("compareView" in jsx and "safeGuide" in jsx and "markRangeIn" in jsx and "EDITOR_MODES" in jsx,
+         "Missing v1.2 features (wipe compare, safe guides, I/O range, AI/Human editor mode toggle)"),
+        ("scarlet" not in jsx.lower(),
+         "Competitor brand name must not appear in VibeEditFeedback.jsx"),
         ("\u2014" not in jsx,
          "Em dash found in VibeEditFeedback.jsx"),
     ]
@@ -56,6 +58,8 @@ def main() -> int:
          "index.html bundle looks stale (missing dictation/downloads/declined handlers)"),
         ("#B8B2AD" in html or "184 178 173" in html or "b8b2ad" in html.lower(),
          "index.html bundle looks stale (missing light-mode white swatch border)"),
+        ("scarlet" not in html.lower(),
+         "Competitor brand name must not appear in index.html"),
     ]
     for ok, msg in html_checks:
         if not ok:

@@ -1,31 +1,21 @@
-# Vibe Edit — Upstream Ecosystem Radar
+# Vibe Edit: Upstream Engine Radar
 
-Last verified sync: `2026-12-11 03:39 UTC` (automated weekly CI-gated check).
+Last verified sync: `2026-12-11 17:28 UTC` (automated weekly CI-gated check).
 
 Vibe Edit monitors leading open-source video editing and audio projects every week so new rendering improvements, SFX packs, and UX lessons flow into our roadmap cleanly without breaking `main`.
 
 | Repository | Role in Vibe Edit | Latest Release | Head Commit | Stars |
 | --- | --- | --- | --- | ---: |
-| [`Forward-Future/scarlet`](https://github.com/Forward-Future/scarlet) | Open desktop editor UX, canvas feedback, MCP ergonomics | `v0.1.1324` | `1135222988` | 1,868 |
-| [`agentnativeinc/v2`](https://github.com/agentnativeinc/v2) | Content-addressed edit versioning, annotation framing, agent bridge | `untagged` | `3db4d922e3` | 750 |
-| [`heygen-com/hyperframes`](https://github.com/heygen-com/hyperframes) | Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry | `v0.10.33` | `652bcdcd59` | 98,434 |
-| [`Leonxlnx/earshot`](https://github.com/Leonxlnx/earshot) | MIT open-source SFX catalog for selective voice-safe accents | `v1.0.0` | `7a7f7c5c70` | 6,884 |
-| [`Rikorose/DeepFilterNet`](https://github.com/Rikorose/DeepFilterNet) | Free local Rust neural denoiser for 4-mic audio mastering | `v0.5.6` | `7b14b895fe` | 5,212 |
+| [`heygen-com/hyperframes`](https://github.com/heygen-com/hyperframes) | Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry | `v0.10.35` | `2c9e16fa2e` | 98,665 |
+| [`Leonxlnx/earshot`](https://github.com/Leonxlnx/earshot) | MIT open-source SFX catalog for selective voice-safe accents | `v1.0.0` | `7a7f7c5c70` | 6,912 |
+| [`Rikorose/DeepFilterNet`](https://github.com/Rikorose/DeepFilterNet) | Free local Rust neural denoiser for 4-mic audio mastering | `v0.5.6` | `7b14b895fe` | 5,216 |
+| [`SYSTRAN/faster-whisper`](https://github.com/SYSTRAN/faster-whisper) | MIT fast local Whisper speech-to-text for word-level cut timing | `v1.2.1` | `6cb639e707` | 27,436 |
 
 ## Latest Upstream Highlights
 
-### `Forward-Future/scarlet` (`v0.1.1324` · `1135222988`)
-- **Latest default-branch commit:** Merge pull request #1484 from Forward-Future/codex/attach-preview-controls
-- **Release notes excerpt:** Download the DMG for your Mac’s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64. The macOS apps are signed with Developer ID and notarized by Apple. Both Windows in
-- **License / compatibility check:** MIT / Open (safe to study / integrate under open-source terms)
-
-### `agentnativeinc/v2` (`untagged` · `3db4d922e3`)
-- **Latest default-branch commit:** docs(verify-v2): recipes match what v2 does today (#36)
-- **License / compatibility check:** Open Source (safe to study / integrate under open-source terms)
-
-### `heygen-com/hyperframes` (`v0.10.33` · `652bcdcd59`)
-- **Latest default-branch commit:** perf(studio-server): stream another-site sealed preview shells and unify tail transforms (#9976)
-- **Release notes excerpt:** # HyperFrames v0.10.33 Released on 2026-12-10. Single-file snapshots now serve only the files the page names, and seeking the player cancels a held play. WebM, HDR, audio mixing, and Google Font fetches also run faster i
+### `heygen-com/hyperframes` (`v0.10.35` · `2c9e16fa2e`)
+- **Latest default-branch commit:** fix(cli): avoid forced-shutdown flake on browser exit race and Linux zombies (#9868)
+- **Release notes excerpt:** # HyperFrames v0.10.35 Released on 2026-12-11. `hyperframes snapshot --elements` now writes the visible elements of each frame. Studio gets a new player scrubber, and renders and previews run faster.
 - **License / compatibility check:** Apache-2.0 (safe to study / integrate under open-source terms)
 
 ### `Leonxlnx/earshot` (`v1.0.0` · `7a7f7c5c70`)
@@ -37,6 +27,11 @@ Vibe Edit monitors leading open-source video editing and audio projects every we
 - **Latest default-branch commit:** Update license section to include model weights
 - **Release notes excerpt:** Fixes #421 and #293
 - **License / compatibility check:** MIT / Apache-2.0 (safe to study / integrate under open-source terms)
+
+### `SYSTRAN/faster-whisper` (`v1.2.1` · `6cb639e707`)
+- **Latest default-branch commit:** Accept one full window in batched transcription without VAD (#1701)
+- **Release notes excerpt:** ## What's Changed * only merge when `clip_timestamps` are not provided by @MahmoudAshraf97 in https://github.com/SYSTRAN/faster-whisper/pull/1345 * Fix: Prevent <|nocaptions|> tokens in BatchedInferencePipeline by @mmich
+- **License / compatibility check:** MIT (safe to study / integrate under open-source terms)
 
 ## Automation Safety Rules
 - This file is updated automatically by `.github/workflows/weekly-upstream-sync.yml`.

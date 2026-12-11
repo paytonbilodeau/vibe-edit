@@ -256,7 +256,7 @@ def run_server_checks(src_mp4: Path, workspace_dir: Path) -> None:
         assert final_proj["cutLocked"] is True, "Expected cutLocked === true"
         assert final_proj.get("audioMetrics"), "Expected audioMetrics after lock-cut"
 
-        # Verify v1.1 Scarlet-parity features: Sample Project, Shareable .vibe-kit, VTT & WAV stem exports
+        # Verify v1.1 features: Sample Project, Shareable .vibe-kit, VTT & WAV stem exports
         sample_proj = http_json(f"{base_url}/api/projects/sample", method="POST", payload={})["project"]
         assert len(sample_proj["words"]) >= 10, "Expected pre-seeded words on sample project"
         kit_res = http_json(f"{base_url}/api/library/kits/clean-studio-dark?projectId={pid}")

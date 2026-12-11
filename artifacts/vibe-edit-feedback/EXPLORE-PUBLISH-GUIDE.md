@@ -7,7 +7,7 @@
 
 Why it is separate from the full local editor:
 - Browser sandboxes on `claude.ai` block `localhost` APIs and cap WASM memory, so heavy FFmpeg cutting, DeepFilterNet audio mastering, and 4K motion rendering live in the local **Vibe Edit** repo and Desktop App.
-- **Vibe Edit Feedback** solves the single highest-impact workflow inside Claude itself: scrubbing any AI-edited video up to `3x`, pausing to auto-stamp timestamps or `I` / `O` ranges, quoting SRT transcripts, circling visual bugs right on the frame, toggling `9:16` / `16:9` safe-zone guides, exporting annotated PNGs, comparing v1 vs v2 with a draggable Wipe Curtain slider, side-by-side view, or `\` instant flip, dictating notes by voice (`Hold V`), and copying one clean Revision + Bike Method Learning Pass prompt tailored for Claude/Vibe Edit, Scarlet, or human editors.
+- **Vibe Edit Feedback** solves the single highest-impact workflow inside Claude itself: scrubbing any AI-edited video up to `3x`, pausing to auto-stamp timestamps or `I` / `O` ranges, quoting SRT transcripts, circling visual bugs right on the frame, toggling `9:16` / `16:9` safe-zone guides, exporting annotated PNGs, comparing v1 vs v2 with a draggable Wipe Curtain slider, side-by-side view, or `\` instant flip, dictating notes by voice (`Hold V`), and toggling cleanly between **AI Editor** (Revision Prompt + Bike Method Learning Pass) and **Human Editor** notes.
 
 ## Step 1: Create the Artifact in Claude Web (`claude.ai`)
 

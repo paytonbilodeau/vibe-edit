@@ -85,7 +85,7 @@ What it includes (100% browser-local, sandbox-safe):
 - `1x / 1.5x / 2x / 3x` playback, frame-step shortcuts (`[` / `]`), `I` / `O` range marking, `9:16` / `16:9` safe-zone guides, hover preview tooltips on timeline pins, and automatic timestamp capture on pause.
 - Optional SRT/transcript paste to auto-quote the spoken line at the exact frame, plus **Hold `V` voice dictation**, 1-click quick critique chips, open/resolved tracking, and review JSON import/export.
 - Draw circles, boxes, arrows, or pins directly over the paused video (auto-hiding cleanly during playback) and export composite annotated PNGs.
-- Bike Method permanent rule toggle + 1-click **Copy Revision Prompt** tailored for **Claude / Vibe Edit**, **Scarlet**, or **Human Editor**, plus **Learning Pass Prompt**.
+- Bike Method permanent rule toggle + 1-click **AI Editor / Human Editor** mode toggle to copy either a structured AI Revision Prompt + Learning Pass or clean Human Editor revision notes.
 
 ---
 
@@ -138,7 +138,7 @@ vibe-edit/
 
 - **Compute**: 100% free local processing by default. Want burst speed for heavy 4K motion batches? See [`docs/COMPUTE-OFFLOAD.md`](docs/COMPUTE-OFFLOAD.md) for optional user-owned Modal, Hetzner VPS, or cloud devbox tips.
 - **Audio & Color Technical Details**: See [`docs/AUDIO-COLOR-RECIPES.md`](docs/AUDIO-COLOR-RECIPES.md).
-- **Weekly Ecosystem Updates**: Automated CI-gated tracking of open-source improvements across Scarlet, V2, HyperFrames, Earshot, and DeepFilterNet lives in [`docs/UPSTREAM-RADAR.md`](docs/UPSTREAM-RADAR.md).
+- **Weekly Ecosystem Updates**: Automated CI-gated tracking of open-source motion, audio, and transcription engines (HyperFrames, Earshot, DeepFilterNet, faster-whisper) lives in [`docs/UPSTREAM-RADAR.md`](docs/UPSTREAM-RADAR.md).
 - **Licenses (Read [`NOTICE.md`](NOTICE.md))**:
   - **Vibe Edit core**: MIT License (`LICENSE`).
   - **HyperFrames**: Apache-2.0.

@@ -10,7 +10,7 @@ Vibe Edit itself is licensed under the **MIT License** (`LICENSE`). It integrate
 - **DeepFilterNet (`Rikorose/DeepFilterNet`)**: Dual MIT / Apache-2.0 License.
 - **RNNoise (`xiph/rnnoise`)**: BSD-3-Clause License.
 - **Earshot (`Leonxlnx/earshot`)**: MIT License (CPU-only procedural & recorded sound effects).
-- **Architectural Inspiration**: Open workflow patterns studied from MIT-licensed projects including Scarlet (`Forward-Future/scarlet`) and V2 (`agentnativeinc/v2`). Vibe Edit is a clean-room independent implementation.
+- **Independent Implementation**: Vibe Edit is a clean-room, independent MIT-licensed editor and feedback suite.
 
 ## External User-Installed Tools (Not Bundled)
 - **FFmpeg / FFprobe**: Invoked as an external user-installed CLI binary. FFmpeg builds compiled with `libx264`/`libx265` are governed by the GPLv3; LGPL builds are also supported.

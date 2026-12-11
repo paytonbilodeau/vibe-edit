@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Weekly Upstream Radar for Vibe Edit.
 
-Tracks public releases and commit heads across key open-source AI video editing
-projects (Scarlet, V2, HyperFrames, Earshot, DeepFilterNet), updates
-docs/upstream-state.json and docs/UPSTREAM-RADAR.md cleanly, and exits with
-clear status so CI-gated automation only commits when verified.
+Tracks public releases and commit heads across key open-source video, audio,
+and transcription engines (HyperFrames, Earshot, DeepFilterNet, faster-whisper),
+updates docs/upstream-state.json and docs/UPSTREAM-RADAR.md cleanly, and exits
+with clear status so CI-gated automation only commits when verified.
 """
 
 from __future__ import annotations
@@ -25,16 +25,6 @@ RADAR_MD_PATH = ROOT / "docs" / "UPSTREAM-RADAR.md"
 
 WATCHLIST = [
     {
-        "repo": "Forward-Future/scarlet",
-        "role": "Open desktop editor UX, canvas feedback, MCP ergonomics",
-        "license": "MIT / Open",
-    },
-    {
-        "repo": "agentnativeinc/v2",
-        "role": "Content-addressed edit versioning, annotation framing, agent bridge",
-        "license": "Open Source",
-    },
-    {
         "repo": "heygen-com/hyperframes",
         "role": "Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry",
         "license": "Apache-2.0",
@@ -48,6 +38,11 @@ WATCHLIST = [
         "repo": "Rikorose/DeepFilterNet",
         "role": "Free local Rust neural denoiser for 4-mic audio mastering",
         "license": "MIT / Apache-2.0",
+    },
+    {
+        "repo": "SYSTRAN/faster-whisper",
+        "role": "MIT fast local Whisper speech-to-text for word-level cut timing",
+        "license": "MIT",
     },
 ]
 
@@ -110,7 +105,7 @@ def inspect_repo(repo: str) -> dict[str, Any]:
 
 def render_markdown(entries: list[dict[str, Any]], updated_at: str) -> str:
     lines = [
-        "# Vibe Edit — Upstream Ecosystem Radar",
+        "# Vibe Edit: Upstream Engine Radar",
         "",
         f"Last verified sync: `{updated_at}` (automated weekly CI-gated check).",
         "",

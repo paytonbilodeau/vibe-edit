@@ -47,9 +47,8 @@ const QUICK_CHIPS = [
   { label: "Fix audio pop", category: "audio", text: "Clean edit click/pop with a 15ms audio crossfade." },
 ];
 
-const PROMPT_TARGETS = [
-  { id: "claude", label: "Claude / Vibe Edit" },
-  { id: "scarlet", label: "Scarlet" },
+const EDITOR_MODES = [
+  { id: "ai", label: "AI Editor" },
   { id: "human", label: "Human Editor" },
 ];
 
@@ -402,7 +401,7 @@ export default function VibeEditFeedback() {
   const [hideResolved, setHideResolved] = useState(false);
   const [hoveredPinId, setHoveredPinId] = useState(null);
   const [activePromptTab, setActivePromptTab] = useState("feedback");
-  const [promptTarget, setPromptTarget] = useState("claude");
+  const [editorMode, setEditorMode] = useState("ai");
   const [copiedId, setCopiedId] = useState(null);
   const [demoLoading, setDemoLoading] = useState(false);
   const [statusToast, setStatusToast] = useState(null);
@@ -1260,11 +1259,9 @@ export default function VibeEditFeedback() {
   const masterFeedbackPrompt = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
     const introLine =
-      promptTarget === "scarlet"
-        ? "Apply every open timestamped note below inside this Scarlet project using the relevant skill (dialogue-pass, clean-up-audio, or motion-graphics). Inspect each modified cut or frame before rendering the next version."
-        : promptTarget === "human"
-          ? "Please address the open timestamped revision notes below on the next cut and confirm each timecode when exported."
-          : "Apply every open timestamped fix below in one pass. Keep cuts single-pass so audio never drifts, inspect changed beats before finishing, and report what changed at each timestamp.";
+      editorMode === "human"
+        ? "Please address the open timestamped revision notes below on the next cut and confirm each timecode when exported."
+        : "Apply every open timestamped fix below in one pass. Keep cuts single-pass so audio never drifts, inspect changed beats before finishing, and report what changed at each timestamp.";
     const header = [
       `# Video Revision Brief: ${videoName || "Current Cut"}`,
       `Date: ${today}`,
@@ -1298,14 +1295,14 @@ export default function VibeEditFeedback() {
             header.push(`   - Annotated frame attached: note-${idx + 1}-${formatTime(n.timestampSec).replace(/[:.]/g, "-")}.png`);
           }
         }
-        if (n.bikeMethod && promptTarget !== "human") {
+        if (n.bikeMethod && editorMode !== "human") {
           header.push(`   - Root cause: ${n.bikeMethod.whatFailed} -> ${n.bikeMethod.whyItHurts}`);
         }
       });
     }
 
     const rules = openNotes.filter((n) => n.promotedToRule);
-    if (rules.length > 0 && promptTarget !== "human") {
+    if (rules.length > 0 && editorMode !== "human") {
       header.push("", "## Permanent Rules to Save (Learning Pass)");
       rules.forEach((r) => {
         const ruleText = r.bikeMethod?.invariantRule || r.text;
@@ -1313,7 +1310,7 @@ export default function VibeEditFeedback() {
       });
     }
     return header.join("\n");
-  }, [openNotes, notes.length, videoName, videoMeta, duration, projectGoal, promptTarget]);
+  }, [openNotes, notes.length, videoName, videoMeta, duration, projectGoal, editorMode]);
 
   const learningPassPrompt = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
@@ -2246,7 +2243,7 @@ export default function VibeEditFeedback() {
                     activePromptTab === "feedback" ? t.accentBtn : t.chip
                   }`}
                 >
-                  AI Revision Prompt
+                  {editorMode === "human" ? "Human Editor Notes" : "AI Revision Prompt"}
                 </button>
                 <button
                   onClick={() => setActivePromptTab("rules")}
@@ -2261,18 +2258,27 @@ export default function VibeEditFeedback() {
 
               <div className="flex items-center gap-1.5">
                 {activePromptTab === "feedback" && (
-                  <select
-                    aria-label="Prompt target format"
-                    value={promptTarget}
-                    onChange={(e) => setPromptTarget(e.target.value)}
-                    className={`px-2 py-1 rounded-lg text-[11px] border outline-none ${t.input}`}
+                  <div
+                    role="group"
+                    aria-label="Editor mode"
+                    className={`inline-flex items-center rounded-lg border overflow-hidden ${
+                      dark ? "border-[#2C3531]" : "border-[#D7D2CE]"
+                    }`}
                   >
-                    {PROMPT_TARGETS.map((pt) => (
-                      <option key={pt.id} value={pt.id}>
-                        {pt.label}
-                      </option>
+                    {EDITOR_MODES.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        aria-pressed={editorMode === m.id}
+                        onClick={() => setEditorMode(m.id)}
+                        className={`px-2 py-1 text-[11px] font-medium transition border-0 rounded-none ${
+                          editorMode === m.id ? t.accentBtn : t.chip
+                        }`}
+                      >
+                        {m.label}
+                      </button>
                     ))}
-                  </select>
+                  </div>
                 )}
                 <button
                   onClick={() => copyText(activePromptText, activePromptTab)}
@@ -2286,7 +2292,7 @@ export default function VibeEditFeedback() {
                   ) : (
                     <>
                       <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Prompt</span>
+                      <span>{editorMode === "human" && activePromptTab === "feedback" ? "Copy Notes" : "Copy Prompt"}</span>
                     </>
                   )}
                 </button>

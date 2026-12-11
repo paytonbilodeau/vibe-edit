@@ -1,48 +1,22 @@
 {
-  "updated_at": "2026-12-11 03:39 UTC",
+  "updated_at": "2026-12-11 17:28 UTC",
   "entries": [
     {
-      "repo": "Forward-Future/scarlet",
-      "stars": 1868,
-      "default_branch": "main",
-      "latest_tag": "v0.1.1324",
-      "release_date": "2026-12-11T03:25:56Z",
-      "head_sha": "1135222988",
-      "head_commit": "Merge pull request #1484 from Forward-Future/codex/attach-preview-controls",
-      "release_summary": "Download the DMG for your Mac\u2019s chip (Apple Silicon or Intel), the Setup EXE or MSI for Windows x64, or the DEB for Ubuntu 24.04 x86-64. The macOS apps are signed with Developer ID and notarized by Apple. Both Windows in",
-      "description": "Scarlet is an AI video editor for macOS and Windows.",
-      "role": "Open desktop editor UX, canvas feedback, MCP ergonomics",
-      "license": "MIT / Open"
-    },
-    {
-      "repo": "agentnativeinc/v2",
-      "stars": 750,
-      "default_branch": "main",
-      "latest_tag": "untagged",
-      "release_date": "2026-12-10T19:22:35Z",
-      "head_sha": "3db4d922e3",
-      "head_commit": "docs(verify-v2): recipes match what v2 does today (#36)",
-      "release_summary": "",
-      "description": "Version control for video projects made with coding agents",
-      "role": "Content-addressed edit versioning, annotation framing, agent bridge",
-      "license": "Open Source"
-    },
-    {
       "repo": "heygen-com/hyperframes",
-      "stars": 98434,
+      "stars": 98665,
       "default_branch": "main",
-      "latest_tag": "v0.10.33",
-      "release_date": "2026-12-10T21:51:40Z",
-      "head_sha": "652bcdcd59",
-      "head_commit": "perf(studio-server): stream another-site sealed preview shells and unify tail transforms (#9976)",
-      "release_summary": "# HyperFrames v0.10.33 Released on 2026-12-10. Single-file snapshots now serve only the files the page names, and seeking the player cancels a held play. WebM, HDR, audio mixing, and Google Font fetches also run faster i",
+      "latest_tag": "v0.10.35",
+      "release_date": "2026-12-11T16:30:49Z",
+      "head_sha": "2c9e16fa2e",
+      "head_commit": "fix(cli): avoid forced-shutdown flake on browser exit race and Linux zombies (#9868)",
+      "release_summary": "# HyperFrames v0.10.35 Released on 2026-12-11. `hyperframes snapshot --elements` now writes the visible elements of each frame. Studio gets a new player scrubber, and renders and previews run faster.",
       "description": "Open-source AI video editor: edit your own footage, or create and remake any video with Claude Code, Codex or the free Studio app. Write HTML, render MP4. By HeyGen.",
       "role": "Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry",
       "license": "Apache-2.0"
     },
     {
       "repo": "Leonxlnx/earshot",
-      "stars": 6884,
+      "stars": 6912,
       "default_branch": "main",
       "latest_tag": "v1.0.0",
       "release_date": "2026-11-20T21:33:07Z",
@@ -55,7 +29,7 @@
     },
     {
       "repo": "Rikorose/DeepFilterNet",
-      "stars": 5212,
+      "stars": 5216,
       "default_branch": "main",
       "latest_tag": "v0.5.6",
       "release_date": "2023-08-31T18:33:46Z",
@@ -65,6 +39,19 @@
       "description": "Noise supression using deep filtering",
       "role": "Free local Rust neural denoiser for 4-mic audio mastering",
       "license": "MIT / Apache-2.0"
+    },
+    {
+      "repo": "SYSTRAN/faster-whisper",
+      "stars": 27436,
+      "default_branch": "master",
+      "latest_tag": "v1.2.1",
+      "release_date": "2025-10-31T11:34:00Z",
+      "head_sha": "6cb639e707",
+      "head_commit": "Accept one full window in batched transcription without VAD (#1701)",
+      "release_summary": "## What's Changed * only merge when `clip_timestamps` are not provided by @MahmoudAshraf97 in https://github.com/SYSTRAN/faster-whisper/pull/1345 * Fix: Prevent <|nocaptions|> tokens in BatchedInferencePipeline by @mmich",
+      "description": "Faster Whisper transcription with CTranslate2",
+      "role": "MIT fast local Whisper speech-to-text for word-level cut timing",
+      "license": "MIT"
     }
   ]
 }
