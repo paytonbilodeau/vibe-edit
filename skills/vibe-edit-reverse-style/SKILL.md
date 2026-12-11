@@ -38,7 +38,7 @@ Inspect the extracted frames and measure concrete values:
 6. **Never List (`neverList`)**: Explicit anti-patterns that break the reference aesthetic (e.g. no neon drop shadows, no idle floating bounce, no text inside bottom 12% safe zone).
 
 ## Step 3: Output Validated `style-tokens.json`
-Return strict JSON matching the Vibe Edit `StyleTokens` schema so the user can drop it directly into **Style Lab -> Import Style JSON** or save it via `vibe_save_style`:
+Return strict JSON matching the Vibe Edit `StyleTokens` schema so the user can drop it directly into **Style Lab -> Import Style JSON** or save it via `vibe_save_style_pack`:
 
 ```json
 {

@@ -25,20 +25,20 @@ Never jump straight to motion graphics before locking the A-cut.
 
 ### Stage 2: Review, Cut Lock & Mastering (Tab 2)
 1. Present the first cut (`v1`) and join/breath diagnostics (`joinMetrics`) so the user can review at `1x–3x` speed.
-2. Apply any queued timestamped notes or restored cut ranges via `vibe_apply_cut_feedback`. Never silently discard spoken segments the user asked to restore.
-3. Once the user locks the cut (`vibe_lock_cut`), run **one deterministic mastering pass**:
+2. Apply any queued timestamped notes or restored cut ranges via `vibe_toggle_cut_range` and `vibe_add_note` / `vibe_resolve_note`. Never silently discard spoken segments the user asked to restore.
+3. Once the user locks the cut (`vibe_lock_cut_and_master`), run **one deterministic mastering pass**:
    - **Free 4-Mic Local Audio Mastering**: `-6 dB` headroom -> DeepFilterNet3 (or FFmpeg `arnndn`/`afftdn` fallback) -> mic-matched HPF, vocal body/presence EQ, de-ess, compression -> two-pass loudness measurement + fixed linear gain (`volume=<gain>dB`) + lookahead true-peak limiter (`-2.0 dBTP`) -> `-16.0 LUFS` mono `48 kHz` (`aac_at` on macOS). Never use FFmpeg `loudnorm` dynamic output mode on speech.
    - **Color Grading**: Auto-detect Log profiles (`S-Log3`, `Apple Log`, `D-Log M`, `V-Log`, `C-Log`) before applying the chosen grade tier or user `.cube` LUT.
 
 ### Stage 3: Motion Graphics, Style Locking & Final QA (Tab 3)
 1. For videos longer than 2 minutes, lock visual taste on the **first 60 seconds** (`sixtySecondTest: true`) before planning or rendering the full timeline.
-2. Choose beats from the live **Motion Graphics Library** (`vibe_list_templates`) using the locked Style (`vibe_get_style`).
+2. Choose beats from the live **Motion Graphics Library** (`vibe_list_motion_library`, `vibe_curate_template`) using the locked Style (`vibe_save_style_pack`), plan beats (`vibe_plan_beats`), and render (`vibe_render_motion`).
 3. Obey pacing anti-slop laws:
    - Never stack more than 2–3 consecutive motion graphics without returning to clean A-roll breathing room.
    - Author motion scenes at `1080p` logical CSS/canvas coordinates and render final plates at target resolution (`1080p` or `4K`).
    - Place SFX selectively (max 1–2 cues per 30s, mixed `-14` to `-18 LU` below dialogue).
-4. Run `vibe_run_qa` before presenting any motion version (`flashFrames === 0`, zero blank first frames, safe zones clear, audio `-16.0 +/- 0.5 LUFS`, true peak `<= -1.5 dBTP`).
-5. Export finished MP4, transparent ProRes 4444 motion plates (`prores_ks -profile:v 4444 -pix_fmt yuva444p10le`), FCPXML, OTIO, or SRT on request.
+4. Inspect the version's deterministic QA metrics (`vibe_get_project` -> `version.qa`: `flashFrames === 0`, zero blank first frames, safe zones clear, audio `-16.0 +/- 0.5 LUFS`, true peak `<= -1.5 dBTP`).
+5. Export finished MP4, transparent ProRes 4444 motion plates (`prores_ks -profile:v 4444 -pix_fmt yuva444p10le`), FCPXML, OTIO, or SRT via `vibe_export_deliverable`.
 
 ## Safety & Learning Rules
 - Keep renders outside cloud-synced folders (OneDrive / iCloud Desktop) when possible to avoid file-lock stalls.

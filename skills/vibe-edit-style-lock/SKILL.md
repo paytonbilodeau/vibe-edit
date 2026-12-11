@@ -26,7 +26,7 @@ Use this skill when the user wants to capture a consistent visual identity for m
    - Contrast ratio passes readable legibility at phone size (`>= 4.5:1` for body text).
 
 3. **Save & Export Portable Skill**
-   Call `vibe_save_style` (or `POST /api/library/styles`) to write:
+   Call `vibe_save_style_pack` (or `POST /api/library/styles`) to write:
    - `style-tokens.json` (machine-readable theme consumed directly by HyperFrames, Remotion, and Canvas templates).
    - `SKILL.md` (human + AI instructions including the exact tokens, approved template slugs, and Never List).
 
