@@ -1,13 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { Mic, Plus, BookmarkPlus, Trash2 } from "lucide-react";
+import { Mic, Plus, BookmarkPlus, Trash2, Slash } from "lucide-react";
 import type {
   FeedbackNote,
   ProjectState,
   VersionRecord,
 } from "@vibe-edit/shared";
-import { api, useStudio, timecode } from "./studio";
+import { api, useStudio, timecode, editable } from "./studio";
 import { spokenAt } from "./timeline";
 import { Sheet } from "./components";
+
+const SLASH_SKILLS: [string, string][] = [
+  ["/dialogue-pass", "Tighten pauses and clean rough cut joins here"],
+  ["/punch-in", "Add subtle 1.12x punch-in framing on this line"],
+  ["/add-captions", "Add safe-zone captions synced to this spoken line"],
+  ["/motion-graphics", "Insert matching motion graphic beat for this point"],
+  ["/music-under-speech", "Duck background music cleanly under speech here"],
+  ["/color-match", "Even out exposure and white balance on this shot"],
+  ["/clips", "Mark this moment as a standalone 9:16 vertical short"],
+  ["/b-roll", "Add B-roll or cutaway visual covering this phrase"],
+];
 type Recognition = {
   start: () => void;
   stop: () => void;
@@ -57,14 +68,54 @@ export function Feedback({
     { add, remove } = useNotes(p);
   const [text, setText] = useState(""),
     [listening, setListening] = useState(false),
+    [skillsOpen, setSkillsOpen] = useState(false),
     [rule, setRule] = useState<FeedbackNote>(),
     [why, setWhy] = useState(""),
     [permanent, setPermanent] = useState("");
   const recognition = useRef<Recognition | null>(null),
+    heldV = useRef(false),
     ctor =
       (window as SpeechWindow).SpeechRecognition ||
       (window as SpeechWindow).webkitSpeechRecognition;
   useEffect(() => () => recognition.current?.stop(), []);
+  useEffect(() => {
+    if (!ctor) return;
+    function down(e: KeyboardEvent) {
+      if (
+        e.key.toLowerCase() !== "v" ||
+        e.repeat ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        editable(e.target) ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      e.preventDefault();
+      heldV.current = true;
+      freeze();
+      const r = new ctor!();
+      recognition.current = r;
+      r.onresult = (ev) =>
+        setText((s) => (s + " " + ev.results[0][0].transcript).trim());
+      r.onerror = () => setListening(false);
+      r.onend = () => setListening(false);
+      r.start();
+      setListening(true);
+    }
+    function up(e: KeyboardEvent) {
+      if (e.key.toLowerCase() === "v" && heldV.current) {
+        heldV.current = false;
+        recognition.current?.stop();
+      }
+    }
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, [ctor, freeze]);
   const quote = spokenAt(p, anchor, version),
     notes = p.notes.filter((n) => n.tab === tab && !n.resolvedInVersion);
   function dictate() {
@@ -120,17 +171,30 @@ export function Feedback({
         >
           <input
             aria-label="Feedback for this frame"
-            placeholder="What should change at this moment?"
+            placeholder="What should change here? Type / for skills, or hold V to dictate"
             value={text}
             onFocus={freeze}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setText(v);
+              if (v === "/") setSkillsOpen(true);
+            }}
           />
+          <button
+            type="button"
+            aria-label="Insert editing skill"
+            aria-pressed={skillsOpen}
+            title="Pick a / editing skill pass"
+            onClick={() => setSkillsOpen((o) => !o)}
+          >
+            <Slash size={15} />
+          </button>
           <button
             type="button"
             aria-label="Dictate a note"
             title={
               ctor
-                ? "Dictate using browser speech recognition"
+                ? "Click or hold V to dictate using browser speech recognition"
                 : "Speech recognition unavailable in this browser"
             }
             aria-pressed={listening}
@@ -143,6 +207,24 @@ export function Feedback({
             <Plus size={16} />
           </button>
         </form>
+        {skillsOpen && (
+          <div className="filters" style={{ marginTop: 8 }}>
+            {SLASH_SKILLS.map(([cmd, prompt]) => (
+              <button
+                key={cmd}
+                type="button"
+                title={prompt}
+                onClick={() => {
+                  setText(`${cmd} ${prompt}`);
+                  setSkillsOpen(false);
+                }}
+                style={{ padding: "5px 9px", fontSize: 11 }}
+              >
+                <code>{cmd}</code>
+              </button>
+            ))}
+          </div>
+        )}
         {notes.map((n) => (
           <article key={n.id} className="note-row">
             {n.annotatedFrameUrl && (

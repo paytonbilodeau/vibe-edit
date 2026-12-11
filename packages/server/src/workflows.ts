@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {
@@ -94,7 +95,7 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   );
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts`);
   await ctx.store.update(id, (proj) => {
-    proj.words = res.words;
+    proj.words = res.words.length ? res.words : proj.words;
     proj.cutRanges = res.cutRanges;
     proj.joinMetrics = res.joinMetrics;
     proj.cutLocked = false;
@@ -449,9 +450,68 @@ export async function applyMotionFeedback(
   });
 }
 
-// ---------------------------------------------------------------------------- exports
+// ---------------------------------------------------------------------------- sample project & exports
 
-export async function exportDeliverable(ctx: Ctx, id: string, job: JobContext, format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "srt"): Promise<string> {
+const SAMPLE_WORDS: WordTiming[] = [
+  { word: "Most", start: 0.75, end: 1.02 },
+  { word: "AI", start: 1.04, end: 1.25 },
+  { word: "editors", start: 1.27, end: 1.68 },
+  { word: "leave", start: 1.7, end: 1.98 },
+  { word: "awkward", start: 2.0, end: 2.38 },
+  { word: "pauses.", start: 2.4, end: 2.75 },
+  { word: "Vibe", start: 4.55, end: 4.86 },
+  { word: "Edit", start: 4.88, end: 5.18 },
+  { word: "trims", start: 5.2, end: 5.52 },
+  { word: "dead", start: 5.54, end: 5.8 },
+  { word: "air,", start: 5.82, end: 6.1 },
+  { word: "masters", start: 6.12, end: 6.52 },
+  { word: "your", start: 6.54, end: 6.76 },
+  { word: "mic,", start: 6.78, end: 7.08 },
+  { word: "and", start: 7.1, end: 7.3 },
+  { word: "locks", start: 7.32, end: 7.62 },
+  { word: "your", start: 7.64, end: 7.84 },
+  { word: "style.", start: 7.86, end: 8.2 },
+];
+
+export async function createSampleProject(ctx: Ctx): Promise<ProjectState> {
+  const sampleDir = path.join(ctx.paths.home, "samples");
+  await fs.mkdir(sampleDir, { recursive: true });
+  const sampleMp4 = path.join(sampleDir, "vibe-edit-sample-clip.mp4");
+  const aeval =
+    "0.002*sin(2*PI*60*t)" +
+    "+(between(t,0.75,2.75)+between(t,4.55,8.25))" +
+    "*(0.15*sin(2*PI*220*t)+0.09*sin(2*PI*440*t)+0.05*sin(2*PI*880*t))";
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(
+      "ffmpeg",
+      [
+        "-y",
+        "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=9.5",
+        "-f", "lavfi", "-i", `aevalsrc='${aeval}':s=48000:d=9.5`,
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k", "-shortest", sampleMp4,
+      ],
+      { stdio: "ignore" },
+    );
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code} generating sample clip`))));
+  });
+  const created = await ctx.store.create({
+    name: "Sample Project (Demo Clip)",
+    sourceVideoPath: sampleMp4,
+    config: { micProfile: "dynamic", cutLevel: "tight", colorGrade: "normal" },
+  });
+  return ctx.store.update(created.id, (proj) => {
+    proj.words = SAMPLE_WORDS;
+  });
+}
+
+export async function exportDeliverable(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "srt" | "vtt" | "wav_stem",
+): Promise<string> {
   const p = await mustGet(ctx, id);
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   const dir = path.join(ctx.store.dir(id), "exports");
@@ -464,6 +524,10 @@ export async function exportDeliverable(ctx: Ctx, id: string, job: JobContext, f
     await fs.copyFile(active.videoPath, outputPath);
     const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [outputPath, ...(p.audioMetrics ? ["--mic", p.audioMetrics.profile] : ["--skip-loudness"])]);
     job.log(`QA ${qa.passed ? "passed" : "flagged"}: ${qa.notes.join("; ") || "no notes"}`);
+  } else if (format === "wav_stem") {
+    const src = active?.videoPath ?? p.sourceVideoPath;
+    outputPath = path.join(dir, `${base}-master.wav`);
+    await runEngine(ctx.paths, "motion_render", ["export", "--format", "wav_stem", "--source", src, "--out", outputPath], engineLogger(job, 0, 95));
   } else if (format === "prores_alpha_plates") {
     const scenes = p.beats.filter((b) => b.templateSlug).map((b) => ({ id: b.id, start: b.startSec, end: b.endSec, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "" }));
     const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;

@@ -47,7 +47,7 @@ Open `http://127.0.0.1:4173` (or build the standalone native desktop app `Vibe E
 ## Three Simple Tabs. Zero Timeline Clutter.
 
 ### Tab 1: Submit (First Cut)
-Drop your raw talking-head or tutorial clip and pick four clear controls:
+Drop your raw talking-head or tutorial clip (or click **Try sample project** to test the entire 3-tab workflow with zero footage) and pick four clear controls:
 1. **Cut Level**: `Conservative` (natural breaths, cuts dead air & mistakes), `Balanced` (clean YouTube pacing), or `Tight` (fast short-form).
 2. **Microphone Profile**: `No Mic` (phone/laptop), `Wireless / Lav`, `Dynamic` (SM7B / MV7), or `Shotgun / Boom`.
 3. **Color Grade**: `Off`, `Light`, `Normal`, or `Heavy` (plus optional `.cube` LUT) with automatic Log detection (`S-Log3`, `Apple Log`, `D-Log M`, `V-Log`, `C-Log`).
@@ -56,9 +56,9 @@ Drop your raw talking-head or tutorial clip and pick four clear controls:
 Vibe Edit detects speech relative to your clip's actual room-tone floor, tightens word boundaries cleanly, flags loud breaths without clipping fricatives, and assembles `v1` in a **single-pass FFmpeg graph** so audio stays frame-locked from start to finish.
 
 ### Tab 2: Review First Cut (Lock + Master)
-- Scrub at `1x`, `1.5x`, `2x`, or `3x` speed.
-- Pause anywhere and your exact timecode drops straight into the feedback box with the auto-quoted spoken line.
-- Click **"Put it back"** on any cut span to restore a clipped word or pause non-destructively.
+- Scrub at `1x`, `1.5x`, `2x`, or `3x` speed with synchronized before/after compare.
+- Flip between **Cut audit** (`Q / W / S` + `"Put back"`) and **Transcript** (search any spoken phrase and click any word to jump directly to that frame).
+- Pause anywhere to auto-stamp the exact timecode and spoken quote, **hold `V` to dictate** notes by voice, or type `/` to insert quick editing skills (`/dialogue-pass`, `/punch-in`, `/add-captions`, `/clips`, `/music-under-speech`, `/color-match`, `/b-roll`).
 - When the A-cut feels right, click **Lock Cut & Master**. Vibe Edit runs **one deterministic pass** of:
   - **Free Local 4-Mic Audio Mastering** (Auphonic-class architecture: `-6 dB` headroom -> DeepFilterNet3 neural denoise with automatic FFmpeg `arnndn`/`afftdn` fallback -> mic-matched EQ, compression, and de-ess -> two-pass fixed linear gain + lookahead true-peak limiter -> `-16.0 LUFS`, `<= -1.5 dBTP`, mono `48 kHz`). Optional BYO Auphonic toggle supported.
   - **Auto-Log 3-Tier Color Grading**.
@@ -66,9 +66,9 @@ Vibe Edit detects speech relative to your clip's actual room-tone floor, tighten
 ### Tab 3: Motion Graphics, Circle-to-Feedback & Style Locking
 - **Circle directly on the paused video frame** (freehand draw, circle, box, arrow, or pin). Vibe Edit saves the annotated PNG + normalized `[0..1]` coordinates and hands them directly to your AI agent.
 - **24 Live 60 fps Motion Graphics Templates** in `library/`: browse live interactive previews, curate (`Keep` / `Cut`), and isolate per-beat re-renders via Hybrid GPU Slice Rendering (only animating the seconds that actually need graphics).
-- **Style Lab, Reverse Any Video Style & Portable Style Locking**: customize palette, typography, card geometry, and pacing limits, reverse-engineer structural style tokens from any reference video for free via `skills/vibe-edit-reverse-style/SKILL.md` (Style Lab's **Reverse Any Video Style** button), test live across 24 templates, and lock a portable `SKILL.md` + `style-tokens.json` usable across Claude, Codex, Antigravity, Cursor, or any future project.
+- **Style Lab, Reverse Any Video Style & Shareable `.vibe-kit.json`**: customize palette, typography, card geometry, and pacing limits, reverse-engineer structural style tokens from any reference video for free via `skills/vibe-edit-reverse-style/SKILL.md`, export or import shareable `.vibe-kit.json` bundles (style + curated templates + permanent rules), and lock a portable `SKILL.md` + `style-tokens.json` usable across Claude, Codex, Antigravity, Cursor, or any future project.
 - **Bike Method Learning Pass**: turn any feedback note (`what failed` / `why it hurts` / `permanent rule`) into a dated rule saved in `.vibe-edit/rules.md` so your editor stops repeating the same mistake.
-- **Exports**: Final H.264/HEVC MP4, transparent **ProRes 4444 alpha motion plates**, **FCPXML** (Final Cut Pro / DaVinci Resolve), **OpenTimelineIO (`.otio`)**, and **SRT** captions.
+- **Exports**: Final H.264/HEVC MP4, transparent **ProRes 4444 alpha motion plates**, **FCPXML** (Final Cut Pro / DaVinci Resolve), **OpenTimelineIO (`.otio`)**, **SRT & WebVTT (`.vtt`)** captions, and separate mastered **48 kHz 24-bit WAV** audio stems.
 
 ---
 
@@ -108,7 +108,7 @@ Tagged releases (`v*`) build signed/packaged installers via `.github/workflows/d
 Click **Setup** inside the top bar of Vibe Edit Studio to inspect and connect your local toolchain in one click:
 - **Core Local Engines**: `ffmpeg` / `ffprobe`, `python3`, `node`, `deep-filter` (optional Rust DeepFilterNet3 denoiser), `whisper` / `faster-whisper` (optional local word-level transcription), `hyperframes` (Apache-2.0), and `remotion` (optional).
 - **1-Click MCP Wiring**: Automatically detects and configures **Claude Code**, **Claude Desktop**, **Codex**, **Antigravity**, **Cursor**, and **Grok Build** (always backing up existing config files before writing).
-- **Portable Skills Included**: Copy `skills/vibe-edit`, `skills/vibe-edit-style-lock`, and `skills/vibe-edit-feedback` straight into any agent's skills directory.
+- **8 Portable Open-Source Skills Included**: Copy any skill in [`skills/`](skills/) (`vibe-edit`, `vibe-edit-style-lock`, `vibe-edit-feedback`, `vibe-edit-reverse-style`, `vibe-edit-clips`, `vibe-edit-music-duck`, `vibe-edit-punch-in`, `vibe-edit-captions`) straight into any agent's skills directory.
 
 ---
 

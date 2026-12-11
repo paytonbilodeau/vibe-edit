@@ -397,7 +397,9 @@ function MotionStage({
           >
             <option value="fcpxml">FCPXML · Final Cut / Resolve</option>
             <option value="otio">OTIO · Editorial interchange</option>
-            <option value="srt">SRT · Premiere captions</option>
+            <option value="srt">SRT · SubRip captions</option>
+            <option value="vtt">VTT · WebVTT captions</option>
+            <option value="wav_stem">WAV · Mastered 48 kHz audio stem</option>
           </select>
           <button disabled={busy} onClick={() => doExport(format)}>
             Export timeline

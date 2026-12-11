@@ -96,6 +96,11 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: p }, 201);
   });
 
+  app.post("/api/projects/sample", async (c) => {
+    const p = await W.createSampleProject(wf);
+    return c.json({ project: p }, 201);
+  });
+
   app.get("/api/projects/:id", async (c) => c.json({ project: await project(c.req.param("id")) }));
 
   app.patch("/api/projects/:id/config", async (c) => {
@@ -274,6 +279,44 @@ export function createApp(ctx: AppContext): Hono {
     const b = (await body(c)) as { noteIds?: string[]; prompt?: string; agent?: string };
     const agent = b.agent ? S.agentRuntimeId.parse(b.agent) : undefined;
     return c.json({ job: startJob(id, "agent_run", (j) => W.applyMotionFeedback(wf, id, j, { noteIds: b.noteIds ?? [], prompt: b.prompt, agent })) }, 202);
+  });
+
+  app.get("/api/library/kits/:styleId", async (c) => {
+    const style = await library.getStyle(c.req.param("styleId"));
+    if (!style) throw new HTTPException(404, { message: "style not found" });
+    const templates = await library.templates();
+    const templateCuration: Record<string, { curation?: "keep" | "cut" | "unmarked"; note?: string }> = {};
+    for (const t of templates) {
+      if ((t.curation && t.curation !== "unmarked") || t.note) {
+        templateCuration[t.id] = { curation: t.curation, note: t.note };
+      }
+    }
+    const projectId = c.req.query("projectId");
+    const p = projectId ? await store.get(projectId) : null;
+    const rules = p ? p.rules.map((r) => r.rule) : [];
+    return c.json({
+      kit: {
+        format: "vibe-kit",
+        version: VERSION,
+        exportedAt: new Date().toISOString(),
+        style,
+        templateCuration,
+        rules,
+      },
+    });
+  });
+
+  app.post("/api/library/kits/import", async (c) => {
+    const kit = S.vibeKitImport.parse(await body(c));
+    const { style, folderPath } = await library.saveStyle(kit.style);
+    let curatedCount = 0;
+    if (kit.templateCuration) {
+      for (const [tid, patch] of Object.entries(kit.templateCuration)) {
+        const res = await library.curate(tid, patch);
+        if (res) curatedCount++;
+      }
+    }
+    return c.json({ style, folderPath, curatedCount, rulesCount: kit.rules?.length ?? 0 }, 201);
   });
 
   app.get("/api/library/sfx", async (c) => {

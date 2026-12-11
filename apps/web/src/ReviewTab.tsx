@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw, Play, Scissors } from "lucide-react";
+import { RotateCcw, Play, Scissors, FileText } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { useStudio, timecode, editable } from "./studio";
 import { Player } from "./Player";
 import { Feedback } from "./Feedback";
 import { Waveform } from "./Waveform";
+import { TranscriptPanel } from "./TranscriptPanel";
 import { Empty } from "./components";
 import { sourceTime, recordTime } from "./timeline";
 export function ReviewTab() {
@@ -33,7 +34,8 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const [time, setTime] = useState(0),
     [anchor, setAnchor] = useState(0),
     [selected, setSelected] = useState(""),
-    [all, setAll] = useState(false);
+    [all, setAll] = useState(false),
+    [sideMode, setSideMode] = useState<"audit" | "transcript">("audit");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const audit = p.cutRanges.filter(
@@ -142,65 +144,103 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
         </section>
         <aside className="panel audit">
           <header>
-            <Scissors size={16} />
+            {sideMode === "audit" ? (
+              <Scissors size={16} />
+            ) : (
+              <FileText size={16} />
+            )}
             <h2 title="Q / W: previous or next span. S: toggle the selected cut.">
-              Cut audit
+              {sideMode === "audit" ? "Cut audit" : "Transcript"}
             </h2>
-            <code>{p.cutRanges.filter((c) => !c.kept).length} cut</code>
+            <div className="segments" style={{ marginLeft: "auto" }}>
+              <button
+                type="button"
+                aria-pressed={sideMode === "audit"}
+                onClick={() => setSideMode("audit")}
+                style={{ padding: "4px 8px", fontSize: 11 }}
+              >
+                Cuts ({p.cutRanges.filter((c) => !c.kept).length})
+              </button>
+              <button
+                type="button"
+                aria-pressed={sideMode === "transcript"}
+                onClick={() => setSideMode("transcript")}
+                style={{ padding: "4px 8px", fontSize: 11 }}
+              >
+                Transcript
+              </button>
+            </div>
           </header>
-          <label className="check inset">
-            <input
-              type="checkbox"
-              checked={all}
-              onChange={(e) => setAll(e.target.checked)}
-            />
-            Show kept speech
-          </label>
           <audio ref={audio} src={p.sourceVideoUrl} preload="none" />
-          {audit.length === 0 && <p className="inset">No cuts in this pass.</p>}
-          {audit.map((c) => (
-            <article
-              key={c.id}
-              className={selected === c.id ? "audit-row selected" : "audit-row"}
-            >
-              <div className="between">
-                <code>{timecode(c.srcStart)}</code>
-                <small className="tag">
-                  {(c.reason || "span").toUpperCase()}
-                </small>
-              </div>
-              <p>
-                {c.beforeText}{" "}
-                {c.kept ? (
-                  <span>{c.text}</span>
-                ) : (
-                  <del>{c.text || c.duration.toFixed(2) + "s"}</del>
-                )}{" "}
-                {c.afterText}
-              </p>
-              <div className="toolbar">
-                <button
-                  onClick={() => {
-                    setSelected(c.id);
-                    seek(c.srcStart);
-                    void run(() => audition(c.srcStart, c.srcEnd));
-                  }}
-                >
-                  <Play size={12} />
-                  Play
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() => patch("cuts/" + c.id, { kept: !c.kept }))
+          {sideMode === "transcript" ? (
+            <TranscriptPanel
+              project={p}
+              version={version}
+              currentSourceTime={sourceTime(time, version)}
+              seekSource={(srcSec) => seek(srcSec)}
+            />
+          ) : (
+            <>
+              <label className="check inset">
+                <input
+                  type="checkbox"
+                  checked={all}
+                  onChange={(e) => setAll(e.target.checked)}
+                />
+                Show kept speech
+              </label>
+              {audit.length === 0 && (
+                <p className="inset">No cuts in this pass.</p>
+              )}
+              {audit.map((c) => (
+                <article
+                  key={c.id}
+                  className={
+                    selected === c.id ? "audit-row selected" : "audit-row"
                   }
                 >
-                  <RotateCcw size={12} />
-                  {c.kept ? "Cut" : "Put back"}
-                </button>
-              </div>
-            </article>
-          ))}
+                  <div className="between">
+                    <code>{timecode(c.srcStart)}</code>
+                    <small className="tag">
+                      {(c.reason || "span").toUpperCase()}
+                    </small>
+                  </div>
+                  <p>
+                    {c.beforeText}{" "}
+                    {c.kept ? (
+                      <span>{c.text}</span>
+                    ) : (
+                      <del>{c.text || c.duration.toFixed(2) + "s"}</del>
+                    )}{" "}
+                    {c.afterText}
+                  </p>
+                  <div className="toolbar">
+                    <button
+                      onClick={() => {
+                        setSelected(c.id);
+                        seek(c.srcStart);
+                        void run(() => audition(c.srcStart, c.srcEnd));
+                      }}
+                    >
+                      <Play size={12} />
+                      Play
+                    </button>
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        void run(() =>
+                          patch("cuts/" + c.id, { kept: !c.kept }),
+                        )
+                      }
+                    >
+                      <RotateCcw size={12} />
+                      {c.kept ? "Cut" : "Put back"}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </>
+          )}
         </aside>
       </div>
       <Feedback

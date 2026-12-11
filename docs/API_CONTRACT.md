@@ -6,6 +6,7 @@ All endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>` (de
 - `GET /api/health` -> `{ ok: true, version: "1.0.0", port: number, workspaceRoot: string }`
 - `GET /api/projects` -> `{ projects: ProjectState[] }`
 - `POST /api/projects` -> Multipart file upload (`video` file + `name`, `config` JSON) OR JSON `{ name, sourceVideoPath, config }` -> `201 { project: ProjectState }`
+- `POST /api/projects/sample` -> Generates a real local 9.5s sample clip with pre-seeded word timings and returns `201 { project: ProjectState }`
 - `GET /api/projects/:id` -> `{ project: ProjectState }`
 - `PATCH /api/projects/:id/config` -> Partial `ProjectConfig` -> `{ project: ProjectState }`
 - `GET /api/projects/:id/media/*` -> Byte-range streaming (`Accept-Ranges: bytes`, `206 Partial Content`) for source video, versions, audio previews, and annotated PNGs.
@@ -34,12 +35,14 @@ All endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>` (de
 - `GET /api/library/styles` -> `{ styles: StyleTokens[] }`
 - `POST /api/library/styles` -> `StyleTokens` -> `201 { style: StyleTokens }` (saves locked style + generates portable `SKILL.md` + `style-tokens.json`!)
 - `GET /api/library/styles/:id/export-skill` -> `{ skillMarkdown: string, tokensJson: string, folderPath: string }`
+- `GET /api/library/kits/:styleId` -> `{ kit: { format: "vibe-kit", style, templateCuration, rules } }`
+- `POST /api/library/kits/import` -> Imports a shareable `.vibe-kit.json` bundle (style + curated templates) -> `201 { style, folderPath, curatedCount, rulesCount }`
 - `POST /api/projects/:id/plan-beats` -> `{ styleId?: string, prompt?: string, sixtySecondTest?: boolean }` -> `202 { job: JobStatus }`
 - `PATCH /api/projects/:id/beats/:beatId` -> Partial `MotionBeat` -> `{ project: ProjectState }`
 - `POST /api/projects/:id/render-motion` -> `{ beatIds?: string[], engine?: RenderEngine }` -> `202 { job: JobStatus }`
 - `POST /api/projects/:id/apply-motion-feedback` -> `{ noteIds: string[], prompt?: string, agent?: AgentRuntimeId }` -> `202 { job: JobStatus }`
 - `GET /api/library/sfx` -> `{ sounds: { id: string, name: string, category: string, durationSec: number, url: string, approved?: "yes" | "maybe" | "no" }[] }`
-- `POST /api/projects/:id/export` -> `{ format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "srt" }` -> `202 { job: JobStatus }`
+- `POST /api/projects/:id/export` -> `{ format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "srt" | "vtt" | "wav_stem" }` -> `202 { job: JobStatus }`
 
 ## 5. Setup, Free Tools, AI Connections & Jobs
 - `GET /api/setup/tools` -> `{ tools: ToolCheckResult[], computeTips: { local: string, modal: string, boat: string, vps: string } }`

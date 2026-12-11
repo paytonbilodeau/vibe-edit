@@ -177,6 +177,26 @@ export function StyleLab() {
     setExp(rules.length?{...data,skillMarkdown:data.skillMarkdown.trimEnd()+"\n\n## Permanent project rules\n\n"+rules.map(rule=>"- "+rule.replaceAll("\n","\n  ")).join("\n")+"\n"}:data);
     if (project) await patch("config", { activeStyleId: s.id });
   }
+  async function exportVibeKit() {
+    if (!style) return;
+    const saved = styles.some((s) => s.id === style.id)
+      ? style
+      : (
+          await api<{ style: StyleTokens }>("library/styles", "POST", {
+            ...style,
+            id: style.id.replace(/[^\w-]+/g, "-") || "studio-kit",
+          })
+        ).style;
+    const q = project ? `?projectId=${encodeURIComponent(project.id)}` : "";
+    const { kit } = await api<{ kit: unknown }>(
+      `library/kits/${encodeURIComponent(saved.id)}${q}`,
+    );
+    download(
+      `${saved.id}.vibe-kit.json`,
+      JSON.stringify(kit, null, 2),
+      "application/json",
+    );
+  }
   if (!style) return <p>Loading starter styles…</p>;
   return (
     <div className="lab-grid">
@@ -345,12 +365,17 @@ export function StyleLab() {
             <Sparkles size={14} />
             Reverse Any Video Style (Free)
           </button>
+          <button onClick={() => void run(exportVibeKit)} disabled={busy}>
+            <Download size={14} />
+            Export Shareable .vibe-kit.json
+          </button>
           <button onClick={() => file.current?.click()}>
             <Upload size={14} />
-            Import Style JSON / Pack
+            Import Style / .vibe-kit.json
           </button>
           <small>
-            Drop any Vibe Edit style-tokens.json (from Reverse Style or a pack).
+            Drop a style-tokens.json or shareable .vibe-kit.json (style +
+            curated templates + rules).
           </small>
           <input
             hidden
@@ -362,12 +387,27 @@ export function StyleLab() {
               e.target.value = "";
               if (f)
                 void run(async () => {
-                  const s = JSON.parse(await f.text());
-                  if (!isStyle(s))
-                    throw new Error(
-                      "This file needs valid Vibe Edit style tokens.",
+                  const raw = JSON.parse(await f.text());
+                  if (raw && raw.format === "vibe-kit" && isStyle(raw.style)) {
+                    const res = await api<{ style: StyleTokens }>(
+                      "library/kits/import",
+                      "POST",
+                      raw,
                     );
-                  setStyle({ ...s, id: "import-" + crypto.randomUUID() });
+                    setStyles((old) => [
+                      ...old.filter((x) => x.id !== res.style.id),
+                      res.style,
+                    ]);
+                    setStyle(res.style);
+                    setPalette("Custom");
+                    setExp(undefined);
+                    return;
+                  }
+                  if (!isStyle(raw))
+                    throw new Error(
+                      "This file needs valid Vibe Edit style tokens or a .vibe-kit.json bundle.",
+                    );
+                  setStyle({ ...raw, id: "import-" + crypto.randomUUID() });
                   setPalette("Custom");
                   setExp(undefined);
                 });

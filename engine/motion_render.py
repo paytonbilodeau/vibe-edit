@@ -383,6 +383,39 @@ def export_srt(cut: dict[str, Any], out: Path, fps: float = 30.0, max_words: int
     return {"outputPath": str(out), "format": "srt", "cues": len(cues)}
 
 
+def _vtt_time(t: float) -> str:
+    ms = int(round(t * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}.{ms % 1000:03d}"
+
+
+def export_vtt(cut: dict[str, Any], out: Path, fps: float = 30.0, max_words: int = 6, max_sec: float = 2.5) -> dict[str, Any]:
+    words = output_words(cut)
+    rate = _fps_fraction(fps)
+    cues: list[list[dict[str, Any]]] = []
+    for w in words:
+        cur = cues[-1] if cues else None
+        if (cur is None or len(cur) >= max_words or w["end"] - cur[0]["start"] > max_sec
+                or cur[-1]["word"].rstrip()[-1:] in ".?!" or w["start"] - cur[-1]["end"] > 0.6):
+            cues.append([w])
+        else:
+            cur.append(w)
+    lines, prev_end = ["WEBVTT\n"], 0
+    for cue in cues:
+        f0 = max(prev_end, _frames(cue[0]["start"], rate, "floor"))
+        f1 = max(f0 + 1, _frames(cue[-1]["end"], rate, "ceil"))
+        prev_end = f1
+        text = " ".join(w["word"] for w in cue).strip()
+        lines.append(f"{_vtt_time(f0 / float(rate))} --> {_vtt_time(f1 / float(rate))}\n{text}\n")
+    out.write_text("\n".join(lines))
+    return {"outputPath": str(out), "format": "vtt", "cues": len(cues)}
+
+
+def export_wav_stem(source: Path, out: Path) -> dict[str, Any]:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg(["-i", str(source), "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
+    return {"outputPath": str(out), "format": "wav_stem", "sampleRate": 48000, "channels": 1}
+
+
 def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, Any]:
     w, h, fps = int(scenes_doc.get("width", 1920)), int(scenes_doc.get("height", 1080)), float(scenes_doc.get("fps", 30))
     style = scenes_doc.get("style") or DEFAULT_STYLE
@@ -413,9 +446,9 @@ def main() -> None:
     r.add_argument("scenes")
     r.add_argument("--out", required=True)
     e = sub.add_parser("export")
-    e.add_argument("--format", required=True, choices=["fcpxml", "otio", "srt", "prores_alpha_plates"])
-    e.add_argument("--cut", help="cut_result.json (fcpxml, otio, srt)")
-    e.add_argument("--source", help="source video the cut refers to (fcpxml, otio)")
+    e.add_argument("--format", required=True, choices=["fcpxml", "otio", "srt", "vtt", "wav_stem", "prores_alpha_plates"])
+    e.add_argument("--cut", help="cut_result.json (fcpxml, otio, srt, vtt)")
+    e.add_argument("--source", help="source video (fcpxml, otio, wav_stem)")
     e.add_argument("--scenes", help="scenes.json (cutaways for fcpxml; plates)")
     e.add_argument("--fps", type=float, default=30.0)
     e.add_argument("--out", required=True)
@@ -429,10 +462,16 @@ def main() -> None:
         out = Path(args.out)
         if args.format == "prores_alpha_plates":
             emit(export_alpha_plates(scenes, out))
+        elif args.format == "wav_stem":
+            if not args.source:
+                raise EngineError("--source is required for wav_stem")
+            emit(export_wav_stem(Path(args.source), out))
         elif cut is None:
             raise EngineError(f"--cut is required for {args.format}")
         elif args.format == "srt":
             emit(export_srt(cut, out, args.fps))
+        elif args.format == "vtt":
+            emit(export_vtt(cut, out, args.fps))
         elif not args.source:
             raise EngineError(f"--source is required for {args.format}")
         elif args.format == "fcpxml":

@@ -285,8 +285,8 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_deliverable",
-    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, SRT captions, or ProRes 4444 alpha plates.",
-    inputSchema: { projectId: id, format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "srt"]) },
+    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates.",
+    inputSchema: { projectId: id, format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "srt", "vtt", "wav_stem"]) },
     annotations: write("Export deliverable"),
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`, { format: a.format })),
   },

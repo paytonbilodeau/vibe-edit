@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Upload, FolderOpen, FileVideo2, ArrowUpRight } from "lucide-react";
+import { Upload, FolderOpen, FileVideo2, ArrowUpRight, Sparkles } from "lucide-react";
 import type { ProjectState, ProjectConfig } from "@vibe-edit/shared";
 import { api, useStudio } from "./studio";
 export function ImportSource({
@@ -43,6 +43,15 @@ export function ImportSource({
     select(project);
     close?.();
   }
+  async function trySample() {
+    const { project } = await api<{ project: ProjectState }>(
+      "projects/sample",
+      "POST",
+      {},
+    );
+    select(project);
+    close?.();
+  }
   return (
     <div className="import">
       <div
@@ -75,10 +84,27 @@ export function ImportSource({
             ? (file.size / 1048576).toFixed(1) + " MB"
             : "Drag in a video, or select it from your computer."}
         </p>
-        <button onClick={() => input.current?.click()}>
-          <Upload size={15} />
-          {file ? "Change video" : "Choose video"}
-        </button>
+        <div className="toolbar" style={{ padding: 0, justifyContent: "center" }}>
+          <button onClick={() => input.current?.click()}>
+            <Upload size={15} />
+            {file ? "Change video" : "Choose video"}
+          </button>
+          {!file && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void run(trySample)}
+              style={{
+                background: "var(--raised)",
+                color: "var(--ink)",
+                borderColor: "var(--edge)",
+              }}
+            >
+              <Sparkles size={14} />
+              Try sample project
+            </button>
+          )}
+        </div>
         <input
           ref={input}
           type="file"

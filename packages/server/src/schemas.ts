@@ -102,4 +102,15 @@ export const lockCut = z
   .object({ micProfile: micProfile.optional(), colorGrade: colorGradeLevel.optional(), customLutPath: z.string().optional() })
   .default({});
 
-export const exportBody = z.object({ format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "srt"]) });
+export const exportBody = z.object({ format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "srt", "vtt", "wav_stem"]) });
+
+export const vibeKitImport = z.object({
+  format: z.literal("vibe-kit").optional(),
+  version: z.string().optional(),
+  style: styleTokens,
+  templateCuration: z.record(z.string(), z.object({
+    curation: z.enum(["keep", "cut", "unmarked"]).optional(),
+    note: z.string().optional(),
+  })).optional(),
+  rules: z.array(z.string()).optional(),
+});

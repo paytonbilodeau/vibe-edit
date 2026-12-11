@@ -255,9 +255,21 @@ def run_server_checks(src_mp4: Path, workspace_dir: Path) -> None:
         final_proj = http_json(f"{base_url}/api/projects/{pid}")["project"]
         assert final_proj["cutLocked"] is True, "Expected cutLocked === true"
         assert final_proj.get("audioMetrics"), "Expected audioMetrics after lock-cut"
+
+        # Verify v1.1 Scarlet-parity features: Sample Project, Shareable .vibe-kit, VTT & WAV stem exports
+        sample_proj = http_json(f"{base_url}/api/projects/sample", method="POST", payload={})["project"]
+        assert len(sample_proj["words"]) >= 10, "Expected pre-seeded words on sample project"
+        kit_res = http_json(f"{base_url}/api/library/kits/clean-studio-dark?projectId={pid}")
+        assert kit_res["kit"]["format"] == "vibe-kit", "Expected vibe-kit export payload"
+        vtt_job = http_json(f"{base_url}/api/projects/{pid}/export", method="POST", payload={"format": "vtt"})
+        wait_for_job(base_url, vtt_job["job"]["id"])
+        wav_job = http_json(f"{base_url}/api/projects/{pid}/export", method="POST", payload={"format": "wav_stem"})
+        wait_for_job(base_url, wav_job["job"]["id"])
+
         print(
             f"   live server E2E OK: versions={len(final_proj['versions'])}, "
-            f"LUFS={final_proj['audioMetrics']['integratedLufs']:.2f}, notes={len(final_proj['notes'])}"
+            f"LUFS={final_proj['audioMetrics']['integratedLufs']:.2f}, notes={len(final_proj['notes'])}, "
+            f"sampleWords={len(sample_proj['words'])}, vtt+wav+vibe-kit=OK"
         )
     finally:
         proc.terminate()
