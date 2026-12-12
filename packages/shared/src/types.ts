@@ -54,6 +54,8 @@ export interface AudioMetrics {
 
 export interface ColorMetrics {
   detectedLog: string | null;
+  detectedHdr?: "PQ" | "HLG" | null;
+  hdrApplied?: boolean;
   level: ColorGradeLevel;
   lutPath?: string | null;
   meanLumaDelta?: number;

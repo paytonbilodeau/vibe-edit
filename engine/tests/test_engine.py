@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("VIBE_EDIT_TRANSCRIBER", "none")  # tests never download Whisper models
 
 from engine import audio_master, color_grade, cut_engine, motion_render, qa_checks, setup_tools, sounddet  # noqa: E402
-from engine.common import ffmpeg, measure_loudness, probe  # noqa: E402
+from engine.common import EngineError, ffmpeg, measure_loudness, probe  # noqa: E402
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
@@ -211,6 +211,34 @@ class CutEngineTests(EngineTestBase):
         kept = sum(r["duration"] for r in again["cutRanges"] if r["kept"])
         self.assertAlmostEqual(probe(again["outputPath"])["videoDuration"], kept, delta=0.04)
 
+    def test_one_frame_is_kept_and_a_sliver_is_dropped(self) -> None:
+        frame = round(1.0 / 30.0, 6)
+        kept, dropped = cut_engine.drop_subframe_keeps(
+            [{"srcStart": 0.0, "srcEnd": frame, "kept": True, "reason": "speech"}], 30.0)
+        self.assertEqual(dropped, 0)
+        self.assertTrue(kept[0]["kept"])
+        sliver, n = cut_engine.drop_subframe_keeps(
+            [{"srcStart": 1.0, "srcEnd": 1.001, "kept": True, "reason": "speech"}], 30.0)
+        self.assertEqual(n, 1)
+        self.assertFalse(sliver[0]["kept"])
+        self.assertEqual(sliver[0]["reason"], "silence")
+
+    def test_render_drops_subframe_sliver(self) -> None:
+        ranges = [
+            {"id": "a", "srcStart": 0.0, "srcEnd": 1.0, "kept": True, "reason": "speech"},
+            {"id": "b", "srcStart": 1.0, "srcEnd": 1.001, "kept": True, "reason": "speech"},
+            {"id": "c", "srcStart": 1.001, "srcEnd": 2.0, "kept": True, "reason": "speech"},
+        ]
+        path = self.tmp / "sliver_ranges.json"
+        path.write_text(json.dumps({"cutRanges": ranges}))
+        res = cut_engine.render_ranges(self.mp4, path, self.tmp / "sliver_out")
+        sliver = next(r for r in res["cutRanges"] if r["id"] == "b")
+        self.assertFalse(sliver["kept"])
+        self.assertEqual(res["droppedShortKeeps"], 1)
+        info = probe(res["outputPath"])
+        self.assertGreater(info["durationSec"], 1.5)
+        self.assertLess(abs(info["audioDuration"] - info["videoDuration"]), 0.05)
+
 
 class AudioMasterTests(EngineTestBase):
     def _check(self, mic: str) -> dict:
@@ -307,6 +335,43 @@ class ColorGradeTests(EngineTestBase):
         cube.write_text("\n".join(lines) + "\n")
         res = color_grade.grade(self.mp4, self.tmp / "lut.mp4", "heavy", str(cube))
         self.assertEqual(res["lutPath"], str(cube))
+        self.assertIn("staged-lut.cube", res["filter"])
+        self.assertNotIn("id.cube", res["filter"])
+
+    def test_lut_is_refused_unless_heavy(self) -> None:
+        cube = self.tmp / "id.cube"
+        cube.write_text("LUT_3D_SIZE 2\n0 0 0\n")
+        with self.assertRaises(EngineError) as ctx:
+            color_grade.grade(self.mp4, self.tmp / "ignored.mp4", "light", str(cube))
+        self.assertIn("--lut", str(ctx.exception))
+        self.assertIn("--level heavy", str(ctx.exception))
+        weird = self.tmp / "o'hara.cube"
+        weird.write_text("LUT_3D_SIZE 2\n" + "\n".join(f"{r} {g} {b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)) + "\n")
+        res = color_grade.grade(self.mp4, self.tmp / "quoted.mp4", "heavy", str(weird))
+        self.assertNotIn("o'hara", res["filter"])
+        self.assertIn("lut3d=file=", res["filter"])
+        with self.assertRaises(EngineError):
+            color_grade.grade(self.mp4, self.tmp / "missing.mp4", "heavy", str(self.tmp / "nope.cube"))
+        bogus = self.tmp / "notes.cube"
+        bogus.write_text("this is not a lut\n")
+        with self.assertRaises(EngineError):
+            color_grade.grade(self.mp4, self.tmp / "bogus.mp4", "heavy", str(bogus))
+
+    def test_hlg_tonemaps_to_rec709(self) -> None:
+        src = self.tmp / "hlg.mp4"
+        ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x120:r=30:d=0.3",
+                "-vf", "setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc",
+                str(src)])
+        self.assertEqual(color_grade.detect_hdr(probe(src)), "HLG")
+        self.assertIsNone(color_grade.detect_hdr(probe(self.mp4)))
+        res = color_grade.grade(src, self.tmp / "hlg709.mp4", "light")
+        self.assertEqual(res["detectedHdr"], "HLG")
+        self.assertTrue(res["hdrApplied"])
+        self.assertIn("tonemap", res["filter"])
+        self.assertNotIn("0.10/0.03", res["filter"])
+        self.assertEqual(probe(res["outputPath"])["colorTransfer"], "bt709")
 
 
 class QATests(EngineTestBase):

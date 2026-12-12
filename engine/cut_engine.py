@@ -10,9 +10,11 @@ Pipeline
      and (tight only) remove inter-phrase breaths.
   4. Boundary safety: any kept edge still touching sound (> -30 dBFS, or > 60 % of its energy
      above 5 kHz, i.e. a fricative) is pushed outward until clear, so word ends never clip.
-  5. Snap every kept range outward to the frame grid, then render with ONE filter_complex pass
-     (trim/atrim + concat of decoded streams), so audio and video share identical segment
-     lengths and no per-cut AAC priming drift can accumulate.
+  5. Snap every kept range outward to the frame grid. On render, drop any kept piece
+     shorter than one frame (a 1 ms sliver has no picture, and concat fails the whole
+     export on it). Then render with ONE filter_complex pass (trim/atrim + concat of
+     decoded streams), so audio and video share identical segment lengths and no
+     per-cut AAC priming drift can accumulate.
 
 Usage
   python3 -m engine.cut_engine cut INPUT --level tight --out DIR [--no-render]
@@ -303,6 +305,35 @@ def check_edges(kept: list[list[float]], full_db: list[float], hf_db: list[float
     return _merge(kept), fixed, residual
 
 
+def min_keep_sec(fps: float) -> float:
+    """Shortest piece that still holds one picture frame. Unknown rate uses 24 fps."""
+    if fps and fps > 1:
+        return 1.0 / fps
+    return 1.0 / 24.0
+
+
+def drop_subframe_keeps(ranges: list[dict[str, Any]], fps: float) -> tuple[list[dict[str, Any]], int]:
+    """Un-keep pieces shorter than one frame.
+
+    A kept sliver between two cuts produces an empty concat input and FFmpeg
+    fails the whole export. The piece stays on the timeline as a removed span
+    so the review still covers the source.
+    """
+    floor = min_keep_sec(fps)
+    dropped = 0
+    out: list[dict[str, Any]] = []
+    for r in ranges:
+        item = dict(r)
+        dur = float(item["srcEnd"]) - float(item["srcStart"])
+        if item.get("kept") and dur < floor - 1e-4:
+            item["kept"] = False
+            if not item.get("reason") or item.get("reason") == "speech":
+                item["reason"] = "silence"
+            dropped += 1
+        out.append(item)
+    return out, dropped
+
+
 def snap_to_frames(kept: list[list[float]], fps: float, duration: float) -> list[list[float]]:
     if fps <= 0:
         return kept
@@ -523,6 +554,9 @@ def filter_graph(kept: list[tuple[float, float]], has_video: bool, has_audio: bo
 
 def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[str, Any],
            wav_out: Path | None = None) -> Path:
+    ranges, dropped = drop_subframe_keeps(ranges, float(info.get("fps") or 0.0))
+    if dropped:
+        log(f"dropped {dropped} kept piece(s) shorter than one frame")
     kept = [(r["srcStart"], r["srcEnd"]) for r in ranges if r["kept"]]
     if not kept:
         raise EngineError("no kept ranges to render")
@@ -626,12 +660,14 @@ def render_ranges(src: Path, ranges_path: Path, out_dir: Path) -> dict[str, Any]
     ranges = data["cutRanges"] if isinstance(data, dict) else data
     words = data.get("words") if isinstance(data, dict) else None
     info = probe(src)
+    ranges, dropped = drop_subframe_keeps(ranges, float(info.get("fps") or 0.0))
     ranges = finalize_ranges(ranges, words)
     progress(30, "Rendering single-pass cut")
     ext = ".mp4" if info["hasVideo"] else ".m4a"
     output = render(src, ranges, out_dir / f"cut{ext}", info, wav_out=out_dir / "cut_audio.wav")
     result = {"cutRanges": ranges, "removedSpans": removed_spans(ranges), "outputPath": str(output),
-              "outputWavPath": str(out_dir / "cut_audio.wav"), "outputDurationSec": probe(output)["durationSec"]}
+              "outputWavPath": str(out_dir / "cut_audio.wav"), "outputDurationSec": probe(output)["durationSec"],
+              "droppedShortKeeps": dropped}
     write_json(out_dir / "cut_result.json", result)
     progress(100, "Render ready")
     return result

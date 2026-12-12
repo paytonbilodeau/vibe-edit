@@ -261,7 +261,14 @@ export async function lockCut(
   };
   await ctx.store.update(id, (proj) => {
     proj.audioMetrics = audioMetrics;
-    proj.colorMetrics = { detectedLog: color.detectedLog, level: color.level, lutPath: color.lutPath ?? null, meanLumaDelta: color.meanLumaDelta };
+    proj.colorMetrics = {
+      detectedLog: color.detectedLog,
+      detectedHdr: color.detectedHdr ?? null,
+      hdrApplied: color.hdrApplied ?? false,
+      level: color.level,
+      lutPath: color.lutPath ?? null,
+      meanLumaDelta: color.meanLumaDelta,
+    };
     proj.cutLocked = true;
     proj.currentTab = "motion";
   });

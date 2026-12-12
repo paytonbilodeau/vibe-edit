@@ -132,6 +132,9 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                   {project.colorMetrics?.detectedLog && (
                     <code>{project.colorMetrics.detectedLog} Log</code>
                   )}
+                  {project.colorMetrics?.hdrApplied && project.colorMetrics.detectedHdr && (
+                    <code>{project.colorMetrics.detectedHdr} to Rec.709</code>
+                  )}
                 </div>
                 <button onClick={newProject}>Import another source</button>
               </div>

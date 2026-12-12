@@ -18,7 +18,7 @@ All endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>` (de
 - `PATCH /api/projects/:id/cuts/:rangeId` -> `{ kept?: boolean, srcStart?: number, srcEnd?: number }` -> `{ project: ProjectState }` (non-destructive handle trim or "Put it back" toggle!)
 - `POST /api/projects/:id/apply-cut-feedback` -> `{ noteIds?: string[], prompt?: string }` -> `202 { job: JobStatus }` (applies queued timestamped feedback / cut overrides, renders new version `vN` via single-pass FFmpeg, resolves notes)
 - `POST /api/projects/:id/lock-cut` -> `{ micProfile?: MicProfile, colorGrade?: ColorGradeLevel, customLutPath?: string }` -> `202 { job: JobStatus }`
-  - Locks the approved A-cut and runs **one single pass** of free local 4-mic audio mastering (`audio_master.py` -> `-16.0 LUFS`, `-2 dBTP` pre-AAC, mono `48 kHz`) + auto-Log 3-tier color grade (`color_grade.py`) -> saves `stage: "locked_master"` version!
+  - Locks the approved A-cut and runs **one single pass** of free local 4-mic audio mastering (`audio_master.py` -> `-16.0 LUFS`, `-2 dBTP` pre-AAC, mono `48 kHz`) + auto-Log / HDR-to-Rec.709 3-tier color grade (`color_grade.py`; a `.cube` LUT is read only at the heavy level) -> saves `stage: "locked_master"` version!
 
 ## 3. Feedback Notes, Circle-to-Draw & Version Control (V2-Style)
 - `GET /api/projects/:id/notes` -> `{ notes: FeedbackNote[] }`
