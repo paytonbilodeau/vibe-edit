@@ -98,18 +98,17 @@ export function ImportSource({
           }
         }}
       >
-        <div className="film-stack" aria-hidden="true">
-          <span />
-          <span />
-          <div>
-            <FileVideo2 size={36} strokeWidth={1.3} />
-          </div>
+        <div className="cut-mark" aria-hidden="true">
+          {Array.from({ length: 49 }, (_, i) => (
+            <i key={i} style={{ height: 5 + Math.abs(Math.cos(i * 0.71)) * (12 + 43 * Math.sin(i * Math.PI / 48) ** 2) }} />
+          ))}
+          <FileVideo2 size={30} strokeWidth={1.6} />
         </div>
         <h3>{file ? file.name : "Drop your footage here"}</h3>
         <p>
           {file
             ? (file.size / 1048576).toFixed(1) + " MB"
-            : "Drag in a video, or select it from your computer."}
+            : "Select a local file or drag it into this window."}
         </p>
         <div className="toolbar" style={{ padding: 0, justifyContent: "center" }}>
           <button onClick={() => input.current?.click()}>

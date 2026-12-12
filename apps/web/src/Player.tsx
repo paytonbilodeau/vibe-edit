@@ -29,6 +29,7 @@ export function Player({
   overlay,
   onPause,
   onPlayingChange,
+  onSourceTime,
 }: {
   project: ProjectState;
   version?: VersionRecord;
@@ -37,9 +38,11 @@ export function Player({
   onTime: (t: number) => void;
   overlay?: ReactNode;
   onPause?: (t: number) => void;
+  onSourceTime?: (time: number | null) => void;
   onPlayingChange?: (playing: boolean) => void;
 }) {
   const [speed, setSpeed] = useState(1),
+    [rawTime, setRawTime] = useState(0),
     [playing, setPlaying] = useState(false),
     [compare, setCompare] = useState(false),
     [against, setAgainst] = useState(version?.parentId || "raw"),
@@ -106,6 +109,9 @@ export function Player({
         : recordTime(cur, version);
       pendingSeek.current = { time: Math.max(0, target), play: !v.paused };
     }
+    const nextTime = pendingSeek.current?.time ?? 0;
+    setRawTime(nextTime);
+    onSourceTime?.(nextRaw ? nextTime : null);
     setShowRaw(nextRaw);
     if (!nextRaw) {
       setFlashAfter(true);
@@ -187,11 +193,15 @@ export function Player({
         }
       }
     }
+    if (showRaw) {
+      setRawTime(cur);
+      onSourceTime?.(cur);
+    }
     prevTime.current = cur;
     onTime(showRaw && version ? recordTime(cur, version) : cur);
   }
 
-  const displayTime = showRaw && version ? sourceTime(time, version) : time;
+  const displayTime = showRaw ? rawTime : time;
 
   return (
     <div className="player">
@@ -209,6 +219,7 @@ export function Player({
             <video
               playsInline
               ref={video}
+              data-source={showRaw}
               src={showRaw ? p.sourceVideoUrl : version?.videoUrl || p.sourceVideoUrl}
               preload="metadata"
               onLoadedMetadata={(e) => {

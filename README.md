@@ -28,24 +28,23 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/studio-hero.png" width="100%" alt="Vibe Edit Studio showing the Review and Lock Cut workspace with video player, Before/After flip, safe-zone guides, waveform timeline, and Cut Audit panel." />
+  <img src="assets/readme/studio-hero.png" width="100%" alt="Vibe Edit Studio showing the Review workspace with video player, Before/After flip, safe-zone guides, waveform timeline, and cut list." />
 </p>
 
-> "Cut the dead air, keep the laugh, clean up my shotgun mic to -16 LUFS, and bring up the stat card right when I say 'three times faster.'"
+## Set this up for my AI
 
-Video editing is tedious, and most AI video editors either charge per-minute credit bills on top of the AI plans you already pay for, bury you in 300 timeline buttons, or break lip-sync with sloppy cuts.
+```text
+Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+, Python 3, FFmpeg and ffprobe. Build the app, start it on loopback, verify /api/health and open Try sample project. Check that Field Notes shows two pauses and plays. Ask before connecting a client or sending media to a provider.
+```
 
-**Vibe Edit** runs 100% locally on your own computer and plugs straight into **Claude Code, Codex, Antigravity, Cursor, OpenCode, or Grok Build** through a clean 18-tool MCP server and portable Markdown skills. Your original footage stays untouched, and your AI handles the repetitive work so you can spend your time on the idea, the hook, and the story.
+[Download the desktop app](https://github.com/paytonbilodeau/vibe-edit/releases/latest) or [build from source](#install). The desktop installer includes the Studio and media engine. The tools above must be on your PATH.
 
 ## What you get
 
-- **Your existing AI subscriptions.** Vibe Edit does not resell tokens or ask for extra API keys. It drives the AI tools you already pay for.
-- **Three clear tabs instead of a cluttered timeline.** Submit & First Cut, Review & Lock Cut, and Motion & Style. Whether you are a total beginner or a seasoned editor, you always know what happens next.
-- **Original footage stays untouched.** Every version is immutable and non-destructive. Press `\` to flip instantly between raw footage and your cut at the exact same spoken word, or nudge any cut edge by `-1f / +1f`.
-- **Broadcast-ready local audio and color for free.** Pick your mic (`No Mic`, `Wireless`, `Dynamic`, or `Shotgun`) and Vibe Edit runs a single local mastering pass (pre-denoise high-pass filter, adaptive neural/FFmpeg denoise, mic EQ, fixed linear gain, lookahead limiter to `-16.0 LUFS`) plus automatic Log-to-Rec.709 color grading.
-- **Live 60 fps motion graphics and reusable styles.** Browse 24 live templates, draw circles or arrows directly on a paused frame to ask for changes, extract structural style tokens from reference clips, and export a reusable `SKILL.md` or `.vibe-kit.json`.
-- **Zero telemetry.** Your clips, transcripts, edits, and renders stay on your hard drive, and Vibe Edit sends zero usage analytics anywhere.
-- **MIT open source.** Read the code, customize your skills, or fork it under your own branding (see [TRADEMARK.md](TRADEMARK.md)).
+- **First cut** trims pauses and retakes while keeping your source intact.
+- **Review** shows how much time came out. Hear the original pause, play the edit or put a section back. Search for a phrase and jump to any match.
+- **Finish** adds audio and color after you approve the cut. Add frame notes, preview motion templates, then export video, captions or an editable timeline.
+- **AI support** connects your existing client through 18 MCP tools. The sample works without an AI account.
 
 ## How it works
 
@@ -54,16 +53,18 @@ Video editing is tedious, and most AI video editors either charge per-minute cre
 Drop in a talking-head video, tutorial, or screen recording (or click **Try sample project** to test the full workflow with zero footage). Pick your microphone type, cut tightness (`Tight`, `Balanced`, or `Conservative`), and color grade (`Off`, `Light`, `Normal`, or `Heavy` with auto-Log detection).
 
 <p align="center">
-  <img src="assets/readme/studio-submit.png" width="100%" alt="Vibe Edit Tab 1 Submit and First Cut showing the video dropzone, Try sample project button, 4 microphone cards, cut level choices, and auto-Log color grade." />
+  <img src="assets/readme/studio-submit.png" width="100%" alt="Vibe Edit Tab 1 First cut showing the video dropzone, Try sample project button, 4 microphone cards, cut level choices, and auto-Log color grade." />
 </p>
 
 Vibe Edit measures your clip's actual room-tone floor, removes dead air and spoken retake markers (`"cut cut"`, `"full stop restart"`, `"command ... command"`), protects consonant tails so words never clip, and renders `v1` in a single FFmpeg pass so audio stays locked to video.
 
 ### 2. Review at up to 3x and lock the cut
 
-Scrub at `1x`, `1.5x`, `2x`, or `3x`, press `\` to flip instantly between Before (Raw) and After (Edit), toggle `9:16` or `16:9` safe-zone guides, search the word-level transcript to jump straight to any line, or use `Q / W / S` and `-1f / +1f` inside **Cut audit** to restore or trim any cut.
+Scrub at `1x`, `1.5x`, `2x`, or `3x`, press `\` to flip instantly between Before (Raw) and After (Edit), toggle `9:16` or `16:9` safe-zone guides, search the word-level transcript to jump straight to any line, or use `Q / W / S` and `-1f / +1f` inside **Review** to restore or trim any cut.
 
-Pause anywhere to queue a timestamped note, hold `V` to dictate by voice, or type `/` to insert a quick editing skill. When the cut feels right, click **Lock Cut & Master Audio + Color** to run one clean local mastering and grading pass.
+The sample uses original music and timed titles. Amber bands mark the two pauses. Pick **Original** to hear a pause, then **Play edit** to check the transition. Try **Put back** and choose **Render changes** for a new version or **Reset edits** to undo pending trims. Versions made in 1.4 save their cut ranges with the picture.
+
+Pause anywhere to queue a timestamped note, hold `V` to dictate by voice, or type `/` to insert a quick editing skill. When the cut feels right, click **Lock cut & master** to run one clean local mastering and grading pass.
 
 ### 3. Circle frame changes, browse motion templates, and lock your style
 
@@ -91,7 +92,7 @@ Export directly from Tab 3 and download in one click:
 Copy this into Claude Code, Codex, Antigravity, Cursor, OpenCode, or Grok Build:
 
 ```text
-Clone https://github.com/paytonbilodeau/vibe-edit, install dependencies, build Vibe Edit, connect the vibe-edit MCP server to my AI client, and start Vibe Edit Studio in my browser.
+Set up https://github.com/paytonbilodeau/vibe-edit using the instructions above. Open the sample and verify it plays.
 ```
 
 ### Option 2: One-line terminal install
@@ -122,7 +123,7 @@ npm start
 
 ### Connect your AI client in one click
 
-Click **Set Up Free Tools** in the top bar of Vibe Edit Studio (or run `vibe-edit connect-mcp <claude|claude-desktop|codex|antigravity|cursor|opencode>`). Vibe Edit backs up your existing config file (`.bak`) before adding its 18-tool local MCP server.
+Click **Setup** in the top bar of Vibe Edit Studio (or run `vibe-edit connect-mcp <claude|claude-desktop|codex|antigravity|cursor|opencode>`). Vibe Edit backs up your existing config file (`.bak`) before adding its 18-tool local MCP server.
 
 ## Desktop app
 
@@ -170,7 +171,7 @@ P.S. If you ever want my private custom motion styles and full step-by-step AI v
 
 ## Privacy & local-first
 
-- **100% local by default.** Media, transcripts, edits, previews, and exports live on your computer inside `.vibe-edit/`.
+- **Local storage.** The CLI uses `.vibe-edit/` by default. The desktop server uses the application data folder. AI requests can send transcripts, notes and other context to your selected provider.
 - **Zero telemetry.** Vibe Edit does not collect analytics, usage metrics, or error telemetry.
 - **No silent API spending.** Optional BYO Auphonic or cloud GPU offload ([docs/COMPUTE-OFFLOAD.md](docs/COMPUTE-OFFLOAD.md)) only runs if you explicitly configure and choose it.
 

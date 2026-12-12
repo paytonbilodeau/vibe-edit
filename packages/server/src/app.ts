@@ -1,4 +1,5 @@
-import { existsSync, promises as fs } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -7,7 +8,7 @@ import type { JobStatus, ProjectConfig, ToolCheckResult } from "@vibe-edit/share
 import { runEngine } from "./engine.js";
 import { JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
-import { extractWaveform, safeJoin, safeJoinReal, serveFile } from "./media.js";
+import { extractWaveform, safeJoinReal, serveFile } from "./media.js";
 import type { Paths } from "./paths.js";
 import { connectMcp, detectAgents } from "./runners.js";
 import * as S from "./schemas.js";
@@ -15,7 +16,7 @@ import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import * as W from "./workflows.js";
 
-export const VERSION = "1.0.0";
+export const VERSION: string = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
@@ -58,6 +59,12 @@ export function createApp(ctx: AppContext): Hono {
 
   // Block cross-site state-changing requests from arbitrary browser tabs while allowing local Studio, Tauri, CLI, and MCP.
   app.use("/api/*", async (c, next) => {
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Cross-Origin-Resource-Policy", "same-origin");
+    c.header("Cache-Control", "no-store");
+    if (c.req.header("sec-fetch-site") === "cross-site") {
+      throw new HTTPException(403, { message: "cross-site request forbidden" });
+    }
     const method = c.req.method.toUpperCase();
     if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
       const origin = c.req.header("origin");
@@ -103,14 +110,14 @@ export function createApp(ctx: AppContext): Hono {
       const config = typeof form.config === "string" && form.config ? S.projectConfigPatch.parse(JSON.parse(form.config)) : undefined;
       const uploads = path.join(paths.home, "uploads");
       await fs.mkdir(uploads, { recursive: true });
-      const dest = path.join(uploads, `${Date.now()}-${path.basename(file.name).replace(/[^\w.-]+/g, "_")}`);
-      const handle = await fs.open(dest, "w");
+      const dest = path.join(uploads, `${randomUUID()}-${path.basename(file.name).replace(/[^\w.-]+/g, "_")}`);
+      const handle = await fs.open(dest, "wx", 0o600);
       try {
         const reader = file.stream().getReader();
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          await handle.write(value);
+          await handle.writeFile(value);
         }
       } finally {
         await handle.close();
@@ -178,14 +185,34 @@ export function createApp(ctx: AppContext): Hono {
 
   app.patch("/api/projects/:id/cuts/:rangeId", async (c) => {
     const id = c.req.param("id");
-    const p = await project(id);
     const patch = S.cutPatch.parse(await body(c));
-    const ranges = W.applyRangePatch(p.cutRanges, c.req.param("rangeId"), patch);
-    const updated = await store.update(id, (proj) => {
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some(j => j.status === "running" || j.status === "queued"))
+        throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
+      const ranges = W.applyRangePatch(proj.cutRanges, c.req.param("rangeId"), patch);
+      if (!ranges.some(r => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
+      if (!proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
       proj.cutRanges = ranges;
+      proj.cutsPending = true;
+      proj.cutLocked = false;
     });
     await store.logDecision(id, `Range ${c.req.param("rangeId")} edited: ${JSON.stringify(patch)}`);
     return c.json({ project: updated });
+  });
+
+  app.post("/api/projects/:id/reset-cuts", async (c) => {
+    const id = c.req.param("id");
+    const project = await store.update(id, async (p) => {
+      const base = await store.readSide<{ version: string; ranges: typeof p.cutRanges; locked: boolean } | null>(id, "pending-base.json", null);
+      if (!p.cutsPending || !base || base.version !== p.activeVersionId || jobs.list(id).some(j => j.status === "running" || j.status === "queued"))
+        throw new HTTPException(409, { message: "No pending edits available to reset." });
+      p.cutRanges = base.ranges;
+      p.cutLocked = base.locked;
+      p.cutsPending = false;
+    });
+    return c.json({ project });
   });
 
   app.post("/api/projects/:id/apply-cut-feedback", async (c) => {
@@ -484,7 +511,7 @@ export function createApp(ctx: AppContext): Hono {
 <h1>Vibe Edit server is running</h1><p>The Studio UI is not built yet. Run <code>npm run build</code> in the repo, then reload.</p>
 <p>API health: <a href="/api/health">/api/health</a></p></body>`);
     }
-    const file = c.req.path === "/" ? index : safeJoin(paths.webDist, c.req.path.slice(1));
+    const file = c.req.path === "/" ? index : await safeJoinReal(paths.webDist, c.req.path.slice(1));
     if (file && existsSync(file) && (await fs.stat(file)).isFile()) {
       const cache: Record<string, string> = file.includes(`${path.sep}assets${path.sep}`) ? { "Cache-Control": "public, max-age=31536000, immutable" } : {};
       return serveFile(file, c.req.header("range"), cache);

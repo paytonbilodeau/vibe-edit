@@ -8,9 +8,11 @@ export function Waveform({
   project: p,
   time,
   seek,
+  selected,
 }: {
   project: ProjectState;
   time: number;
+  selected?: string;
   seek: (s: number) => void;
 }) {
   const ref = useRef<HTMLCanvasElement>(null),
@@ -95,6 +97,18 @@ export function Waveform({
       const { surface, accent, waveOff, ink } = colorsRef.current;
       ctx.fillStyle = surface;
       ctx.fillRect(0, 0, width, h);
+      const warning = getComputedStyle(canvas).getPropertyValue("--warn");
+      for (const range of sortedRanges) {
+        if (range.srcStart >= viewEnd) break;
+        if (range.srcEnd <= viewStart || (range.kept && range.id !== selected)) continue;
+        const x = Math.max(0, (range.srcStart - viewStart) / viewDur) * width;
+        const w = Math.max(1, Math.min(1, (range.srcEnd - viewStart) / viewDur) * width - x);
+        ctx.fillStyle = range.kept ? accent : warning;
+        ctx.globalAlpha = range.id === selected ? 0.24 : 0.11;
+        ctx.fillRect(x, 0, w, h);
+        ctx.globalAlpha = 1;
+        ctx.fillRect(x, 0, w, range.id === selected ? 4 : 2);
+      }
       let ri = 0;
       while (ri < sortedRanges.length && sortedRanges[ri].srcEnd <= viewStart)
         ri++;
@@ -126,7 +140,7 @@ export function Waveform({
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [sortedRanges, wave, time, viewStart, viewDur, viewEnd, totalDur, layoutTick]);
+  }, [selected, sortedRanges, wave, time, viewStart, viewDur, viewEnd, totalDur, layoutTick]);
 
   const timeFromClientX = (el: HTMLCanvasElement, clientX: number) => {
     const r = el.getBoundingClientRect();
@@ -201,8 +215,8 @@ export function Waveform({
       <small>
         {wave
           ? zoom > 1
-            ? `Mint spans kept, dim spans cut · Showing ${timecode(viewStart)} – ${timecode(viewEnd)} (${zoom}x)`
-            : "Mint spans are kept. Dim spans are cut."
+            ? `Amber marks a cut · Showing ${timecode(viewStart)} – ${timecode(viewEnd)} (${zoom}x)`
+            : "Amber marks a cut. Select a span to adjust its edges."
           : "Loading audio peaks…"}
       </small>
     </div>

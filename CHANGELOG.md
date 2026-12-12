@@ -2,6 +2,14 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [1.4.0] - 2026-12-12
+
+- Open Field Notes to try two real edits with original music and timed titles.
+- Find a phrase in context. Audition the original audio, jump to the edit and see exactly which gaps came out.
+- Render or reset pending trims. Mastering includes range changes and new versions restore the matching cut list.
+- Desktop installers now include the Studio server, Python engine, sample and runtime packages. Node.js 20+, Python 3, FFmpeg and ffprobe are required.
+- Block cross-site API reads, isolate uploaded files and pin CI actions.
+
 ## [1.3.1] - 2026-12-12
 
 ### Desktop Packaging Fix

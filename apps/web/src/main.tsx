@@ -31,9 +31,9 @@ import "@fontsource-variable/instrument-sans/wght.css";
 import "@fontsource-variable/jetbrains-mono/wght.css";
 import "./style.css";
 const tabs: [Tab, string][] = [
-  ["submit", "Submit & First Cut"],
-  ["review", "Review & Lock Cut"],
-  ["motion", "Motion & Style"],
+  ["submit", "First cut"],
+  ["review", "Review"],
+  ["motion", "Finish"],
 ];
 function App() {
   const {
@@ -203,7 +203,7 @@ function App() {
         <div className="head-tools">
           <button className="setup-btn" onClick={() => setSheet("setup")}>
             <i className={"dot " + (ready ? "ready" : "")} />
-            <span>Set Up Free Tools</span>
+            <span>Setup</span>
             <SlidersHorizontal size={14} />
           </button>
           <button
@@ -237,13 +237,13 @@ function App() {
       <main className="workspace">
         <div className="workspace-line">
           <span>
-            <i className="workspace-glyph" /> Editing studio <b>/</b>{" "}
+            <i className="workspace-glyph" /> {tab === "submit" ? "First cut" : tab === "review" ? "Review" : "Finish"} <b>/</b>{" "}
             <strong>{p?.name || "New project"}</strong>
           </span>
-          <button className="history-btn" onClick={() => setSheet("history")}>
+          {p && <button className="history-btn" onClick={() => setSheet("history")}>
             <History size={14} />
-            Version history
-          </button>
+            History
+          </button>}
         </div>
         {error && !sheet && (
           <div className="error" role="alert">
@@ -313,7 +313,7 @@ function App() {
                     {v.stage.replaceAll("_", " ")} · {timecode(v.durationSec)}
                   </p>
                   <button
-                    disabled={busy || v.id === p.activeVersionId}
+                    disabled={busy || p.cutsPending || v.id === p.activeVersionId}
                     onClick={() =>
                       void run(async () => {
                         const d = await api<{ project: ProjectState }>(

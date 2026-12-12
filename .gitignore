@@ -25,3 +25,5 @@ apps/desktop/src-tauri/gen/
 !assets/**/*.png
 !assets/**/*.svg
 !assets/**/*.icns
+!assets/field-notes.mp4
+apps/desktop/src-tauri/runtime/
