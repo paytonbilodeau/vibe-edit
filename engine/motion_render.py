@@ -227,8 +227,10 @@ def _frames(sec: float, rate: Fraction, how: str = "round") -> int:
 
 
 def _clip_frames(item: dict[str, Any], rate: Fraction, available: int) -> tuple[int, int]:
-    start = _frames(item["srcStart"], rate, "floor")
-    end = min(available, _frames(item["srcEnd"], rate, "ceil"))
+    # Planning already expanded speech to its enclosing frames. Round each
+    # stored boundary once, never expand every legacy proxy interval again.
+    start = _frames(item["srcStart"], rate)
+    end = min(available, _frames(item["srcEnd"], rate))
     if start < 0 or end <= start or item["srcEnd"] * float(rate) > available + 1:
         raise EngineError("Timeline range is outside the source video")
     return start, end

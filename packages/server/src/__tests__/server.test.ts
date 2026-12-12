@@ -10,6 +10,7 @@ import { VERSION, createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths, type Paths } from "../paths.js";
 import { detectAgents, extractJson, runAgent, subscriptionEnv } from "../runners.js";
 import { startServer } from "../server.js";
+import { timelineRate } from "../media.js";
 import { applyRangePatch, planBeatsFor } from "../workflows.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none"; // engine runs acoustic-only in tests
@@ -62,6 +63,13 @@ before(() => {
 after(() => rmSync(tmp, { recursive: true, force: true }));
 
 describe("projects and media", () => {
+  test("timeline rates agree across slightly irregular proxies and real fractional sources", () => {
+    assert.equal(timelineRate("30/1", "1072800/35761"), 30);
+    assert.equal(timelineRate("30/1", "30000/1001"), 30000 / 1001);
+    assert.equal(timelineRate("90000/1", "24/1"), 24);
+    assert.equal(timelineRate("0/0", "0/0"), 30);
+  });
+
   test("health", async () => {
     const res = await req("/api/health");
     assert.equal(res.status, 200);

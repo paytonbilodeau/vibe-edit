@@ -160,6 +160,13 @@ function rate(v?: string): number {
   return b ? a / b : a;
 }
 
+/** Keep the Studio clock consistent with engine.common.timeline_rate. */
+export function timelineRate(nominal: string, average: string): number {
+  const r = rate(nominal), a = rate(average);
+  if (r > 0 && (!(a > 0) || Math.abs(r - a) <= r * 0.0001)) return r;
+  return a > 0 ? a : 30;
+}
+
 export async function probeMedia(file: string): Promise<MediaInfo> {
   const out = await run(process.env.VIBE_FFPROBE ?? "ffprobe", [
     "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file,
@@ -170,7 +177,7 @@ export async function probeMedia(file: string): Promise<MediaInfo> {
   const a = streams.find((s) => s.codec_type === "audio");
   return {
     durationSec: Number(data.format?.duration ?? 0),
-    fps: v ? rate(String(v.avg_frame_rate)) || rate(String(v.r_frame_rate)) : 0,
+    fps: v ? timelineRate(String(v.r_frame_rate), String(v.avg_frame_rate)) : 0,
     width: v ? Number(v.width) : 0,
     height: v ? Number(v.height) : 0,
     hasVideo: Boolean(v),
