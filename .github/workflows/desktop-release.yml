@@ -9,8 +9,38 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Create or resume a draft for this version
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          test "v$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')" = "$GITHUB_REF_NAME"
+          if release=$(gh release view "$GITHUB_REF_NAME" --json databaseId,isDraft); then
+            id=$(jq -er 'select(.isDraft) | .databaseId' <<<"$release")
+          else
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --method POST \
+              -f tag_name="$GITHUB_REF_NAME" -f name="Vibe Edit $GITHUB_REF_NAME" -F draft=true \
+              -f body="Vibe Edit for macOS, Windows and Linux. Install Node.js 20+, Python 3, FFmpeg and ffprobe on your PATH. The Studio, local server, media engine and demo are included. Choose Try sample project to check your setup. Mac builds are ad hoc signed and have no Apple notarization." --jq .id)
+          fi
+          [[ "$id" =~ ^[0-9]+$ ]]
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build-desktop:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -58,9 +88,44 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1
         with:
           projectPath: apps/desktop
-          tagName: v__VERSION__
-          releaseName: "Vibe Edit v__VERSION__"
-          releaseBody: "Vibe Edit for macOS, Windows and Linux. Install Node.js 20+, Python 3, FFmpeg and ffprobe on your PATH. The Studio, local server, media engine and demo are included. Choose Try sample project to check your setup."
-          releaseDraft: false
+          releaseId: ${{ needs.prepare.outputs.id }}
+          tagName: ${{ github.ref_name }}
+          releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Verify macOS signature and packaged Studio
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          apps=(apps/desktop/src-tauri/target/*/release/bundle/macos/*.app)
+          test "${#apps[@]}" = 1
+          codesign --verify --strict --deep --verbose=2 "${apps[0]}"
+          cd "${apps[0]}/Contents/Resources/runtime"
+          test "v$(node packages/server/dist/cli.js --version)" = "$GITHUB_REF_NAME"
+          test -s assets/field-notes.mp4
+
+  publish:
+    needs: [prepare, build-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish only the complete installer set
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare.outputs.id }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          gh api "$api" > "$RUNNER_TEMP/release.json"
+          python3 - "$RUNNER_TEMP/release.json" <<'PYTHON'
+          import json, os, sys
+          with open(sys.argv[1]) as f:
+              release = json.load(f)
+          if not release["draft"] or release["tag_name"] != os.environ["GITHUB_REF_NAME"]:
+              sys.exit("Unexpected release or tag")
+          files = [a["name"] for a in release["assets"] if a["state"] == "uploaded" and a["size"] > 0]
+          for suffix in ("_aarch64.dmg", "_x64.dmg", ".msi", ".exe", ".deb", ".rpm", ".AppImage"):
+              if not any(name.endswith(suffix) for name in files):
+                  sys.exit("Missing installer: " + suffix)
+          PYTHON
+          gh api "$api" --method PATCH -F draft=false --jq .html_url

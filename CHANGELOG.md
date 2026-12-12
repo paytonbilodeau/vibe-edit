@@ -2,6 +2,11 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [1.4.1] - 2026-12-12
+
+- Seal the full macOS application bundle with an ad hoc signature, including the local Studio runtime.
+- Verify the signature and bundled server on both Mac architectures during release.
+
 ## [1.4.0] - 2026-12-12
 
 - Open Field Notes to try two real edits with original music and timed titles.

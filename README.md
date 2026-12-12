@@ -127,6 +127,8 @@ Click **Setup** in the top bar of Vibe Edit Studio (or run `vibe-edit connect-mc
 
 ## Desktop app
 
+[Download the latest desktop build](https://github.com/paytonbilodeau/vibe-edit/releases/latest). Install Node.js 20+, Python 3, FFmpeg and ffprobe first. The Mac builds use an ad hoc signature for integrity. They have no Apple Developer ID or notarization, so macOS may ask for verification. The local Studio in your browser is also available from the source checkout.
+
 Prefer a native desktop app instead of a browser tab? `apps/desktop/` wraps Vibe Edit Studio in a lightweight **Tauri 2** desktop shell (`Vibe Edit.app`) with native macOS titlebar integration, native `Cmd+C/V/Z` shortcuts, zero-copy video drag-and-drop, and automatic local server startup:
 
 ```bash
