@@ -530,23 +530,34 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
     graph = filter_graph(kept, has_v, has_a)
     if has_a and wav_out:
         graph = graph.replace("[aout]", "[acat]") + ";\n[acat]asplit=2[aout][awav]"
-    args = ["-i", str(src)]
-    if len(graph) > 100_000:
-        script = out_path.with_suffix(".filtergraph.txt")
-        script.write_text(graph)
-        args += (["-/filter_complex", str(script)] if _ffmpeg_major() >= 7 else ["-filter_complex_script", str(script)])
-    else:
-        args += ["-filter_complex", graph]
-    if has_v:
-        args += ["-map", "[vout]", *video_encoder_args(info.get("width", 1920), info.get("height", 1080),
-                                                         info.get("fps", 30.0)),
-                 "-r", info.get("fpsRational", "30/1")]
-    if has_a:
-        args += ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", "48000"]
-    args += ["-movflags", "+faststart", str(out_path)]
-    if has_a and wav_out:
-        args += ["-map", "[awav]", "-c:a", "pcm_s24le", "-ar", "48000", str(wav_out)]
-    ffmpeg(args)
+
+    def build_args(prefer_hw: bool) -> list[str]:
+        args = ["-i", str(src)]
+        if len(graph) > 100_000:
+            script = out_path.with_suffix(".filtergraph.txt")
+            script.write_text(graph)
+            args += (["-/filter_complex", str(script)] if _ffmpeg_major() >= 7 else ["-filter_complex_script", str(script)])
+        else:
+            args += ["-filter_complex", graph]
+        if has_v:
+            args += ["-map", "[vout]", *video_encoder_args(info.get("width", 1920), info.get("height", 1080),
+                                                             info.get("fps", 30.0), prefer_hw=prefer_hw),
+                     "-r", info.get("fpsRational", "30/1")]
+        if has_a:
+            args += ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", "48000"]
+        args += ["-movflags", "+faststart", str(out_path)]
+        if has_a and wav_out:
+            args += ["-map", "[awav]", "-c:a", "pcm_s24le", "-ar", "48000", str(wav_out)]
+        return args
+
+    primary = build_args(prefer_hw=True)
+    try:
+        ffmpeg(primary)
+    except EngineError as exc:
+        if not has_v or "h264_videotoolbox" not in primary:
+            raise
+        log(f"hardware video encode failed ({exc}); retrying on CPU encoder")
+        ffmpeg(build_args(prefer_hw=False))
     return out_path
 
 

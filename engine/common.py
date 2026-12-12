@@ -29,9 +29,13 @@ def progress(pct: float, label: str) -> None:
     log(f"PROGRESS {pct:.0f} {label}")
 
 
-def run(cmd: list[str], *, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE if capture else None,
-                          stderr=subprocess.PIPE if capture else None, text=True)
+def run(cmd: list[str], *, capture: bool = True, check: bool = True,
+        timeout: float | None = None) -> subprocess.CompletedProcess:
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE if capture else None,
+                              stderr=subprocess.PIPE if capture else None, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise EngineError(f"command timed out after {timeout}s: {' '.join(cmd[:6])}") from exc
     if check and proc.returncode != 0:
         tail = (proc.stderr or "")[-2000:]
         raise EngineError(f"command failed ({proc.returncode}): {' '.join(cmd[:6])} ...\n{tail}")

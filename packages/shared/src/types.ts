@@ -46,6 +46,10 @@ export interface AudioMetrics {
   channels: number;
   profile: MicProfile;
   denoiser: "deepfilternet3" | "rnnoise_arnndn" | "ffmpeg_afftdn" | "auphonic" | "bypass";
+  noiseFloorDbfs?: number;
+  postNoiseFloorDbfs?: number;
+  postHissFloorDbfs?: number;
+  snrDb?: number;
 }
 
 export interface ColorMetrics {
@@ -244,7 +248,7 @@ export interface JobStatus {
   id: string;
   projectId: string;
   kind: "first_cut" | "apply_cut_feedback" | "master_audio_color" | "plan_beats" | "render_motion" | "export_nle" | "setup_tool" | "agent_run";
-  status: "queued" | "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   progressPct: number;
   stageLabel: string;
   logs: string[];

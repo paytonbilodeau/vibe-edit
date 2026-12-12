@@ -75,6 +75,28 @@ def noise_floor(wav: Path, tmp: Path, tag: str = "floor") -> float:
     return sounddet.detect_wav(small)[0]["roomToneMedianDbfs"]
 
 
+def measure_noise_floors(wav: Path, tmp: Path, tag: str = "floor") -> dict[str, float]:
+    """Measure full-band room tone, >4 kHz hiss floor, and speech median in a single decode."""
+    full_wav = tmp / f"{tag}_full.wav"
+    hf_wav = tmp / f"{tag}_hf.wav"
+    ffmpeg([
+        "-i", str(wav),
+        "-filter_complex",
+        "[0:a:0]aformat=channel_layouts=mono,aresample=24000,asplit=2[a][b];"
+        "[b]highpass=f=4000,highpass=f=4000[h]",
+        "-map", "[a]", "-c:a", "pcm_s16le", str(full_wav),
+        "-map", "[h]", "-c:a", "pcm_s16le", str(hf_wav),
+    ])
+    full_res, full_dbs = sounddet.detect_wav(full_wav)
+    hf_res, _ = sounddet.detect_wav(hf_wav)
+    speech_dbfs = sounddet.percentile(full_dbs, 90) if full_dbs else sounddet.FLOOR_DB
+    return {
+        "roomToneDbfs": round(float(full_res["roomToneMedianDbfs"]), 2),
+        "hissDbfs": round(float(hf_res["roomToneMedianDbfs"]), 2),
+        "speechDbfs": round(float(speech_dbfs), 2),
+    }
+
+
 def adaptive_nr(profile: str, pre_lufs: float, target: float) -> int:
     """Scale noise reduction gently when quiet recordings need heavy gain boost to hit target LUFS."""
     base_nr = int(PROFILES[profile]["nr"])
@@ -88,11 +110,76 @@ def adaptive_nr(profile: str, pre_lufs: float, target: float) -> int:
     return min(20, base_nr + extra)
 
 
-def denoise(src: Path, dst: Path, profile: str, floor_db: float, nr_override: int | None = None) -> str:
+def compute_measured_denoise(
+    profile: str,
+    floors: dict[str, float],
+    pre_lufs: float,
+    target: float,
+    *,
+    target_room_dbfs: float = -60.0,
+    target_hiss_dbfs: float = -64.0,
+    max_nr_db: int = 20,
+) -> dict[str, Any]:
+    """Predict post-leveling room tone and hiss floors and compute safe noise reduction.
+
+    Because constant-gain loudness normalization shifts the noise floor by the exact gain
+    delta (target - pre_lufs), measuring room tone and high-frequency hiss before leveling
+    prevents quiet recordings from pulling hiss into the final mix while keeping clean
+    studio recordings untouched.
+    """
+    p = PROFILES[profile]
+    base_nr = int(p["nr"])
+    room_db = float(floors["roomToneDbfs"])
+    hiss_db = float(floors["hissDbfs"])
+    speech_db = float(floors["speechDbfs"])
+    if base_nr <= 0 or pre_lufs == float("-inf"):
+        return {
+            "nrDb": 0,
+            "noiseFloorDbfs": max(-80.0, min(-20.0, room_db + 3.0)),
+            "expectedGainDb": 0.0,
+            "projectedRoomDbfs": room_db,
+            "projectedHissDbfs": hiss_db,
+            "requiredDb": 0.0,
+            "bypass": True,
+        }
+    expected_gain = target - pre_lufs
+    proj_room = round(room_db + expected_gain, 2)
+    proj_hiss = round(hiss_db + expected_gain, 2)
+    required_db = round(max(0.0, proj_room - target_room_dbfs, proj_hiss - target_hiss_dbfs), 2)
+    # Bypass cleanly when a quiet studio mic already clears both post-leveling noise targets.
+    clean_bypass = (
+        p.get("bypass_floor_dbfs") is not None
+        and room_db < float(p["bypass_floor_dbfs"])
+        and required_db <= 0.0
+    )
+    if clean_bypass:
+        nr_db = 0
+    else:
+        scaled = adaptive_nr(profile, pre_lufs, target)
+        needed = int(min(max_nr_db, round(required_db))) if required_db > 0 else 0
+        nr_db = min(max_nr_db, max(scaled, needed))
+    # Keep afftdn's noise floor safely below speech level so speech transients stay intact.
+    raw_nf = room_db + 6.0
+    if speech_db > room_db + 4.0:
+        raw_nf = min(raw_nf, speech_db - 4.0)
+    nf = round(max(-80.0, min(-20.0, raw_nf)), 1)
+    return {
+        "nrDb": nr_db,
+        "noiseFloorDbfs": nf,
+        "expectedGainDb": round(expected_gain, 2),
+        "projectedRoomDbfs": proj_room,
+        "projectedHissDbfs": proj_hiss,
+        "requiredDb": required_db,
+        "bypass": nr_db <= 0,
+    }
+
+
+def denoise(src: Path, dst: Path, profile: str, floor_db: float, nr_override: int | None = None,
+            nf_override: float | None = None) -> str:
     """Write the denoised signal to dst and return the denoiser id used."""
     p = PROFILES[profile]
     nr = p["nr"] if nr_override is None else nr_override
-    if not nr or (p.get("bypass_floor_dbfs") is not None and floor_db < p["bypass_floor_dbfs"]):
+    if not nr or (nr_override is None and p.get("bypass_floor_dbfs") is not None and floor_db < p["bypass_floor_dbfs"]):
         ffmpeg(["-i", str(src), "-c:a", "pcm_f32le", str(dst)])
         return "bypass"
     deep = which("deep-filter")
@@ -112,7 +199,7 @@ def denoise(src: Path, dst: Path, profile: str, floor_db: float, nr_override: in
     if model and Path(model).exists() and "arnndn" in filters():
         ffmpeg(["-i", str(src), "-af", f"arnndn=m='{model}':mix=0.85", "-c:a", "pcm_f32le", str(dst)])
         return "rnnoise_arnndn"
-    nf = max(-80.0, min(-20.0, floor_db + 3.0))
+    nf = nf_override if nf_override is not None else max(-80.0, min(-20.0, floor_db + 3.0))
     ffmpeg(["-i", str(src), "-af", f"afftdn=nr={nr}:nf={nf:.1f}:tn=1", "-c:a", "pcm_f32le", str(dst)])
     return "ffmpeg_afftdn"
 
@@ -217,15 +304,23 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
             processed_raw = auphonic_master(ext_src, tmp / "auphonic_out.wav", key)
             processed = tmp / "proc.wav"
             ffmpeg(["-i", str(processed_raw), "-ac", "1", "-ar", "48000", "-c:a", "pcm_f32le", str(processed)])
-            denoiser, floor = "auphonic", noise_floor(pre, tmp, "floor_pre")
+            pre_floors = measure_noise_floors(pre, tmp, "floor_pre")
+            denoiser, floor, hiss_pre = "auphonic", pre_floors["roomToneDbfs"], pre_floors["hissDbfs"]
+            denoise_plan = {"projectedRoomDbfs": floor, "projectedHissDbfs": hiss_pre}
         else:
-            progress(15, "Measuring room tone and gain headroom")
-            floor = noise_floor(pre, tmp, "floor_pre")
+            progress(15, "Measuring room tone, hiss, and gain headroom")
+            pre_floors = measure_noise_floors(pre, tmp, "floor_pre")
+            floor, hiss_pre = pre_floors["roomToneDbfs"], pre_floors["hissDbfs"]
             pre_lufs = measure_loudness(pre)["integratedLufs"]
-            effective_nr = adaptive_nr(mic, pre_lufs, target)
+            denoise_plan = compute_measured_denoise(mic, pre_floors, pre_lufs, target)
+            effective_nr = int(denoise_plan["nrDb"])
             progress(30, "Denoising")
             den = tmp / "den.wav"
-            denoiser = denoise(pre, den, mic, floor, nr_override=effective_nr)
+            denoiser = denoise(
+                pre, den, mic, floor,
+                nr_override=effective_nr,
+                nf_override=float(denoise_plan["noiseFloorDbfs"]),
+            )
             progress(55, "Mic EQ and dynamics")
             eq_str = eq_chain(mic, include_hpf=False)
             chain = f"{hpf} -> [{denoiser}] -> {eq_str}" if hpf_before_denoise else eq_str
@@ -234,7 +329,9 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         progress(70, "Exact gain to target loudness")
         audio_out = tmp / "master.m4a"
         gain, final, passes = loudness_stage(processed, audio_out, target)
-        post_floor = noise_floor(audio_out, tmp, "floor_post")
+        post_floors = measure_noise_floors(audio_out, tmp, "floor_post")
+        post_floor = post_floors["roomToneDbfs"]
+        post_hiss = post_floors["hissDbfs"]
         progress(90, "Writing deliverable")
         if video_src and out.suffix.lower() in (".mp4", ".mov", ".m4v"):
             ffmpeg(["-i", str(video_src), "-i", str(audio_out), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
@@ -256,7 +353,11 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         "gainDb": round(gain, 3),
         "loudnessPasses": passes,
         "noiseFloorDbfs": round(floor, 2),
+        "hissFloorDbfs": round(hiss_pre, 2),
+        "projectedNoiseFloorDbfs": round(float(denoise_plan["projectedRoomDbfs"]), 2),
+        "projectedHissFloorDbfs": round(float(denoise_plan["projectedHissDbfs"]), 2),
         "postNoiseFloorDbfs": round(post_floor, 2),
+        "postHissFloorDbfs": round(post_hiss, 2),
         "snrDb": snr_db,
         "hpfBeforeDenoise": hpf_before_denoise,
         "effectiveNrDb": effective_nr,

@@ -248,6 +248,33 @@ class AudioMasterTests(EngineTestBase):
         # Quiet recording (e.g. -38 LUFS pre-headroom -> natural -32 LUFS -> 16 dB boost) gets extra NR headroom
         self.assertGreater(audio_master.adaptive_nr("shotgun", -38.0, -16.0), audio_master.PROFILES["shotgun"]["nr"])
         self.assertEqual(audio_master.adaptive_nr("shotgun", -22.0, -16.0), audio_master.PROFILES["shotgun"]["nr"])
+        # Measured pre-leveling noise + hiss projections
+        self.assertIn("hissFloorDbfs", res)
+        self.assertIn("postHissFloorDbfs", res)
+        self.assertIn("projectedNoiseFloorDbfs", res)
+        self.assertIn("projectedHissFloorDbfs", res)
+
+    def test_measured_denoise_projection_and_bypass(self) -> None:
+        # Quiet studio dynamic mic that still clears both targets after +8 dB gain -> bypass
+        clean = audio_master.compute_measured_denoise(
+            "dynamic",
+            {"roomToneDbfs": -72.0, "hissDbfs": -76.0, "speechDbfs": -24.0},
+            pre_lufs=-24.0,
+            target=-16.0,
+        )
+        self.assertTrue(clean["bypass"])
+        self.assertEqual(clean["nrDb"], 0)
+        # Quiet, hissy recording needing +18 dB gain projects hiss to -48 dBFS -> requires strong NR capped safely
+        hissy = audio_master.compute_measured_denoise(
+            "shotgun",
+            {"roomToneDbfs": -62.0, "hissDbfs": -66.0, "speechDbfs": -30.0},
+            pre_lufs=-34.0,
+            target=-16.0,
+        )
+        self.assertFalse(hissy["bypass"])
+        self.assertGreaterEqual(hissy["nrDb"], 15)
+        self.assertLessEqual(hissy["nrDb"], 20)
+        self.assertLess(hissy["noiseFloorDbfs"], -30.0)
 
     def test_audio_only_output(self) -> None:
         out = self.tmp / "master.m4a"
