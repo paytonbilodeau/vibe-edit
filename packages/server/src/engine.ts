@@ -16,8 +16,13 @@ export function runEngine<T = unknown>(
   args: string[],
   onLine?: (line: string, progress?: EngineProgress) => void,
   env: NodeJS.ProcessEnv = {},
+  signal?: AbortSignal,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error(`engine.${module} cancelled`));
+      return;
+    }
     const child = spawn(paths.python, ["-m", `engine.${module}`, ...args], {
       cwd: paths.repoRoot,
       env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...env },
@@ -25,6 +30,13 @@ export function runEngine<T = unknown>(
     let stdout = "";
     let errTail: string[] = [];
     let buf = "";
+    let cancelled = false;
+    const onAbort = () => {
+      cancelled = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
     child.stderr.on("data", (d: Buffer) => {
       buf += d.toString();
@@ -37,8 +49,16 @@ export function runEngine<T = unknown>(
         onLine?.(line, m ? { pct: Number(m[1]), label: m[2] } : undefined);
       }
     });
-    child.on("error", reject);
+    child.on("error", (err) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    });
     child.on("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (cancelled) {
+        reject(new Error(`engine.${module} cancelled`));
+        return;
+      }
       if (code !== 0) {
         reject(new Error(`engine.${module} exited ${code}: ${errTail.slice(-8).join("\n")}`));
         return;

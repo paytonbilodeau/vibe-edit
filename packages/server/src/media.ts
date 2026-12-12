@@ -37,11 +37,41 @@ export function mimeOf(file: string): string {
   return MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream";
 }
 
-/** Resolve `rel` inside `root`, refusing anything that escapes it. */
+/** Resolve `rel` inside `root`, refusing anything that escapes it or contains invalid encoding. */
 export function safeJoin(root: string, rel: string): string | null {
-  const target = path.resolve(root, "." + path.sep + decodeURIComponent(rel).replace(/^[/\\]+/, ""));
+  if (rel.includes("\0")) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rel);
+  } catch {
+    return null;
+  }
+  if (decoded.includes("\0")) return null;
+  const target = path.resolve(root, "." + path.sep + decoded.replace(/^[/\\]+/, ""));
   const base = path.resolve(root);
   return target === base || target.startsWith(base + path.sep) ? target : null;
+}
+
+/**
+ * Lexical `safeJoin` plus symlink-escape defense: verifies the canonical realpath of any
+ * existing target stays inside the canonical realpath of `root`.
+ */
+export async function safeJoinReal(root: string, rel: string): Promise<string | null> {
+  const lexical = safeJoin(root, rel);
+  if (!lexical) return null;
+  let realRoot: string;
+  try {
+    realRoot = await fs.realpath(root);
+  } catch {
+    realRoot = path.resolve(root);
+  }
+  try {
+    const realTarget = await fs.realpath(lexical);
+    return realTarget === realRoot || realTarget.startsWith(realRoot + path.sep) ? realTarget : null;
+  } catch {
+    // File does not exist yet (or broken symlink): lexical check already succeeded, let caller 404.
+    return lexical;
+  }
 }
 
 /** Serve a file with byte-range support (206 Partial Content) for instant scrubbing. */
@@ -97,15 +127,30 @@ export interface MediaInfo {
   hasAudio: boolean;
 }
 
-function run(cmd: string, args: string[]): Promise<string> {
+function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args);
     let out = "";
     let err = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+    }, timeoutMs);
+    timer.unref();
     child.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    child.stderr.on("data", (d: Buffer) => (err += d.toString()));
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`${cmd} exited ${code}: ${err.slice(-400)}`))));
+    child.stderr.on("data", (d: Buffer) => (err = (err + d.toString()).slice(-4000)));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new Error(`${cmd} timed out after ${timeoutMs}ms`));
+      else if (code === 0) resolve(out);
+      else reject(new Error(`${cmd} exited ${code}: ${err.slice(-400)}`));
+    });
   });
 }
 
@@ -150,6 +195,13 @@ export async function extractWaveform(file: string, buckets = 1000): Promise<Wav
     const child = spawn(process.env.VIBE_FFMPEG ?? "ffmpeg", [
       "-hide_banner", "-nostdin", "-i", file, "-vn", "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "-",
     ]);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+    }, 120_000);
+    timer.unref();
     let index = 0;
     let carry: Buffer | null = null;
     child.stdout.on("data", (chunk: Buffer) => {
@@ -164,8 +216,16 @@ export async function extractWaveform(file: string, buckets = 1000): Promise<Wav
       carry = usable < data.length ? data.subarray(usable) : null;
     });
     child.stderr.resume();
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg waveform exited ${code}`))));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) reject(new Error("ffmpeg waveform timed out"));
+      else if (code === 0) resolve();
+      else reject(new Error(`ffmpeg waveform exited ${code}`));
+    });
   });
   const max = Math.max(...peaks, 1e-6);
   return { peaks: peaks.map((p) => Math.round((p / max) * 1000) / 1000), durationSec: info.durationSec, sampleRate };

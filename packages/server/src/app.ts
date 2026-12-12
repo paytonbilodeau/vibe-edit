@@ -7,7 +7,7 @@ import type { JobStatus, ProjectConfig, ToolCheckResult } from "@vibe-edit/share
 import { runEngine } from "./engine.js";
 import { JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
-import { extractWaveform, safeJoin, serveFile } from "./media.js";
+import { extractWaveform, safeJoin, safeJoinReal, serveFile } from "./media.js";
 import type { Paths } from "./paths.js";
 import { connectMcp, detectAgents } from "./runners.js";
 import * as S from "./schemas.js";
@@ -16,6 +16,21 @@ import { ProjectStore } from "./store.js";
 import * as W from "./workflows.js";
 
 export const VERSION = "1.0.0";
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+/** Allow only loopback browser origins or Tauri desktop shell origins; block cross-site CSRF. */
+export function isAllowedLoopbackOrigin(origin: string): boolean {
+  try {
+    const u = new URL(origin);
+    if (u.protocol === "tauri:" && u.hostname === "localhost") return true;
+    if (u.protocol === "https:" && u.hostname === "tauri.localhost") return true;
+    if ((u.protocol === "http:" || u.protocol === "https:") && LOOPBACK_HOSTS.has(u.hostname)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 export interface AppContext {
   paths: Paths;
@@ -40,6 +55,18 @@ export function createApp(ctx: AppContext): Hono {
   const { paths, store, library, jobs } = ctx;
   const app = new Hono();
   const wf: W.Ctx = { paths, store, library };
+
+  // Block cross-site state-changing requests from arbitrary browser tabs while allowing local Studio, Tauri, CLI, and MCP.
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      const origin = c.req.header("origin");
+      if (origin && !isAllowedLoopbackOrigin(origin)) {
+        throw new HTTPException(403, { message: "cross-origin mutation forbidden" });
+      }
+    }
+    await next();
+  });
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
@@ -116,7 +143,7 @@ export function createApp(ctx: AppContext): Hono {
     const p = await project(c.req.param("id"));
     const prefix = `/api/projects/${p.id}/media/`;
     const rest = c.req.path.slice(c.req.path.indexOf(prefix) + prefix.length);
-    const file = rest === "source" ? p.sourceVideoPath : safeJoin(store.dir(p.id), rest);
+    const file = rest === "source" ? p.sourceVideoPath : await safeJoinReal(store.dir(p.id), rest);
     if (!file) throw new HTTPException(403, { message: "path outside project" });
     return serveFile(file, c.req.header("range"));
   });
@@ -329,17 +356,21 @@ export function createApp(ctx: AppContext): Hono {
 
   app.get("/api/library/sfx/:file", async (c) => {
     await ensureSfx(paths.sfxDir);
-    const file = safeJoin(paths.sfxDir, c.req.param("file"));
+    const file = await safeJoinReal(paths.sfxDir, c.req.param("file"));
     if (!file || !file.endsWith(".wav")) throw new HTTPException(404, { message: "not found" });
     return serveFile(file, c.req.header("range"));
   });
 
   app.patch("/api/library/sfx/:id", async (c) => {
+    const sfxId = c.req.param("id");
+    if (!/^[\w-]+$/.test(sfxId) || sfxId === "__proto__" || sfxId === "constructor" || sfxId === "prototype") {
+      throw new HTTPException(400, { message: "bad sfx id" });
+    }
     const b = (await body(c)) as { approved?: "yes" | "maybe" | "no" };
     if (!b.approved || !["yes", "maybe", "no"].includes(b.approved)) throw new HTTPException(400, { message: "approved must be yes, maybe or no" });
     const file = path.join(paths.sfxDir, "approvals.json");
     const approvals = await readJson<Record<string, string>>(file, {});
-    approvals[c.req.param("id")] = b.approved;
+    approvals[sfxId] = b.approved;
     await fs.mkdir(paths.sfxDir, { recursive: true });
     await fs.writeFile(file, JSON.stringify(approvals, null, 2));
     return c.json({ ok: true });
@@ -389,7 +420,7 @@ export function createApp(ctx: AppContext): Hono {
     const prefix = `/api/projects/${p.id}/exports/`;
     const rest = c.req.path.slice(c.req.path.indexOf(prefix) + prefix.length);
     const root = path.join(store.dir(p.id), "exports");
-    const file = safeJoin(root, rest);
+    const file = await safeJoinReal(root, rest);
     if (!file) throw new HTTPException(403, { message: "path outside exports" });
     const safeName = path.basename(file).replace(/["\r\n]/g, "");
     return serveFile(file, c.req.header("range"), {
@@ -427,14 +458,20 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ job });
   });
 
+  app.post("/api/jobs/:jobId/cancel", (c) => {
+    const job = jobs.cancel(c.req.param("jobId"));
+    if (!job) throw new HTTPException(404, { message: "job not found" });
+    return c.json({ job });
+  });
+
   // ------------------------------------------------------------------ static Studio + library
   app.get("/library/*", async (c) => {
     const rel = c.req.path.slice("/library/".length);
-    const builtFile = safeJoin(path.join(paths.webDist, "library"), rel);
+    const builtFile = await safeJoinReal(path.join(paths.webDist, "library"), rel);
     if (builtFile && existsSync(builtFile) && (await fs.stat(builtFile)).isFile()) {
       return serveFile(builtFile, c.req.header("range"));
     }
-    const file = safeJoin(paths.libraryDir, rel);
+    const file = await safeJoinReal(paths.libraryDir, rel);
     if (!file) throw new HTTPException(403, { message: "forbidden" });
     return serveFile(file, c.req.header("range"));
   });

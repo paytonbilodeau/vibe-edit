@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -391,6 +391,55 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     assert.match(await dl.text(), /^WEBVTT/);
     const escape = await req(`/api/projects/${projectId}/exports/..%2Fproject.json`);
     assert.ok([403, 404].includes(escape.status));
+    const badUri = await req(`/api/projects/${projectId}/exports/%E0%A4%A`);
+    assert.equal(badUri.status, 403);
+    // Symlink inside exports pointing outside must be blocked by canonical realpath check
+    const outsideSecret = path.join(tmp, "outside-secret.txt");
+    writeFileSync(outsideSecret, "do-not-serve");
+    symlinkSync(outsideSecret, path.join(expDir, "leak-link.txt"));
+    const symRes = await req(`/api/projects/${projectId}/exports/leak-link.txt`);
+    assert.equal(symRes.status, 403);
+  });
+
+  test("CSRF loopback origin guard and sfx id validation", async () => {
+    const evil = await req(`/api/projects/${projectId}/config`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+      body: JSON.stringify({ cutLevel: "conservative" }),
+    });
+    assert.equal(evil.status, 403);
+    const local = await req(`/api/projects/${projectId}/config`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Origin: "http://127.0.0.1:4173" },
+      body: JSON.stringify({ cutLevel: "tight" }),
+    });
+    assert.equal(local.status, 200);
+    const badSfx = await send("PATCH", "/api/library/sfx/__proto__", { approved: "yes" });
+    assert.equal(badSfx.status, 400);
+  });
+
+  test("job cancellation aborts active work cleanly", async () => {
+    let aborted = false;
+    let markStarted!: () => void;
+    const started = new Promise<void>((r) => (markStarted = r));
+    const job = ctx.jobs.start(projectId, "export_nle", async (j) => {
+      markStarted();
+      await new Promise<void>((resolve) => {
+        j.signal.addEventListener("abort", () => {
+          aborted = true;
+          resolve();
+        }, { once: true });
+      });
+    });
+    await started;
+    const res = await send("POST", `/api/jobs/${job.id}/cancel`);
+    assert.equal(res.status, 200);
+    const body = await json<{ job: JobStatus }>(res);
+    assert.equal(body.job.status, "cancelled");
+    const done = await ctx.jobs.wait(job.id, 5000);
+    assert.equal(done.status, "cancelled");
+    assert.equal(aborted, true);
+    assert.equal((await send("POST", "/api/jobs/nonexistent/cancel")).status, 404);
   });
 });
 

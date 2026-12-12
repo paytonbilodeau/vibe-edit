@@ -44,6 +44,26 @@ function stamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
+const MIN_RENDER_FREE_BYTES = 250 * 1024 * 1024;
+
+/** Pre-flight disk-space guard so heavy renders never corrupt exports on a nearly full drive. */
+async function ensureDiskSpace(dir: string, minBytes = MIN_RENDER_FREE_BYTES): Promise<void> {
+  if (typeof fs.statfs !== "function") return;
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    const stats = await fs.statfs(dir);
+    const avail = Number(stats.bavail) * Number(stats.bsize);
+    if (Number.isFinite(avail) && avail < minBytes) {
+      const mb = Math.max(0, Math.round(avail / (1024 * 1024)));
+      const needMb = Math.round(minBytes / (1024 * 1024));
+      throw new Error(`Not enough free disk space (${mb} MB available, need at least ${needMb} MB)`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("Not enough free disk space")) throw err;
+    /* Ignore filesystems that do not expose statfs */
+  }
+}
+
 async function workDir(ctx: Ctx, id: string, label: string): Promise<string> {
   const dir = path.join(ctx.store.dir(id), "work", `${label}-${stamp()}`);
   await fs.mkdir(dir, { recursive: true });
@@ -85,6 +105,7 @@ async function saveCut(ctx: Ctx, id: string, res: CutResult, title: string, prom
 
 export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<void> {
   const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "first-cut");
   job.log(`Cut level: ${p.config.cutLevel}`);
   const res = await runEngine<CutResult>(
@@ -92,6 +113,8 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
     "cut_engine",
     ["cut", p.sourceVideoPath, "--level", p.config.cutLevel, "--out", out, "--markers", p.config.spokenMarkers.join(",")],
     engineLogger(job, 0, 90),
+    {},
+    job.signal,
   );
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts`);
   await ctx.store.update(id, (proj) => {
@@ -176,10 +199,11 @@ export async function applyCutFeedback(
       job.log(`Agent: ${parsed.summary ?? `${parsed.edits.length} edits`}`);
     }
   }
+  await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "recut");
   const rangesFile = path.join(out, "ranges.json");
   await fs.writeFile(rangesFile, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
-  const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", p.sourceVideoPath, "--ranges", rangesFile, "--out", out], engineLogger(job, 20, 95));
+  const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", p.sourceVideoPath, "--ranges", rangesFile, "--out", out], engineLogger(job, 20, 95), {}, job.signal);
   await ctx.store.update(id, (proj) => {
     proj.cutRanges = res.cutRanges;
   });
@@ -207,21 +231,22 @@ export async function lockCut(
   });
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   if (!active) throw new Error("no version to lock; run the first cut");
+  await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "lock");
   const graded = path.join(out, "graded.mp4");
   const lutArgs = p.config.colorGrade === "heavy" && p.config.customLutPath ? ["--lut", p.config.customLutPath] : [];
   const color = await runEngine<ColorMetrics & { outputPath: string }>(
-    ctx.paths, "color_grade", [active.videoPath, "--level", p.config.colorGrade, "--out", graded, ...lutArgs], engineLogger(job, 0, 40),
+    ctx.paths, "color_grade", [active.videoPath, "--level", p.config.colorGrade, "--out", graded, ...lutArgs], engineLogger(job, 0, 40), {}, job.signal,
   );
   const stems = await ctx.store.readSide<Stems>(id, "stems.json", {});
   const audioSrc = stems[active.id] ?? active.videoPath;
   const final = path.join(out, "locked_master.mp4");
   const auphonic = p.config.useAuphonicIfConfigured ? ["--use-auphonic"] : [];
   const audio = await runEngine<MasterResult>(
-    ctx.paths, "audio_master", [audioSrc, "--mic", p.config.micProfile, "--video", graded, "--out", final, ...auphonic], engineLogger(job, 40, 85),
+    ctx.paths, "audio_master", [audioSrc, "--mic", p.config.micProfile, "--video", graded, "--out", final, ...auphonic], engineLogger(job, 40, 85), {}, job.signal,
   );
   job.progress(88, "Delivery QA");
-  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser]);
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser], undefined, {}, job.signal);
   const audioMetrics: AudioMetrics = {
     integratedLufs: audio.integratedLufs,
     truePeakDbtp: audio.truePeakDbtp,
@@ -229,6 +254,10 @@ export async function lockCut(
     channels: audio.channels,
     profile: audio.profile,
     denoiser: audio.denoiser,
+    ...(audio.noiseFloorDbfs !== undefined ? { noiseFloorDbfs: audio.noiseFloorDbfs } : {}),
+    ...(audio.postNoiseFloorDbfs !== undefined ? { postNoiseFloorDbfs: audio.postNoiseFloorDbfs } : {}),
+    ...(audio.postHissFloorDbfs !== undefined ? { postHissFloorDbfs: audio.postHissFloorDbfs } : {}),
+    ...(audio.snrDb !== undefined ? { snrDb: audio.snrDb } : {}),
   };
   await ctx.store.update(id, (proj) => {
     proj.audioMetrics = audioMetrics;
@@ -370,6 +399,7 @@ export async function renderMotion(ctx: Ctx, id: string, job: JobContext, body: 
   if (!base) throw new Error("lock the cut before rendering motion");
   const templates = await ctx.library.templates();
   const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
+  await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "motion");
   const chosen = p.beats.filter((b) => b.templateSlug && b.shotType !== "a_roll" && (!body.beatIds || body.beatIds.includes(b.id)));
   const scenes = [];
@@ -389,7 +419,7 @@ export async function renderMotion(ctx: Ctx, id: string, job: JobContext, body: 
   const scenesFile = path.join(out, "scenes.json");
   await fs.writeFile(scenesFile, JSON.stringify(doc, null, 2));
   const res = await runEngine<{ outputPath: string; slices: Array<{ sceneId?: string; engine: string }> }>(
-    ctx.paths, "motion_render", ["render", scenesFile, "--out", path.join(out, "motion.mp4")], engineLogger(job, 0, 85),
+    ctx.paths, "motion_render", ["render", scenesFile, "--out", path.join(out, "motion.mp4")], engineLogger(job, 0, 85), {}, job.signal,
   );
   for (const s of res.slices) if (s.sceneId) job.log(`${s.sceneId}: ${s.engine}`);
   const stillsDir = path.join(ctx.store.dir(id), "stills");
@@ -515,6 +545,7 @@ export async function exportDeliverable(
   const p = await mustGet(ctx, id);
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   const dir = path.join(ctx.store.dir(id), "exports");
+  await ensureDiskSpace(dir);
   await fs.mkdir(dir, { recursive: true });
   const base = `${p.id}-${stamp()}`;
   let outputPath: string;

@@ -2,7 +2,7 @@ import type { Server } from "node:http";
 import { serve } from "@hono/node-server";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { WebSocketServer, type WebSocket } from "ws";
-import { createApp, createContext, type AppContext } from "./app.js";
+import { createApp, createContext, isAllowedLoopbackOrigin, type AppContext } from "./app.js";
 import { resolvePaths, type Paths } from "./paths.js";
 
 export interface RunningServer {
@@ -29,6 +29,11 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://x").pathname !== "/ws") return socket.destroy();
+    const origin = req.headers.origin;
+    if (origin && !isAllowedLoopbackOrigin(origin)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return socket.destroy();
+    }
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
   const broadcast = (msg: unknown) => {
