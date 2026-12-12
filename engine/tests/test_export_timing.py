@@ -1,0 +1,38 @@
+"""Test source and sequence frame counts with six-decimal cut coordinates."""
+from fractions import Fraction
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from xml.etree import ElementTree as ET
+
+from engine import motion_render as m
+
+
+class FrameTimingTest(unittest.TestCase):
+    def test_round_trip(self):
+        for rate in [Fraction(30), Fraction(24000, 1001), Fraction(30000, 1001), Fraction(60)]:
+            for n in [1, 1088, 1093, 1945, 72001]:
+                for how in ["floor", "ceil"]:
+                    self.assertEqual(m._frames(round(float(n / rate), 6), rate, how), n)
+
+    def test_adjacent_export_boundaries(self):
+        info = {"fps": 30.0, "hasVideo": True, "hasAudio": True, "durationSec": 64.833333}
+        doc = {"cutRanges": [
+            {"id": "first", "kept": True, "srcStart": 0, "srcEnd": 36.266667},
+            {"id": "second", "kept": True, "srcStart": 36.433333, "srcEnd": 64.833333},
+        ]}
+        with TemporaryDirectory() as d, patch.object(m, "probe", return_value=info):
+            src, xml, otio = (Path(d) / name for name in ["source.mp4", "cut.fcpxml", "cut.otio"])
+            verified = m.export_fcpxml(doc, src, xml)["verification"]
+            self.assertTrue(verified["ok"])
+            self.assertAlmostEqual(verified["durationSec"] * 30, 1940)
+            m.export_otio(doc, src, otio)
+            clips = json.loads(otio.read_text())["tracks"]["children"][0]["children"]
+            self.assertEqual(sum(c["source_range"]["duration"]["value"] for c in clips), 1940)
+            self.assertEqual(clips[-1]["media_references"]["DEFAULT_MEDIA"]["available_range"]["duration"]["value"], 1945)
+            tree = ET.parse(xml)
+            tree.findall(".//spine/asset-clip")[-1].set("start", "60s")
+            tree.write(xml)
+            self.assertFalse(m.verify_fcpxml(xml)["ok"])

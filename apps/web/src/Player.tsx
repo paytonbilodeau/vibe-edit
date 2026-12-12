@@ -1,3 +1,4 @@
+import { notesForVersion } from "@vibe-edit/shared";
 import {
   useEffect,
   useRef,
@@ -67,7 +68,7 @@ export function Player({
       ? p.sourceDurationSec || version?.durationSec || 1
       : version?.durationSec || p.sourceDurationSec || 1,
     fps = version?.fps || p.sourceFps || 30;
-  const activeNotes = p.notes.filter((n) => !n.resolvedInVersion);
+  const activeNotes = notesForVersion(p, version?.id);
 
   useEffect(() => {
     return () => {

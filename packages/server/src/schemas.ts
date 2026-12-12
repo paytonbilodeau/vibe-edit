@@ -28,6 +28,13 @@ export const createProjectJson = z.object({
   config: projectConfigPatch.optional(),
 });
 
+export const uploadMeta = z.object({
+  filename: z.string().min(1).max(512),
+  size: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  name: createProjectJson.shape.name,
+  config: projectConfigPatch.optional(),
+}).strict();
+
 export const cutPatch = z
   .object({ kept: z.boolean().optional(), srcStart: z.number().min(0).optional(), srcEnd: z.number().min(0).optional() })
   .strict();

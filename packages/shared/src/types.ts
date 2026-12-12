@@ -159,6 +159,7 @@ export interface QAReport {
   flashFrames: { timestampSec: number; durationSec: number; reason: string }[];
   lipSyncMaxDriftFrames: number;
   audioMetrics?: AudioMetrics;
+  safeZonesChecked?: boolean;
   safeZoneViolations: string[];
   blankFirstFrames: string[];
   notes: string[];
@@ -167,6 +168,8 @@ export interface QAReport {
 export interface VersionRecord {
   id: string; // e.g. "v1", "v2", "v3"
   parentId: string | null;
+  /** Locked render underneath this version. A restore's parent is the previous playhead, not this base. */
+  baseMasterId?: string;
   stage: "raw" | "first_cut" | "locked_master" | "motion_draft" | "final";
   title: string;
   prompt: string;
@@ -255,6 +258,7 @@ export interface JobStatus {
   progressPct: number;
   stageLabel: string;
   logs: string[];
+  exportWarning?: string;
   error?: string;
   startedAt: string;
   finishedAt?: string;

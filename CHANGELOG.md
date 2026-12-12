@@ -2,6 +2,15 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [1.5.0] - 2026-12-12
+
+- Choose one video to start. Stream large local imports with progress and cancellation, or open an existing path in place.
+- Find the next transcript match with Enter. Reduce invented closing lines in MLX Whisper and keep uncertain speech when the audio supports it.
+- Scope notes to matching media and restore the correct master, graphics and metrics from history.
+- See exports beside the player. Save checked files atomically, reject empty captions and distinguish unavailable safe-zone checks.
+- Preserve frame counts across rounding, mastering and timeline exports. Protect outer trim edges.
+- Restrict the preview route to project media and give desktop launches their own server.
+
 ## [1.4.1] - 2026-12-12
 
 - Seal the full macOS application bundle with an ad hoc signature, including the local Studio runtime.

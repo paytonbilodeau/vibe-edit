@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
 import type { JobStatus, ProjectConfig, ToolCheckResult } from "@vibe-edit/shared";
@@ -101,28 +102,73 @@ export function createApp(ctx: AppContext): Hono {
 
   app.get("/api/projects", async (c) => c.json({ projects: await store.list() }));
 
-  app.post("/api/projects", async (c) => {
+  // A browser File is already a stream. Bound disk writes, preserve backpressure and
+  // never serve an incomplete copy. The original name is display metadata only.
+  async function importStream(input: unknown, stream: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
+    const { filename, size, name, config } = S.uploadMeta.parse(input);
+    const ext = path.extname(filename).toLowerCase();
+    if (!stream || !/^\.(mp4|m4v|mov|mkv|webm|avi|mxf|mts|m2ts|mpg|mpeg|ogv|wav|m4a|mp3|aac|flac|ogg|opus)$/.test(ext))
+      throw new HTTPException(400, { message: "Choose a video or audio file, such as MP4, MOV, WebM or WAV." });
+    const uploads = path.join(paths.home, "uploads");
+    await fs.mkdir(uploads, { recursive: true });
+    await W.ensureDiskSpace(uploads, size + 256 * 1024 * 1024);
+    const dest = path.join(uploads, randomUUID() + ext);
+    const file = await fs.open(dest, "wx", 0o600);
+    try {
+      try {
+        const reader = stream.getReader();
+        let received = 0;
+        try {
+          for (;;) {
+            signal.throwIfAborted();
+            const { done, value } = await reader.read();
+            if (done) break;
+            received += value.byteLength;
+            if (received > size) throw new HTTPException(413, { message: "Video exceeds the declared file size." });
+            await file.writeFile(value);
+          }
+          if (received !== size) throw new HTTPException(400, { message: "Import interrupted. Choose the file again." });
+        } finally {
+          reader.releaseLock();
+        }
+      } finally {
+        await file.close();
+      }
+      signal.throwIfAborted();
+      return await store.create({ name, sourceVideoPath: dest, config: config as Partial<ProjectConfig> });
+    } catch (err) {
+      await fs.unlink(dest).catch(() => {});
+      throw err;
+    }
+  }
+
+  app.post("/api/projects/upload", async (c) => {
+    if (c.req.header("content-type") !== "application/octet-stream")
+      throw new HTTPException(415, { message: "Expected binary media." });
+    const header = c.req.header("x-vibe-upload") ?? "";
+    if (!header || header.length > 8192) throw new HTTPException(400, { message: "Missing or oversized file metadata." });
+    const input = S.uploadMeta.parse(JSON.parse(decodeURIComponent(header)));
+    const length = c.req.header("content-length");
+    if (length && Number(length) !== input.size) throw new HTTPException(400, { message: "File size changed during import." });
+    const p = await importStream(input, c.req.raw.body, c.req.raw.signal);
+    return c.json({ project: p }, 201);
+  });
+
+  // Preserve the older form API for small clients. Large files use the stream route.
+  app.post("/api/projects", bodyLimit({
+    maxSize: 128 * 1024 * 1024,
+    onError: (c) => c.json({error:"Use /api/projects/upload or a local file path for files over 128 MB."}, 413),
+  }), async (c) => {
     const type = c.req.header("content-type") ?? "";
     if (type.includes("multipart/form-data")) {
       const form = await c.req.parseBody();
       const file = form.video;
-      if (!(file instanceof File)) throw new HTTPException(400, { message: "multipart upload needs a `video` file field" });
-      const config = typeof form.config === "string" && form.config ? S.projectConfigPatch.parse(JSON.parse(form.config)) : undefined;
-      const uploads = path.join(paths.home, "uploads");
-      await fs.mkdir(uploads, { recursive: true });
-      const dest = path.join(uploads, `${randomUUID()}-${path.basename(file.name).replace(/[^\w.-]+/g, "_")}`);
-      const handle = await fs.open(dest, "wx", 0o600);
-      try {
-        const reader = file.stream().getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          await handle.writeFile(value);
-        }
-      } finally {
-        await handle.close();
-      }
-      const p = await store.create({ name: String(form.name || file.name), sourceVideoPath: dest, config: config as Partial<ProjectConfig> });
+      if (!(file instanceof File)) throw new HTTPException(400, { message: "multipart upload needs a video file field" });
+      const p = await importStream({
+        name: String(form.name || file.name).slice(0, 120),
+        size: file.size, filename: file.name,
+        config: typeof form.config === "string" && form.config ? JSON.parse(form.config) : undefined,
+      }, file.stream(), c.req.raw.signal);
       return c.json({ project: p }, 201);
     }
     const input = S.createProjectJson.parse(await body(c));
@@ -150,6 +196,15 @@ export function createApp(ctx: AppContext): Hono {
     const p = await project(c.req.param("id"));
     const prefix = `/api/projects/${p.id}/media/`;
     const rest = c.req.path.slice(c.req.path.indexOf(prefix) + prefix.length);
+    // A project also stores private state, logs and intermediate exports.
+    // Only expose media explicitly referenced by this project.
+    const url = prefix + rest;
+    if (rest !== "source" &&
+        !p.versions.some(v => v.videoUrl === url) &&
+        !p.beats.some(b => b.previewStillUrl === url) &&
+        !p.notes.some(n => n.annotatedFrameUrl === url)) {
+      throw new HTTPException(403, { message: "Not a published project preview" });
+    }
     const file = rest === "source" ? p.sourceVideoPath : await safeJoinReal(store.dir(p.id), rest);
     if (!file) throw new HTTPException(403, { message: "path outside project" });
     return serveFile(file, c.req.header("range"));
@@ -413,17 +468,19 @@ export function createApp(ctx: AppContext): Hono {
   app.get("/api/projects/:id/exports", async (c) => {
     const p = await project(c.req.param("id"));
     const root = path.join(store.dir(p.id), "exports");
-    if (!existsSync(root)) return c.json({ exports: [] });
+    if (!existsSync(root) || !(await fs.lstat(root)).isDirectory()) return c.json({ exports: [] });
     const items: Array<{ name: string; sizeBytes: number; format: string; createdAt: string; url: string; filePath: string }> = [];
     const scan = async (dir: string, prefix: string) => {
       const entries = await fs.readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
         const full = path.join(dir, entry.name);
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.name.startsWith(".")) continue;
         if (entry.isDirectory()) {
           await scan(full, rel);
         } else if (entry.isFile()) {
-          const stat = await fs.stat(full);
+          const stat = await W.inspectDeliverable(full);
+          if (!stat) continue;
           const ext = path.extname(entry.name).toLowerCase().replace(/^\./, "") || "file";
           const urlPath = rel.split("/").map(encodeURIComponent).join("/");
           items.push({
@@ -447,8 +504,12 @@ export function createApp(ctx: AppContext): Hono {
     const prefix = `/api/projects/${p.id}/exports/`;
     const rest = c.req.path.slice(c.req.path.indexOf(prefix) + prefix.length);
     const root = path.join(store.dir(p.id), "exports");
+    if (!existsSync(root) || !(await fs.lstat(root)).isDirectory()) throw new HTTPException(404);
     const file = await safeJoinReal(root, rest);
-    if (!file) throw new HTTPException(403, { message: "path outside exports" });
+    if (!file || path.relative(await fs.realpath(root), file).split(path.sep).some((part) => part.startsWith(".")) ||
+        !await W.inspectDeliverable(file)) {
+      throw new HTTPException(403, { message: "Not an exported file" });
+    }
     const safeName = path.basename(file).replace(/["\r\n]/g, "");
     return serveFile(file, c.req.header("range"), {
       "Content-Disposition": `attachment; filename="${safeName}"`,

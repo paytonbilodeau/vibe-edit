@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -99,6 +99,40 @@ describe("projects and media", () => {
     assert.equal(readFileSync(project.sourceVideoPath).length, readFileSync(other).length);
   });
 
+  test("stream an import without buffering multipart, preserving names and bytes", async () => {
+    const file = readFileSync(src);
+    const input = {name: "Café 01", filename:"camera.mov", size:file.length, config:{cutLevel:"tight"}};
+    const response = await req("/api/projects/upload", {
+      method:"POST", body:file, headers:{
+        "content-type":"application/octet-stream",
+        "x-vibe-upload":encodeURIComponent(JSON.stringify(input)),
+      },
+    });
+    assert.equal(response.status, 201);
+    const {project} = await json<{project:ProjectState}>(response);
+    assert.equal(project.name, input.name);
+    assert.equal(project.config.cutLevel,"tight");
+    assert.deepEqual(readFileSync(project.sourceVideoPath),file);
+    assert.equal(path.extname(project.sourceVideoPath),".mov");
+  });
+
+  test("bad, truncated and oversized media leave no partial copy or project", async () => {
+    const list = () => readdirSync(path.join(paths.home,"uploads")).sort();
+    const files = list();
+    const count = (await ctx.store.list()).length;
+    for (const [filename,size] of [["bad.mp4",5],["short.mov",6],["large.mp4",4],["wrong.html",5]] as const) {
+      const res = await req("/api/projects/upload",{method:"POST",body:"noise",headers:{
+        "content-type":"application/octet-stream",
+        "x-vibe-upload":encodeURIComponent(JSON.stringify({filename,size,name:"Bad"})),
+      }});
+      assert.ok(res.status >= 400 && res.status < 500);
+      assert.deepEqual(list(),files);
+    }
+    const big = await req("/api/projects",{method:"POST",body:"a",headers:{"content-type":"multipart/form-data","content-length":"200000000"}});
+    assert.equal(big.status,413);
+    assert.equal((await ctx.store.list()).length,count);
+  });
+
   test("byte-range streaming", async () => {
     const full = await req(`/api/projects/${projectId}/media/source`);
     assert.equal(full.status, 200);
@@ -115,6 +149,9 @@ describe("projects and media", () => {
     assert.equal(bad.status, 416);
     const escape = await req(`/api/projects/${projectId}/media/..%2F..%2F..%2Fetc%2Fpasswd`);
     assert.ok([403, 404].includes(escape.status));
+    for (const file of ["project.json", "waveforms.json", "exports/old.mp4", "work/test.jpg"]) {
+      assert.equal((await req(`/api/projects/${projectId}/media/${file}`)).status, 403);
+    }
   });
 
   test("waveform peaks", async () => {
@@ -221,6 +258,8 @@ describe("cut workflow (real engine)", () => {
       { id: "b", srcStart: 1, srcEnd: 2, recStart: 1, duration: 1, kept: false },
       { id: "c", srcStart: 2, srcEnd: 3, recStart: 1, duration: 1, kept: true },
     ];
+    assert.throws(() => applyRangePatch(ranges, "a", { srcStart: 0.033333 }), /outer edges/);
+    assert.throws(() => applyRangePatch(ranges, "c", { srcEnd: 2.966667 }), /outer edges/);
     const out = applyRangePatch(ranges, "a", { srcEnd: 1.4 });
     assert.equal(out[0].srcEnd, 1.4);
     assert.equal(out[1].srcStart, 1.4);

@@ -1,3 +1,4 @@
+import { notesForVersion } from "@vibe-edit/shared";
 import { useEffect, useRef, useState } from "react";
 import { Mic, Plus, BookmarkPlus, Trash2, Slash } from "lucide-react";
 import type {
@@ -117,7 +118,8 @@ export function Feedback({
     };
   }, [ctor, freeze]);
   const quote = spokenAt(p, anchor, version),
-    notes = p.notes.filter((n) => n.tab === tab && !n.resolvedInVersion);
+    notes = notesForVersion(p, version.id, tab);
+  const hidden = p.notes.filter(n => n.tab === tab && !n.resolvedInVersion).length - notes.length;
   function dictate() {
     if (listening) {
       recognition.current?.stop();
@@ -156,6 +158,7 @@ export function Feedback({
         <code>{String(notes.length).padStart(2, "0")}</code>
       </header>
       <div className="inset">
+        {hidden > 0 && <p className="other-notes">History has {hidden} open {hidden === 1 ? "note" : "notes"} on other versions. Restore one to review its notes.</p>}
         <div className="context">
           <code>@ {timecode(anchor)}</code>
           <span>

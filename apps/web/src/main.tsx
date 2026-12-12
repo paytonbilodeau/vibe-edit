@@ -150,6 +150,7 @@ function App() {
           <div className="project-select">
             <Folder size={14} />
             <select
+              disabled={busy}
               aria-label="Project selector"
               value={p?.id || ""}
               onChange={(e) => {
@@ -235,7 +236,7 @@ function App() {
         </div>
       </header>
       <main className="workspace">
-        <div className="workspace-line">
+        {p && <div className="workspace-line">
           <span>
             <i className="workspace-glyph" /> {tab === "submit" ? "First cut" : tab === "review" ? "Review" : "Finish"} <b>/</b>{" "}
             <strong>{p?.name || "New project"}</strong>
@@ -244,7 +245,7 @@ function App() {
             <History size={14} />
             History
           </button>}
-        </div>
+        </div>}
         {error && !sheet && (
           <div className="error" role="alert">
             {error}
@@ -254,7 +255,7 @@ function App() {
           </div>
         )}
         <Progress />
-        {tab === "submit" ? (
+        {sheet === "new" && !p ? null : tab === "submit" ? (
           <SubmitTab key={p?.id || "new"} newProject={() => setSheet("new")} />
         ) : tab === "review" ? (
           <ReviewTab />
