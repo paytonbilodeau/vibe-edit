@@ -2,6 +2,10 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [1.5.1] - 2026-12-12
+
+- Use the same frame rate from planning through export when proxy timestamps vary slightly. Avoid adding a frame at every cut when opening earlier projects.
+
 ## [1.5.0] - 2026-12-12
 
 - Choose one video to start. Stream large local imports with progress and cancellation, or open an existing path in place.

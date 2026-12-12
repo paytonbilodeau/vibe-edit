@@ -8,9 +8,23 @@ from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 from engine import motion_render as m
+from engine.common import timeline_rate
 
 
 class FrameTimingTest(unittest.TestCase):
+    def test_proxy_clock_and_legacy_ranges(self):
+        def clock(r, a):
+            return timeline_rate({"r_frame_rate": r, "avg_frame_rate": a})
+        self.assertEqual(clock("30/1", "1072800/35761"), "30/1")
+        self.assertEqual(clock("30/1", "30000/1001"), "30000/1001")
+        self.assertEqual(clock("90000/1", "24/1"), "24/1")
+        self.assertEqual(clock("0/0", "0/0"), "30/1")
+        rate = Fraction(30)
+        clips = [{"srcStart": 5.633491, "srcEnd": 23.667328},
+                 {"srcStart": 23.733997, "srcEnd": 31.500881}]
+        spans = [m._clip_frames(r, rate, 36000) for r in clips]
+        self.assertEqual(spans, [(169, 710), (712, 945)])
+
     def test_round_trip(self):
         for rate in [Fraction(30), Fraction(24000, 1001), Fraction(30000, 1001), Fraction(60)]:
             for n in [1, 1088, 1093, 1945, 72001]:

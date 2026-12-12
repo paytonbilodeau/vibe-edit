@@ -59,6 +59,20 @@ def _rate(value: str | None) -> float:
         return 0.0
 
 
+def timeline_rate(video: dict[str, Any]) -> str:
+    """Use one clock for planning, rendering and interchange.
+
+    A single irregular frame can shift avg_frame_rate on long proxies. Prefer
+    the nominal rate when the difference is less than one part in 10,000.
+    Real variable-rate sources can report a very large timebase as r_frame_rate.
+    """
+    nominal, average = video.get("r_frame_rate"), video.get("avg_frame_rate")
+    r, a = _rate(nominal), _rate(average)
+    if r > 0 and (a <= 0 or abs(r - a) <= r * 0.0001):
+        return nominal
+    return average if a > 0 else "30/1"
+
+
 def probe(path: str | Path) -> dict[str, Any]:
     """Return a compact probe: duration, fps, size, audio info and color tags."""
     out = run([FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)]).stdout
@@ -77,8 +91,8 @@ def probe(path: str | Path) -> dict[str, Any]:
         info.update({
             "width": int(video.get("width") or 0),
             "height": int(video.get("height") or 0),
-            "fps": _rate(video.get("avg_frame_rate")) or _rate(video.get("r_frame_rate")),
-            "fpsRational": video.get("r_frame_rate") or video.get("avg_frame_rate") or "30/1",
+            "fps": _rate(timeline_rate(video)),
+            "fpsRational": timeline_rate(video),
             "videoCodec": video.get("codec_name"),
             "pixFmt": video.get("pix_fmt"),
             "colorTransfer": video.get("color_transfer"),
