@@ -53,12 +53,30 @@ function App() {
   const [theme, setTheme] = useState(() =>
       localStorage.getItem("vibe.theme") === "light" ? "light" : "dark",
     ),
+    [zoom, setZoom] = useState(() => {
+      const saved = Number(localStorage.getItem("vibe.zoom"));
+      return Number.isFinite(saved) && saved >= 85 && saved <= 125 ? saved : 100;
+    }),
     [sheet, setSheet] = useState(""),
     [ready, setReady] = useState(false);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("vibe.theme", theme);
   }, [theme]);
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${(14 * zoom) / 100}px`;
+    localStorage.setItem("vibe.zoom", String(zoom));
+  }, [zoom]);
+  useEffect(() => {
+    const onNativeZoom = (e: Event) => {
+      const action = (e as CustomEvent<{ action?: string }>).detail?.action;
+      if (action === "in") setZoom((z) => Math.min(125, z + 5));
+      else if (action === "out") setZoom((z) => Math.max(85, z - 5));
+      else if (action === "reset") setZoom(100);
+    };
+    window.addEventListener("vibe:zoom", onNativeZoom);
+    return () => window.removeEventListener("vibe:zoom", onNativeZoom);
+  }, []);
   useEffect(() => {
     const w = window as unknown as {
       __VIBE_DESKTOP__?: boolean;
@@ -80,6 +98,23 @@ function App() {
   }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        if (e.key === "=" || e.key === "+") {
+          e.preventDefault();
+          setZoom((z) => Math.min(125, z + 5));
+          return;
+        }
+        if (e.key === "-") {
+          e.preventDefault();
+          setZoom((z) => Math.max(85, z - 5));
+          return;
+        }
+        if (e.key === "0") {
+          e.preventDefault();
+          setZoom(100);
+          return;
+        }
+      }
       if (
         sheet ||
         editable(e.target) ||
@@ -249,6 +284,7 @@ function App() {
                 ["Hold V", "Dictate a voice feedback note"],
                 ["/", "Open quick skill chips inside feedback box"],
                 ["1 / 2 / 3", "Switch between Studio workflow tabs"],
+                ["⌘/Ctrl + / - / 0", "Zoom interface in, out, or reset to 100%"],
                 ["?", "Show this keyboard shortcuts reference"],
               ].map(([k, desc]) => (
                 <div className="shortcut-row" key={k}>

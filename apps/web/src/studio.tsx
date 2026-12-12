@@ -144,6 +144,10 @@ function useStudioState() {
           setError(j.error || j.stageLabel);
           return;
         }
+        if (j.status === "cancelled") {
+          sessionStorage.removeItem("vibe.job");
+          return;
+        }
         if (j.status === "succeeded") {
           if (j.projectId && j.kind !== "setup_tool") {
             const { project: p } = await api<{ project: ProjectState }>(
@@ -186,6 +190,16 @@ function useStudioState() {
     sessionStorage.setItem("vibe.job", j.id);
     setJob(j);
   }
+  async function cancelJob() {
+    if (!job?.id) return;
+    const { job: j } = await api<{ job: JobStatus }>(
+      "jobs/" + encodeURIComponent(job.id) + "/cancel",
+      "POST",
+      {},
+    );
+    sessionStorage.removeItem("vibe.job");
+    setJob(j);
+  }
   const busy =
     pending > 0 || job?.status === "running" || job?.status === "queued";
   return {
@@ -199,6 +213,7 @@ function useStudioState() {
     run,
     patch,
     launch,
+    cancelJob,
     endpoint,
     busy,
     error,

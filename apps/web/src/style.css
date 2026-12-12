@@ -1419,6 +1419,50 @@ html[data-keyboard="true"] *::before {
   font-size: 10px;
   color: var(--subtle);
 }
+.job-cancel {
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--chrome);
+  border-color: var(--edge);
+}
+.wave-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.zoom-bar > button {
+  padding: 3px 7px;
+  font-size: 11px;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+}
+.version-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.version-strip > button {
+  padding: 4px 8px;
+  font-size: 11px;
+  gap: 5px;
+}
+.version-strip > button:disabled[aria-pressed="true"] {
+  opacity: 1;
+}
+.trim-delta {
+  color: var(--accent);
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 10px;
+}
+.audio-chip {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+}
 @starting-style {
   dialog[open] {
     opacity: 0;

@@ -1,3 +1,4 @@
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -61,6 +62,28 @@ fn port_listening(port: u16) -> bool {
     .is_ok()
 }
 
+/// Verify an already-listening local server is actually Vibe Edit (not an unrelated dev server on 4173).
+fn is_vibe_edit_server(port: u16) -> bool {
+    let Ok(addr) = format!("127.0.0.1:{port}").parse() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let req = format!("GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 1024];
+    let Ok(n) = stream.read(&mut buf) else {
+        return false;
+    };
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    resp.starts_with("HTTP/1.") && resp.contains("200") && resp.contains("\"workspaceRoot\"")
+}
+
 fn find_free_port(preferred: u16) -> u16 {
     if TcpListener::bind(("127.0.0.1", preferred)).is_ok() {
         return preferred;
@@ -101,8 +124,8 @@ fn resolve_server_entry(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
-    // Reuse an already running Vibe Edit server on default port 4173 if available
-    if port_listening(4173) {
+    // Reuse an already running Vibe Edit server on default port 4173 only if /api/health matches
+    if is_vibe_edit_server(4173) {
         return Some((4173, None));
     }
 
@@ -137,7 +160,7 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
 
 #[cfg(target_os = "macos")]
 fn install_native_menu(app: &tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{MenuBuilder, SubmenuBuilder};
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
     let app_menu = SubmenuBuilder::new(app, "Vibe Edit")
         .about(None)
         .separator()
@@ -156,6 +179,18 @@ fn install_native_menu(app: &tauri::App) -> tauri::Result<()> {
         .paste()
         .select_all()
         .build()?;
+    let zoom_in = MenuItemBuilder::with_id("view_zoom_in", "Zoom In")
+        .accelerator("CmdOrCtrl+=")
+        .build(app)?;
+    let zoom_out = MenuItemBuilder::with_id("view_zoom_out", "Zoom Out")
+        .accelerator("CmdOrCtrl+-")
+        .build(app)?;
+    let zoom_reset = MenuItemBuilder::with_id("view_zoom_reset", "Actual Size")
+        .accelerator("CmdOrCtrl+0")
+        .build(app)?;
+    let view_menu = SubmenuBuilder::new(app, "View")
+        .items(&[&zoom_in, &zoom_out, &zoom_reset])
+        .build()?;
     let window_menu = SubmenuBuilder::new(app, "Window")
         .minimize()
         .maximize()
@@ -163,7 +198,7 @@ fn install_native_menu(app: &tauri::App) -> tauri::Result<()> {
         .close_window()
         .build()?;
     let menu = MenuBuilder::new(app)
-        .items(&[&app_menu, &edit_menu, &window_menu])
+        .items(&[&app_menu, &edit_menu, &view_menu, &window_menu])
         .build()?;
     app.set_menu(menu)?;
     Ok(())
@@ -201,6 +236,20 @@ pub fn run() {
             let _ = window.eval(
                 "window.__VIBE_DESKTOP__ = true; document.documentElement.dataset.desktop = 'true';",
             );
+        })
+        .on_menu_event(|app_handle, event| {
+            let action = match event.id().as_ref() {
+                "view_zoom_in" => Some("in"),
+                "view_zoom_out" => Some("out"),
+                "view_zoom_reset" => Some("reset"),
+                _ => None,
+            };
+            if let (Some(act), Some(wv)) = (action, app_handle.get_webview_window("main")) {
+                let script = format!(
+                    "window.dispatchEvent(new CustomEvent('vibe:zoom', {{ detail: {{ action: '{act}' }} }}));"
+                );
+                let _ = wv.eval(&script);
+            }
         })
         .on_window_event(|window, event| {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {

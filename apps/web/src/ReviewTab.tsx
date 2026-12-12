@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { RotateCcw, Play, Scissors, FileText } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
-import { useStudio, timecode, editable } from "./studio";
+import { useStudio, api, timecode, editable } from "./studio";
 import { Player } from "./Player";
 import { Feedback } from "./Feedback";
 import { Waveform } from "./Waveform";
@@ -28,7 +28,7 @@ export function ReviewTab() {
   );
 }
 function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
-  const { patch, launch, endpoint, run, busy } = useStudio(),
+  const { patch, launch, endpoint, run, busy, merge } = useStudio(),
     video = useRef<HTMLVideoElement>(null),
     audio = useRef<HTMLAudioElement>(null);
   const [time, setTime] = useState(0),
@@ -103,7 +103,51 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
         <section className="panel">
           <header>
             <h2>{p.name}</h2>
-            <code>{version.id}</code>
+            <div className="version-strip" aria-label="Revision bar">
+              {p.versions.slice(-5).map((v) => {
+                const isActive = v.id === version.id;
+                const savedPct =
+                  p.sourceDurationSec > 0
+                    ? Math.round(
+                        ((p.sourceDurationSec - v.durationSec) /
+                          p.sourceDurationSec) *
+                          100,
+                      )
+                    : 0;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    disabled={busy || isActive}
+                    title={`${v.id} · ${v.title} (${timecode(v.durationSec)})`}
+                    onClick={() =>
+                      void run(async () => {
+                        const d = await api<{ project: ProjectState }>(
+                          endpoint("versions/" + v.id + "/restore"),
+                          "POST",
+                          {},
+                        );
+                        merge(d.project);
+                      })
+                    }
+                  >
+                    <code>{v.id}</code>
+                    {isActive && savedPct > 0 && (
+                      <span className="trim-delta">-{savedPct}%</span>
+                    )}
+                  </button>
+                );
+              })}
+              {p.audioMetrics && (
+                <code className="audio-chip" title="Verified mastered loudness and SNR">
+                  {p.audioMetrics.integratedLufs.toFixed(1)} LUFS
+                  {p.audioMetrics.snrDb !== undefined
+                    ? ` · SNR ${Math.round(p.audioMetrics.snrDb)}dB`
+                    : ""}
+                </code>
+              )}
+            </div>
           </header>
           <Player
             project={p}

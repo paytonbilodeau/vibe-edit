@@ -1,21 +1,21 @@
 # Vibe Edit: Upstream Engine Radar
 
-Last verified sync: `2026-12-11 17:28 UTC` (automated weekly CI-gated check).
+Last verified sync: `2026-12-12 12:38 UTC` (automated weekly CI-gated check).
 
 Vibe Edit monitors leading open-source video editing and audio projects every week so new rendering improvements, SFX packs, and UX lessons flow into our roadmap cleanly without breaking `main`.
 
 | Repository | Role in Vibe Edit | Latest Release | Head Commit | Stars |
 | --- | --- | --- | --- | ---: |
-| [`heygen-com/hyperframes`](https://github.com/heygen-com/hyperframes) | Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry | `v0.10.35` | `2c9e16fa2e` | 98,665 |
-| [`Leonxlnx/earshot`](https://github.com/Leonxlnx/earshot) | MIT open-source SFX catalog for selective voice-safe accents | `v1.0.0` | `7a7f7c5c70` | 6,912 |
-| [`Rikorose/DeepFilterNet`](https://github.com/Rikorose/DeepFilterNet) | Free local Rust neural denoiser for 4-mic audio mastering | `v0.5.6` | `7b14b895fe` | 5,216 |
-| [`SYSTRAN/faster-whisper`](https://github.com/SYSTRAN/faster-whisper) | MIT fast local Whisper speech-to-text for word-level cut timing | `v1.2.1` | `6cb639e707` | 27,436 |
+| [`heygen-com/hyperframes`](https://github.com/heygen-com/hyperframes) | Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry | `v0.10.38` | `c92a0ca758` | 98,918 |
+| [`Leonxlnx/earshot`](https://github.com/Leonxlnx/earshot) | MIT open-source SFX catalog for selective voice-safe accents | `v1.0.0` | `7a7f7c5c70` | 6,965 |
+| [`Rikorose/DeepFilterNet`](https://github.com/Rikorose/DeepFilterNet) | Free local Rust neural denoiser for 4-mic audio mastering | `v0.5.6` | `7b14b895fe` | 5,218 |
+| [`SYSTRAN/faster-whisper`](https://github.com/SYSTRAN/faster-whisper) | MIT fast local Whisper speech-to-text for word-level cut timing | `v1.2.1` | `6cb639e707` | 27,452 |
 
 ## Latest Upstream Highlights
 
-### `heygen-com/hyperframes` (`v0.10.35` · `2c9e16fa2e`)
-- **Latest default-branch commit:** fix(cli): avoid forced-shutdown flake on browser exit race and Linux zombies (#9868)
-- **Release notes excerpt:** # HyperFrames v0.10.35 Released on 2026-12-11. `hyperframes snapshot --elements` now writes the visible elements of each frame. Studio gets a new player scrubber, and renders and previews run faster.
+### `heygen-com/hyperframes` (`v0.10.38` · `c92a0ca758`)
+- **Latest default-branch commit:** perf(ci): run studio-server and cloud package tests in parallel test-server job (#10056)
+- **Release notes excerpt:** # HyperFrames v0.10.38 Released on 2026-12-12. Playing previews keep their cached copy when a clip file is rewritten, preventing sudden playback dropouts. Renders using full Chrome now verify static frames on one tab, an
 - **License / compatibility check:** Apache-2.0 (safe to study / integrate under open-source terms)
 
 ### `Leonxlnx/earshot` (`v1.0.0` · `7a7f7c5c70`)

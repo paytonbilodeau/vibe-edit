@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectState } from "@vibe-edit/shared";
 import { api, timecode } from "./studio";
 type Wave = { peaks: number[]; durationSec: number };
+const ZOOMS = [1, 2, 4, 8] as const;
+
 export function Waveform({
   project: p,
   time,
@@ -13,7 +15,20 @@ export function Waveform({
 }) {
   const ref = useRef<HTMLCanvasElement>(null),
     [wave, setWave] = useState<Wave>(),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [zoom, setZoom] = useState<(typeof ZOOMS)[number]>(1),
+    [layoutTick, setLayoutTick] = useState(0);
+  const colorsRef = useRef({
+    surface: "#141515",
+    accent: "#72dfa5",
+    waveOff: "#545b56",
+    ink: "#f2f0ef",
+  });
+  const sortedRanges = useMemo(
+    () => [...p.cutRanges].sort((a, b) => a.srcStart - b.srcStart),
+    [p.cutRanges],
+  );
+
   useEffect(() => {
     let active = true;
     api<Wave>("projects/" + p.id + "/waveform")
@@ -23,68 +38,122 @@ export function Waveform({
       active = false;
     };
   }, [p.id]);
+
+  // Observe container resizes and light/dark theme changes once instead of per playback tick.
   useEffect(() => {
     const canvas = ref.current;
-    if (!canvas || !wave) return;
-    function paint() {
-      if (!canvas || !wave) return;
-      const width = canvas.clientWidth,
-        h = 72,
-        scale = devicePixelRatio || 1;
-      canvas.width = width * scale;
-      canvas.height = h * scale;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      ctx.scale(scale, scale);
+    if (!canvas) return;
+    const readColors = () => {
       const css = getComputedStyle(canvas);
-      ctx.fillStyle = css.getPropertyValue("--surface");
-      ctx.fillRect(0, 0, width, h);
-      const ranges = [...p.cutRanges].sort((a, b) => a.srcStart - b.srcStart);
-      let ri = 0;
-      for (let x = 0; x < width; x += 3) {
-        const frac = x / width,
-          t = frac * wave.durationSec;
-        while (ri < ranges.length && ranges[ri].srcEnd <= t) ri++;
-        const cut = ranges[ri];
-        ctx.fillStyle = css.getPropertyValue(
-          cut && cut.srcStart <= t && !cut.kept ? "--wave-off" : "--accent",
-        );
-        const peak = Math.max(
-          1,
-          Math.min(
-            1,
-            Math.abs(wave.peaks[Math.floor(frac * wave.peaks.length)] || 0),
-          ) * 57,
-        );
-        ctx.fillRect(x, (h - peak) / 2, 2, peak);
-      }
-      ctx.fillStyle = css.getPropertyValue("--ink");
-      ctx.fillRect(
-        Math.min(width - 2, (time / (wave.durationSec || 1)) * width),
-        0,
-        2,
-        h,
-      );
-    }
-    const observer = new ResizeObserver(paint);
+      colorsRef.current = {
+        surface: css.getPropertyValue("--surface").trim() || "#141515",
+        accent: css.getPropertyValue("--accent").trim() || "#72dfa5",
+        waveOff: css.getPropertyValue("--wave-off").trim() || "#545b56",
+        ink: css.getPropertyValue("--ink").trim() || "#f2f0ef",
+      };
+      setLayoutTick((n) => n + 1);
+    };
+    const observer = new ResizeObserver(() => setLayoutTick((n) => n + 1));
     observer.observe(canvas);
-    const theme = new MutationObserver(paint);
+    const theme = new MutationObserver(readColors);
     theme.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["data-theme"],
     });
-    paint();
+    readColors();
     return () => {
       observer.disconnect();
       theme.disconnect();
     };
-  }, [p.cutRanges, wave, time]);
+  }, [wave]);
+
+  const totalDur = wave?.durationSec || p.sourceDurationSec || 1;
+  const viewDur = totalDur / zoom;
+  const viewStart =
+    zoom === 1
+      ? 0
+      : Math.max(0, Math.min(totalDur - viewDur, time - viewDur * 0.5));
+  const viewEnd = viewStart + viewDur;
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas || !wave) return;
+    let raf = requestAnimationFrame(() => {
+      const width = canvas.clientWidth;
+      if (!width) return;
+      const h = 72;
+      const scale = devicePixelRatio || 1;
+      const targetW = Math.round(width * scale);
+      const targetH = Math.round(h * scale);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      const { surface, accent, waveOff, ink } = colorsRef.current;
+      ctx.fillStyle = surface;
+      ctx.fillRect(0, 0, width, h);
+      let ri = 0;
+      while (ri < sortedRanges.length && sortedRanges[ri].srcEnd <= viewStart)
+        ri++;
+      const peakLen = wave.peaks.length;
+      for (let x = 0; x < width; x += 3) {
+        const t = viewStart + (x / width) * viewDur;
+        while (ri < sortedRanges.length && sortedRanges[ri].srcEnd <= t) ri++;
+        const cut = sortedRanges[ri];
+        ctx.fillStyle =
+          cut && cut.srcStart <= t && !cut.kept ? waveOff : accent;
+        const idx = Math.min(
+          peakLen - 1,
+          Math.max(0, Math.floor((t / totalDur) * peakLen)),
+        );
+        const peak = Math.max(
+          1,
+          Math.min(1, Math.abs(wave.peaks[idx] || 0)) * 57,
+        );
+        ctx.fillRect(x, (h - peak) / 2, 2, peak);
+      }
+      if (time >= viewStart && time <= viewEnd) {
+        ctx.fillStyle = ink;
+        ctx.fillRect(
+          Math.min(width - 2, ((time - viewStart) / viewDur) * width),
+          0,
+          2,
+          h,
+        );
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [sortedRanges, wave, time, viewStart, viewDur, viewEnd, totalDur, layoutTick]);
+
+  const timeFromClientX = (el: HTMLCanvasElement, clientX: number) => {
+    const r = el.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - r.left) / (r.width || 1)));
+    return Math.max(0, Math.min(totalDur, viewStart + frac * viewDur));
+  };
+
   if (error) return <small role="status">{error}</small>;
   return (
     <div className="wave">
       <div className="between">
         <strong>Source waveform</strong>
-        <code>{timecode(time)}</code>
+        <div className="wave-tools">
+          <div className="segments zoom-bar" aria-label="Waveform zoom">
+            {ZOOMS.map((z) => (
+              <button
+                key={z}
+                type="button"
+                aria-pressed={zoom === z}
+                onClick={() => setZoom(z)}
+              >
+                {z}x
+              </button>
+            ))}
+          </div>
+          <code>{timecode(time)}</code>
+        </div>
       </div>
       <canvas
         ref={ref}
@@ -94,6 +163,16 @@ export function Waveform({
         aria-valuemin={0}
         aria-valuemax={wave?.durationSec || 0}
         tabIndex={0}
+        onWheel={(e) => {
+          if (!e.ctrlKey && !e.metaKey) return;
+          e.preventDefault();
+          const idx = ZOOMS.indexOf(zoom);
+          const next =
+            e.deltaY < 0
+              ? Math.min(ZOOMS.length - 1, idx + 1)
+              : Math.max(0, idx - 1);
+          setZoom(ZOOMS[next]);
+        }}
         onKeyDown={(e) => {
           if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
             e.stopPropagation();
@@ -111,25 +190,19 @@ export function Waveform({
         }}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
-          const r = e.currentTarget.getBoundingClientRect();
-          seek(
-            Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) *
-              (wave?.durationSec || 0),
-          );
+          seek(timeFromClientX(e.currentTarget, e.clientX));
         }}
         onPointerMove={(e) => {
           if (e.buttons === 1) {
-            const r = e.currentTarget.getBoundingClientRect();
-            seek(
-              Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) *
-                (wave?.durationSec || 0),
-            );
+            seek(timeFromClientX(e.currentTarget, e.clientX));
           }
         }}
       />
       <small>
         {wave
-          ? "Mint spans are kept. Dim spans are cut."
+          ? zoom > 1
+            ? `Mint spans kept, dim spans cut · Showing ${timecode(viewStart)} – ${timecode(viewEnd)} (${zoom}x)`
+            : "Mint spans are kept. Dim spans are cut."
           : "Loading audio peaks…"}
       </small>
     </div>

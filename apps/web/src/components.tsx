@@ -48,14 +48,15 @@ export function Sheet({
   );
 }
 export function Progress() {
-  const { job, id } = useStudio();
+  const { job, id, cancelJob, run } = useStudio();
   if (!job || (job.kind !== "setup_tool" && job.projectId !== id)) return null;
+  const active = job.status === "running" || job.status === "queued";
   return (
     <>
       <div className="job" role="status">
         {job.status === "succeeded" ? (
           <CircleCheck size={16} />
-        ) : job.status === "failed" ? (
+        ) : job.status === "failed" || job.status === "cancelled" ? (
           <CircleAlert size={16} />
         ) : (
           <LoaderCircle size={16} />
@@ -63,6 +64,15 @@ export function Progress() {
         <span>{job.stageLabel}</span>
         <progress max={100} value={job.progressPct} />
         <code>{Math.round(job.progressPct)}%</code>
+        {active && (
+          <button
+            type="button"
+            className="job-cancel"
+            onClick={() => void run(cancelJob)}
+          >
+            Cancel
+          </button>
+        )}
       </div>
       {job.kind === "export_nle" &&
         job.status === "succeeded" &&

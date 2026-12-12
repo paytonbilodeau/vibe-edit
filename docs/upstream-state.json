@@ -1,22 +1,22 @@
 {
-  "updated_at": "2026-12-11 17:28 UTC",
+  "updated_at": "2026-12-12 12:38 UTC",
   "entries": [
     {
       "repo": "heygen-com/hyperframes",
-      "stars": 98665,
+      "stars": 98918,
       "default_branch": "main",
-      "latest_tag": "v0.10.35",
-      "release_date": "2026-12-11T16:30:49Z",
-      "head_sha": "2c9e16fa2e",
-      "head_commit": "fix(cli): avoid forced-shutdown flake on browser exit race and Linux zombies (#9868)",
-      "release_summary": "# HyperFrames v0.10.35 Released on 2026-12-11. `hyperframes snapshot --elements` now writes the visible elements of each frame. Studio gets a new player scrubber, and renders and previews run faster.",
+      "latest_tag": "v0.10.38",
+      "release_date": "2026-12-12T11:50:35Z",
+      "head_sha": "c92a0ca758",
+      "head_commit": "perf(ci): run studio-server and cloud package tests in parallel test-server job (#10056)",
+      "release_summary": "# HyperFrames v0.10.38 Released on 2026-12-12. Playing previews keep their cached copy when a clip file is rewritten, preventing sudden playback dropouts. Renders using full Chrome now verify static frames on one tab, an",
       "description": "Open-source AI video editor: edit your own footage, or create and remake any video with Claude Code, Codex or the free Studio app. Write HTML, render MP4. By HeyGen.",
       "role": "Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry",
       "license": "Apache-2.0"
     },
     {
       "repo": "Leonxlnx/earshot",
-      "stars": 6912,
+      "stars": 6965,
       "default_branch": "main",
       "latest_tag": "v1.0.0",
       "release_date": "2026-11-20T21:33:07Z",
@@ -29,7 +29,7 @@
     },
     {
       "repo": "Rikorose/DeepFilterNet",
-      "stars": 5216,
+      "stars": 5218,
       "default_branch": "main",
       "latest_tag": "v0.5.6",
       "release_date": "2023-08-31T18:33:46Z",
@@ -42,7 +42,7 @@
     },
     {
       "repo": "SYSTRAN/faster-whisper",
-      "stars": 27436,
+      "stars": 27452,
       "default_branch": "master",
       "latest_tag": "v1.2.1",
       "release_date": "2025-10-31T11:34:00Z",
