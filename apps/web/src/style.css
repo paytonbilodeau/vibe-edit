@@ -1529,3 +1529,54 @@ html[data-keyboard="true"] *::before {
   .drop { padding-inline: 9px; }
   .workspace-line > span, .workspace-line strong, .import, .drop { min-width: 0; }
 }
+
+/* Import has one primary action. Advanced setup stays out of the way until needed. */
+.welcome { max-width: 674px; margin: clamp(12px, 7vh, 86px) auto 0; padding: 0 8px; }
+.welcome .drop { min-height: clamp(288px, 42vh, 450px); border-radius: 18px; }
+.drop h1 { font-size: clamp(22px, 3vw, 32px); letter-spacing: -.045em; margin-top: 13px; }
+.drop p { line-height: 1.5; max-width: 40ch; }
+.drop button { padding: 11px 22px; border-radius: 9px; }
+.transfer { width: min(100%, 340px); overflow-wrap: anywhere; }
+.transfer progress { width: 100%; accent-color: var(--accent); display: block; margin: auto auto 20px; }
+.import summary, .finish-options summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.import summary { display: flex; align-items: center; justify-content: center; gap: 5px; padding-block: 7px; }
+.import summary::-webkit-details-marker { display: none; }
+.import summary::after { content: "+"; font-size: 16px; }
+.import details[open] summary::after { content: "−"; }
+.import summary svg { vertical-align: text-bottom; margin-right: 4px; }
+.import summary:hover, .finish-options summary:hover { color: var(--ink); }
+.import form { display: grid; gap: 14px; padding-block: 12px; }
+.example-project { gap: 14px; padding: 10px; border-radius: 12px; text-align: left; justify-content: flex-start; white-space: normal; }
+.example-project span { display: grid; gap: 4px; min-width: 0; }
+.example-project img { width: 88px; border-radius: 6px; }
+.example-project svg { margin: 0 8px 0 auto; flex-shrink: 0; }
+.example-project small { color: var(--muted); line-height: 1.4; }
+.finish-options summary { padding: 17px 18px; color: var(--ink); font-weight: 600; }
+.finish-options summary small { float: right; font-weight: 400; }
+.source-details h3 { overflow-wrap: anywhere; }
+.submit-grid .config { align-self: start; }
+.source-video { max-height: min(400px, 40vh); }
+@media(max-width: 600px) {
+  .welcome { margin-top: 10px; padding: 0; }
+  .example-project img { width: 64px; }
+  .example-project { gap: 10px; }
+  .import summary { font-size: 12px; }
+  .finish-options summary small { float: none; display: block; margin: 4px 0 0 15px; }
+}
+.finish-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.finish-nav h1 { font-size: 28px; letter-spacing: -.04em; }
+.finish-nav .segments { flex-wrap: wrap; }
+.finish-layout { display: grid; grid-template-columns: minmax(0,1fr) clamp(368px,30%,480px); gap: 16px; align-items: start; }
+.finish-layout > *, .finish-tools .toolbar > *, .feedback-form input { min-width: 0; }
+.finish-video .video-wrap, .finish-video .video-wrap > video { max-height: 46vh; }
+.finish-tools .toolbar { align-items: stretch; display: grid; grid-template-columns: 1fr; gap: 10px; }
+.finish-tools .toolbar > * { width: 100%; justify-content: center; }
+.finish-tools .toolbar .primary { padding: 12px; font-size: 14px; }
+.finish-tools .export-list { max-height: 40vh; overflow-y: auto; }
+.finish-tools .export-list-head, .finish-tools .context { align-items: flex-start; flex-direction: column; gap: 5px; }
+.other-notes { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.delivery-check summary { color: var(--muted); font-weight: 550; font-size: 13px; padding: 15px; cursor: pointer; border-top: 1px solid var(--line); }
+@media(max-width: 960px) {
+  .finish-layout { grid-template-columns: minmax(0, 1fr); }
+  .finish-tools .toolbar { grid-template-columns: minmax(0, 1fr); }
+}

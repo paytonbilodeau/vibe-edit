@@ -1,4 +1,6 @@
-import { promises as fs } from "node:fs";
+import { notesForVersion } from "@vibe-edit/shared";
+import { createReadStream, createWriteStream, promises as fs } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import type {
   AgentRuntimeId,
@@ -19,7 +21,7 @@ import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
 import { extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
-import type { ProjectStore } from "./store.js";
+import { assertEditCurrent, lockedMaster, type ProjectStore } from "./store.js";
 
 export interface Ctx {
   paths: Paths;
@@ -46,7 +48,7 @@ function stamp(): string {
 const MIN_RENDER_FREE_BYTES = 250 * 1024 * 1024;
 
 /** Pre-flight disk-space guard so heavy renders never corrupt exports on a nearly full drive. */
-async function ensureDiskSpace(dir: string, minBytes = MIN_RENDER_FREE_BYTES): Promise<void> {
+export async function ensureDiskSpace(dir: string, minBytes = MIN_RENDER_FREE_BYTES): Promise<void> {
   if (typeof fs.statfs !== "function") return;
   try {
     await fs.mkdir(dir, { recursive: true });
@@ -64,9 +66,9 @@ async function ensureDiskSpace(dir: string, minBytes = MIN_RENDER_FREE_BYTES): P
 }
 
 async function workDir(ctx: Ctx, id: string, label: string): Promise<string> {
-  const dir = path.join(ctx.store.dir(id), "work", `${label}-${stamp()}`);
+  const dir = path.join(ctx.store.dir(id), "work");
   await fs.mkdir(dir, { recursive: true });
-  return dir;
+  return fs.mkdtemp(path.join(dir, `${label}-${stamp()}-`));
 }
 
 function engineLogger(job: JobContext, from = 0, to = 100) {
@@ -82,8 +84,10 @@ async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
   return p;
 }
 
-async function saveCut(ctx: Ctx, id: string, res: CutResult, title: string, prompt: string, resolves: string[]): Promise<void> {
-  const { version } = await ctx.store.addVersion(id, {
+async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[]): Promise<void> {
+  await ctx.store.addVersion(source.id, {
+    source,
+    stem: res.outputWavPath,
     filePath: res.outputPath,
     stage: "first_cut",
     title,
@@ -93,12 +97,6 @@ async function saveCut(ctx: Ctx, id: string, res: CutResult, title: string, prom
     resolvesNoteIds: resolves,
     move: true,
   });
-  if (res.outputWavPath) {
-    const stems = await ctx.store.readSide<Stems>(id, "stems.json", {});
-    stems[version.id] = res.outputWavPath;
-    await ctx.store.writeSide(id, "stems.json", stems);
-  }
-  await ctx.store.writeSide(id, "cut_result.json", { words: res.words, cutRanges: res.cutRanges, removedSpans: res.removedSpans });
 }
 
 // ---------------------------------------------------------------------------- Tab 1/2: cutting
@@ -117,7 +115,8 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
     job.signal,
   );
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts`);
-  await saveCut(ctx, id, res, `First cut (${p.config.cutLevel})`, "", []);
+  job.signal.throwIfAborted();
+  await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", []);
   job.progress(100, "First cut ready");
 }
 
@@ -128,6 +127,9 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
   const i = list.findIndex((r) => r.id === rangeId);
   if (i < 0) throw new Error(`range ${rangeId} not found`);
   const r = list[i];
+  if ((!i && parsed.srcStart !== undefined && parsed.srcStart !== r.srcStart) ||
+      (i === list.length - 1 && parsed.srcEnd !== undefined && parsed.srcEnd !== r.srcEnd))
+    throw new Error("The outer edges of the source are fixed. Adjust an interior cut instead.");
   if (parsed.kept !== undefined) r.kept = parsed.kept;
   if (parsed.srcStart !== undefined) {
     const lo = i > 0 ? list[i - 1].srcStart : 0;
@@ -171,7 +173,9 @@ export async function applyCutFeedback(
   const p = await mustGet(ctx, id);
   let ranges = p.cutRanges;
   if (!p.cutRanges.length) throw new Error("run the first cut before applying feedback");
-  const notes = p.notes.filter((n) => body.noteIds?.includes(n.id));
+  const requested = new Set(body.noteIds);
+  const notes = notesForVersion(p, p.activeVersionId, "review").filter(n => requested.has(n.id));
+  if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
   let resolved: string[] = [];
   if (notes.length || body.prompt) {
     if (p.config.preferredAgent === "manual") {
@@ -194,7 +198,8 @@ export async function applyCutFeedback(
   const rangesFile = path.join(out, "ranges.json");
   await fs.writeFile(rangesFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
   const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", p.sourceVideoPath, "--ranges", rangesFile, "--out", out], engineLogger(job, 20, 95), {}, job.signal);
-  await saveCut(ctx, id, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
+  job.signal.throwIfAborted();
+  await saveCut(ctx, p, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
   job.progress(100, "New cut ready");
 }
 
@@ -216,12 +221,9 @@ export async function lockCut(
     await applyCutFeedback(ctx, id, job, {});
     job.signal.throwIfAborted();
   }
-  const p = await ctx.store.update(id, (proj) => {
-    if (proj.cutsPending) throw new Error("The cut changed during rendering. Review and try again.");
-    if (body.micProfile) proj.config.micProfile = body.micProfile;
-    if (body.colorGrade) proj.config.colorGrade = body.colorGrade;
-    if (body.customLutPath !== undefined) proj.config.customLutPath = body.customLutPath;
-  });
+  const source = await mustGet(ctx, id);
+  if (source.cutsPending) throw new Error("The cut changed during rendering. Review and try again.");
+  const p = { ...source, config: { ...source.config, ...body } };
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   if (!active) throw new Error("no version to lock; run the first cut");
   await ensureDiskSpace(ctx.store.dir(id));
@@ -252,20 +254,21 @@ export async function lockCut(
     ...(audio.postHissFloorDbfs !== undefined ? { postHissFloorDbfs: audio.postHissFloorDbfs } : {}),
     ...(audio.snrDb !== undefined ? { snrDb: audio.snrDb } : {}),
   };
-  await ctx.store.update(id, (proj) => {
-    proj.audioMetrics = audioMetrics;
-    proj.colorMetrics = {
-      detectedLog: color.detectedLog,
-      detectedHdr: color.detectedHdr ?? null,
-      hdrApplied: color.hdrApplied ?? false,
-      level: color.level,
-      lutPath: color.lutPath ?? null,
-      meanLumaDelta: color.meanLumaDelta,
-    };
-    proj.cutLocked = true;
-    proj.currentTab = "motion";
-  });
+  job.signal.throwIfAborted();
   await ctx.store.addVersion(id, {
+    source,
+    master: {
+      audioMetrics,
+      colorMetrics: {
+        detectedLog: color.detectedLog,
+        detectedHdr: color.detectedHdr ?? null,
+        hdrApplied: color.hdrApplied ?? false,
+        level: color.level,
+        lutPath: color.lutPath ?? null,
+        meanLumaDelta: color.meanLumaDelta,
+      },
+      config: body,
+    },
     filePath: final,
     stage: "locked_master",
     title: `Locked master (${p.config.micProfile}, ${p.config.colorGrade} grade)`,
@@ -281,7 +284,7 @@ export async function lockCut(
 /** Map source words to the output timeline of the current cut. */
 export function outputWords(p: ProjectState): WordTiming[] {
   const kept = p.cutRanges.filter((r) => r.kept);
-  if (!kept.length) return p.words;
+  if (!kept.length) return p.cutRanges.length ? [] : p.words;
   const out: WordTiming[] = [];
   for (const w of p.words) {
     const mid = (w.start + w.end) / 2;
@@ -346,6 +349,7 @@ export function planBeatsFor(p: ProjectState, templates: MotionTemplate[], style
 
 export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { styleId?: string; prompt?: string; sixtySecondTest?: boolean }): Promise<void> {
   const p = await mustGet(ctx, id);
+  lockedMaster(p);
   if (!p.words.length) throw new Error("no transcript words: beat planning needs Whisper (run `vibe-edit doctor`) or an agent");
   const styleId = body.styleId ?? p.config.activeStyleId;
   const style = styleId ? await ctx.library.getStyle(styleId) : null;
@@ -360,7 +364,9 @@ export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { s
     });
     beats = mergeBeats(beats, extractJson(reply), templates);
   }
+  job.signal.throwIfAborted();
   await ctx.store.update(id, (proj) => {
+    assertEditCurrent(proj, p);
     proj.beats = beats;
     if (styleId) proj.config.activeStyleId = styleId;
     proj.currentTab = "motion";
@@ -393,17 +399,24 @@ function mergeBeats(beats: MotionBeat[], reply: unknown, templates: MotionTempla
   });
 }
 
-export async function renderMotion(ctx: Ctx, id: string, job: JobContext, body: { beatIds?: string[]; engine?: ProjectState["config"]["preferredEngine"] }): Promise<void> {
+type RenderSelection = { beatIds?: string[]; engine?: ProjectState["config"]["preferredEngine"] };
+
+export async function renderMotion(ctx: Ctx, id: string, job: JobContext, body: RenderSelection): Promise<void> {
   const p = await mustGet(ctx, id);
-  const base = [...p.versions].reverse().find((v) => v.stage === "locked_master") ?? p.versions.find((v) => v.id === p.activeVersionId);
-  if (!base) throw new Error("lock the cut before rendering motion");
+  await renderDraft(ctx, p, job, body, p.beats);
+}
+
+async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: RenderSelection, plan: MotionBeat[], resolvesNoteIds?: string[]): Promise<void> {
+  const { id } = p;
+  const base = lockedMaster(p);
   const templates = await ctx.library.templates();
   const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "motion");
-  const chosen = p.beats.filter((b) => b.templateSlug && b.shotType !== "a_roll" && (!body.beatIds || body.beatIds.includes(b.id)));
+  const chosen = plan.filter((b) => b.templateSlug && b.shotType !== "a_roll" && (!body.beatIds || body.beatIds.includes(b.id)));
   const scenes = [];
   for (const b of chosen) {
+    if (!/^[\w-]+$/.test(b.id)) throw new Error("Invalid graphic beat ID.");
     const t = templates.find((x) => x.slug === b.templateSlug);
     const engine = body.engine ?? t?.engine ?? p.config.preferredEngine;
     const dir = t ? await ctx.library.templateDir(t.slug) : null;
@@ -422,22 +435,22 @@ export async function renderMotion(ctx: Ctx, id: string, job: JobContext, body: 
     ctx.paths, "motion_render", ["render", scenesFile, "--out", path.join(out, "motion.mp4")], engineLogger(job, 0, 85), {}, job.signal,
   );
   for (const s of res.slices) if (s.sceneId) job.log(`${s.sceneId}: ${s.engine}`);
-  const stillsDir = path.join(ctx.store.dir(id), "stills");
+  const stillsDir = path.join(ctx.store.dir(id), "stills", path.basename(out));
   await fs.mkdir(stillsDir, { recursive: true });
   const stills: Record<string, string> = {};
   for (const b of chosen) {
+    job.signal.throwIfAborted();
     const still = path.join(stillsDir, `${b.id}.jpg`);
     await runEngineStill(res.outputPath, (b.startSec + b.endSec) / 2, still).then(() => (stills[b.id] = ctx.store.mediaUrl(id, still))).catch(() => undefined);
   }
-  await ctx.store.update(id, (proj) => {
-    for (const b of proj.beats) {
-      if (chosen.some((c) => c.id === b.id)) {
-        b.status = "rendered";
-        if (stills[b.id]) b.previewStillUrl = stills[b.id];
-      }
-    }
+  job.signal.throwIfAborted();
+  const beats = plan.map((b): MotionBeat => {
+    if (chosen.some((c) => c.id === b.id)) return { ...b, status: "rendered", previewStillUrl: stills[b.id] };
+    return { ...b, status: b.status === "rendered" ? "planned" : b.status, previewStillUrl: undefined };
   });
-  await ctx.store.addVersion(id, { filePath: res.outputPath, stage: "motion_draft", title: `Motion draft (${chosen.length} beats)`, move: true });
+  await ctx.store.addVersion(id, {
+    source: p, beats, resolvesNoteIds, filePath: res.outputPath, stage: "motion_draft", title: `Motion draft (${chosen.length} beats)`, move: true,
+  });
   job.progress(100, "Motion draft ready");
 }
 
@@ -457,9 +470,12 @@ export async function applyMotionFeedback(
   body: { noteIds: string[]; prompt?: string; agent?: AgentRuntimeId },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
+  lockedMaster(p);
   const agent = body.agent ?? p.config.preferredAgent;
   if (agent === "manual") throw new Error("connect an agent (Claude, Codex, Antigravity or Cursor) to apply motion feedback");
-  const notes = p.notes.filter((n) => body.noteIds.includes(n.id));
+  const requested = new Set(body.noteIds);
+  const notes = notesForVersion(p, p.activeVersionId, "motion").filter(n => requested.has(n.id));
+  if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
   const templates = await ctx.library.templates();
   const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
   const instruction = [
@@ -470,14 +486,9 @@ export async function applyMotionFeedback(
   job.progress(10, `Asking ${agent}`);
   const reply = await runAgent(agent, motionPrompt(p.beats, templates, style, instruction), ctx.paths, { cwd: ctx.store.dir(id), onLine: (l) => job.log(l) });
   const beats = mergeBeats(p.beats, extractJson(reply), templates);
-  await ctx.store.update(id, (proj) => {
-    proj.beats = beats;
-  });
+  job.signal.throwIfAborted();
   job.progress(40, "Rendering revised beats");
-  await renderMotion(ctx, id, job, {});
-  await ctx.store.update(id, (proj) => {
-    for (const n of proj.notes) if (body.noteIds.includes(n.id)) n.resolvedInVersion = proj.activeVersionId ?? undefined;
-  });
+  await renderDraft(ctx, p, job, {}, beats, notes.map((n) => n.id));
 }
 
 // ---------------------------------------------------------------------------- sample project & exports
@@ -506,8 +517,27 @@ export async function createSampleProject(ctx: Ctx): Promise<ProjectState> {
   const ranges = path.join(out, "ranges.json");
   await fs.writeFile(ranges, JSON.stringify({ words, cutRanges }));
   const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", file, "--ranges", ranges, "--out", out]);
-  await saveCut(ctx, p.id, { ...res, words }, "Two pauses trimmed", "", []);
+  await saveCut(ctx, p, { ...res, words }, "Two pauses trimmed", "", []);
   return mustGet(ctx, p.id);
+}
+
+/** Single allowlist for staging, the export browser and direct attachment links. */
+export async function inspectDeliverable(file: string) {
+  if (!/^[^.].*\.(mp4|mov|wav|otio|fcpxml|srt|vtt)$/i.test(path.basename(file))) return null;
+  const stat = await fs.lstat(file).catch(() => null);
+  if (!stat?.isFile() || !stat.size) return null;
+  if (/\.(srt|vtt)$/i.test(file)) {
+    // Also hide empty/header-only captions left behind by older releases.
+    const handle = await fs.open(file, "r");
+    try {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096), 0, 4096, 0);
+      const head = buffer.toString("utf8", 0, bytesRead);
+      if (!/--> [\d:.,]+\r?\n[^\S\r\n]*\S/.test(head)) return null;
+    } finally {
+      await handle.close();
+    }
+  }
+  return stat;
 }
 
 export async function exportDeliverable(
@@ -516,38 +546,81 @@ export async function exportDeliverable(
   job: JobContext,
   format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "srt" | "vtt" | "wav_stem",
 ): Promise<string> {
+  const { signal } = job;
+  signal.throwIfAborted();
   const p = await mustGet(ctx, id);
+  if (p.cutsPending) throw new Error("Render or reset the pending cut changes before exporting.");
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   const dir = path.join(ctx.store.dir(id), "exports");
   await ensureDiskSpace(dir);
-  await fs.mkdir(dir, { recursive: true });
-  const base = `${p.id}-${stamp()}`;
-  let outputPath: string;
-  if (format === "mp4") {
-    if (!active) throw new Error("nothing to export yet");
-    outputPath = path.join(dir, `${base}.mp4`);
-    await fs.copyFile(active.videoPath, outputPath);
-    const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [outputPath, ...(p.audioMetrics ? ["--mic", p.audioMetrics.profile] : ["--skip-loudness"])]);
-    job.log(`QA ${qa.passed ? "passed" : "flagged"}: ${qa.notes.join("; ") || "no notes"}`);
-  } else if (format === "wav_stem") {
-    const src = active?.videoPath ?? p.sourceVideoPath;
-    outputPath = path.join(dir, `${base}-master.wav`);
-    await runEngine(ctx.paths, "motion_render", ["export", "--format", "wav_stem", "--source", src, "--out", outputPath], engineLogger(job, 0, 95));
-  } else if (format === "prores_alpha_plates") {
-    const scenes = p.beats.filter((b) => b.templateSlug).map((b) => ({ id: b.id, start: b.startSec, end: b.endSec, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "" }));
-    const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
-    const scenesFile = path.join(dir, `${base}-scenes.json`);
-    await fs.writeFile(scenesFile, JSON.stringify({ width: active?.width ?? p.sourceWidth, height: active?.height ?? p.sourceHeight, fps: active?.fps || p.sourceFps || 30, style: style ?? undefined, scenes }));
-    outputPath = path.join(dir, `${base}-plates`);
-    await runEngine(ctx.paths, "motion_render", ["export", "--format", format, "--scenes", scenesFile, "--out", outputPath], engineLogger(job, 0, 95));
-  } else {
-    if (!p.cutRanges.length) throw new Error("run the first cut before exporting a timeline");
-    const cutFile = path.join(dir, `${base}-cut.json`);
-    await fs.writeFile(cutFile, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
-    outputPath = path.join(dir, `${base}.${format}`);
-    await runEngine(ctx.paths, "motion_render", ["export", "--format", format, "--cut", cutFile, "--source", p.sourceVideoPath, "--fps", String(p.sourceFps || 30), "--out", outputPath], engineLogger(job, 0, 95));
+  if (!(await fs.lstat(dir)).isDirectory()) throw new Error("The export folder must be a local directory.");
+  // Outside the project's media routes, on the same volume as the final destination.
+  const stage = await fs.mkdtemp(path.join(ctx.paths.home, ".export-"));
+  const base = `${p.id}-${stamp()}-${path.basename(stage).slice(-6)}`;
+  const suffix = format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
+  const dest = path.join(dir, base + suffix);
+  const output = path.join(stage, base + suffix);
+  let label = `Exported ${format.toUpperCase()}`;
+  const runExport = (...args: string[]) => runEngine<{
+    cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
+  }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
+  try {
+    if (format === "mp4") {
+      if (!active) throw new Error("Render a version before exporting MP4.");
+      job.progress(10, "Checking picture and sound");
+      const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [
+        active.videoPath, ...(p.audioMetrics ? ["--mic", p.audioMetrics.profile] : ["--skip-loudness"]),
+      ], undefined, {}, signal);
+      const blank = qa.blankFirstFrames.map((note) => note.replace(`${path.basename(active.videoPath)}: `, ""));
+      const issues = [...qa.notes, ...blank, ...qa.safeZoneViolations];
+      if (qa.flashFrames.length) issues.push(`${qa.flashFrames.length} possible flash frames`);
+      if (!qa.passed) {
+        label = "MP4 saved · Review QA flags";
+        job.job.exportWarning = issues.join("; ") || "Review the picture and sound.";
+      }
+      job.log(`QA ${qa.passed ? "passed" : "flagged"}: ${issues.join("; ") || "no notes"}`);
+      job.progress(60, "Saving MP4");
+      await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
+    } else if (format === "wav_stem") {
+      await runExport("--source", active?.videoPath ?? p.sourceVideoPath);
+    } else if (format === "prores_alpha_plates") {
+      const scenes = p.beats.filter((b) => b.templateSlug && b.shotType !== "a_roll")
+        .map((b) => ({ id: b.id, start: b.startSec, end: b.endSec, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "" }));
+      if (!scenes.length) throw new Error("Add a graphic beat before exporting alpha plates.");
+      if (scenes.some((scene) => !/^[\w-]+$/.test(scene.id))) throw new Error("Invalid graphic beat ID.");
+      const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
+      const scenesFile = path.join(stage, "scenes.json");
+      await fs.writeFile(scenesFile, JSON.stringify({ width: active?.width ?? p.sourceWidth, height: active?.height ?? p.sourceHeight, fps: active?.fps || p.sourceFps || 30, style: style ?? undefined, scenes }));
+      await runExport("--scenes", scenesFile);
+      for (const scene of scenes) {
+        if (!await inspectDeliverable(path.join(output, `${scene.id}.mov`))) throw new Error("An alpha plate was missing or empty.");
+      }
+    } else {
+      const captions = format === "srt" || format === "vtt";
+      const words = captions ? p.words.filter((w) => w.word.trim().length > 0) : [];
+      const noCaptions = "No timed words in this cut. Keep a spoken range or rerun the first cut with transcription.";
+      if (captions && !words.length) throw new Error(noCaptions);
+      if (!p.cutRanges.some((r) => r.kept)) throw new Error("Keep at least one range before exporting a timeline.");
+      const cutFile = path.join(stage, "cut.json");
+      await fs.writeFile(cutFile, JSON.stringify({ cutRanges: p.cutRanges, words }));
+      const result = await runExport("--cut", cutFile, "--source", p.sourceVideoPath, "--fps", String(p.sourceFps || 30));
+      if (captions && !(result.cues && result.cues > 0)) throw new Error(noCaptions);
+      if (format === "fcpxml" && (!result.verification?.ok || !result.verification.clips)) throw new Error("Final Cut timeline verification failed.");
+      if (format === "otio" && !result.clips) throw new Error("The timeline has no clips.");
+    }
+    if (format !== "prores_alpha_plates" && !await inspectDeliverable(output)) throw new Error("The export was empty.");
+    assertEditCurrent(await mustGet(ctx, id), p);
+    signal.throwIfAborted();
+    // One rename publishes the complete file or the entire set of plates at once.
+    await fs.rename(output, dest);
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
   }
-  job.log(`OUTPUT ${outputPath}`);
-  job.progress(100, `Exported ${format}`);
-  return outputPath;
+  if (signal.aborted) {
+    await fs.rm(dest, { recursive: true, force: true });
+    signal.throwIfAborted();
+  }
+  job.log(`OUTPUT ${dest}`);
+  job.progress(100, label);
+  return dest;
 }

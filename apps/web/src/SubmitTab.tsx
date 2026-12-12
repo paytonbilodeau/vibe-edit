@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { ArrowRight, Check, Film, SlidersHorizontal } from "lucide-react";
 import type {
   ProjectConfig,
@@ -87,23 +86,17 @@ function MicArt({ type }: { type: MicProfile }) {
 }
 export function SubmitTab({ newProject }: { newProject: () => void }) {
   const { project, patch, launch, endpoint, busy, run } = useStudio();
-  const [draft, setDraft] = useState<Partial<ProjectConfig>>({
-    micProfile: "no_mic",
-    cutLevel: "balanced",
-    colorGrade: "normal",
-    useAuphonicIfConfigured: false,
-  });
-  const cfg = project?.config || draft;
+  if (!project) return <ImportSource />;
+  const cfg = project.config;
   function change(value: Partial<ProjectConfig>) {
-    if (project) void run(() => patch("config", value));
-    else setDraft((prev) => ({ ...prev, ...value }));
+    void run(() => patch("config", value));
   }
   return (
     <>
       <div className="page-title">
         <div>
-          <h1>{project ? "Set up your cut" : "Start with a video"}</h1>
-          <p>{project ? "Choose the pacing now. Audio and color wait until you lock the cut." : "Your original stays untouched. Try the sample to review two cuts without importing a file."}</p>
+          <h1>Set up your cut</h1>
+          <p>Choose a pace. Review every cut before applying sound and color.</p>
         </div>
       </div>
       <div className="submit-grid">
@@ -112,8 +105,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
             <Film size={18} />
             <h2>Source footage</h2>
           </header>
-          {project ? (
-            <>
+
               <video
                 key={project.sourceVideoUrl}
                 className="source-video"
@@ -138,17 +130,31 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                 </div>
                 <button onClick={newProject}>Import another source</button>
               </div>
-            </>
-          ) : (
-            <ImportSource config={draft} />
-          )}
         </section>
         <section className="panel config">
           <header>
             <SlidersHorizontal size={18} />
-            <h2>First cut settings</h2>
+            <h2>First cut</h2>
           </header>
           <fieldset disabled={busy}>
+            <div className="setting">
+              <h3>Pacing</h3>
+              <div className="cut-grid">
+                {cuts.map(([v, name, sub]) => (
+                  <button
+                    key={v}
+                    aria-pressed={cfg.cutLevel === v}
+                    onClick={() => change({ cutLevel: v })}
+                  >
+                    <strong>{name}</strong>
+                    <small>{sub}</small>
+                  </button>
+                ))}
+              </div>
+              <p>{cuts.find((c) => c[0] === cfg.cutLevel)?.[3]}</p>
+            </div>
+            <details className="finish-options">
+              <summary>Audio &amp; color <small>{microphones.find(m => m[0] === cfg.micProfile)?.[1] || "Raw"} · {cfg.colorGrade || "normal"} grade</small></summary>
             <div className="setting">
               <div className="between">
                 <h3>Microphone</h3>
@@ -190,24 +196,8 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                     change({ useAuphonicIfConfigured: e.target.checked })
                   }
                 />
-                Use my Auphonic key
+                Send audio to Auphonic using my key
               </label>
-            </div>
-            <div className="setting">
-              <h3>Cut &amp; breath level</h3>
-              <div className="cut-grid">
-                {cuts.map(([v, name, sub]) => (
-                  <button
-                    key={v}
-                    aria-pressed={cfg.cutLevel === v}
-                    onClick={() => change({ cutLevel: v })}
-                  >
-                    <strong>{name}</strong>
-                    <small>{sub}</small>
-                  </button>
-                ))}
-              </div>
-              <p>{cuts.find((c) => c[0] === cfg.cutLevel)?.[3]}</p>
             </div>
             <div className="setting">
               <div className="between">
@@ -249,6 +239,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                 </label>
               )}
             </div>
+            </details>
           </fieldset>
           <footer className="run-bar">
             <small>

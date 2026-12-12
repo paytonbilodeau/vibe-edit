@@ -334,8 +334,11 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         post_hiss = post_floors["hissDbfs"]
         progress(90, "Writing deliverable")
         if video_src and out.suffix.lower() in (".mp4", ".mov", ".m4v"):
-            ffmpeg(["-i", str(video_src), "-i", str(audio_out), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                    "-c:a", "copy", "-shortest", "-movflags", "+faststart", str(out)])
+            # Preserve every picture frame even when the audio ends a packet early.
+            picture = probe(video_src)
+            duration = picture.get("videoDuration") or picture["durationSec"]
+            ffmpeg(["-i", str(video_src), "-t", str(duration), "-i", str(audio_out), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                    "-c:a", "copy", "-movflags", "+faststart", str(out)])
         else:
             ffmpeg(["-i", str(audio_out), "-c:a", "copy", "-vn", str(out)])
     verify = measure_loudness(out)

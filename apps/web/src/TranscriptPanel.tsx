@@ -14,6 +14,7 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
 }) {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
+  const [visited, setVisited] = useState(false);
   const { words } = project;
   const tokens = useMemo(() => words.map(w => normalize(w.word)), [words]);
   const term = normalize(query);
@@ -31,16 +32,18 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
     if (!matches.length) return;
     const next = (cursor + delta + matches.length) % matches.length;
     setCursor(next);
+    setVisited(true);
     seekSource(words[matches[next]].start);
   }
   const hit = matches[cursor] ?? -1;
   const first = term ? Math.max(0, hit - 12) : cursor * 120;
+  const playingIndex = words.findIndex(w => w.start <= currentSourceTime && currentSourceTime < w.end);
   const last = term ? hit + term.split(" ").length + 18 : first + 120;
   return (
     <div className="inset stack">
       <label><span className="wrap"><Search size={14} /> Search words or a phrase</span>
-        <input type="search" value={query} placeholder="Find a take…" onChange={e => { setQuery(e.target.value); setCursor(0); }}
-          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); jump(e.shiftKey ? -1 : 0); } }} />
+        <input type="search" value={query} placeholder="Find a take…" onChange={e => { setQuery(e.target.value); setCursor(0); setVisited(false); }}
+          onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); jump(e.shiftKey ? -1 : visited ? 1 : 0); } }} />
       </label>
       {term ? <div className="between">
         <span aria-live="polite">{matches.length ? `${cursor + 1} of ${matches.length}` : "No matches"}</span>
@@ -51,6 +54,8 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
         </div>
       </div> : words.length > 120 && <div className="between">
         <button disabled={!cursor} onClick={() => setCursor(cursor - 1)}>Earlier</button>
+        <button disabled={playingIndex < 0 || (playingIndex >= first && playingIndex < last)}
+          onClick={() => setCursor(Math.floor(playingIndex / 120))}>At playhead</button>
         <button disabled={last >= words.length} onClick={() => setCursor(cursor + 1)}>Later</button>
       </div>}
       {(!term || hit >= 0) && <div className="transcript-words">

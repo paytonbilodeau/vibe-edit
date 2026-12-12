@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { notesForVersion } from "@vibe-edit/shared";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import {
   Undo2,
   Square,
@@ -79,13 +80,8 @@ export function MotionTab() {
     version = project?.versions.find((v) => v.id === project.activeVersionId);
   return (
     <>
-      <div className="page-title">
-        <div>
-          <h1>Motion &amp; style</h1>
-          <p>Circle fixes right on the frame, browse 24 live motion templates, lock your style, and export.</p>
-        </div>
-      </div>
-      <div className="subnav">
+      <div className="subnav finish-nav">
+        <h1>Finish</h1>
         <Choices
           label="Motion workspace"
           items={["Video & feedback", "Library & beats", "Style Lab"].map(
@@ -136,7 +132,7 @@ function MotionStage({
   p: ProjectState;
   version: VersionRecord;
 }) {
-  const { launch, endpoint, busy, run, job } = useStudio(),
+  const { launch, endpoint, busy, run, job, setError } = useStudio(),
     { add, remove } = useNotes(p);
   const video = useRef<HTMLVideoElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
@@ -158,14 +154,13 @@ function MotionStage({
       .then((res) => {
         if (active) setExportsList(res.exports);
       })
-      .catch(() => {});
+      .catch(() => { if (active) setError("Couldn’t read the export folder. Check project storage."); });
     return () => {
       active = false;
     };
   }, [p.id, job?.id, job?.status]);
-  const frameNotes = p.notes.filter(
+  const frameNotes = notesForVersion(p, version.id, "motion").filter(
     (n) =>
-      n.versionId === version.id &&
       n.marks.length &&
       Math.abs(n.timestampSec - time) < 0.5 / (version.fps || 30) &&
       !n.resolvedInVersion,
@@ -233,8 +228,9 @@ function MotionStage({
     move(e);
     stroke.current = null;
     const capture = document.createElement("canvas");
-    capture.width = v.videoWidth;
-    capture.height = v.videoHeight;
+    const scale = Math.min(1, 1920 / Math.max(v.videoWidth, v.videoHeight));
+    capture.width = Math.round(v.videoWidth * scale);
+    capture.height = Math.round(v.videoHeight * scale);
     const ctx = capture.getContext("2d");
     if (!ctx) return;
     const at = stamp.current;
@@ -274,15 +270,28 @@ function MotionStage({
   }
   const qa = version.qa,
     metrics = qa?.audioMetrics || p.audioMetrics,
-    ids = p.notes
-      .filter((n) => n.tab === "motion" && !n.resolvedInVersion)
+    ids = notesForVersion(p, version.id, "motion")
       .map((n) => n.id);
+  const hasCaptions = useMemo(
+    () => p.words.some(({ word, start, end }) => {
+      const mid = (start + end) / 2;
+      return word.trim() && p.cutRanges.some((r) => r.kept && r.srcStart <= mid && mid < r.srcEnd);
+    }),
+    [p.words, p.cutRanges],
+  );
+  const hasTimeline = p.cutRanges.some((r) => r.kept);
+  const hasGraphics = p.beats.some((b) => b.templateSlug && b.shotType !== "a_roll");
+  const exportingCaptions = format === "srt" || format === "vtt";
+  const exportBusy = busy || !!p.cutsPending;
+  const qaWarning = job?.projectId === p.id && job.kind === "export_nle" && job.status === "succeeded"
+    ? job.exportWarning
+    : undefined;
   function doExport(format: string) {
     void run(() => launch(endpoint("export"), { format }));
   }
   return (
-    <div className="stack">
-      <section className="panel">
+    <div className="finish-layout">
+      <section className="panel finish-video">
         <header>
           <h2>{p.name}</h2>
           <code>{version.id}</code>
@@ -364,11 +373,11 @@ function MotionStage({
             />
           }
         />
-        <div className="qa">
+        <details className="delivery-check"><summary>Quality checks</summary><div className="qa">
           <strong>QA</strong>
           <code>Flash frames · {qa?.flashFrames.length ?? "Unchecked"}</code>
           <code>
-            Lip sync · {qa ? qa.lipSyncMaxDriftFrames + " fr" : "Unchecked"}
+            A/V timing · {qa ? qa.lipSyncMaxDriftFrames + " fr" : "Unchecked"}
           </code>
           <code>
             {metrics
@@ -382,68 +391,65 @@ function MotionStage({
           </code>
           <code>
             Safe zones ·{" "}
-            {qa ? qa.safeZoneViolations.length + " violations" : "Unchecked"}
+            {qa?.safeZonesChecked ? qa.safeZoneViolations.length + " violations" : "Unchecked"}
           </code>
           {p.colorMetrics && <code>Grade · {p.colorMetrics.level}</code>}
-        </div>
+        </div></details>
       </section>
-      <Feedback
-        project={p}
-        version={version}
-        tab="motion"
-        anchor={anchor}
-        freeze={() => {
-          video.current?.pause();
-          setAnchor(video.current?.currentTime || 0);
-        }}
-      />
-      <div className="actions">
-        <button
-          className="primary"
-          disabled={busy || !ids.length}
-          onClick={() =>
-            void run(() =>
-              launch(endpoint("apply-motion-feedback"), { noteIds: ids }),
-            )
-          }
-        >
-          Apply Queued Feedback
-        </button>
-      </div>
+      <aside className="finish-tools">
       <section className="panel">
         <header>
           <h2>Export</h2>
+          <code>{version.width} × {version.height}</code>
         </header>
         <div className="toolbar inset">
-          <button disabled={busy} onClick={() => doExport("mp4")}>
+          <button className="primary" disabled={exportBusy} onClick={() => doExport("mp4")}>
+            <Download size={15} />
             Export MP4
           </button>
-          <button
-            disabled={busy}
+          {hasGraphics && <button
+            disabled={exportBusy}
+            title={hasGraphics ? "One transparent MOV per graphic beat" : "Add a graphic beat to export plates"}
             onClick={() => doExport("prores_alpha_plates")}
           >
             ProRes 4444 Alpha Plates
-          </button>
+          </button>}
           <select
             aria-label="Timeline export format"
+            aria-describedby={!hasCaptions ? "caption-help" : undefined}
             value={format}
             onChange={(e) => setFormat(e.target.value)}
           >
-            <option value="fcpxml">FCPXML · Final Cut / Resolve</option>
-            <option value="otio">OTIO · Editorial interchange</option>
-            <option value="srt">SRT · SubRip captions</option>
-            <option value="vtt">VTT · WebVTT captions</option>
+            <option value="fcpxml" disabled={!hasTimeline}>FCPXML · Final Cut / Resolve</option>
+            <option value="otio" disabled={!hasTimeline}>OTIO · Editorial interchange</option>
+            <option value="srt" disabled={!hasCaptions}>SRT · SubRip captions</option>
+            <option value="vtt" disabled={!hasCaptions}>VTT · WebVTT captions</option>
             <option value="wav_stem">WAV · Mastered 48 kHz audio stem</option>
           </select>
-          <button disabled={busy} onClick={() => doExport(format)}>
-            Export timeline
+          <button
+            disabled={exportBusy || (format !== "wav_stem" && !hasTimeline) || (exportingCaptions && !hasCaptions)}
+            onClick={() => doExport(format)}
+          >
+            {exportingCaptions ? "Export captions" : format === "wav_stem" ? "Export WAV" : "Export timeline"}
           </button>
         </div>
+        {!hasCaptions && (
+          <p className="inset" id="caption-help">
+            {p.words.length
+              ? "SRT and VTT need spoken words. Keep a spoken range in Review to enable captions."
+              : "For SRT and VTT captions, install Whisper in Setup and run the first cut again."}
+          </p>
+        )}
+        {qaWarning && (
+          <p className="inset" role="status">
+            <strong>Check the MP4 before sharing.</strong> {qaWarning}
+          </p>
+        )}
         {exportsList.length > 0 && (
           <div className="export-list">
             <div className="between export-list-head">
               <strong>Ready to download ({exportsList.length})</strong>
-              <small>Saved inside .vibe-edit/projects/{p.id}/exports</small>
+              <small>Saved in this project</small>
             </div>
             {exportsList.map((item) => (
               <div className="export-row" key={item.name}>
@@ -455,10 +461,14 @@ function MotionStage({
                 <div className="export-actions">
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(item.filePath);
-                      setCopiedPath(item.name);
-                      setTimeout(() => setCopiedPath(""), 1600);
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(item.filePath);
+                        setCopiedPath(item.name);
+                        setTimeout(() => setCopiedPath(""), 1600);
+                      } catch {
+                        setError("Copy unavailable. File saved at " + item.filePath);
+                      }
                     }}
                   >
                     {copiedPath === item.name ? (
@@ -483,6 +493,30 @@ function MotionStage({
           </div>
         )}
       </section>
+      <Feedback
+        project={p}
+        version={version}
+        tab="motion"
+        anchor={anchor}
+        freeze={() => {
+          video.current?.pause();
+          setAnchor(video.current?.currentTime || 0);
+        }}
+      />
+      {ids.length > 0 && <div className="actions">
+        <button
+          className="primary"
+          disabled={busy || !ids.length}
+          onClick={() =>
+            void run(() =>
+              launch(endpoint("apply-motion-feedback"), { noteIds: ids }),
+            )
+          }
+        >
+          Apply Queued Feedback
+        </button>
+      </div>}
+      </aside>
     </div>
   );
 }

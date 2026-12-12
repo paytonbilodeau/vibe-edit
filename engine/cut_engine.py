@@ -77,9 +77,38 @@ def _clean_words(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         start, end = float(w["start"]), float(w["end"])
         if end < start:
             start, end = end, start
+        probability = w.get("confidence", w.get("probability"))
+        if not (math.isfinite(start) and math.isfinite(end)):
+            continue
         out.append({"word": text, "start": round(start, 3), "end": round(end, 3),
-                    "confidence": round(float(w.get("confidence", w.get("probability", 1.0)) or 1.0), 3)})
+                    "confidence": round(float(probability if probability is not None else 1.0), 3)})
     return sorted(out, key=lambda w: w["start"])
+
+
+def trim_unsupported_tail(words: list[dict[str, Any]], sounds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Reject only a detached, low-confidence final phrase over room tone.
+
+    Some decoders pile many tokens onto a single frame. Those tokens count
+    neither as acoustic evidence nor as votes for dropping a phrase.
+    """
+    for i in range(len(words) - 1, max(0, len(words) - 128), -1):
+        start = words[i]["start"]
+        if start - words[i - 1]["end"] < 0.6:
+            continue
+        timed = [w for w in words[i:] if w["end"] > w["start"]]
+        if len(timed) < 4:
+            continue
+        if any(w["confidence"] >= 0.55 for w in timed):
+            break
+        if sum(w["confidence"] for w in timed) / len(timed) > 0.15:
+            continue
+        # Allow only tiny isolated clicks. Keep quiet speech, music and
+        # any other sustained sound even if the model is uncertain.
+        spans = [s["end"] - max(start - 0.15, s["start"]) for s in sounds if s["end"] > start - 0.15]
+        if sum(spans) > 0.15 or max(spans, default=0) >= 0.09:
+            break
+        return words[:i]
+    return words
 
 
 def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, str]:
@@ -91,8 +120,12 @@ def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, s
     if choice in ("auto", "mlx-whisper"):
         try:
             import mlx_whisper  # type: ignore
+            import inspect
+            options = {}
+            if "hallucination_silence_threshold" in inspect.signature(mlx_whisper.transcribe).parameters:
+                options["hallucination_silence_threshold"] = 1.0
             res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or "mlx-community/whisper-large-v3-turbo",
-                                         word_timestamps=True)
+                                         word_timestamps=True, temperature=0.0, **options)
             words = [w for seg in res.get("segments", []) for w in seg.get("words", [])]
             return _clean_words(words), "mlx-whisper"
         except Exception as exc:  # backend missing or failed: fall through
@@ -618,6 +651,11 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     hf_db = sounddet.window_db(raw_h, sr)
     levels = sounddet.analyze_levels(full_db, sounddet.WINDOW_MS / 1000.0, line_offset)
     duration = info["durationSec"] or levels["durationSec"]
+    if words:
+        before = len(words)
+        words = trim_unsupported_tail(words, levels["sounds"])
+        if len(words) < before:
+            log(f"Discarded {before - len(words)} low-confidence tokens over trailing room tone")
     progress(65, f"Planning {level} cut")
     result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
                   markers if markers is not None else DEFAULT_MARKERS)

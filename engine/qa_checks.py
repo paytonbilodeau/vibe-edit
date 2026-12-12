@@ -123,6 +123,7 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
         "checkedAt": datetime.now(timezone.utc).isoformat(),
         "flashFrames": flashes,
         "lipSyncMaxDriftFrames": drift,
+        "safeZonesChecked": bool(layout and layout.get("boxes")),
         "safeZoneViolations": safe,
         "blankFirstFrames": blank,
         "notes": notes,

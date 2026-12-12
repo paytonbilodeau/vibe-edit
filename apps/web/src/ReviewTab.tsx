@@ -1,3 +1,4 @@
+import { notesForVersion } from "@vibe-edit/shared";
 import { useEffect, useRef, useState } from "react";
 import { RotateCcw, Play, Scissors, FileText } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
@@ -36,8 +37,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const audit = p.cutRanges.filter(
       (c) => all || !c.kept || c.reason !== "speech",
     ),
-    noteIds = p.notes
-      .filter((n) => n.tab === "review" && !n.resolvedInVersion)
+    noteIds = notesForVersion(p, version.id, "review")
       .map((n) => n.id);
   const removed = p.cutRanges.filter(c => !c.kept);
   const saved = removed.reduce((n, c) => n + c.duration, 0);
@@ -221,6 +221,9 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               </button>
               {(() => {
                 const frame = 1 / (version.fps || p.sourceFps || 30);
+                const index = p.cutRanges.indexOf(chosen);
+                const left = p.cutRanges[index - 1], right = p.cutRanges[index + 1];
+                const canShrink = chosen.srcEnd - chosen.srcStart >= 2 * frame - 0.000001;
                 const nudge = (edge: "srcStart" | "srcEnd", frames: number) => {
                   const delta = frames * frame;
                   const next =
@@ -235,7 +238,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                         );
                   void run(() =>
                     patch("cuts/" + chosen.id, {
-                      [edge]: Number(next.toFixed(4)),
+                      [edge]: Number((Math.round(next / frame) * frame).toFixed(6)),
                     }),
                   );
                 };
@@ -244,7 +247,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                     <span>In</span>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !left || left.duration < 2 * frame - 0.000001}
                       title="Nudge cut start 1 frame earlier"
                       onClick={() => nudge("srcStart", -1)}
                     >
@@ -252,7 +255,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                     </button>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !left || !canShrink}
                       title="Nudge cut start 1 frame later"
                       onClick={() => nudge("srcStart", 1)}
                     >
@@ -261,7 +264,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                     <span>Out</span>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !right || !canShrink}
                       title="Nudge cut end 1 frame earlier"
                       onClick={() => nudge("srcEnd", -1)}
                     >
@@ -269,7 +272,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                     </button>
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !right || right.duration < 2 * frame - 0.000001}
                       title="Nudge cut end 1 frame later"
                       onClick={() => nudge("srcEnd", 1)}
                     >

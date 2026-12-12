@@ -219,7 +219,19 @@ def _t(frames: int, rate: Fraction) -> str:
 
 def _frames(sec: float, rate: Fraction, how: str = "round") -> int:
     x = sec * float(rate)
-    return int(math.floor(x + 1e-6) if how == "floor" else math.ceil(x - 1e-6) if how == "ceil" else round(x))
+    # Range times and ffprobe durations are serialized to six decimal places.
+    # Snap only within half a microsecond before rounding a boundary outwards.
+    if abs(x - round(x)) <= float(rate) * 0.5e-6 + 1e-8:
+        return round(x)
+    return math.floor(x) if how == "floor" else math.ceil(x) if how == "ceil" else round(x)
+
+
+def _clip_frames(item: dict[str, Any], rate: Fraction, available: int) -> tuple[int, int]:
+    start = _frames(item["srcStart"], rate, "floor")
+    end = min(available, _frames(item["srcEnd"], rate, "ceil"))
+    if start < 0 or end <= start or item["srcEnd"] * float(rate) > available + 1:
+        raise EngineError("Timeline range is outside the source video")
+    return start, end
 
 
 def kept_ranges(cut: dict[str, Any]) -> list[dict[str, Any]]:
@@ -235,7 +247,7 @@ def export_fcpxml(cut: dict[str, Any], source: Path, out: Path, cutaways: list[d
     res = ET.SubElement(root, "resources")
     ET.SubElement(res, "format", id="r1", frameDuration=_t(1, rate), width=str(w), height=str(h),
                   name=f"Vibe {w}x{h} {float(rate):.3f}")
-    src_frames = _frames(info["durationSec"], rate, "floor")
+    src_frames = _frames(info.get("videoDuration") or info["durationSec"], rate, "ceil")
     asset = ET.SubElement(res, "asset", id="r2", name=source.stem, start="0s", duration=_t(src_frames, rate),
                           hasVideo="1", hasAudio="1" if info["hasAudio"] else "0", format="r1",
                           audioSources="1", audioChannels=str(info.get("channels", 1) or 1),
@@ -256,7 +268,7 @@ def export_fcpxml(cut: dict[str, Any], source: Path, out: Path, cutaways: list[d
     kept = kept_ranges(cut)
     clips, offset = [], 0
     for r in kept:
-        f0, f1 = _frames(r["srcStart"], rate, "floor"), _frames(r["srcEnd"], rate, "ceil")
+        f0, f1 = _clip_frames(r, rate, src_frames)
         clips.append((r, f0, f1 - f0, offset))
         offset += f1 - f0
     seq = ET.SubElement(proj, "sequence", format="r1", duration=_t(offset, rate), tcStart="0s", tcFormat="NDF",
@@ -291,9 +303,15 @@ def verify_fcpxml(path: Path) -> dict[str, Any]:
     spine = seq.find("spine") if seq is not None else None
     if spine is None:
         return {"ok": False, "issues": ["no spine"]}
+    assets = {a.get("id"): Fraction(a.get("duration").rstrip("s")) for a in root.findall("resources/asset")}
     expect = Fraction(0)
     for clip in spine.findall("asset-clip"):
         off, dur = Fraction(clip.get("offset").rstrip("s")), Fraction(clip.get("duration").rstrip("s"))
+        start = Fraction(clip.get("start", "0s").rstrip("s"))
+        if start < 0 or dur <= 0 or start + dur > assets.get(clip.get("ref"), 0):
+            issues.append(f"clip outside source media at {float(off):.3f}s")
+        if (start * rate).denominator != 1:
+            issues.append(f"off-frame source in point at {float(off):.3f}s")
         if off != expect:
             issues.append(f"gap/overlap at {float(off):.3f}s")
         if (dur * rate).denominator != 1:
@@ -312,14 +330,15 @@ def verify_fcpxml(path: Path) -> dict[str, Any]:
 
 def export_otio(cut: dict[str, Any], source: Path, out: Path, name: str = "Vibe Edit") -> dict[str, Any]:
     info = probe(source)
-    rate = float(_fps_fraction(info.get("fps") or 30.0, info.get("fpsRational")))
+    exact_rate = _fps_fraction(info.get("fps") or 30.0, info.get("fpsRational"))
+    rate = float(exact_rate)
+    available = _frames(info.get("videoDuration") or info["durationSec"], exact_rate, "ceil")
 
     def rt(v: float) -> dict[str, Any]:
         return {"OTIO_SCHEMA": "RationalTime.1", "rate": rate, "value": v}
 
     def clip(r: dict[str, Any]) -> dict[str, Any]:
-        f0 = _frames(r["srcStart"], Fraction(rate).limit_denominator(1001), "floor")
-        f1 = _frames(r["srcEnd"], Fraction(rate).limit_denominator(1001), "ceil")
+        f0, f1 = _clip_frames(r, exact_rate, available)
         return {"OTIO_SCHEMA": "Clip.2", "name": r["id"], "enabled": True, "effects": [], "markers": [],
                 "metadata": {"vibe_edit": {"reason": r.get("reason"), "text": r.get("text", "")}},
                 "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(f0), "duration": rt(f1 - f0)},
@@ -327,7 +346,7 @@ def export_otio(cut: dict[str, Any], source: Path, out: Path, name: str = "Vibe 
                     "OTIO_SCHEMA": "ExternalReference.1", "name": source.name, "metadata": {},
                     "target_url": source.resolve().as_uri(),
                     "available_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(0),
-                                        "duration": rt(math.floor(info["durationSec"] * rate))}}},
+                                        "duration": rt(available)}}},
                 "active_media_reference_key": "DEFAULT_MEDIA"}
 
     kept = kept_ranges(cut)

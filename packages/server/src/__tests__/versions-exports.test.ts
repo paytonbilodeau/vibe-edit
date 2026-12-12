@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import type { AudioMetrics, MotionBeat } from "@vibe-edit/shared";
+import { createApp, createContext } from "../app.js";
+import { resolvePaths } from "../paths.js";
+import { exportDeliverable, renderMotion } from "../workflows.js";
+
+const tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-version-test-"));
+const paths = resolvePaths({ home: tmp, userHome: path.join(tmp, "home") });
+const ctx = createContext(paths);
+const app = createApp(ctx);
+const { store, jobs } = ctx;
+const a = path.join(tmp, "a.mp4");
+const b = path.join(tmp, "b.mp4");
+const cut = {
+  words: [{ word: "Keep", start: 0.1, end: 0.4 }, { word: "Omit", start: 0.7, end: 0.9 }],
+  cutRanges: [
+    { id: "r1", srcStart: 0, srcEnd: 0.5, duration: 0.5, recStart: 0, kept: true },
+    { id: "r2", srcStart: 0.5, srcEnd: 1, duration: 0.5, recStart: 0.5, kept: false },
+  ],
+};
+const beat: MotionBeat = {
+  id: "b001", startSec: 0.1, endSec: 0.45, spokenText: "Keep", templateSlug: "test",
+  shotType: "full_graphic", props: { text: "Keep" }, status: "planned",
+};
+const audio: AudioMetrics = {
+  profile: "off", denoiser: "bypass", integratedLufs: -16, truePeakDbtp: -2, sampleRate: 48000, channels: 1,
+};
+
+before(() => {
+  for (const [file, source] of [[a, "testsrc2"], [b, "color=c=black"]]) {
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+      source + (file === a ? "=" : ":") + "s=320x180:r=30:d=1", "-f", "lavfi", "-i",
+      "sine=f=440:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", file]);
+  }
+});
+after(() => rmSync(tmp, { recursive: true, force: true }));
+
+async function project(filePath = a) {
+  const { id } = await store.create({ name: "Example", sourceVideoPath: filePath });
+  await store.addVersion(id, { filePath, stage: "first_cut", title: "First cut", cut });
+  return id;
+}
+
+const deliver = (id: string, format: Parameters<typeof exportDeliverable>[3]) =>
+  jobs.wait(jobs.start(id, "export_nle", async (j) => { await exportDeliverable(ctx, id, j, format); }).id);
+
+test("restoring motion from branch A after locking B re-renders A's picture, sound and graphics", async () => {
+  const id = await project();
+  const master = await store.addVersion(id, {
+    filePath: a, stage: "locked_master", title: "A", master: { audioMetrics: audio, colorMetrics: { level: "off", detectedLog: null } },
+  });
+  assert.equal(master.project.cutLocked, true);
+  const motion = await store.addVersion(id, { filePath: a, stage: "motion_draft", title: "A motion", beats: [beat] });
+  const recut = await store.addVersion(id, {
+    filePath: b, stage: "first_cut", title: "B", cut: { ...cut, words: [], cutRanges: cut.cutRanges.slice(0, 1) },
+  });
+  assert.deepEqual(recut.project.beats, []);
+  assert.equal(recut.project.audioMetrics, undefined);
+  assert.equal(recut.project.colorMetrics, undefined);
+  const rerender = () => jobs.wait(jobs.start(id, "render_motion", (j) => renderMotion(ctx, id, j, { engine: "canvas" })).id);
+  assert.match((await rerender()).error ?? "", /lock the current cut/i);
+  const other = await store.addVersion(id, {
+    filePath: b, stage: "locked_master", title: "B", master: { colorMetrics: { level: "heavy", detectedLog: null } },
+  });
+  await store.update(id, (p) => { p.beats = [{ ...beat, spokenText: "Other" }]; });
+  const restored = await store.restore(id, motion.version.id);
+  assert.equal(restored.versions.at(-1)?.parentId, other.version.id);
+  assert.equal(restored.versions.at(-1)?.baseMasterId, master.version.id);
+  assert.deepEqual(restored.beats, [beat]);
+  assert.deepEqual(restored.cutRanges, cut.cutRanges);
+  assert.deepEqual(restored.words, cut.words);
+  assert.deepEqual(restored.audioMetrics, audio);
+  assert.equal(restored.colorMetrics?.level, "off");
+  const done = await rerender();
+  assert.equal(done.status, "succeeded", done.error);
+  const work = path.join(store.dir(id), "work");
+  const scene = JSON.parse(readFileSync(path.join(work, readdirSync(work)[0], "scenes.json"), "utf8"));
+  assert.equal(scene.base, master.version.videoPath);
+  assert.equal(scene.audio, master.version.videoPath);
+  assert.equal(scene.scenes[0].text, "Keep");
+  const draft = (await store.get(id))!;
+  assert.equal(draft.beats[0].status, "rendered");
+  const preview = draft.beats[0].previewStillUrl!;
+  assert.equal((await app.request(preview)).status, 200);
+  await store.restore(id, other.version.id);
+  const restoredAgain = await store.restore(id, draft.activeVersionId!);
+  assert.deepEqual(restoredAgain.beats, draft.beats);
+  assert.equal(restoredAgain.versions.at(-1)?.baseMasterId, master.version.id);
+});
+
+test("legacy restore reconstructs provenance from its original, never the newer parent or its stale edits", async () => {
+  const id = await project();
+  const master = await store.addVersion(id, { filePath: a, stage: "locked_master", title: "A" });
+  const original = await store.addVersion(id, { filePath: a, stage: "motion_draft", title: "Draft" });
+  await store.addVersion(id, { filePath: b, stage: "locked_master", title: "B" });
+  const p = structuredClone(await store.restore(id, original.version.id));
+  for (const version of p.versions) delete version.baseMasterId;
+  await store.writeSide(id, "project.json", p);
+  await store.writeSide(id, `versions/${p.activeVersionId}.cuts.json`, cut);
+  const reopened = createContext(paths).store;
+  assert.equal((await reopened.get(id))?.versions.at(-1)?.baseMasterId, master.version.id);
+  await reopened.update(id, (x) => { x.beats = [beat]; x.audioMetrics = audio; });
+  const restored = await reopened.restore(id, p.activeVersionId!);
+  assert.deepEqual(restored.beats, []);
+  assert.equal(restored.audioMetrics, undefined);
+  assert.equal(restored.cutLocked, true);
+  assert.deepEqual(restored.cutRanges, cut.cutRanges);
+  p.versions.at(-1)!.title = "Restore of v999: missing";
+  await store.writeSide(id, "project.json", p);
+  assert.equal((await createContext(paths).store.get(id))?.cutLocked, false);
+});
+
+test("stale render cannot overwrite a newer cut", async () => {
+  const id = await project();
+  const source = (await store.get(id))!;
+  await store.update(id, (p) => { p.cutsPending = true; p.cutRanges[0].kept = false; });
+  await assert.rejects(store.addVersion(id, { filePath: a, stage: "locked_master", title: "Late", source }), /edit changed/i);
+  assert.equal((await store.get(id))!.activeVersionId, source.activeVersionId);
+  assert.equal((await store.get(id))!.cutsPending, true);
+  assert.match((await deliver(id, "mp4")).error ?? "", /pending cut/i);
+});
+
+test("empty transcripts and transcripts wholly outside kept ranges cannot publish empty caption files", async () => {
+  const id = await project();
+  for (const words of [[], [cut.words[1]]]) {
+    await store.update(id, (p) => { p.words = words; });
+    for (const format of ["srt", "vtt"] as const) {
+      assert.match((await deliver(id, format)).error ?? "", /no timed words/i);
+    }
+  }
+  assert.match((await deliver(id, "prores_alpha_plates")).error ?? "", /graphic beat/i);
+  assert.deepEqual(readdirSync(path.join(store.dir(id), "exports")), []);
+  assert.equal(readdirSync(tmp).some((f) => f.startsWith(".export-")), false);
+});
+
+test("real caption, NLE, audio and plate exports expose only nonempty deliverables, including on older projects", async () => {
+  const id = await project();
+  await store.update(id, (p) => { p.beats = [beat]; });
+  const root = path.join(store.dir(id), "exports");
+  for (const format of ["srt", "vtt", "fcpxml", "otio", "wav_stem", "prores_alpha_plates"] as const) {
+    const done = await deliver(id, format);
+    assert.equal(done.status, "succeeded", done.error);
+  }
+  assert.equal(readdirSync(root).length, 6);
+  assert.equal(readdirSync(tmp).some((f) => f.startsWith(".export-")), false);
+  const url = `/api/projects/${id}/exports`;
+  for (const name of ["old-cut.json", "old-scenes.json", "old.srt", "old.vtt", "empty.mp4", ".pending.mov"]) {
+    writeFileSync(path.join(root, name), name.endsWith(".json") ? "private" : name.endsWith(".vtt") ? "WEBVTT\n\n" : "");
+    assert.equal((await app.request(`${url}/${name}`)).status, 403);
+  }
+  const { exports } = await (await app.request(url)).json() as { exports: { url: string; format: string }[] };
+  assert.deepEqual(exports.map((e) => e.format).sort(), ["fcpxml", "mov", "otio", "srt", "vtt", "wav"]);
+  for (const item of exports.filter((e) => ["srt", "vtt"].includes(e.format))) {
+    const text = await (await app.request(item.url)).text();
+    assert.match(text, /Keep/);
+    assert.doesNotMatch(text, /Omit/);
+  }
+});
+
+test("cancelling after QA leaves no MP4, and an intentional blank opener gets an explicit advisory", async () => {
+  const id = await project(b);
+  const root = path.join(store.dir(id), "exports");
+  await assert.rejects(new Promise<void>((resolve, reject) => {
+    jobs.start(id, "export_nle", async (j) => {
+      try {
+        await exportDeliverable(ctx, id, { ...j, log(line) {
+          if (line.startsWith("QA ")) jobs.cancel(j.job.id);
+        } }, "mp4");
+        resolve();
+      } catch (error) { reject(error); }
+    });
+  }), /abort|cancel/i);
+  assert.deepEqual(readdirSync(root), []);
+  assert.equal(readdirSync(tmp).some((f) => f.startsWith(".export-")), false);
+  const done = await deliver(id, "mp4");
+  assert.equal(done.status, "succeeded", done.error);
+  assert.match(done.stageLabel, /review qa flags/i);
+  assert.match(done.logs.join("\n"), /first frame is blank/);
+  assert.match(done.exportWarning ?? "", /^first frame is blank/);
+  assert.deepEqual(readFileSync(path.join(root, readdirSync(root)[0])), readFileSync(b));
+});
+
+test("a failed QA process cannot leave an MP4 in the download list", async () => {
+  const id = await project();
+  const projectState = (await store.get(id))!;
+  writeFileSync(projectState.versions[0].videoPath, "damaged test render");
+  const done = await deliver(id, "mp4");
+  assert.equal(done.status, "failed");
+  assert.match(done.error ?? "", /qa_checks/);
+  assert.deepEqual(readdirSync(path.join(store.dir(id), "exports")), []);
+  assert.equal(readdirSync(tmp).some((f) => f.startsWith(".export-")), false);
+});

@@ -50,13 +50,15 @@ Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+,
 
 ### 1. Drop your footage and pick your defaults
 
-Drop in a talking-head video, tutorial, or screen recording (or click **Try sample project** to test the full workflow with zero footage). Pick your microphone type, cut tightness (`Tight`, `Balanced`, or `Conservative`), and color grade (`Off`, `Light`, `Normal`, or `Heavy` with auto-Log detection).
+Choose a video or drag it in. The browser copies it to the local project store with progress and cancel controls. Drag onto the desktop app or expand **Use a local file path** to edit in place. Leave the original at that path.
+
+Pick **Tight**, **Balanced** or **Conservative** pacing. Open **Audio & color** to change the mic profile or grade. Those settings apply after you approve the edit. **Try sample project** opens a ready-to-review story with two pauses.
 
 <p align="center">
-  <img src="assets/readme/studio-submit.png" width="100%" alt="Vibe Edit Tab 1 First cut showing the video dropzone, Try sample project button, 4 microphone cards, cut level choices, and auto-Log color grade." />
+  <img src="assets/readme/studio-submit.png" width="100%" alt="Vibe Edit import, with Choose video, local path and a Field Notes sample project." />
 </p>
 
-Vibe Edit measures your clip's actual room-tone floor, removes dead air and spoken retake markers (`"cut cut"`, `"full stop restart"`, `"command ... command"`), protects consonant tails so words never clip, and renders `v1` in a single FFmpeg pass so audio stays locked to video.
+The first cut uses room tone and optional word timing. Review the opening, closing, and every spoken restart. Transcription can miss speech or add words. In **Transcript**, press Enter to advance through matches, Shift+Enter to go back or **At playhead** to return to your position.
 
 ### 2. Review at up to 3x and lock the cut
 
@@ -128,6 +130,8 @@ Click **Setup** in the top bar of Vibe Edit Studio (or run `vibe-edit connect-mc
 ## Desktop app
 
 [Download the latest desktop build](https://github.com/paytonbilodeau/vibe-edit/releases/latest). Install Node.js 20+, Python 3, FFmpeg and ffprobe first. The Mac builds use an ad hoc signature for integrity. They have no Apple Developer ID or notarization, so macOS may ask for verification. The local Studio in your browser is also available from the source checkout.
+
+The desktop launcher uses `VIBE_EDIT_PYTHON` when set. Otherwise it checks for a trusted virtual environment named `python-env` inside its application data directory (on Mac, `~/Library/Application Support/com.vibeeditors.vibeedit/`). This lets a Finder launch use installed speech tools. Without that environment it uses system Python. Keep the model cache local if you need to work offline.
 
 Prefer a native desktop app instead of a browser tab? `apps/desktop/` wraps Vibe Edit Studio in a lightweight **Tauri 2** desktop shell (`Vibe Edit.app`) with native macOS titlebar integration, native `Cmd+C/V/Z` shortcuts, zero-copy video drag-and-drop, and automatic local server startup:
 

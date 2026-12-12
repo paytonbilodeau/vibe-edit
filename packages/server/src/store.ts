@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createReadStream, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { FeedbackNote, ProjectConfig, ProjectState, QAReport, VersionRecord } from "@vibe-edit/shared";
 import { probeMedia } from "./media.js";
 import type { Paths } from "./paths.js";
@@ -32,6 +33,51 @@ async function writeAtomic(file: string, data: string): Promise<void> {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   await fs.writeFile(tmp, data);
   await fs.rename(tmp, file);
+}
+
+type VersionSnapshot = Pick<ProjectState, "words" | "cutRanges" | "joinMetrics" | "audioMetrics" | "colorMetrics"> & {
+  beats?: ProjectState["beats"];
+  activeStyleId?: string;
+};
+
+function snapshotOf(p: ProjectState): VersionSnapshot {
+  const { words, cutRanges, joinMetrics, audioMetrics, colorMetrics, beats } = p;
+  return { words, cutRanges, joinMetrics, audioMetrics, colorMetrics, beats, activeStyleId: p.config.activeStyleId };
+}
+
+/** Older restores copied the title and hash but pointed parentId at the version they replaced. */
+function hydrateVersions(p: ProjectState): void {
+  const seen = new Map<string, VersionRecord>();
+  for (const v of p.versions) {
+    if (v.stage === "locked_master") v.baseMasterId = v.id;
+    else if ((v.stage === "motion_draft" || v.stage === "final") && !v.baseMasterId) {
+      const restored = /^Restore of (v\d+):/.exec(v.title);
+      const source = seen.get(restored?.[1] ?? v.parentId ?? "");
+      if (source && (!restored || (source.sha256 === v.sha256 && source.stage === v.stage))) {
+        v.baseMasterId = source.baseMasterId;
+      }
+    }
+    seen.set(v.id, v);
+  }
+  p.beats ??= [];
+  const baseId = seen.get(p.activeVersionId ?? "")?.baseMasterId;
+  if (p.cutLocked && seen.get(baseId ?? "")?.stage !== "locked_master") p.cutLocked = false;
+}
+
+export function lockedMaster(p: ProjectState): VersionRecord {
+  const active = p.versions.find((v) => v.id === p.activeVersionId);
+  const master = p.versions.find((v) => v.id === active?.baseMasterId && v.stage === "locked_master");
+  if (!p.cutLocked || p.cutsPending || !master) throw new Error("Lock the current cut before rendering motion.");
+  return master;
+}
+
+/** A long-running job must never commit to another branch or discard newer edits. */
+export function assertEditCurrent(current: ProjectState, source: ProjectState): void {
+  if (current.activeVersionId !== source.activeVersionId || !!current.cutsPending !== !!source.cutsPending ||
+      current.config.activeStyleId !== source.config.activeStyleId ||
+      !isDeepStrictEqual(current.cutRanges, source.cutRanges) || !isDeepStrictEqual(current.beats, source.beats)) {
+    throw new Error("The edit changed while this job was running. Review the current version and try again.");
+  }
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -80,6 +126,7 @@ export class ProjectStore extends EventEmitter {
     if (cached) return cached;
     try {
       const p = JSON.parse(await fs.readFile(path.join(this.dir(id), "project.json"), "utf8")) as ProjectState;
+      hydrateVersions(p);
       this.cache.set(id, p);
       return p;
     } catch {
@@ -155,6 +202,12 @@ export class ProjectStore extends EventEmitter {
       qa?: QAReport;
       move?: boolean;
       cut?: Pick<ProjectState, "words" | "cutRanges" | "joinMetrics">;
+      stem?: string;
+      master?: Pick<ProjectState, "audioMetrics" | "colorMetrics"> & {
+        config?: Partial<Pick<ProjectConfig, "micProfile" | "colorGrade" | "customLutPath">>;
+      };
+      beats?: ProjectState["beats"];
+      source?: ProjectState;
     },
   ): Promise<{ project: ProjectState; version: VersionRecord }> {
     const sha = await sha256File(input.filePath);
@@ -168,8 +221,14 @@ export class ProjectStore extends EventEmitter {
     const info = await probeMedia(objPath);
     let version!: VersionRecord;
     const project = await this.update(id, async (p) => {
+      if (input.source) assertEditCurrent(p, input.source);
+      const versionId = `v${p.versions.length + 1}`;
+      const isCut = input.stage === "first_cut" || input.stage === "raw";
+      const isMaster = input.stage === "locked_master";
+      if (isMaster && p.cutsPending) throw new Error("Render the current cut before locking it.");
       version = {
-        id: `v${p.versions.length + 1}`,
+        id: versionId,
+        baseMasterId: isCut ? undefined : isMaster ? versionId : lockedMaster(p).id,
         parentId: p.activeVersionId,
         stage: input.stage,
         title: input.title,
@@ -181,19 +240,39 @@ export class ProjectStore extends EventEmitter {
         width: info.width,
         height: info.height,
         sha256: sha,
-        cutMap: input.cutMap ?? p.versions.find((v) => v.id === p.activeVersionId)?.cutMap,
+        cutMap: input.cutMap ?? (isCut ? undefined : p.versions.find((v) => v.id === p.activeVersionId)?.cutMap),
         resolvesNoteIds: input.resolvesNoteIds ?? [],
         qa: input.qa,
         createdAt: new Date().toISOString(),
       };
-      if (input.cut) {
-        Object.assign(p, input.cut, { cutsPending: false, cutLocked: false, currentTab: "review" });
-      }
-      if (p.cutRanges.length) {
-        await this.writeSide(id, `versions/${version.id}.cuts.json`, {
-          words: p.words, cutRanges: p.cutRanges, joinMetrics: p.joinMetrics,
+      if (isCut) {
+        p.words = input.cut?.words ?? [];
+        p.cutRanges = input.cut?.cutRanges ?? [];
+        p.joinMetrics = input.cut?.joinMetrics;
+        p.audioMetrics = undefined;
+        p.colorMetrics = undefined;
+        p.beats = [];
+        p.cutsPending = false;
+        p.cutLocked = false;
+        p.currentTab = input.stage === "raw" ? "submit" : "review";
+        await this.writeSide(id, "cut_result.json", {
+          words: p.words, cutRanges: p.cutRanges, removedSpans: version.cutMap?.removedSpans ?? [],
         });
+        if (input.stem) {
+          const stems = await this.readSide<Record<string, string>>(id, "stems.json", {});
+          await this.writeSide(id, "stems.json", { ...stems, [version.id]: input.stem });
+        }
+      } else if (isMaster) {
+        Object.assign(p.config, input.master?.config);
+        p.audioMetrics = input.master?.audioMetrics ?? input.qa?.audioMetrics;
+        p.colorMetrics = input.master?.colorMetrics;
+        p.beats = [];
+        p.cutLocked = true;
+        p.currentTab = "motion";
+      } else if (input.beats) {
+        p.beats = input.beats;
       }
+      await this.writeSide(id, `versions/${version.id}.cuts.json`, snapshotOf(p));
       p.versions.push(version);
       p.activeVersionId = version.id;
       for (const n of p.notes) if (version.resolvesNoteIds.includes(n.id)) n.resolvedInVersion = version.id;
@@ -220,23 +299,30 @@ export class ProjectStore extends EventEmitter {
         resolvesNoteIds: [],
         createdAt: new Date().toISOString(),
       };
-      const snapshot = await this.readSide<Pick<ProjectState, "words" | "cutRanges" | "joinMetrics"> | null>(
-        id, `versions/${v.id}.cuts.json`, null);
-      if (snapshot) {
-        await this.writeSide(id, `versions/${nv.id}.cuts.json`, snapshot);
-        proj.words = snapshot.words;
-        proj.cutRanges = snapshot.cutRanges;
-        proj.joinMetrics = snapshot.joinMetrics;
-        proj.cutsPending = false;
-      } else if (proj.cutsPending) {
+      if (nv.stage === "locked_master") nv.baseMasterId = nv.id;
+      const snapshot = await this.readSide<VersionSnapshot | null>(id, `versions/${v.id}.cuts.json`, null);
+      if (!snapshot && proj.cutsPending) {
         throw new Error("Render or reset the pending edits before restoring a legacy version.");
       }
+      // Legacy snapshots omitted motion and mastering. Never borrow them from the version being left.
+      proj.words = snapshot?.words ?? [];
+      proj.cutRanges = snapshot?.cutRanges ?? [];
+      proj.joinMetrics = snapshot?.joinMetrics;
+      proj.audioMetrics = snapshot?.audioMetrics ?? v.qa?.audioMetrics;
+      proj.colorMetrics = snapshot?.colorMetrics;
+      proj.beats = snapshot?.beats ?? [];
+      if (snapshot?.activeStyleId !== undefined) proj.config.activeStyleId = snapshot.activeStyleId;
+      proj.cutsPending = false;
+      await this.writeSide(id, `versions/${nv.id}.cuts.json`, snapshotOf(proj));
+      await this.writeSide(id, "cut_result.json", {
+        words: proj.words, cutRanges: proj.cutRanges, removedSpans: nv.cutMap?.removedSpans ?? [],
+      });
       const stems = await this.readSide<Record<string, string>>(id, "stems.json", {});
       if (stems[v.id]) await this.writeSide(id, "stems.json", { ...stems, [nv.id]: stems[v.id] });
       proj.versions.push(nv);
       proj.activeVersionId = nv.id;
-      proj.currentTab = nv.stage === "first_cut" ? "review" : nv.stage === "raw" ? "submit" : "motion";
-      proj.cutLocked = nv.stage !== "first_cut" && nv.stage !== "raw";
+      proj.cutLocked = proj.versions.some((x) => x.id === nv.baseMasterId && x.stage === "locked_master");
+      proj.currentTab = proj.cutLocked ? "motion" : nv.stage === "raw" ? "submit" : "review";
       await writeAtomic(path.join(this.dir(id), "versions", `${nv.id}.json`), JSON.stringify(nv, null, 2));
     });
     await this.logDecision(id, `Restored ${versionId} as ${project.activeVersionId}`);

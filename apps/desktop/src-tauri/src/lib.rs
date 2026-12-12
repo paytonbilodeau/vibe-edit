@@ -104,11 +104,7 @@ fn resolve_server_entry(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
-    // Reuse an already running Vibe Edit server on default port 4173 only if /api/health matches
-    if is_vibe_edit_server(4173) {
-        return Some((4173, None));
-    }
-
+    // Never attach a desktop window or forward dropped paths to a pre-existing listener.
     let (root, cli_path) = resolve_server_entry(app)?;
     let port = find_free_port(4173);
     let path_env = enriched_path();
@@ -116,7 +112,14 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
 
     let home = app.path().app_local_data_dir().ok()?.join("projects-home");
     std::fs::create_dir_all(&home).ok()?;
-    let mut child = Command::new(&node_bin)
+    let mut server = Command::new(&node_bin);
+    // GUI launches do not inherit a shell's activated Python environment.
+    let interpreter = app.path().app_local_data_dir().ok()?.join("python-env")
+        .join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python3" });
+    if std::env::var_os("VIBE_EDIT_PYTHON").is_none() && interpreter.is_file() {
+        server.env("VIBE_EDIT_PYTHON", interpreter);
+    }
+    let mut child = server
         .arg(&cli_path)
         .arg("serve")
         .arg("--port")

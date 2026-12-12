@@ -261,12 +261,20 @@ def run_server_checks(src_mp4: Path, workspace_dir: Path) -> None:
         assert len(sample_proj["words"]) >= 10, "Expected pre-seeded words on sample project"
         kit_res = http_json(f"{base_url}/api/library/kits/clean-studio-dark?projectId={pid}")
         assert kit_res["kit"]["format"] == "vibe-kit", "Expected vibe-kit export payload"
-        vtt_job = http_json(f"{base_url}/api/projects/{pid}/export", method="POST", payload={"format": "vtt"})
+        # The acoustic fixture deliberately has no transcript. Export real cues
+        # from the sample, then verify content so a header-only file cannot pass.
+        sample_id = sample_proj["id"]
+        vtt_job = http_json(f"{base_url}/api/projects/{sample_id}/export", method="POST", payload={"format": "vtt"})
         wait_for_job(base_url, vtt_job["job"]["id"])
+        sample_files = http_json(f"{base_url}/api/projects/{sample_id}/exports")["exports"]
+        vtt = next(e for e in sample_files if e["name"].endswith(".vtt"))
+        with urllib.request.urlopen(f"{base_url}{vtt['url']}", timeout=15) as download:
+            cues = download.read().decode()
+            assert cues.startswith("WEBVTT") and "-->" in cues and "Field" in cues, "Missing sample caption cues"
         wav_job = http_json(f"{base_url}/api/projects/{pid}/export", method="POST", payload={"format": "wav_stem"})
         wait_for_job(base_url, wav_job["job"]["id"])
         exports_res = http_json(f"{base_url}/api/projects/{pid}/exports")
-        exp_names = [e["name"] for e in exports_res["exports"]]
+        exp_names = [e["name"] for e in exports_res["exports"] + sample_files]
         assert any(n.endswith(".vtt") for n in exp_names), f"Missing .vtt in exports list: {exp_names}"
         assert any(n.endswith(".wav") for n in exp_names), f"Missing .wav in exports list: {exp_names}"
         first_url = exports_res["exports"][0]["url"]
