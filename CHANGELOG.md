@@ -2,6 +2,12 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [1.3.1] - 2026-12-12
+
+### Desktop Packaging Fix
+- **Tauri build command isolation:** Fixed `beforeBuildCommand` and `beforeDevCommand` in `apps/desktop/src-tauri/tauri.conf.json` to invoke dedicated `build:frontend` and `dev:frontend` scripts targeting the workspace root, eliminating recursive `tauri build` invocations during desktop bundling across macOS, Windows, and Linux.
+- **Linux AppImage runner safety:** Set `APPIMAGE_EXTRACT_AND_RUN=1` in the desktop release workflow for reliable headless Linux bundling.
+
 ## [1.3.0] - 2026-12-12
 
 First tagged desktop and Studio release of Vibe Edit.
