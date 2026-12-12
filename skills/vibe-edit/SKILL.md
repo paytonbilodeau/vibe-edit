@@ -11,7 +11,7 @@ Use this skill when editing a recorded talking-head, tutorial, YouTube video, or
 
 Never jump straight to motion graphics before locking the A-cut.
 
-### Stage 1: Submit & First Cut (Tab 1)
+### Stage 1: First cut (Tab 1)
 1. Confirm the four starter settings from the user or project config:
    - **Cut Level**: `conservative` (keeps natural breathing room, cuts mistakes/dead air), `balanced` (default clean YouTube/short pacing), or `tight` (fast-paced short-form).
    - **Mic Profile**: `no_mic`, `wireless`, `dynamic`, `shotgun`, or `off`.
@@ -26,6 +26,8 @@ Never jump straight to motion graphics before locking the A-cut.
 ### Stage 2: Review, Cut Lock & Mastering (Tab 2)
 1. Present the first cut (`v1`) and join/breath diagnostics (`joinMetrics`) so the user can review at `1x–3x` speed.
 2. Apply any queued timestamped notes or restored cut ranges via `vibe_toggle_cut_range` and `vibe_add_note` / `vibe_resolve_note`. Never silently discard spoken segments the user asked to restore.
+   - When `cutsPending` is true the preview still shows the earlier render. Use **Render changes** or POST `/api/projects/:id/apply-cut-feedback` with `{"noteIds":[]}` to hear the new version before asking for approval. Reset only the pending changes with `POST /api/projects/:id/reset-cuts` when requested.
+   - Check the version ID, removed duration and words on both sides of the join. Confirm intentional pauses survived. A saved note alone does not change footage.
 3. Once the user locks the cut (`vibe_lock_cut_and_master`), run **one deterministic mastering pass**:
    - **Free 4-Mic Local Audio Mastering**: `-6 dB` headroom -> DeepFilterNet3 (or FFmpeg `arnndn`/`afftdn` fallback) -> mic-matched HPF, vocal body/presence EQ, de-ess, compression -> two-pass loudness measurement + fixed linear gain (`volume=<gain>dB`) + lookahead true-peak limiter (`-2.0 dBTP`) -> `-16.0 LUFS` mono `48 kHz` (`aac_at` on macOS). Never use FFmpeg `loudnorm` dynamic output mode on speech.
    - **Color Grading**: Auto-detect Log profiles (`S-Log3`, `Apple Log`, `D-Log M`, `V-Log`, `C-Log`) before applying the chosen grade tier or user `.cube` LUT.

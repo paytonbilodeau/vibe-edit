@@ -211,6 +211,7 @@ export interface ProjectState {
   config: ProjectConfig;
   currentTab: "submit" | "review" | "motion";
   cutLocked: boolean;
+  cutsPending?: boolean;
   words: WordTiming[];
   cutRanges: CutRange[];
   joinMetrics?: JoinMetrics;

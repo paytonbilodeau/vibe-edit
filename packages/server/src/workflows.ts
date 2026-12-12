@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type {
@@ -90,6 +89,7 @@ async function saveCut(ctx: Ctx, id: string, res: CutResult, title: string, prom
     title,
     prompt,
     cutMap: { removedSpans: res.removedSpans },
+    cut: { words: res.words, cutRanges: res.cutRanges, joinMetrics: res.joinMetrics },
     resolvesNoteIds: resolves,
     move: true,
   });
@@ -117,13 +117,6 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
     job.signal,
   );
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts`);
-  await ctx.store.update(id, (proj) => {
-    proj.words = res.words.length ? res.words : proj.words;
-    proj.cutRanges = res.cutRanges;
-    proj.joinMetrics = res.joinMetrics;
-    proj.cutLocked = false;
-    proj.currentTab = "review";
-  });
   await saveCut(ctx, id, res, `First cut (${p.config.cutLevel})`, "", []);
   job.progress(100, "First cut ready");
 }
@@ -157,11 +150,11 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
 }
 
 function cutPrompt(p: ProjectState, notes: ProjectState["notes"], extra?: string): string {
-  const ranges = p.cutRanges.map((r) => ({ id: r.id, srcStart: r.srcStart, srcEnd: r.srcEnd, kept: r.kept, reason: r.reason, text: r.text }));
+  const ranges = p.cutRanges.map((r) => ({ id: r.id, srcStart: r.srcStart, srcEnd: r.srcEnd, kept: r.kept, reason: r.reason, text: r.text, recStart: r.recStart, duration: r.duration }));
   return [
     "You are editing a talking-head video cut in Vibe Edit. Each range is a span of the SOURCE video; kept ranges play in order.",
     "Feedback notes use OUTPUT time of the reviewed version; a kept range starting at recStart plays from recStart to recStart+duration.",
-    `Ranges: ${JSON.stringify(p.cutRanges.map((r) => ({ ...ranges.find((x) => x.id === r.id), recStart: r.recStart, duration: r.duration })))}`,
+    `Ranges: ${JSON.stringify(ranges)}`,
     `Notes: ${JSON.stringify(notes.map((n) => ({ id: n.id, at: n.timestampSec, end: n.endTimestampSec, quote: n.spokenQuote, text: n.text })))}`,
     `Durable rules: ${JSON.stringify(p.rules.map((r) => r.rule))}`,
     extra ? `Extra instruction: ${extra}` : "",
@@ -175,7 +168,8 @@ export async function applyCutFeedback(
   job: JobContext,
   body: { noteIds?: string[]; prompt?: string },
 ): Promise<void> {
-  let p = await mustGet(ctx, id);
+  const p = await mustGet(ctx, id);
+  let ranges = p.cutRanges;
   if (!p.cutRanges.length) throw new Error("run the first cut before applying feedback");
   const notes = p.notes.filter((n) => body.noteIds?.includes(n.id));
   let resolved: string[] = [];
@@ -190,11 +184,7 @@ export async function applyCutFeedback(
       });
       const parsed = extractJson<{ edits?: Array<{ rangeId: string; kept?: boolean; srcStart?: number; srcEnd?: number }>; summary?: string }>(reply);
       if (!parsed?.edits) throw new Error("agent reply had no edits JSON");
-      let ranges = p.cutRanges;
-      for (const e of parsed.edits) ranges = applyRangePatch(ranges, e.rangeId, e);
-      p = await ctx.store.update(id, (proj) => {
-        proj.cutRanges = ranges;
-      });
+      for (const { rangeId, ...patch } of parsed.edits) ranges = applyRangePatch(ranges, rangeId, patch);
       resolved = notes.map((n) => n.id);
       job.log(`Agent: ${parsed.summary ?? `${parsed.edits.length} edits`}`);
     }
@@ -202,11 +192,8 @@ export async function applyCutFeedback(
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "recut");
   const rangesFile = path.join(out, "ranges.json");
-  await fs.writeFile(rangesFile, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
+  await fs.writeFile(rangesFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
   const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", p.sourceVideoPath, "--ranges", rangesFile, "--out", out], engineLogger(job, 20, 95), {}, job.signal);
-  await ctx.store.update(id, (proj) => {
-    proj.cutRanges = res.cutRanges;
-  });
   await saveCut(ctx, id, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
   job.progress(100, "New cut ready");
 }
@@ -224,7 +211,13 @@ export async function lockCut(
   job: JobContext,
   body: { micProfile?: ProjectState["config"]["micProfile"]; colorGrade?: ProjectState["config"]["colorGrade"]; customLutPath?: string },
 ): Promise<void> {
+  // MCP callers can lock directly after changing ranges. Never master the stale preview.
+  if ((await mustGet(ctx, id)).cutsPending) {
+    await applyCutFeedback(ctx, id, job, {});
+    job.signal.throwIfAborted();
+  }
   const p = await ctx.store.update(id, (proj) => {
+    if (proj.cutsPending) throw new Error("The cut changed during rendering. Review and try again.");
     if (body.micProfile) proj.config.micProfile = body.micProfile;
     if (body.colorGrade) proj.config.colorGrade = body.colorGrade;
     if (body.customLutPath !== undefined) proj.config.customLutPath = body.customLutPath;
@@ -489,58 +482,32 @@ export async function applyMotionFeedback(
 
 // ---------------------------------------------------------------------------- sample project & exports
 
-const SAMPLE_WORDS: WordTiming[] = [
-  { word: "Most", start: 0.75, end: 1.02 },
-  { word: "AI", start: 1.04, end: 1.25 },
-  { word: "editors", start: 1.27, end: 1.68 },
-  { word: "leave", start: 1.7, end: 1.98 },
-  { word: "awkward", start: 2.0, end: 2.38 },
-  { word: "pauses.", start: 2.4, end: 2.75 },
-  { word: "Vibe", start: 4.55, end: 4.86 },
-  { word: "Edit", start: 4.88, end: 5.18 },
-  { word: "trims", start: 5.2, end: 5.52 },
-  { word: "dead", start: 5.54, end: 5.8 },
-  { word: "air,", start: 5.82, end: 6.1 },
-  { word: "masters", start: 6.12, end: 6.52 },
-  { word: "your", start: 6.54, end: 6.76 },
-  { word: "mic,", start: 6.78, end: 7.08 },
-  { word: "and", start: 7.1, end: 7.3 },
-  { word: "locks", start: 7.32, end: 7.62 },
-  { word: "your", start: 7.64, end: 7.84 },
-  { word: "style.", start: 7.86, end: 8.2 },
-];
-
+// A deterministic first edit. Titles match the on-screen text, with no speech model required.
 export async function createSampleProject(ctx: Ctx): Promise<ProjectState> {
-  const sampleDir = path.join(ctx.paths.home, "samples");
-  await fs.mkdir(sampleDir, { recursive: true });
-  const sampleMp4 = path.join(sampleDir, "vibe-edit-sample-clip.mp4");
-  const aeval =
-    "0.002*sin(2*PI*60*t)" +
-    "+(between(t,0.75,2.75)+between(t,4.55,8.25))" +
-    "*(0.15*sin(2*PI*220*t)+0.09*sin(2*PI*440*t)+0.05*sin(2*PI*880*t))";
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(
-      "ffmpeg",
-      [
-        "-y",
-        "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=9.5",
-        "-f", "lavfi", "-i", `aevalsrc='${aeval}':s=48000:d=9.5`,
-        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-shortest", sampleMp4,
-      ],
-      { stdio: "ignore" },
-    );
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code} generating sample clip`))));
+  const samples = path.join(ctx.paths.home, "samples");
+  await fs.mkdir(samples, { recursive: true });
+  const file = path.join(samples, "field-notes-v1.mp4");
+  await fs.copyFile(path.join(ctx.paths.repoRoot, "assets", "field-notes.mp4"), file, fs.constants.COPYFILE_EXCL)
+    .catch((e) => { if (e.code !== "EEXIST") throw e; });
+  const p = await ctx.store.create({
+    name: "Field Notes", sourceVideoPath: file,
+    config: { micProfile: "off", cutLevel: "tight", colorGrade: "off" },
   });
-  const created = await ctx.store.create({
-    name: "Sample Project (Demo Clip)",
-    sourceVideoPath: sampleMp4,
-    config: { micProfile: "dynamic", cutLevel: "tight", colorGrade: "normal" },
-  });
-  return ctx.store.update(created.id, (proj) => {
-    proj.words = SAMPLE_WORDS;
-  });
+  const titles = ["After the rain", "The long way", "Home again"];
+  const words = [0, 3.6, 7].flatMap((start, i) =>
+    ("Field Notes " + titles[i]).split(" ").map((word, j) => ({
+      word, start: start + j * 0.44, end: start + (j + 1) * 0.44,
+    })));
+  const bounds = [0, 2.65, 3.6, 6.2, 7, 9.5];
+  const cutRanges = bounds.slice(1).map((end, i) => ({
+    srcStart: bounds[i], srcEnd: end, kept: i % 2 === 0, reason: i % 2 ? "silence" : "speech",
+  }));
+  const out = await workDir(ctx, p.id, "sample");
+  const ranges = path.join(out, "ranges.json");
+  await fs.writeFile(ranges, JSON.stringify({ words, cutRanges }));
+  const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", file, "--ranges", ranges, "--out", out]);
+  await saveCut(ctx, p.id, { ...res, words }, "Two pauses trimmed", "", []);
+  return mustGet(ctx, p.id);
 }
 
 export async function exportDeliverable(

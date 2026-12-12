@@ -1469,3 +1469,63 @@ html[data-keyboard="true"] *::before {
     transform: scale(0.97);
   }
 }
+
+/* Keep the picture, edit decisions and transport in the same view. */
+.studio-header { min-height: 62px; padding-block: 10px; }
+.workflow { min-width: min(100%, 365px); }
+.workspace { padding-inline: clamp(14px, 2.4vw, 38px); }
+.workspace-line { padding: 10px 0; min-height: 44px; }
+.workspace-line strong, .panel h2, .drop h3 { overflow-wrap: anywhere; }
+.page-title { margin: 21px 0 20px; }
+.page-title h1, .cut-summary h1 { font-size: clamp(26px, 2.4vw, 35px); letter-spacing: -.044em; line-height: 1.12; }
+.page-title p { margin-top: 6px; font-size: 14px; }
+.panel > header { min-height: 44px; padding: 10px 16px; flex-wrap: wrap; }
+.panel > header h2 { font-size: 16px; }
+.config .setting { padding: 14px 18px; }
+.submit-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.submit-grid .source { align-self: stretch; display: flex; flex-direction: column; }
+.source .import { flex: 1; grid-template-rows: 1fr auto; }
+.drop { min-height: 248px; background: radial-gradient(ellipse at 50% 32%,var(--selected), transparent 72%), var(--chrome); }
+.cut-mark { position: relative; height: 86px; display: flex; gap: 3px; align-items: center; }
+.cut-mark i { width: 3px; border-radius: 4px; background: var(--accent); opacity: .55; }
+.cut-mark svg { color: var(--accent); padding: 15px; width: 66px; height: 66px; border: 1px solid var(--edge); border-radius: 18px; background: var(--surface); position: absolute; left: 50%; transform: translateX(-50%); }
+.cut-summary { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 15px 0; flex-wrap: wrap; }
+.cut-summary p { display: flex; gap: 10px; margin-top: 5px; align-items: center; flex-wrap: wrap; font-size: 13px; font-variant-numeric: tabular-nums; }
+.cut-summary strong { color: var(--accent); font-weight: 550; }
+.pending-note { color: var(--warn); margin-bottom: 10px; }
+.review-grid { grid-template-columns: minmax(0, 1fr) clamp(336px, 29vw, 425px); gap: 14px; }
+.review-grid .video-wrap, .review-grid .screen video { max-height: clamp(220px, calc(100vh - 493px), 66vh); object-fit: contain; }
+.review-grid .screens { background: #060707; }
+.review-grid .toolbar, .review-grid .transport { padding: 7px 12px; }
+.review-grid .wave { padding: 10px 14px 8px; }
+.review-grid .wave canvas { height: 52px; }
+.review-grid .audit { max-height: max(480px,calc(100vh - 212px)); scrollbar-width: thin; }
+.audit header { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.audit label.check { padding: 12px 16px; }
+.audit-row { padding: 14px 16px; border-left: 3px solid transparent; }
+.audit-row.selected { border-left-color: var(--accent); }
+.audit-row .toolbar { padding: 5px 0 0; gap: 6px; }
+.audit-row .toolbar button { padding: 7px 10px; }
+.audit-row .cut-time { padding: 3px 0; background: transparent; color: var(--ink); font: 500 13px "JetBrains Mono Variable",monospace; border: 0; }
+.cut-time span { color: var(--muted); }
+.transcript-words { line-height: 2; }
+.transcript-words button { background: none; border: 0; padding: 3px; font-weight: 500; }
+.transcript-words button[data-match="true"], .transcript-words button:hover { background: var(--selected); color: var(--accent); }
+.transcript-words button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: 4px; }
+@media (max-width: 900px) {
+  .review-grid, .submit-grid { grid-template-columns: minmax(0,1fr); }
+  .review-grid .audit { max-height: 420px; }
+  .review-grid .video-wrap, .review-grid .screen video { max-height: 50vh; }
+  .studio-header { position: relative; }
+}
+@media (max-width: 570px) {
+  .studio-header { padding: 9px 12px; gap: 8px; }
+  .workflow { width: 100%; }
+  .cut-summary p { gap: 6px; font-size: 12px; }
+  .cut-mark { gap: 2px; }
+  .cut-mark i { width: 2px; }
+  .review-grid .transport { flex-wrap: wrap; }
+  .scrubber-wrap { flex-basis: 100%; }
+  .drop { padding-inline: 9px; }
+  .workspace-line > span, .workspace-line strong, .import, .drop { min-width: 0; }
+}

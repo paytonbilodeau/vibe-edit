@@ -13,12 +13,6 @@ export function ReviewTab() {
     version = project?.versions.find((v) => v.id === project.activeVersionId);
   return (
     <>
-      <div className="page-title">
-        <div>
-          <h1>Review &amp; lock cut</h1>
-          <p>Watch at up to 3x, flip Before and After with \, and lock the cut before mastering audio and color.</p>
-        </div>
-      </div>
       {project && version && version.stage !== "raw" ? (
         <Review key={project.id + version.id} p={project} version={version} />
       ) : (
@@ -31,9 +25,10 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const { patch, launch, endpoint, run, busy, merge } = useStudio(),
     video = useRef<HTMLVideoElement>(null),
     audio = useRef<HTMLAudioElement>(null);
-  const [time, setTime] = useState(0),
+  const [rawTime, setRawTime] = useState<number | null>(null),
+    [time, setTime] = useState(0),
     [anchor, setAnchor] = useState(0),
-    [selected, setSelected] = useState(""),
+    [selected, setSelected] = useState(p.cutRanges.find(c => !c.kept)?.id ?? ""),
     [all, setAll] = useState(false),
     [sideMode, setSideMode] = useState<"audit" | "transcript">("audit");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -44,13 +39,23 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     noteIds = p.notes
       .filter((n) => n.tab === "review" && !n.resolvedInVersion)
       .map((n) => n.id);
+  const removed = p.cutRanges.filter(c => !c.kept);
+  const saved = removed.reduce((n, c) => n + c.duration, 0);
+  const currentSource = rawTime ?? sourceTime(time, version);
+  function stopAudition() {
+    clearTimeout(timer.current);
+    audio.current?.pause();
+  }
   function seek(t: number) {
+    stopAudition();
     const v = video.current;
     if (v) {
       v.pause();
-      v.currentTime = recordTime(t, version);
-      setTime(v.currentTime);
-      setAnchor(v.currentTime);
+      const edited = recordTime(t, version);
+      v.currentTime = rawTime === null ? edited : t;
+      if (rawTime !== null) setRawTime(t);
+      setTime(edited);
+      setAnchor(edited);
     }
   }
   async function audition(start: number, end: number) {
@@ -78,27 +83,55 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
       )
         return;
       if (!["q", "w", "s"].includes(e.key)) return;
-      const at = sourceTime(video.current?.currentTime || 0, version);
-      const ranges = [...p.cutRanges].sort((a, b) => a.srcStart - b.srcStart);
+      const at = currentSource;
+      const idx = audit.findIndex(c => c.id === selected);
       const range =
-        e.key === "q"
-          ? [...ranges].reverse().find((c) => c.srcStart < at - 0.05)
-          : e.key === "w"
-            ? ranges.find((c) => c.srcStart > at + 0.05)
-            : chosen || ranges.find((c) => c.srcStart <= at && at < c.srcEnd);
-      if (!range) return;
+        e.key === "q" ? audit[idx > 0 ? idx - 1 : audit.length - 1]
+        : e.key === "w" ? audit[(idx + 1) % audit.length]
+        : chosen || audit.find(c => c.srcStart <= at && at < c.srcEnd);
+      if (!range || sideMode !== "audit") return;
       e.preventDefault();
       setSelected(range.id);
       if (e.key === "s") {
         if (!busy)
           void run(() => patch("cuts/" + range.id, { kept: !range.kept }));
-      } else seek(range.srcStart);
+      } else {
+        setSideMode("audit");
+        seek(range.srcStart);
+        requestAnimationFrame(() => document.querySelector(".audit-row.selected")?.scrollIntoView({block:"nearest"}));
+      }
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
   return (
     <>
+      <div className="cut-summary">
+        <div>
+          <h1>{p.cutsPending ? "Review your changes" : p.cutLocked ? "Cut locked" : "Review your cut"}</h1>
+          <p>{timecode(p.sourceDurationSec)} original <span>→</span> {timecode(p.sourceDurationSec - saved)} {p.cutsPending ? "planned" : "edited"} <strong>{saved.toFixed(1)}s removed</strong></p>
+        </div>
+        <div className="wrap">
+          {p.cutsPending && <button disabled={busy} onClick={() => void run(async () => {
+            const res = await api<{project: ProjectState}>(endpoint("reset-cuts"), "POST", {});
+            merge(res.project);
+          })}>Reset edits</button>}
+          {(noteIds.length > 0 || p.cutsPending) && (
+            <button className="primary" disabled={busy} onClick={() => void run(() =>
+              launch(endpoint("apply-cut-feedback"), { noteIds: p.cutsPending ? [] : noteIds }))}>
+              {p.cutsPending ? "Render changes" : `Apply feedback (${noteIds.length})`}
+            </button>
+          )}
+          {!p.cutLocked && !noteIds.length && !p.cutsPending && (
+            <button className="primary" disabled={busy} title="Lock this version and master audio and color"
+              onClick={() => void run(() => launch(endpoint("lock-cut"), {
+                micProfile: p.config.micProfile, colorGrade: p.config.colorGrade,
+                customLutPath: p.config.customLutPath || undefined,
+              }))}>Lock cut &amp; master</button>
+          )}
+        </div>
+      </div>
+      {p.cutsPending && <p className="pending-note" role="status">The player still shows {version.id}. Render changes to hear the new timing.</p>}
       <div className="review-grid">
         <section className="panel">
           <header>
@@ -119,7 +152,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                     key={v.id}
                     type="button"
                     aria-pressed={isActive}
-                    disabled={busy || isActive}
+                    disabled={busy || isActive || p.cutsPending}
                     title={`${v.id} · ${v.title} (${timecode(v.durationSec)})`}
                     onClick={() =>
                       void run(async () => {
@@ -154,12 +187,15 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
             version={version}
             video={video}
             time={time}
+            onSourceTime={setRawTime}
+            onPlayingChange={playing => { if (playing) stopAudition(); }}
             onTime={setTime}
             onPause={setAnchor}
           />
           <Waveform
+            selected={selected}
             project={p}
-            time={sourceTime(time, version)}
+            time={currentSource}
             seek={(t) => {
               setSelected(
                 p.cutRanges.find((c) => c.srcStart <= t && t < c.srcEnd)?.id ||
@@ -253,7 +289,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               <FileText size={16} />
             )}
             <h2 title="Q / W: previous or next span. S: toggle the selected cut.">
-              {sideMode === "audit" ? "Cut audit" : "Transcript"}
+              {sideMode === "audit" ? "Review" : "Find a line"}
             </h2>
             <div className="segments" style={{ marginLeft: "auto" }}>
               <button
@@ -279,7 +315,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
             <TranscriptPanel
               project={p}
               version={version}
-              currentSourceTime={sourceTime(time, version)}
+              currentSourceTime={currentSource}
               seekSource={(srcSec) => seek(srcSec)}
             />
           ) : (
@@ -290,7 +326,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                   checked={all}
                   onChange={(e) => setAll(e.target.checked)}
                 />
-                Show kept speech
+                Show kept sections
               </label>
               {audit.length === 0 && (
                 <p className="inset">No cuts in this pass.</p>
@@ -303,19 +339,21 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                   }
                 >
                   <div className="between">
-                    <code>{timecode(c.srcStart)}</code>
+                    <button className="cut-time" onClick={() => { setSelected(c.id); seek(c.srcStart); }}>
+                      {timecode(c.srcStart)} <span>· {c.duration.toFixed(2)}s</span>
+                    </button>
                     <small className="tag">
-                      {(c.reason || "span").toUpperCase()}
+                      {c.kept ? "KEPT" : (c.reason || "cut").toUpperCase()}
                     </small>
                   </div>
                   <p>
-                    {c.beforeText}{" "}
+                    {c.beforeText?.split(" ").slice(-4).join(" ")}{" "}
                     {c.kept ? (
                       <span>{c.text}</span>
                     ) : (
-                      <del>{c.text || c.duration.toFixed(2) + "s"}</del>
+                      <del>{c.text || "pause"}</del>
                     )}{" "}
-                    {c.afterText}
+                    {c.afterText?.split(" ").slice(0, 4).join(" ")}
                   </p>
                   <div className="toolbar">
                     <button
@@ -326,8 +364,18 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                       }}
                     >
                       <Play size={12} />
-                      Play
+                      Original
                     </button>
+                    <button disabled={rawTime !== null || p.cutsPending}
+                      title={rawTime !== null ? "Flip to the edit first" : "Play from just before this cut"}
+                      onClick={() => {
+                        const v = video.current;
+                        if (!v) return;
+                        setSelected(c.id);
+                        stopAudition();
+                        v.currentTime = Math.max(0, recordTime(c.srcStart, version) - 1.25);
+                        void run(() => v.play());
+                      }}>Play edit</button>
                     <button
                       disabled={busy}
                       onClick={() =>
@@ -353,37 +401,9 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
         anchor={anchor}
         freeze={() => {
           video.current?.pause();
-          setAnchor(video.current?.currentTime || 0);
+          setAnchor(time);
         }}
       />
-      <div className="actions">
-        <button
-          disabled={busy}
-          onClick={() =>
-            void run(() => launch(endpoint("apply-cut-feedback"), { noteIds }))
-          }
-        >
-          Apply Queued Feedback
-        </button>
-        <button
-          className="primary"
-          disabled={busy || !!noteIds.length || p.cutLocked}
-          title={
-            noteIds.length ? "Apply or remove queued notes first" : undefined
-          }
-          onClick={() =>
-            void run(() =>
-              launch(endpoint("lock-cut"), {
-                micProfile: p.config.micProfile,
-                colorGrade: p.config.colorGrade,
-                customLutPath: p.config.customLutPath || undefined,
-              }),
-            )
-          }
-        >
-          Lock Cut &amp; Master Audio + Color
-        </button>
-      </div>
     </>
   );
 }

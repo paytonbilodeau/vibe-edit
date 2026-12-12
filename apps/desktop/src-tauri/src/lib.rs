@@ -54,14 +54,6 @@ fn is_video_file(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn port_listening(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &format!("127.0.0.1:{port}").parse().unwrap(),
-        Duration::from_millis(120),
-    )
-    .is_ok()
-}
-
 /// Verify an already-listening local server is actually Vibe Edit (not an unrelated dev server on 4173).
 fn is_vibe_edit_server(port: u16) -> bool {
     let Ok(addr) = format!("127.0.0.1:{port}").parse() else {
@@ -77,9 +69,15 @@ fn is_vibe_edit_server(port: u16) -> bool {
         return false;
     }
     let mut buf = [0u8; 1024];
-    let Ok(n) = stream.read(&mut buf) else {
-        return false;
-    };
+    let mut n = 0;
+    while n < buf.len() {
+        match stream.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(count) => n += count,
+            Err(_) => return false,
+        }
+        if String::from_utf8_lossy(&buf[..n]).contains("\"workspaceRoot\"") { break; }
+    }
     let resp = String::from_utf8_lossy(&buf[..n]);
     resp.starts_with("HTTP/1.") && resp.contains("200") && resp.contains("\"workspaceRoot\"")
 }
@@ -95,32 +93,14 @@ fn find_free_port(preferred: u16) -> u16 {
 }
 
 fn resolve_server_entry(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.clone());
-        if let Some(p1) = cwd.parent() {
-            candidates.push(p1.to_path_buf());
-            if let Some(p2) = p1.parent() {
-                candidates.push(p2.to_path_buf());
-                if let Some(p3) = p2.parent() {
-                    candidates.push(p3.to_path_buf());
-                }
-            }
-        }
-    }
-
-    if let Ok(res_dir) = app.path().resource_dir() {
-        candidates.push(res_dir);
-    }
-
-    for root in candidates {
-        let cli = root.join("packages/server/dist/cli.js");
-        if cli.exists() {
-            return Some((root, cli));
-        }
-    }
-    None
+    // Only debug builds may execute server code from the source checkout.
+    let root = if cfg!(debug_assertions) {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    } else {
+        app.path().resource_dir().ok()?.join("runtime")
+    };
+    let cli = root.join("packages/server/dist/cli.js");
+    cli.is_file().then_some((root, cli))
 }
 
 fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
@@ -134,7 +114,9 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
     let path_env = enriched_path();
     let node_bin = find_node(&path_env);
 
-    let child = Command::new(&node_bin)
+    let home = app.path().app_local_data_dir().ok()?.join("projects-home");
+    std::fs::create_dir_all(&home).ok()?;
+    let mut child = Command::new(&node_bin)
         .arg(&cli_path)
         .arg("serve")
         .arg("--port")
@@ -142,6 +124,9 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
         .arg("--no-open")
         .current_dir(&root)
         .env("PATH", &path_env)
+        .env("VIBE_EDIT_HOME", home)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("VIBE_EDIT_REPO")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -149,13 +134,16 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
 
     let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
-        if port_listening(port) {
+        if child.try_wait().ok()?.is_some() { return None; }
+        if is_vibe_edit_server(port) {
             return Some((port, Some(child)));
         }
         std::thread::sleep(Duration::from_millis(80));
     }
 
-    Some((port, Some(child)))
+    let _ = child.kill();
+    let _ = child.wait();
+    None
 }
 
 #[cfg(target_os = "macos")]
@@ -228,6 +216,10 @@ pub fn run() {
                             let _ = window.navigate(parsed);
                         }
                     }
+                }
+            } else if !cfg!(debug_assertions) {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.eval(r#"const explain = () => { document.body.textContent = 'Vibe Edit could not start its local server. Check that Node.js 20 or newer is on your PATH, then reopen the app. Video editing also needs Python 3, FFmpeg and ffprobe.'; document.body.style.padding='60px 32px'; }; document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded',explain) : explain();"#);
                 }
             }
             Ok(())

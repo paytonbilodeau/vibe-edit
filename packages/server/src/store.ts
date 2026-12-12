@@ -91,7 +91,7 @@ export class ProjectStore extends EventEmitter {
   async update(id: string, fn: (p: ProjectState) => void | Promise<void>): Promise<ProjectState> {
     const prev = this.locks.get(id) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () => {
-      const p = await this.get(id);
+      const p = structuredClone(await this.get(id));
       if (!p) throw new Error(`project ${id} not found`);
       await fn(p);
       p.updatedAt = new Date().toISOString();
@@ -154,6 +154,7 @@ export class ProjectStore extends EventEmitter {
       resolvesNoteIds?: string[];
       qa?: QAReport;
       move?: boolean;
+      cut?: Pick<ProjectState, "words" | "cutRanges" | "joinMetrics">;
     },
   ): Promise<{ project: ProjectState; version: VersionRecord }> {
     const sha = await sha256File(input.filePath);
@@ -180,11 +181,19 @@ export class ProjectStore extends EventEmitter {
         width: info.width,
         height: info.height,
         sha256: sha,
-        cutMap: input.cutMap,
+        cutMap: input.cutMap ?? p.versions.find((v) => v.id === p.activeVersionId)?.cutMap,
         resolvesNoteIds: input.resolvesNoteIds ?? [],
         qa: input.qa,
         createdAt: new Date().toISOString(),
       };
+      if (input.cut) {
+        Object.assign(p, input.cut, { cutsPending: false, cutLocked: false, currentTab: "review" });
+      }
+      if (p.cutRanges.length) {
+        await this.writeSide(id, `versions/${version.id}.cuts.json`, {
+          words: p.words, cutRanges: p.cutRanges, joinMetrics: p.joinMetrics,
+        });
+      }
       p.versions.push(version);
       p.activeVersionId = version.id;
       for (const n of p.notes) if (version.resolvesNoteIds.includes(n.id)) n.resolvedInVersion = version.id;
@@ -211,8 +220,22 @@ export class ProjectStore extends EventEmitter {
         resolvesNoteIds: [],
         createdAt: new Date().toISOString(),
       };
+      const snapshot = await this.readSide<Pick<ProjectState, "words" | "cutRanges" | "joinMetrics"> | null>(
+        id, `versions/${v.id}.cuts.json`, null);
+      if (snapshot) {
+        await this.writeSide(id, `versions/${nv.id}.cuts.json`, snapshot);
+        proj.words = snapshot.words;
+        proj.cutRanges = snapshot.cutRanges;
+        proj.joinMetrics = snapshot.joinMetrics;
+        proj.cutsPending = false;
+      } else if (proj.cutsPending) {
+        throw new Error("Render or reset the pending edits before restoring a legacy version.");
+      }
+      const stems = await this.readSide<Record<string, string>>(id, "stems.json", {});
+      if (stems[v.id]) await this.writeSide(id, "stems.json", { ...stems, [nv.id]: stems[v.id] });
       proj.versions.push(nv);
       proj.activeVersionId = nv.id;
+      proj.currentTab = nv.stage === "first_cut" ? "review" : nv.stage === "raw" ? "submit" : "motion";
       proj.cutLocked = nv.stage !== "first_cut" && nv.stage !== "raw";
       await writeAtomic(path.join(this.dir(id), "versions", `${nv.id}.json`), JSON.stringify(nv, null, 2));
     });

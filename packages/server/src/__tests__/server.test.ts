@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens } from "@vibe-edit/shared";
 import { WebSocket } from "ws";
-import { createApp, createContext, type AppContext } from "../app.js";
+import { VERSION, createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths, type Paths } from "../paths.js";
 import { detectAgents, extractJson, runAgent, subscriptionEnv } from "../runners.js";
 import { startServer } from "../server.js";
@@ -66,7 +66,7 @@ describe("projects and media", () => {
     const res = await req("/api/health");
     assert.equal(res.status, 200);
     const body = await json<{ ok: boolean; version: string; port: number; workspaceRoot: string }>(res);
-    assert.deepEqual(body, { ok: true, version: "1.0.0", port: 4999, workspaceRoot: paths.home });
+    assert.deepEqual(body, { ok: true, version: VERSION, port: 4999, workspaceRoot: paths.home });
   });
 
   test("create from local path, list, get, patch config", async () => {
@@ -192,6 +192,12 @@ describe("cut workflow (real engine)", () => {
     const removed = project.cutRanges.find((r) => !r.kept && r.srcStart > 0)!;
     const keptBefore = project.cutRanges.filter((r) => r.kept).reduce((s, r) => s + r.duration, 0);
     const toggled = await json<{ project: ProjectState }>(await send("PATCH", `/api/projects/${projectId}/cuts/${removed.id}`, { kept: true }));
+    assert.equal(toggled.project.cutsPending, true);
+    const reset = await json<{ project: ProjectState }>(await send("POST", `/api/projects/${projectId}/reset-cuts`));
+    assert.deepEqual(reset.project.cutRanges, project.cutRanges);
+    assert.equal(reset.project.cutsPending, false);
+    assert.equal((await send("POST", `/api/projects/${projectId}/reset-cuts`)).status, 409);
+    await send("PATCH", `/api/projects/${projectId}/cuts/${removed.id}`, { kept: true });
     const keptAfter = toggled.project.cutRanges.filter((r) => r.kept).reduce((s, r) => s + r.duration, 0);
     assert.ok(Math.abs(keptAfter - keptBefore - removed.duration) < 1e-6);
     assert.equal((await send("PATCH", `/api/projects/${projectId}/cuts/nope`, { kept: true })).status, 404);
@@ -205,6 +211,7 @@ describe("cut workflow (real engine)", () => {
     const { project } = await json<{ project: ProjectState }>(await req(`/api/projects/${projectId}`));
     const active = project.versions.find((v) => v.id === project.activeVersionId)!;
     const kept = project.cutRanges.filter((r) => r.kept).reduce((s, r) => s + r.duration, 0);
+    assert.equal(project.cutsPending, false);
     assert.ok(Math.abs(active.durationSec - kept) < 0.06, `${active.durationSec} vs ${kept}`);
   });
 
@@ -399,6 +406,28 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     symlinkSync(outsideSecret, path.join(expDir, "leak-link.txt"));
     const symRes = await req(`/api/projects/${projectId}/exports/leak-link.txt`);
     assert.equal(symRes.status, 403);
+  });
+
+  test("the demo opens a real cut and restoring it restores the matching ranges", async () => {
+    const {project: p} = await json<{project: ProjectState}>(await send("POST", "/api/projects/sample"));
+    assert.equal(p.currentTab, "review");
+    const cut = p.cutRanges.filter(r => !r.kept);
+    assert.equal(cut.length, 2);
+    await send("PATCH", `/api/projects/${p.id}/cuts/${cut[0].id}`, { kept: true });
+    const {job} = await json<{job: JobStatus}>(await send("POST", `/api/projects/${p.id}/lock-cut`, {}));
+    const done = await ctx.jobs.wait(job.id, 120_000);
+    assert.equal(done.status, "succeeded", done.error);
+    const locked = (await ctx.store.get(p.id))!;
+    assert.ok(locked.versions.at(-1)!.durationSec > p.versions[0].durationSec + 0.8);
+    assert.equal(locked.versions.at(-1)!.cutMap?.removedSpans.length, 1);
+    const restored = await ctx.store.restore(p.id, p.activeVersionId!);
+    assert.deepEqual(restored.cutRanges, p.cutRanges);
+    assert.equal(restored.cutLocked, false);
+  });
+
+  test("cross-site requests cannot read project media or metadata", async () => {
+    assert.equal((await req("/api/projects", { headers: { "Sec-Fetch-Site": "cross-site" }})).status, 403);
+    assert.equal((await req("/api/projects")).headers.get("Cross-Origin-Resource-Policy"), "same-origin");
   });
 
   test("CSRF loopback origin guard and sfx id validation", async () => {

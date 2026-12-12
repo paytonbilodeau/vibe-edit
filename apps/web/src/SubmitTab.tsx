@@ -102,8 +102,8 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
     <>
       <div className="page-title">
         <div>
-          <h1>Submit &amp; first cut</h1>
-          <p>Drop your clip, pick your mic and pacing, and run your first cut. Original footage stays untouched.</p>
+          <h1>{project ? "Set up your cut" : "Start with a video"}</h1>
+          <p>{project ? "Choose the pacing now. Audio and color wait until you lock the cut." : "Your original stays untouched. Try the sample to review two cuts without importing a file."}</p>
         </div>
       </div>
       <div className="submit-grid">
@@ -190,7 +190,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                     change({ useAuphonicIfConfigured: e.target.checked })
                   }
                 />
-                Use BYO Auphonic key
+                Use my Auphonic key
               </label>
             </div>
             <div className="setting">
@@ -252,11 +252,11 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
           </fieldset>
           <footer className="run-bar">
             <small>
-              {project ? "Source ready" : "Import footage to begin"}
+              {project?.cutsPending ? "Review your pending edits first" : project ? "Source ready" : "Waiting for a video"}
             </small>
             <button
               className="primary"
-              disabled={!project || busy}
+              disabled={!project || busy || project.cutsPending}
               onClick={() =>
                 void run(() => launch(endpoint("first-cut"), { config: cfg }))
               }

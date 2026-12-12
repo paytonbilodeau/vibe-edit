@@ -30,7 +30,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://x").pathname !== "/ws") return socket.destroy();
     const origin = req.headers.origin;
-    if (origin && !isAllowedLoopbackOrigin(origin)) {
+    if (req.headers["sec-fetch-site"] === "cross-site" || (origin && !isAllowedLoopbackOrigin(origin))) {
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return socket.destroy();
     }

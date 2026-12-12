@@ -50,6 +50,7 @@ export function Sheet({
 export function Progress() {
   const { job, id, cancelJob, run } = useStudio();
   if (!job || (job.kind !== "setup_tool" && job.projectId !== id)) return null;
+  if (job.status === "succeeded" && job.kind !== "export_nle") return null;
   const active = job.status === "running" || job.status === "queued";
   return (
     <>
