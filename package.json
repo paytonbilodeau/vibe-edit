@@ -1,6 +1,6 @@
 {
   "name": "vibe-edit",
-  "version": "1.0.0",
+  "version": "1.3.0",
   "description": "Vibe Edit: Free, open-source AI video editor for any AI subscription. 3-tab cutting, free 4-mic audio mastering, color grading, circle-to-feedback, motion graphics library, and portable style locking.",
   "license": "MIT",
   "type": "module",

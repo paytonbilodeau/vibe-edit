@@ -1,0 +1,24 @@
+# Changelog
+
+All notable user-facing releases of Vibe Edit are documented here.
+
+## [1.3.0] - 2026-12-12
+
+First tagged desktop and Studio release of Vibe Edit.
+
+### Audio & Color Engine
+- **Measured pre-leveling audio mastering:** Measures full-band room tone and `>4 kHz` hiss before loudness leveling, projects post-gain noise floors, automatically bypasses clean studio mics, caps noise reduction below speech, and verifies finished mix LUFS, noise floor, hiss floor, and SNR.
+- **HDR-to-Rec.709 tonemapping:** Automatically tonemaps PQ (`smpte2084`) and HLG (`arib-std-b67`) footage to Rec.709 before applying the look, with a source badge (`PQ to Rec.709` or `HLG to Rec.709`) in Studio when active.
+- **Strict `.cube` LUT validation:** Refuses `--lut` unless `--level heavy`, validates suffix, size cap, and LUT headers, and stages LUT bytes cleanly outside caller paths.
+- **Reliable re-render & encoding:** Drops sub-frame kept slivers before single-pass concat so tiny spans cannot fail exports, adds subprocess timeouts, and automatically falls back from hardware encoding to CPU `libx264` on encode failure.
+
+### Studio & Tauri 2 Desktop App
+- **Zoomable Review waveform:** Added `1x / 2x / 4x / 8x` zoom controls and `Cmd/Ctrl + wheel` playhead-centered zoom, and fixed canvas/observer re-creation during playback.
+- **Inline revision strip:** Added compact Tab 2 version switching (`v1..vN`) with `-% trimmed` deltas, one-click restore, and locked-master LUFS/SNR readout.
+- **App-wide interface zoom:** Added persistent `85%-125%` UI zoom (`Cmd/Ctrl + = / - / 0`), documented in the `?` shortcuts modal and wired to the native macOS `View` menu (`Zoom In`, `Zoom Out`, `Actual Size`).
+- **Live job cancellation:** Added `POST /api/jobs/:jobId/cancel` and a Studio `Cancel` control with clean subprocess teardown.
+- **Desktop server verification:** Tauri desktop shell now verifies `GET /api/health` returns Vibe Edit JSON before attaching to an existing local port.
+
+### Security & Stability
+- **Path & origin hardening:** Enforced canonical `realpath` symlink-escape checks and malformed-URI rejection across media, export, static, and SFX routes; added loopback `Origin` CSRF checks on state-changing `/api/*` endpoints and WebSocket `/ws` upgrades; blocked prototype-pollution keys on SFX lookups.
+- **Resource guards:** Added a `250 MB` free disk-space pre-flight check before heavy renders and capped completed-job history retention.
