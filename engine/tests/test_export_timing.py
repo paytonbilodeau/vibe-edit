@@ -25,6 +25,16 @@ class FrameTimingTest(unittest.TestCase):
         spans = [m._clip_frames(r, rate, 36000) for r in clips]
         self.assertEqual(spans, [(169, 710), (712, 945)])
 
+    def test_caption_boundaries_and_unsorted_imports(self):
+        def span(start, end, rec):
+            return dict(srcStart=start, srcEnd=end, duration=end-start, recStart=rec, kept=True)
+        words = [dict(start=t, end=t, word=str(t)) for t in (5, 1, 2, 4, 0, 6)]
+        cut = dict(words=words, cutRanges=[span(1, 2, 0), span(4, 6, 1)])
+        self.assertEqual([w["start"] for w in m.output_words(cut)], [2, 0, 1])
+        cut["cutRanges"].insert(0, span(4, 5, 8))
+        self.assertEqual([w["start"] for w in m.output_words(cut)], [2, 0, 8])
+        self.assertEqual(m.output_words(dict(words=words, cutRanges=[])), [])
+
     def test_round_trip(self):
         for rate in [Fraction(30), Fraction(24000, 1001), Fraction(30000, 1001), Fraction(60)]:
             for n in [1, 1088, 1093, 1945, 72001]:

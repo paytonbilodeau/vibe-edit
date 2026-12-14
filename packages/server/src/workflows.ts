@@ -21,7 +21,7 @@ import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
 import { extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
-import { assertEditCurrent, lockedMaster, type ProjectStore } from "./store.js";
+import { assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
 
 export interface Ctx {
   paths: Paths;
@@ -38,6 +38,11 @@ interface CutResult {
   outputWavPath?: string;
   transcriber?: string;
 }
+
+// One result per open store. Never trust a report loaded from a project file.
+const lastQA = new WeakMap<ProjectStore, {
+  sha256: string; profile?: string; report: QAReport; filename: string;
+}>();
 
 type Stems = Record<string, string>;
 
@@ -255,7 +260,7 @@ export async function lockCut(
     ...(audio.snrDb !== undefined ? { snrDb: audio.snrDb } : {}),
   };
   job.signal.throwIfAborted();
-  await ctx.store.addVersion(id, {
+  const { version } = await ctx.store.addVersion(id, {
     source,
     master: {
       audioMetrics,
@@ -274,6 +279,9 @@ export async function lockCut(
     title: `Locked master (${p.config.micProfile}, ${p.config.colorGrade} grade)`,
     qa,
     move: true,
+  });
+  lastQA.set(ctx.store, {
+    sha256: version.sha256, profile: p.config.micProfile, report: qa, filename: path.basename(final),
   });
   job.log(`Master ${audio.integratedLufs} LUFS / ${audio.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
   job.progress(100, "Cut locked and mastered");
@@ -567,11 +575,25 @@ export async function exportDeliverable(
   try {
     if (format === "mp4") {
       if (!active) throw new Error("Render a version before exporting MP4.");
-      job.progress(10, "Checking picture and sound");
-      const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [
-        active.videoPath, ...(p.audioMetrics ? ["--mic", p.audioMetrics.profile] : ["--skip-loudness"]),
-      ], undefined, {}, signal);
-      const blank = qa.blankFirstFrames.map((note) => note.replace(`${path.basename(active.videoPath)}: `, ""));
+      job.progress(10, "Staging MP4");
+      await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
+      const sha256 = await sha256File(output);
+      signal.throwIfAborted();
+      if (sha256 !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
+      const profile = p.audioMetrics?.profile;
+      let checked = lastQA.get(ctx.store);
+      if (checked?.sha256 === sha256 && checked.profile === profile) {
+        job.log("Reused QA for identical MP4 and audio settings");
+      } else {
+        job.progress(60, "Checking picture and sound");
+        const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [
+          output, ...(profile ? ["--mic", profile] : ["--skip-loudness"]),
+        ], undefined, {}, signal);
+        checked = { sha256, profile, report, filename: path.basename(output) };
+        lastQA.set(ctx.store, checked);
+      }
+      const { report: qa, filename } = checked;
+      const blank = qa.blankFirstFrames.map((note) => note.replace(`${filename}: `, ""));
       const issues = [...qa.notes, ...blank, ...qa.safeZoneViolations];
       if (qa.flashFrames.length) issues.push(`${qa.flashFrames.length} possible flash frames`);
       if (!qa.passed) {
@@ -579,8 +601,6 @@ export async function exportDeliverable(
         job.job.exportWarning = issues.join("; ") || "Review the picture and sound.";
       }
       job.log(`QA ${qa.passed ? "passed" : "flagged"}: ${issues.join("; ") || "no notes"}`);
-      job.progress(60, "Saving MP4");
-      await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
     } else if (format === "wav_stem") {
       await runExport("--source", active?.videoPath ?? p.sourceVideoPath);
     } else if (format === "prores_alpha_plates") {
