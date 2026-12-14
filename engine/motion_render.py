@@ -29,6 +29,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import sys
@@ -371,9 +372,18 @@ def _srt_time(t: float) -> str:
 def output_words(cut: dict[str, Any]) -> list[dict[str, Any]]:
     """Map source word timings onto the cut's output timeline (kept words only)."""
     out = []
+    kept = kept_ranges(cut)
+    if not kept:
+        return out
+    starts = [r["srcStart"] for r in kept]
+    disjoint = all(a["srcEnd"] <= b["srcStart"] for a, b in zip(kept, kept[1:]))
     for w in cut.get("words", []):
         mid = (w["start"] + w["end"]) / 2
-        r = next((r for r in kept_ranges(cut) if r["srcStart"] <= mid < r["srcEnd"]), None)
+        if disjoint:
+            i = bisect.bisect_right(starts, mid) - 1
+            r = kept[i] if i >= 0 and mid < kept[i]["srcEnd"] else None
+        else:  # Preserve first-match semantics for imported, overlapping ranges.
+            r = next((r for r in kept if r["srcStart"] <= mid < r["srcEnd"]), None)
         if r is None:
             continue
         shift = r["recStart"] - r["srcStart"]

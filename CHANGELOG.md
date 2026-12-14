@@ -2,6 +2,11 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [1.5.2] - 2026-12-14
+
+- Save an unchanged master without repeating picture and sound checks. Exports verify the staged file against the version checksum, retain warnings and run fresh checks if the audio profile changes.
+- Speed up SRT and VTT exports on long timelines while preserving word order and overlapping cuts.
+
 ## [1.5.1] - 2026-12-12
 
 - Use the same frame rate from planning through export when proxy timestamps vary slightly. Avoid adding a frame at every cut when opening earlier projects.

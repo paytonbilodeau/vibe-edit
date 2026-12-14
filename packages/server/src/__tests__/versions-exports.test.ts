@@ -195,3 +195,24 @@ test("a failed QA process cannot leave an MP4 in the download list", async () =>
   assert.deepEqual(readdirSync(path.join(store.dir(id), "exports")), []);
   assert.equal(readdirSync(tmp).some((f) => f.startsWith(".export-")), false);
 });
+
+test("re-export checks the staged bytes, keeps warnings and rejects a changed object", async () => {
+  const id = await project(b);
+  const first = await deliver(id, "mp4");
+  assert.equal(first.status, "succeeded");
+  const second = await deliver(id, "mp4");
+  assert.equal(second.status, "succeeded");
+  assert.equal(second.exportWarning, first.exportWarning);
+  assert.match(second.exportWarning ?? "", /first frame is blank/);
+  assert.match(second.logs.join("\n"), /Reused QA/);
+  await store.update(id, p => { p.audioMetrics = audio; });
+  const changed = await deliver(id, "mp4");
+  assert.equal(changed.status, "succeeded");
+  assert.doesNotMatch(changed.logs.join("\n"), /Reused QA/);
+  const file = (await store.get(id))!.versions[0].videoPath;
+  writeFileSync(file, readFileSync(a));
+  const invalid = await deliver(id, "mp4");
+  assert.equal(invalid.status, "failed");
+  assert.match(invalid.error ?? "", /checksum mismatch/);
+  assert.equal(readdirSync(path.join(store.dir(id), "exports")).length, 3);
+});
