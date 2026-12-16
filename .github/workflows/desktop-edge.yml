@@ -1,0 +1,26 @@
+name: Desktop every update
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-edge
+  cancel-in-progress: true
+
+jobs:
+  edge:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      edge: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
