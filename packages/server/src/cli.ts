@@ -7,6 +7,7 @@ import { runEngine } from "./engine.js";
 import { resolvePaths } from "./paths.js";
 import { connectMcp, getSkill, installSkills, listSkills } from "./runners.js";
 import { startServer } from "./server.js";
+import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
 
 const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + 65 MCP tools)
 
@@ -142,7 +143,7 @@ async function main(argv: string[]): Promise<void> {
     case "help":
     case "--help":
     case "-h":
-      console.log(HELP);
+      console.log(HELP + extensionHelp());
       return;
     case "mcp": {
       const specifier = "@vibe-edit/mcp";
@@ -560,6 +561,11 @@ async function main(argv: string[]): Promise<void> {
     }
     case "serve":
     default: {
+      const ext = EXTENSION_COMMANDS[cmd];
+      if (ext) {
+        await ext.run(rest, { paths, logger, asJson, api: () => createCliApi(paths) });
+        return;
+      }
       const args = cmd === "serve" ? rest : argv;
       if (cmd !== "serve" && !cmd.startsWith("--")) {
         console.error(`Unknown command: ${cmd}\n\n${HELP}`);

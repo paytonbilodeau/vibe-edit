@@ -327,7 +327,11 @@ export interface JobStatus {
     | "video_op"
     | "color_op"
     | "audio_op"
-    | "inspect";
+    | "inspect"
+    | "render_plan"
+    | "import_media"
+    | "generate_media"
+    | "analysis";
   status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   progressPct: number;
   stageLabel: string;

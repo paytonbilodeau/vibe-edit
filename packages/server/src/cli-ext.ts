@@ -1,0 +1,51 @@
+import type { Paths } from "./paths.js";
+
+export interface CliApi {
+  request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
+}
+
+export interface CliContext {
+  paths: Paths;
+  logger?: (line: string, p?: { pct: number; label: string }) => void;
+  asJson: boolean;
+  /** Talks to the running Studio when one answers, otherwise to an in-process server. */
+  api: () => Promise<CliApi>;
+}
+
+export interface CliCommand {
+  usage: string;
+  run: (rest: string[], ctx: CliContext) => Promise<void>;
+}
+
+export function flag(args: string[], name: string, fallback?: string): string | undefined {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : fallback;
+}
+
+export function positionals(args: string[], valueFlags: string[]): string[] {
+  const vf = new Set(valueFlags.map((f) => `--${f}`));
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (vf.has(a)) {
+      i++;
+      continue;
+    }
+    if (a.startsWith("--")) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+export function outJson(data: unknown): void {
+  console.log(JSON.stringify(data, null, 2));
+}
+
+/** Feature modules add commands here (one import and one spread per module). */
+export const EXTENSION_COMMANDS: Record<string, CliCommand> = {};
+
+export function extensionHelp(): string {
+  const names = Object.keys(EXTENSION_COMMANDS).sort();
+  if (!names.length) return "";
+  return "\nMore commands:\n" + names.map((n) => `  vibe-edit ${EXTENSION_COMMANDS[n].usage}`).join("\n") + "\n";
+}

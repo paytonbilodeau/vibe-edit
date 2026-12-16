@@ -16,6 +16,7 @@ import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import * as W from "./workflows.js";
+import { registerExtensionRoutes } from "./extensions.js";
 
 export const VERSION: string = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
 
@@ -839,6 +840,9 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   // ------------------------------------------------------------------ static Studio + library
+  // Feature modules register their routes here (see extensions.ts).
+  registerExtensionRoutes(app, { ctx, wf, project, body, startJob });
+
   app.get("/library/*", async (c) => {
     const rel = c.req.path.slice("/library/".length);
     const builtFile = await safeJoinReal(path.join(paths.webDist, "library"), rel);

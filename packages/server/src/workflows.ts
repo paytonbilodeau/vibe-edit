@@ -49,7 +49,7 @@ const lastQA = new WeakMap<ProjectStore, {
 
 type Stems = Record<string, string>;
 
-function stamp(): string {
+export function stamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
@@ -73,20 +73,20 @@ export async function ensureDiskSpace(dir: string, minBytes = MIN_RENDER_FREE_BY
   }
 }
 
-async function workDir(ctx: Ctx, id: string, label: string): Promise<string> {
+export async function workDir(ctx: Ctx, id: string, label: string): Promise<string> {
   const dir = path.join(ctx.store.dir(id), "work");
   await fs.mkdir(dir, { recursive: true });
   return fs.mkdtemp(path.join(dir, `${label}-${stamp()}-`));
 }
 
-function engineLogger(job: JobContext, from = 0, to = 100) {
+export function engineLogger(job: JobContext, from = 0, to = 100) {
   return (line: string, p?: { pct: number; label: string }) => {
     if (p) job.progress(from + ((to - from) * p.pct) / 100, p.label);
     else job.log(line);
   };
 }
 
-async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
+export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
   const p = await ctx.store.get(id);
   if (!p) throw new Error(`project ${id} not found`);
   return p;
@@ -727,7 +727,7 @@ export async function exportDeliverable(
 
 // ---------------------------------------------------------------------------- v2 Pro Editing Suite workflows
 
-function targetVideoPath(p: ProjectState, versionId?: string): string {
+export function targetVideoPath(p: ProjectState, versionId?: string): string {
   if (versionId === "source") return p.sourceVideoPath;
   if (versionId) {
     const v = p.versions.find((x) => x.id === versionId);
@@ -738,7 +738,7 @@ function targetVideoPath(p: ProjectState, versionId?: string): string {
   return active?.videoPath ?? p.sourceVideoPath;
 }
 
-async function exportPath(ctx: Ctx, id: string, filename: string): Promise<string> {
+export async function exportPath(ctx: Ctx, id: string, filename: string): Promise<string> {
   const dir = path.join(ctx.store.dir(id), "exports");
   await fs.mkdir(dir, { recursive: true });
   return path.join(dir, filename);

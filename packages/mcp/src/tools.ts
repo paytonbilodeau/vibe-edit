@@ -1,6 +1,7 @@
 import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
+import { EXTENSION_TOOLS } from "./tools-ext.js";
 
 export interface ToolAnnotations {
   title: string;
@@ -77,7 +78,7 @@ function summary(p: ProjectState) {
 
 const PROJECT_PARTS = ["words", "cutRanges", "takeGroups", "notes", "beats", "versions", "rules"] as const;
 
-export const TOOLS: ToolDef[] = [
+const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Core 18 tools (backward-compatible)
   {
     name: "vibe_list_projects",
@@ -1032,5 +1033,7 @@ export const TOOLS: ToolDef[] = [
     handler: async (api, a) => api.request("POST", `/api/setup/skills/${enc(String(a.target))}/install`, {}),
   },
 ];
+
+export const TOOLS: ToolDef[] = [...CORE_TOOLS, ...EXTENSION_TOOLS];
 
 export const TOOL_NAMES = TOOLS.map((t) => t.name);
