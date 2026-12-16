@@ -366,6 +366,7 @@ export async function lockCut(
   );
   job.progress(88, "Delivery QA");
   const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser, ...qaTarget(p)], undefined, {}, job.signal);
+  foldJoinContacts(qa, await joinContacts(ctx, p, job.signal));
   const audioMetrics: AudioMetrics = {
     integratedLufs: audio.integratedLufs,
     truePeakDbtp: audio.truePeakDbtp,
@@ -815,6 +816,7 @@ export async function exportDeliverable(
         const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [
           output, ...(profile ? ["--mic", profile, "--denoiser", denoiser, ...qaTarget(p)] : ["--skip-loudness"]),
         ], undefined, {}, signal);
+        foldJoinContacts(report, await joinContacts(ctx, p, signal));
         checked = { sha256, settings, report, filename: path.basename(output) };
         lastQA.set(ctx.store, checked);
       }
@@ -1205,6 +1207,52 @@ export async function checkFinal(ctx: Ctx, p: ProjectState, file: string, job: J
     ...(layout ? ["--layout", layout] : []),
   ], undefined, {}, job.signal);
   job.signal.throwIfAborted();
+  foldJoinContacts(qa, await joinContacts(ctx, p, job.signal));
+  return qa;
+}
+
+export interface JoinContact { outputSec: number; issue: string }
+
+/**
+ * Joins of the rendered cut whose edge sits inside sound or a word, from the join audit. Pause
+ * length at a join is not checked here: wider pacing levels keep air on purpose.
+ */
+export async function joinContacts(ctx: Ctx, p: ProjectState, signal?: AbortSignal): Promise<JoinContact[] | string> {
+  let ranges = p.cutRanges;
+  if (p.cutsPending) {
+    const base = await ctx.store.readSide<{ ranges?: CutRange[] }>(p.id, "pending-base.json", {});
+    if (base.ranges?.length) ranges = base.ranges;
+  }
+  if (ranges.filter((r) => r.kept).length < 2) return [];
+  const dir = await workDir(ctx, p.id, "edge-check");
+  try {
+    const rf = path.join(dir, "ranges.json");
+    await fs.writeFile(rf, JSON.stringify({ cutRanges: ranges, words: p.words }));
+    const res = await runEngine<{ joins?: { outputSec: number; edgeContact?: boolean; issues?: string[] }[] }>(
+      ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf], undefined, {}, signal);
+    return (res.joins ?? []).filter((j) => j.edgeContact).map((j) => ({ outputSec: j.outputSec, issue: (j.issues ?? []).join("; ") }));
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    return e instanceof Error ? e.message : String(e);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** A cut that starts or ends inside sound fails the final check, so export is blocked until it moves. */
+export function foldJoinContacts(qa: QAReport, contacts: JoinContact[] | string): QAReport {
+  if (typeof contacts === "string") {
+    qa.notes.push(`The join edge check could not run: ${contacts.split("\n")[0].slice(0, 200)}`);
+    return qa;
+  }
+  if (!contacts.length) return qa;
+  const n = contacts.length;
+  const at = contacts.slice(0, 5).map((c) => `${c.outputSec.toFixed(2)} s`).join(", ");
+  const reason = `${n} join${n === 1 ? "" : "s"} start or end inside sound (at ${at}${n > 5 ? ` and ${n - 5} more` : ""}). ` +
+    "Move each cut out of the word, then render again.";
+  qa.passed = false;
+  qa.failures = [reason, ...(qa.failures ?? []).filter((f) => f !== reason)];
+  qa.notes.push(reason, ...contacts.slice(0, 5).map((c) => `Join at ${c.outputSec.toFixed(2)} s: ${c.issue}`));
   return qa;
 }
 

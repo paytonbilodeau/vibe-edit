@@ -1488,6 +1488,7 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
         continuous = abs(in_t - out_t) <= 0.005  # nothing removed: the sound runs on unchanged
         issues: list[str] = []
         score = 0.0
+        contact = False  # an edge inside sound or a word: export is blocked until the cut moves
         if not continuous:
             out_hf = _hf_ratio(full_db, hf_db, win, out_t - 0.015, out_t)
             in_hf = _hf_ratio(full_db, hf_db, win, in_t, in_t + 0.015)
@@ -1502,6 +1503,7 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
                     issues.append(f"cuts into the start of \"{w['word']}\"")
                     score += 3.0
                     in_in = False
+            contact = bool(issues) or out_in or in_in
             if out_in:
                 issues.append(f"outgoing edge ends in sound ({out_db:.0f} dBFS, speech {speech:.0f})")
                 score += 1.0 + max(0.0, out_db - touch_db) / 10.0
@@ -1531,6 +1533,7 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
             "inStrip": _level_strip(full_db, win, in_t),
             "continuous": continuous,
             "issues": issues,
+            "edgeContact": contact,
             "score": round(score, 2),
             "clean": not issues,
         })
@@ -1538,6 +1541,7 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
     return {
         "joinsTotal": len(joins),
         "flaggedCount": flagged,
+        "edgeContactCount": sum(1 for j in joins if j["edgeContact"]),
         "thresholds": {**bars, "reportTouchDbfs": round(touch_db, 2), "reportFricativeDbfs": round(fric_db, 2)},
         "joins": joins,
         "ranked": [{"outputSec": j["outputSec"], "rangeIds": [j["leftRangeId"], j["rightRangeId"]],

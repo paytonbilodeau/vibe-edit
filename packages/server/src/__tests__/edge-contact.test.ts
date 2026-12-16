@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import type { CutRange, QAReport } from "@vibe-edit/shared";
+import { createContext } from "../app.js";
+import { resolvePaths } from "../paths.js";
+import { exportDeliverable, foldJoinContacts, joinContacts } from "../workflows.js";
+
+// Tone 0-1 s, digital silence 1-2 s, tone 2-3 s.
+const home = mkdtempSync(path.join(os.tmpdir(), "vibe-edge-contact-"));
+const ctx = createContext(resolvePaths({ home, userHome: home }), 4322);
+const { store, jobs } = ctx;
+const file = path.join(home, "talk.mp4");
+before(() => {
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3",
+    "-f", "lavfi", "-i", "aevalsrc='0.3*sin(2*PI*220*t)*(lt(t,1)+gte(t,2))':s=48000:d=3",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", file]);
+});
+after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+
+const r = (id: string, s: number, e: number, kept: boolean, recStart = 0): CutRange =>
+  ({ id, srcStart: s, srcEnd: e, recStart, duration: e - s, kept, reason: kept ? "speech" : "silence" });
+const report = (): QAReport => ({ passed: true, checkedAt: "", flashFrames: [], lipSyncMaxDriftFrames: 0,
+  safeZoneViolations: [], blankFirstFrames: [], failures: [], notes: [] });
+
+async function project(cutRanges: CutRange[], cutLevel: "balanced" | "conservative" | "tight" = "balanced") {
+  const { id } = await store.create({ name: "Edges", sourceVideoPath: file, config: { cutLevel } });
+  await store.addVersion(id, { filePath: file, stage: "first_cut", title: "Cut", cut: {
+    words: [], cutRanges,
+    joinMetrics: { joins: 1, medianSec: 0.6, p90Sec: 0.6, maxSec: 0.6, over010Count: 1, roomToneMedianDbfs: -90,
+      roomToneP99Dbfs: -90, soundLineDbfs: -74, tailContactsToFix: 0, breathsFlagged: 0 },
+  } });
+  return (await store.get(id))!;
+}
+
+test("air left at a join is not a contact, whatever the pacing level", async () => {
+  // Each side keeps 0.3 s of quiet: a pause over 0.10 s at the join, on purpose.
+  for (const level of ["balanced", "conservative"] as const) {
+    const p = await project([r("a", 0, 1.3, true), r("b", 1.3, 1.7, false, 1.3), r("c", 1.7, 3, true, 1.3)], level);
+    const contacts = await joinContacts(ctx, p);
+    assert.deepEqual(contacts, []);
+    const qa = foldJoinContacts(report(), contacts);
+    assert.equal(qa.passed, true);
+    assert.deepEqual(qa.failures, []);
+  }
+});
+
+test("a cut inside sound fails the final check with the join time", async () => {
+  const p = await project([r("a", 0, 0.5, true), r("b", 0.5, 2.5, false, 0.5), r("c", 2.5, 3, true, 0.5)]);
+  const contacts = await joinContacts(ctx, p);
+  assert.ok(Array.isArray(contacts) && contacts.length === 1, JSON.stringify(contacts));
+  const qa = foldJoinContacts(report(), contacts);
+  assert.equal(qa.passed, false);
+  assert.match(qa.failures![0], /^1 join start or end inside sound \(at 0\.50 s\)/);
+  assert.match(qa.notes.join("\n"), /edge (ends|starts) in sound/);
+});
+
+test("a join check that cannot run is a note, not a pass or a block", () => {
+  const qa = foldJoinContacts(report(), "the source file is missing");
+  assert.equal(qa.passed, true);
+  assert.match(qa.notes[0], /join edge check could not run: the source file is missing/);
+});
+
+test("an MP4 export of a cut that ends inside sound is saved but flagged", async () => {
+  const p = await project([r("a", 0, 0.5, true), r("b", 0.5, 2.5, false, 0.5), r("c", 2.5, 3, true, 0.5)]);
+  const done = await jobs.wait(jobs.start(p.id, "export_nle", async (j) => { await exportDeliverable(ctx, p.id, j, "mp4"); }).id);
+  assert.equal(done.status, "succeeded", done.error);
+  assert.match(done.stageLabel, /needs a fix/i);
+  assert.match(done.exportWarning ?? "", /inside sound/);
+});
