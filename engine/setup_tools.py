@@ -14,9 +14,11 @@ Safety rules for installs:
     needs sudo or a password is not run; the exact command comes back for the user to run.
   * Blender, DaVinci Resolve and CUDA return the official download link and a verify step unless the caller
     asks for the package manager with --method package_manager.
-  * Python packages go into the Python the engine runs on when that is a virtual environment, otherwise
-    into the Vibe Edit Python environment (created on first use). Node libraries go into the Vibe Edit node
-    tools folder. Neither needs admin rights.
+  * Python packages go into the Vibe Edit Python environment (created on first use, on Python 3.12 or 3.11
+    when one is present). A virtual environment you activated for your own project is never touched. The
+    one exception is an interpreter you chose on purpose with VIBE_EDIT_PYTHON. Node libraries go into the
+    Vibe Edit node tools folder. Neither needs admin rights.
+  * Doctor says ready only when FFmpeg can draw captions and titles and a speech model is installed.
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from engine.common import emit, log, progress
+from engine.common import FULL_FFMPEG_DIRS, emit, log, progress
 
 APP_ID = "com.vibeeditors.vibeedit"
 SETUP_DOCS = "https://github.com/paytonbilodeau/vibe-edit/blob/main/docs/SETUP.md"
@@ -149,6 +151,14 @@ class System:
             return Path(p).read_text(encoding="utf-8", errors="replace")
         except OSError:
             return None
+
+    def write_text(self, p: str, text: str) -> None:
+        """Atomic write; tests replace it so nothing touches the real disk."""
+        target = Path(p)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + f".{os.getpid()}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, target)
 
     def writable(self, p: str) -> bool:
         cur = p
@@ -477,7 +487,17 @@ TOOLS: list[dict[str, Any]] = [
 
 TOOL_BY_ID = {t["id"]: t for t in TOOLS}
 ALIASES = {"whisper": None}  # resolved per platform in resolve_tool_id
+# The core set. The speech model for this platform is added by recommended_ids().
 RECOMMENDED = ["ffmpeg", "node", "python-env"]
+# Transcribers the cut engine uses for words, retakes, fillers and captions.
+TRANSCRIBERS = ("mlx-whisper", "faster-whisper")
+# Speech and vision wheels arrive late for brand-new Python versions, so the environment prefers these.
+GOOD_PYTHONS = ("3.12", "3.11")
+
+
+def speech_model_id(sx: "System") -> str:
+    """MLX Whisper on Apple Silicon, faster-whisper everywhere else."""
+    return "mlx-whisper" if sx.os == "macos" and sx.arch == "arm64" else "faster-whisper"
 
 TOOL_CATEGORIES: dict[str, str] = {t["id"]: t["group"] for t in TOOLS}
 
@@ -697,23 +717,49 @@ def _detect_python(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dic
     return found("ok", sx.python_exe, v, f"The engine runs on {where}.")
 
 
+def _python_note(version: str | None) -> str:
+    """Say which Python the environment uses, and warn when it is too new or too old for speech wheels."""
+    if not version:
+        return ""
+    minor = ".".join(version.split(".")[:2])
+    note = f" It uses Python {version}."
+    if minor not in GOOD_PYTHONS and (version_tuple(version) >= (3, 14) or version_tuple(version) < (3, 10)):
+        note += (" Speech and vision packages often have no build for this Python yet. If an install fails, "
+                 "rebuild the environment on Python 3.12: vibe-edit setup python-env --confirm --rebuild")
+    return note
+
+
+def _pinned_python(sx: System) -> bool:
+    """True when the user chose the engine's interpreter on purpose with VIBE_EDIT_PYTHON."""
+    pinned = sx.env.get("VIBE_EDIT_PYTHON")
+    if not pinned or engine_uses_env(sx):
+        return False
+    return sx.realpath(pinned) == sx.realpath(sx.python_exe)
+
+
 def _detect_env(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     env_dir = python_env_dir(sx)
     py = env_python(sx, env_dir)
     if engine_uses_env(sx):
-        return found("ok", env_dir, sx.python_version, "The engine runs in this environment.")
+        return found("ok", env_dir, sx.python_version,
+                     "The engine runs in this environment." + _python_note(sx.python_version))
     if sx.is_file(py):
         code, out = sx.run([py, "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"], timeout=20)
         if code != 0:
             return found("broken", env_dir, None, "The environment exists but its Python does not start. Run Repair.")
+        version = parse_version(out)
         if sx.env.get("VIBE_EDIT_PYTHON"):
             msg = f"Ready, but the engine runs on {sx.python_exe} because VIBE_EDIT_PYTHON points somewhere else."
         else:
             msg = "Ready. New Vibe Edit commands use it; restart Studio if it was open before this environment existed."
-        return found("inactive", env_dir, parse_version(out), msg)
-    if sx.in_venv:
+        return found("inactive", env_dir, version, msg + _python_note(version))
+    if sx.in_venv and not _pinned_python(sx):
         return found("missing", None, None,
-                     "Optional here: the engine already runs in a virtual environment, so packages install there.")
+                     f"Recommended: the engine is running on your own virtual environment ({sx.python_prefix}). "
+                     "Vibe Edit keeps its packages in its own environment, so that project stays untouched.")
+    if _pinned_python(sx):
+        return found("missing", None, None,
+                     f"Optional: VIBE_EDIT_PYTHON points at {sx.python_exe}, so packages install there.")
     return found("missing", None, None,
                  "Recommended: the engine runs on the system Python, which often refuses pip installs.")
 
@@ -921,6 +967,48 @@ def _full_ffmpeg(sx: System, name: str) -> str | None:
     return None
 
 
+def _filters(sx: System, ffmpeg_bin: str) -> set[str]:
+    code, out = sx.run([ffmpeg_bin, "-hide_banner", "-filters"], timeout=20)
+    return {ln.split()[1] for ln in out.splitlines() if len(ln.split()) > 2 and "->" in ln} if code == 0 else set()
+
+
+def _ffmpeg_candidates(sx: System) -> list[str]:
+    """Every FFmpeg on this machine Vibe Edit could use: ffmpeg-full, each one on PATH, then the usual folders."""
+    exe = "ffmpeg.exe" if sx.os == "windows" else "ffmpeg"
+    out: list[str] = []
+    if sx.os == "macos":
+        out += [sx.join(d, exe) for d in FULL_FFMPEG_DIRS]
+    sep = ";" if sx.os == "windows" else ":"
+    out += [sx.join(d, exe) for d in (sx.env.get("PATH") or "").split(sep) if d]
+    out += [sx.join(d, exe) for d in KNOWN_BIN_DIRS.get(sx.os, [])]
+    if sx.os != "windows":
+        out.append(sx.join(sx.home, ".local", "bin", exe))
+    seen: list[str] = []
+    for p in out:
+        if p not in seen:
+            seen.append(p)
+    return seen
+
+
+def find_capable_ffmpeg(sx: System, skip: str | None = None) -> str | None:
+    """The first FFmpeg (with an ffprobe beside it) that has every caption and title filter."""
+    key = ("capable_ffmpeg", skip)
+    if key in sx._cache:
+        return sx._cache[key]
+    hit = None
+    for p in _ffmpeg_candidates(sx):
+        if p == skip or not sx.is_file(p):
+            continue
+        probe = sx.join(sx.dirname(p), "ffprobe.exe" if sx.os == "windows" else "ffprobe")
+        if not sx.is_file(probe):
+            continue
+        if all(f in _filters(sx, p) for f in CAPTION_FILTERS):
+            hit = p
+            break
+    sx._cache[key] = hit
+    return hit
+
+
 def _detect_ffmpeg(sx: System) -> dict[str, Any]:
     """FFmpeg must also have the caption and title filters, or plan renders fail at the last step."""
     full = _full_ffmpeg(sx, "ffmpeg")
@@ -932,15 +1020,47 @@ def _detect_ffmpeg(sx: System) -> dict[str, Any]:
         res = _bin(sx, "ffmpeg", ["-version"], ffmpeg_version)
     if res["status"] != "ok":
         return res
-    code, out = sx.run([res["path"], "-hide_banner", "-filters"], timeout=20)
-    have = {ln.split()[1] for ln in out.splitlines() if len(ln.split()) > 2 and "->" in ln} if code == 0 else set()
+    have = _filters(sx, res["path"])
     missing = [f for f in CAPTION_FILTERS if f not in have]
     if have and missing:  # only judge a filter list that was actually read
         res["status"] = "outdated"
+        other = find_capable_ffmpeg(sx, skip=res["path"])
+        if other:
+            fix = (f"A full FFmpeg is already at {other}. Run vibe-edit setup ffmpeg --confirm so the app, the CLI "
+                   "and every job use it.")
+        elif sx.os == "macos":
+            fix = "Install ffmpeg-full with vibe-edit setup ffmpeg --confirm (it runs brew install ffmpeg-full)."
+        else:
+            fix = "Install an FFmpeg build with libass and freetype, then run vibe-edit doctor again."
         res["detail"] = (f"This FFmpeg has no {', '.join(missing)} filter, so captions and titles cannot render. "
-                         + ("Install ffmpeg-full (brew install ffmpeg-full); Vibe Edit finds it automatically."
-                            if sx.os == "macos" else "Install an FFmpeg build with libass and freetype."))
+                         + fix)
     return res
+
+
+# ---------------------------------------------------------------------------------------------- toolchain pin
+
+TOOLCHAIN_FILE = "toolchain.json"
+
+
+def toolchain_path(sx: System) -> str:
+    """One file the CLI, Studio, MCP server and desktop app all read, so they run the same FFmpeg."""
+    return sx.join(app_data_dir(sx), TOOLCHAIN_FILE)
+
+
+def pin_toolchain(ffmpeg_bin: str, sx: System | None = None) -> dict[str, Any]:
+    """Record a verified FFmpeg and its ffprobe. Only pins a build that has every caption and title filter."""
+    sx = sx or System()
+    probe = sx.join(sx.dirname(ffmpeg_bin), "ffprobe.exe" if sx.os == "windows" else "ffprobe")
+    if not sx.is_file(ffmpeg_bin) or not sx.is_file(probe):
+        return {"ok": False, "message": f"No FFmpeg and ffprobe pair at {ffmpeg_bin}."}
+    missing = [f for f in CAPTION_FILTERS if f not in _filters(sx, ffmpeg_bin)]
+    if missing:
+        return {"ok": False, "message": f"{ffmpeg_bin} has no {', '.join(missing)} filter, so it was not pinned."}
+    data = {"ffmpeg": ffmpeg_bin, "ffprobe": probe, "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    target = toolchain_path(sx)
+    sx.write_text(target, json.dumps(data, indent=2) + "\n")
+    return {"ok": True, "path": target, **data,
+            "message": f"The app, the CLI and every job now use {ffmpeg_bin}."}
 
 
 def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
@@ -1023,19 +1143,83 @@ def _sudo(sx: System, cmd: list[str]) -> list[str]:
 
 
 def _pip_target(sx: System) -> tuple[str, list[dict[str, Any]], str]:
-    if sx.in_venv:
-        return sx.python_exe, [], "Installs into the Python the engine runs on."
+    """Where Python packages go. Never into a virtual environment the user activated for another project."""
     env_dir = python_env_dir(sx)
     py = env_python(sx, env_dir)
+    if engine_uses_env(sx):
+        return sx.python_exe, [], "Installs into the Vibe Edit Python environment."
+    if _pinned_python(sx):
+        return sx.python_exe, [], "Installs into the Python set in VIBE_EDIT_PYTHON."
     if sx.is_file(py):
         return py, [], "Installs into the Vibe Edit Python environment."
-    return py, _env_steps(sx, env_dir), "Creates the Vibe Edit Python environment, then installs into it."
+    note = "Creates the Vibe Edit Python environment, then installs into it."
+    if sx.in_venv:
+        note += " Your own virtual environment is not touched."
+    return py, _env_steps(sx, env_dir), note
 
 
-def _env_steps(sx: System, env_dir: str) -> list[dict[str, Any]]:
+def _is_venv_python(sx: System, exe: str) -> bool:
+    return sx.exists(sx.join(sx.dirname(sx.dirname(exe)), "pyvenv.cfg"))
+
+
+def base_python(sx: System) -> tuple[list[str], str | None, list[dict[str, Any]]]:
+    """The interpreter to build the environment from, its version, and any step that installs it first.
+
+    Python 3.12 or 3.11 when present, because speech and vision wheels arrive late for brand-new versions.
+    """
+    if "base_python" in sx._cache:
+        return sx._cache["base_python"]
+    found_py: tuple[list[str], str | None, list[dict[str, Any]]] | None = None
+    for v in GOOD_PYTHONS:
+        if sx.os == "windows":
+            break
+        cands = [sx.which(f"python{v}")]
+        if sx.os == "macos":
+            cands += [f"/opt/homebrew/opt/python@{v}/bin/python{v}", f"/usr/local/opt/python@{v}/bin/python{v}",
+                      f"/Library/Frameworks/Python.framework/Versions/{v}/bin/python{v}"]
+        else:
+            cands += [f"/usr/bin/python{v}", f"/usr/local/bin/python{v}"]
+        hit = next((c for c in cands if c and sx.is_file(c) and not _is_venv_python(sx, c)), None)
+        if hit:
+            found_py = ([hit], v, [])
+            break
+    if found_py is None and sx.os == "windows" and sx.which("py"):
+        for v in GOOD_PYTHONS:
+            code, _ = sx.run([sx.which("py") or "py", f"-{v}", "-c", "import sys"], timeout=20)
+            if code == 0:
+                found_py = (["py", f"-{v}"], v, [])
+                break
+    current = ".".join(sx.python_version.split(".")[:2])
+    if found_py is None and (current in GOOD_PYTHONS or (3, 10) <= version_tuple(sx.python_version)[:2] <= (3, 13)):
+        found_py = ([sx.python_exe], current, [])
+    if found_py is None:
+        brew = _brew(sx) if sx.os == "macos" else None
+        winget = sx.which("winget") if sx.os == "windows" else None
+        if brew:
+            prefix = sx.dirname(sx.dirname(brew))
+            found_py = ([sx.join(prefix, "opt", "python@3.12", "bin", "python3.12")], "3.12",
+                        [_step("Install Python 3.12 for the environment (brew install python@3.12)",
+                               [brew, "install", "python@3.12"])])
+        elif winget:
+            found_py = (["py", "-3.12"], "3.12",
+                        [_step("Install Python 3.12 for the environment",
+                               [winget, "install", "--id", "Python.Python.3.12", "-e", "--source", "winget",
+                                "--accept-package-agreements", "--accept-source-agreements",
+                                "--disable-interactivity"])])
+        else:
+            found_py = ([sx.python_exe], current, [])
+    sx._cache["base_python"] = found_py
+    return found_py
+
+
+def _env_steps(sx: System, env_dir: str, clear: bool = False) -> list[dict[str, Any]]:
     py = env_python(sx, env_dir)
+    base, version, pre = base_python(sx)
+    label = ("Recreate the environment from scratch" if clear else "Create the Vibe Edit Python environment") + \
+        (f" on Python {version}" if version else "")
     return [
-        {"label": "Create the Vibe Edit Python environment", "cmd": [sx.python_exe, "-m", "venv", env_dir]},
+        *pre,
+        {"label": label, "cmd": [*base, "-m", "venv", *(["--clear"] if clear else []), env_dir]},
         {"label": "Update pip inside it", "cmd": [py, "-m", "pip", "install", "--upgrade", "pip"]},
     ]
 
@@ -1070,22 +1254,33 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
         return plan
     if tid == "python-env":
         env_dir = python_env_dir(sx)
-        steps = _env_steps(sx, env_dir)
         if repair and sx.is_link(env_dir):
             plan["notes"].append("The environment folder is a link to another Python environment, so Repair "
                                  "will not clear it. Fix or replace the linked environment yourself.")
             plan.update(available=False, manual=True, method="venv", manager="python")
             return plan
-        if repair:
-            steps.insert(0, _step("Recreate the environment from scratch",
-                                  [sx.python_exe, "-m", "venv", "--clear", env_dir]))
-            steps.pop(1)
+        steps = _env_steps(sx, env_dir, clear=repair)
         steps.append(_step("Install numpy for faster audio analysis",
                            [env_python(sx, env_dir), "-m", "pip", "install", "--upgrade", "numpy"]))
-        plan.update(method="venv", manager="python", steps=steps,
-                    notes=[f"Location: {env_dir}", "Vibe Edit and the desktop app both use this environment "
-                           "when it exists. Set VIBE_EDIT_PYTHON to use a different Python."])
+        _, version, _ = base_python(sx)
+        notes = [f"Location: {env_dir}", "Vibe Edit and the desktop app both use this environment "
+                 "when it exists. Set VIBE_EDIT_PYTHON to use a different Python."]
+        if version:
+            notes.insert(1, f"Built on Python {version}.")
+        if repair:
+            notes.append("Rebuilding removes the packages inside it. Install the speech model again afterwards "
+                         "with vibe-edit setup.")
+        plan.update(method="venv", manager="python", steps=steps, notes=notes)
         return plan
+    if tid == "ffmpeg" and repair:
+        current = _full_ffmpeg(sx, "ffmpeg") or sx.which("ffmpeg")
+        other = find_capable_ffmpeg(sx, skip=current)
+        if other:
+            plan.update(method="pin", manager="vibe-edit", steps=[
+                _step(f"Use the full FFmpeg at {other} for the app, the CLI and every job",
+                      [sx.python_exe, "-m", "engine.setup_tools", "pin-ffmpeg", other])])
+            plan["notes"].append(f"Saved in {toolchain_path(sx)}. Nothing is downloaded.")
+            return plan
 
     large = bool(tool.get("large"))
     if method == "auto":
@@ -1169,7 +1364,10 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
             if not brew:
                 plan["notes"].append("Homebrew is not installed. Get it from https://brew.sh or use the download link.")
                 return _unavailable(plan, "Homebrew not found.", keep_notes=True)
-            verb = "reinstall" if repair else "install"
+            # Repair reinstalls a formula that is already there; a missing one (ffmpeg-full in place of the
+            # slim ffmpeg, for example) is a plain install.
+            have = mgr == "brew-cask" or sx.exists(sx.join(sx.dirname(sx.dirname(brew)), "opt", pkgs[0]))
+            verb = "reinstall" if repair and have else "install"
             cmd = [brew, verb, *(["--cask"] if mgr == "brew-cask" else []), *pkgs]
             plan.update(method="package_manager", manager="brew", steps=[_step(f"brew {verb} {pkg}", cmd)])
             return plan
@@ -1203,6 +1401,14 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
                         needsSudo=not sx.is_root)
             return plan
     return _unavailable(plan, f"Unknown install method {method}.")
+
+
+def _into_new_env(sx: System, plan: dict[str, Any]) -> dict[str, Any]:
+    """A pip plan without the environment steps, for when python-env is created earlier in the same run."""
+    env_py = env_python(sx, python_env_dir(sx))
+    steps = [st for st in plan["steps"] if st["cmd"] and st["cmd"][0] == env_py and "pip" in st["cmd"]
+             and "--upgrade" in st["cmd"] and st["cmd"][-1] != "pip"]
+    return {**plan, "steps": steps or plan["steps"]}
 
 
 def _unavailable(plan: dict[str, Any], reason: str, keep_notes: bool = False) -> dict[str, Any]:
@@ -1254,7 +1460,7 @@ def check_report(sx: System | None = None) -> dict[str, Any]:
 
         rows = list(pool.map(one, TOOLS))
     by_id = {r["id"]: r for r in rows}
-    recommended_missing = [tid for tid in recommended_ids(sx) if by_id[tid]["status"] != "ok"]
+    recommended_missing = [tid for tid in recommended_ids(sx) if not _satisfied(by_id, tid)]
     req_missing = [r["id"] for r in rows if r["required"] and r["status"] not in ("ok",)]
     return {
         "platform": {"os": sx.os, "arch": sx.arch, "python": sx.python_exe, "pythonVersion": sx.python_version,
@@ -1268,11 +1474,71 @@ def check_report(sx: System | None = None) -> dict[str, Any]:
                     "pythonEnvPython": env_python(sx, python_env_dir(sx)), "engineUsesPythonEnv": engine_uses_env(sx),
                     "nodeTools": node_tools_dir(sx), "nodeSearchPaths": node_module_paths(sx)},
         "recommended": {"ids": recommended_ids(sx), "missing": recommended_missing},
-        "summary": {"ready": not req_missing, "requiredMissing": req_missing,
-                    "ok": sum(1 for r in rows if r["status"] == "ok"),
-                    "missing": sum(1 for r in rows if r["status"] == "missing"),
-                    "needsAttention": [r["id"] for r in rows if r["status"] in ("broken", "outdated", "inactive")]},
+        "summary": readiness(sx, by_id, req_missing),
+        "toolchain": {"file": toolchain_path(sx), "ffmpeg": (by_id.get("ffmpeg") or {}).get("path"),
+                      "ffprobe": (by_id.get("ffprobe") or {}).get("path"), "python": sx.python_exe,
+                      "pythonVersion": sx.python_version},
         "aiPrompts": AI_SETUP_PROMPTS,
+    }
+
+
+def _satisfied(by_id: dict[str, dict[str, Any]], tid: str) -> bool:
+    """Good enough for the recommended set. An environment that exists but is not in use, or runs a Python
+    that is newer than speech wheels, is not rebuilt automatically; doctor lists it under needs attention."""
+    if tid in TRANSCRIBERS:
+        return any(by_id.get(t, {}).get("status") == "ok" for t in TRANSCRIBERS)
+    status = by_id.get(tid, {}).get("status")
+    if tid == "python-env":
+        return status in ("ok", "inactive")
+    return status == "ok"
+
+
+FIX_COMMANDS = {"python3": None, "python-env": "vibe-edit setup python-env --confirm"}
+
+
+def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[str]) -> dict[str, Any]:
+    """Ready only when the required tools work, FFmpeg can draw captions and titles, and a speech model is in.
+
+    The one fix names the first thing to do; `vibe-edit setup` does all of them at once.
+    """
+    rows = list(by_id.values())
+    speech_id = speech_model_id(sx)
+    speech_ok = any(by_id.get(t, {}).get("status") == "ok" for t in TRANSCRIBERS)
+    ffmpeg = by_id.get("ffmpeg") or {}
+    captions_ok = ffmpeg.get("status") == "ok"
+    fix: dict[str, Any] | None = None
+    for tid in req_missing:
+        row = by_id[tid]
+        if tid == "ffmpeg" and row["status"] == "outdated":
+            why = "This FFmpeg cannot draw captions or titles."
+        elif row["status"] == "missing":
+            why = f"{row['name']} is not installed."
+        else:
+            why = row.get("detail") or f"{row['name']} needs attention."
+        cmd = FIX_COMMANDS.get(tid, f"vibe-edit setup {tid} --confirm")
+        if tid == "python3":
+            why = row.get("detail") or "Python 3.10 or newer is needed to run the engine."
+            cmd = None
+        fix = {"id": tid, "message": why, "command": cmd, "url": row.get("docsUrl") if cmd is None else None}
+        break
+    if fix is None and not speech_ok:
+        name = TOOL_BY_ID[speech_id]["name"]
+        fix = {"id": speech_id, "command": f"vibe-edit setup {speech_id} --confirm",
+               "message": f"No speech model, so the cut is sound only: no words, retakes, fillers or captions. "
+                          f"Install {name}."}
+    state = "ready" if not req_missing and speech_ok else ("sound_only" if not req_missing else "not_ready")
+    return {
+        "ready": state == "ready",
+        "state": state,
+        "requiredMissing": req_missing,
+        "speechReady": speech_ok,
+        "speechModel": speech_id,
+        "captionsReady": captions_ok,
+        "nextFix": fix,
+        "setupCommand": "vibe-edit setup",
+        "ok": sum(1 for r in rows if r["status"] == "ok"),
+        "missing": sum(1 for r in rows if r["status"] == "missing"),
+        "needsAttention": [r["id"] for r in rows if r["status"] in ("broken", "outdated", "inactive")],
     }
 
 
@@ -1282,9 +1548,11 @@ def check_all(sx: System | None = None) -> list[dict[str, Any]]:
 
 
 def recommended_ids(sx: System) -> list[str]:
+    """FFmpeg with caption filters, Node, the managed Python environment and this platform's speech model."""
     ids = ["ffmpeg", "node"]
-    if not sx.in_venv or engine_uses_env(sx):
+    if not _pinned_python(sx):
         ids.append("python-env")
+    ids.append(speech_model_id(sx))
     return ids
 
 
@@ -1476,17 +1744,45 @@ def sudo_ready(sx: System) -> bool:
     return code == 0
 
 
+# One progress number for a whole install: a recommended run scales each tool into its share of 0 to 100.
+_SCALE = {"start": 0.0, "span": 100.0}
+DOWNLOAD_RE = re.compile(r"Downloading\s+(?:\S*/)?([A-Za-z0-9_.+]+?)(?:-\d[^\s/]*)?(?:\.whl|\.tar\.gz|\.zip)?"
+                         r"\s+\(([\d.,]+\s*[kMG]?i?B)\)")
+
+
+def _progress(pct: float, label: str) -> None:
+    progress(_SCALE["start"] + _SCALE["span"] * max(0.0, min(100.0, pct)) / 100.0, label)
+
+
+def download_label(line: str) -> str | None:
+    """pip and Homebrew download lines as a short label: "Downloading torch (63.1 MB)"."""
+    m = DOWNLOAD_RE.search(line)
+    return f"Downloading {m.group(1)} ({m.group(2)})" if m else None
+
+
 def execute_plan(sx: System, plan: dict[str, Any], on_line: Callable[[str], None] | None = None,
                  runner: StepRunner | None = None) -> dict[str, Any]:
     on_line = on_line or (lambda ln: log(ln))
-    runner = runner or StepRunner(sx, on_line)
     steps = plan["steps"]
+    span = {"lo": 10.0, "hi": 90.0, "n": 0, "label": ""}
+
+    def stream(ln: str) -> None:
+        on_line(ln)
+        label = download_label(ln)
+        if label:
+            # Each download moves the number a little inside this step, so a long install never looks frozen.
+            span["n"] += 1
+            done = min(0.9, span["n"] * 0.06)
+            _progress(span["lo"] + (span["hi"] - span["lo"]) * done, f"{span['label']}: {label}")
+
+    runner = runner or StepRunner(sx, stream)
     logs: list[str] = []
     for i, st in enumerate(steps):
         cmd = st["cmd"]
         line = _q(cmd, sx.os)
-        pct = 10 + int(80 * i / max(1, len(steps)))
-        progress(pct, st["label"])
+        span.update(lo=10 + 80 * i / max(1, len(steps)), hi=10 + 80 * (i + 1) / max(1, len(steps)), n=0,
+                    label=st["label"])
+        _progress(span["lo"], st["label"])
         on_line(f"$ {line}")
         if cmd and cmd[0] == "sudo" and not sudo_ready(sx):
             remaining = [_q(s["cmd"], sx.os) for s in steps[i:]]
@@ -1513,6 +1809,9 @@ def execute_plan(sx: System, plan: dict[str, Any], on_line: Callable[[str], None
                 hint = " Install the venv module first: sudo apt-get install -y python3-venv"
             elif "externally-managed-environment" in joined:
                 hint = " This Python refuses pip installs; install the Vibe Edit Python environment first."
+            elif "no matching distribution" in joined or "could not find a version that satisfies" in joined:
+                hint = (" This package has no build for this Python yet. Rebuild the Vibe Edit Python environment on "
+                        "Python 3.12 with vibe-edit setup python-env --confirm --rebuild, then try again.")
             return {"ok": False, "completedSteps": i, "message": f"`{line}` exited with {res['code']}.{hint}",
                     "log": logs}
     return {"ok": True, "completedSteps": len(steps), "log": logs}
@@ -1535,20 +1834,23 @@ def verify_tool(tool_id: str, sx: System | None = None) -> dict[str, Any]:
 
 
 def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: System | None = None,
-            runner: StepRunner | None = None, dry_run: bool | None = None) -> dict[str, Any]:
-    """Dry run unless confirm is true. dry_run=True always wins (older API)."""
+            runner: StepRunner | None = None, dry_run: bool | None = None, rebuild: bool = False) -> dict[str, Any]:
+    """Dry run unless confirm is true. dry_run=True always wins (older API). rebuild forces a repair plan."""
     if dry_run:
         confirm = False
     sx = sx or System()
     tool_id = resolve_tool_id(sx, tool_id)
-    if tool_id == "recommended":
-        return install_recommended(confirm, sx, runner)
+    if tool_id in ("recommended", "speech"):
+        if tool_id == "speech":
+            tool_id = speech_model_id(sx)
+        else:
+            return install_recommended(confirm, sx, runner)
     tool = TOOL_BY_ID.get(tool_id)
     if tool is None:
         return {"ok": False, "toolId": tool_id, "dryRun": not confirm, "commands": [], "commandLines": [],
                 "message": f"Unknown tool {tool_id}. Run vibe-edit doctor to see the tool ids."}
-    current = verify_tool(tool_id, sx) if confirm else None
-    repair = bool(current and current["status"] in ("broken", "outdated", "inactive"))
+    current = verify_tool(tool_id, sx) if (confirm or rebuild) else None
+    repair = rebuild or bool(current and current["status"] in ("broken", "outdated", "inactive"))
     plan = plan_preview(plan_for(sx, tool, method, repair=repair))
     base = {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, **plan}
     if not plan["steps"]:
@@ -1560,37 +1862,54 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
     if not confirm:
         return {**base, "ok": True,
                 "message": "Dry run. Nothing was installed. Run again with confirm to execute these commands."}
-    if current and current["status"] == "ok" and method == "auto":
+    if current and current["status"] == "ok" and method == "auto" and not rebuild:
         return {**base, "ok": True, "dryRun": False, "skipped": True, "tool": current,
                 "message": f"{tool['name']} is already installed ({current.get('version')})."}
     raw_plan = plan_for(sx, tool, method, repair=repair)
     res = execute_plan(sx, raw_plan, runner=runner)
-    progress(95, "Verifying")
+    _progress(95, f"Checking {tool['name']}")
     after = verify_tool(tool_id, sx)
     ok = res["ok"] and after["status"] in ("ok", "inactive")
     msg = res.get("message") or ("Installed and verified." if after["status"] == "ok" else
                                  after.get("detail") or "The installer finished but the tool was not found yet. "
                                  "Open a new terminal or restart Vibe Edit, then run Verify.")
-    progress(100, "Done")
-    return {**base, **res, "ok": ok, "dryRun": False, "tool": after, "message": msg}
+    pinned = None
+    if ok and tool_id in ("ffmpeg", "ffprobe"):
+        ff = verify_tool("ffmpeg", sx)
+        if ff["status"] == "ok" and ff.get("path"):
+            pinned = pin_toolchain(ff["path"], sx.fresh())
+    _progress(100, f"{tool['name']} done")
+    return {**base, **res, "ok": ok, "dryRun": False, "tool": after, "message": msg,
+            **({"pinned": pinned} if pinned else {})}
 
 
 def install_recommended(confirm: bool, sx: System, runner: StepRunner | None = None) -> dict[str, Any]:
+    """FFmpeg with caption filters, Node, the managed environment and the speech model, in that order."""
     report = check_report(sx)
     by_id = {r["id"]: r for r in report["tools"]}
-    todo = [tid for tid in report["recommended"]["ids"] if by_id[tid]["status"] != "ok"]
+    todo = list(report["recommended"]["missing"])
     if not todo:
         return {"ok": True, "toolId": "recommended", "dryRun": not confirm, "tools": [], "commands": [],
                 "commandLines": [], "message": "The recommended core set is already installed."}
     if not confirm:
-        previews = [{"toolId": tid, **(by_id[tid]["install"] or {})} for tid in todo]
+        previews = []
+        for tid in todo:
+            plan = by_id[tid]["install"] or {}
+            if tid in TRANSCRIBERS and "python-env" in todo:
+                # Once the environment exists the speech model installs straight into it.
+                plan = plan_preview(_into_new_env(sx, plan_for(sx, TOOL_BY_ID[tid])))
+            previews.append({"toolId": tid, **plan})
         lines = [ln for p in previews for ln in p.get("commandLines", [])]
         return {"ok": True, "toolId": "recommended", "dryRun": True, "tools": previews,
                 "commands": [c for p in previews for c in p.get("commands", [])], "commandLines": lines,
                 "message": f"Dry run for {', '.join(todo)}. Nothing was installed."}
     results = []
-    for tid in todo:
-        results.append(install(tid, confirm=True, sx=sx, runner=runner))
+    for i, tid in enumerate(todo):
+        _SCALE.update(start=100.0 * i / len(todo), span=100.0 / len(todo))
+        try:
+            results.append(install(tid, confirm=True, sx=sx.fresh() if i else sx, runner=runner))
+        finally:
+            _SCALE.update(start=0.0, span=100.0)
         if results[-1].get("needsUser"):
             break
     ok = all(r["ok"] for r in results) and len(results) == len(todo)
@@ -1997,6 +2316,10 @@ def main() -> None:
     i.add_argument("--confirm", action="store_true", help="run the commands (default is a dry run)")
     i.add_argument("--dry-run", action="store_true", help="the default; kept for compatibility")
     i.add_argument("--method", default="auto", choices=["auto", "package_manager", "pip", "npm", "node_tools", "download"])
+    i.add_argument("--rebuild", action="store_true", help="repair even when the tool looks fine (python-env: rebuild "
+                                                           "on Python 3.12)")
+    pf = sub.add_parser("pin-ffmpeg", help="use this FFmpeg (it must have caption and title filters) everywhere")
+    pf.add_argument("ffmpeg")
     sc = sub.add_parser("scaffold")
     sc.add_argument("template", choices=list(STARTER_TEMPLATES))
     sc.add_argument("--out", required=True)
@@ -2023,12 +2346,18 @@ def main() -> None:
             emit(render_starter(Path(args.dir).resolve(), Path(args.out).resolve() if args.out else None))
         elif args.cmd == "paths":
             sx = System()
-            emit({"appData": app_data_dir(sx), "pythonEnv": python_env_dir(sx),
+            emit({"appData": app_data_dir(sx), "pythonEnv": python_env_dir(sx), "toolchain": toolchain_path(sx),
                   "pythonEnvPython": env_python(sx, python_env_dir(sx)), "nodeTools": node_tools_dir(sx),
                   "nodeSearchPaths": node_module_paths(sx), "engineUsesPythonEnv": engine_uses_env(sx)})
+        elif args.cmd == "pin-ffmpeg":
+            res = pin_toolchain(args.ffmpeg)
+            emit(res)
+            if not res["ok"]:
+                sys.exit(2)
         else:
             # Always exit 0 here: the JSON carries ok, needsUser and the exact commands for the caller.
-            emit(install(args.tool, confirm=args.confirm and not args.dry_run, method=args.method))
+            emit(install(args.tool, confirm=args.confirm and not args.dry_run, method=args.method,
+                         rebuild=args.rebuild))
     except EngineError as exc:
         print(str(exc), file=sys.stderr)
         emit({"ok": False, "message": str(exc)})
