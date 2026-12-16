@@ -12,5 +12,8 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.1"
+  },
+  "engines": {
+    "node": ">=22.6.0"
   }
 }

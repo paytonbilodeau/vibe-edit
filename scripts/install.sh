@@ -24,8 +24,7 @@ has_brew() {
 fix_for() {
   case "$OS:$1" in
     Darwin:git) say "  xcode-select --install" ;;
-    Darwin:node)
-      if has_brew; then say "  brew install node"; else say "  Download the LTS installer from https://nodejs.org"; fi ;;
+    Darwin:node|Darwin:npm) say "  Install Node.js 22 LTS with the macOS installer from https://nodejs.org/dist/latest-v22.x/" ;;
     Darwin:python3)
       if has_brew; then say "  brew install python@3.12"; else say "  Download Python 3.12 from https://www.python.org/downloads/"; fi ;;
     Darwin:ffmpeg)
@@ -36,7 +35,7 @@ fix_for() {
         say "  Install Homebrew from https://brew.sh, then run: brew install ffmpeg-full"
       fi ;;
     Linux:git) say "  sudo apt install git        (Fedora: sudo dnf install git)" ;;
-    Linux:node) say "  Install Node.js 20 or newer from https://nodejs.org (or with nvm: nvm install --lts)" ;;
+    Linux:node|Linux:npm) say "  Install Node.js 22 LTS from https://nodejs.org/dist/latest-v22.x/ (or with nvm: nvm install 22)" ;;
     Linux:python3) say "  sudo apt install python3 python3-venv        (Fedora: sudo dnf install python3)" ;;
     Linux:ffmpeg) say "  sudo apt install ffmpeg        (Fedora: sudo dnf install ffmpeg)" ;;
     *:ffmpeg) say "  Download a full FFmpeg build from https://ffmpeg.org/download.html" ;;
@@ -62,9 +61,8 @@ need node
 need npm
 need python3
 
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-if [ "$NODE_MAJOR" -lt 20 ]; then
-  stop "Vibe Edit needs Node.js 20 or newer (found $(node -v))." node
+if ! node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 6) ? 0 : 1)'; then
+  stop "Vibe Edit needs Node.js 22.6 or newer (found $(node -v))." node
 fi
 
 if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then

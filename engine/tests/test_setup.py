@@ -147,6 +147,12 @@ def mac_system(**kw) -> FakeSystem:
 
 
 class MacDetectionTest(unittest.TestCase):
+    def test_node_minimum(self) -> None:
+        sx = mac_system()
+        for version, status in (("22.5.9", "outdated"), ("22.6.0", "ok"), ("23.0.0", "ok")):
+            sx.outputs[(sx.which("node"), "--version")] = (0, f"v{version}\n")
+            self.assertEqual(rows(sx)["node"]["status"], status)
+
     def test_full_mac_report(self) -> None:
         sx = mac_system()
         r = rows(sx)
@@ -222,7 +228,7 @@ class WindowsDetectionTest(unittest.TestCase):
                  "color=c=black:s=256x256:r=30:d=0.2", "-frames:v", "3", "-pix_fmt", "nv12", "-c:v", "h264_amf"):
                     (0, ""),
                 ("C:\\Windows\\System32\\nvidia-smi.exe",): (0, "NVIDIA GeForce RTX 4070\n"),
-                ("C:\\node\\node.exe", "--version"): (0, "v20.18.0\n"),
+                ("C:\\node\\node.exe", "--version"): (0, "v22.6.0\n"),
                 ("C:\\node\\npm.cmd", "root", "-g"): (0, "D:\\Home\\ed\\AppData\\Roaming\\npm\\node_modules\n"),
                 ("C:\\node\\node.exe", "-e"): (0, "{}"),
                 (bf + "\\Blender 4.3\\blender.exe", "--version"): (0, "Blender 4.3.2\nbuild date: 2024-12-17\n"),
@@ -310,7 +316,8 @@ class LinuxDetectionTest(unittest.TestCase):
         self.assertEqual(r["ffmpeg"]["action"], "repair")
         self.assertEqual(r["ffprobe"]["version"], "6.1.1")
         self.assertEqual(r["node"]["status"], "outdated")
-        self.assertIn("20", r["node"]["detail"])
+        self.assertIn("22.6 or newer", r["node"]["detail"])
+        self.assertIn("Node.js 22 LTS", r["node"]["detail"])
         self.assertEqual((r["imagemagick"]["status"], r["imagemagick"]["version"]), ("ok", "6.9.12-98"))
         self.assertEqual((r["blender"]["status"], r["blender"]["version"]), ("ok", "4.2.3"))
         self.assertEqual(r["cuda"]["status"], "not_applicable")

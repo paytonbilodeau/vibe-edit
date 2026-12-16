@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import { runInNewContext } from "node:vm";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -56,12 +57,12 @@ describe("launcher", () => {
     chmodSync(script, 0o755);
     const empty = path.join(root, "empty-bin");
     mkdirSync(empty);
-    const env = { HOME: home, PATH: `${empty}:/usr/bin:/bin` };
+    const env = { HOME: home, PATH: empty };
 
     // Nothing anywhere: a plain message, not a stack trace.
     let r = runLauncher(script, env);
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /needs Node\.js 20 or newer/);
+    assert.match(r.stderr, /needs Node\.js 22\.6 or newer.*22 LTS/);
 
     // nvm: an old version is skipped for one that is new enough.
     fakeNode(path.join(home, ".nvm", "versions", "node", "v18.20.0", "bin", "node"), "nvm18", false);
@@ -109,6 +110,16 @@ describe("launcher", () => {
     const r = runLauncher(res.path, { HOME: paths.userHome, VIBE_EDIT_NODE: process.execPath }, ["--version"]);
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /\d+\.\d+/);
+  });
+
+  test("both launchers check the minor version of Node 22", () => {
+    for (const script of [posixLauncher("cli.js"), windowsLauncher("cli.js")]) {
+      const code = script.match(/ -e ['"]([^'"]+)['"]/)![1];
+      for (const [node, status] of [["20.19.0", 1], ["22.5.9", 1], ["22.6.0", 0], ["24.0.0", 0]] as const) {
+        const exit = (code: number) => code;
+        assert.equal(runInNewContext(code, { process: { versions: { node }, exit } }), status, node);
+      }
+    }
   });
 
   test("Windows launcher and entry", async () => {

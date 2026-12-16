@@ -5,13 +5,13 @@ $ErrorActionPreference = "Stop"
 $RepoUrl = if ($env:VIBE_EDIT_REPO_URL) { $env:VIBE_EDIT_REPO_URL } else { "https://github.com/paytonbilodeau/vibe-edit.git" }
 $Ref = if ($env:VIBE_EDIT_REF) { $env:VIBE_EDIT_REF } else { "main" }
 $InstallDir = if ($env:VIBE_EDIT_DIR) { $env:VIBE_EDIT_DIR } else { Join-Path $env:LOCALAPPDATA "vibe-edit" }
-$BinDir = Join-Path $env:LOCALAPPDATA "vibe-edit\bin"
+$BinDir = if ($env:VIBE_EDIT_BIN_DIR) { $env:VIBE_EDIT_BIN_DIR } else { Join-Path $env:LOCALAPPDATA "vibe-edit\bin" }
 
 # The one command that installs a missing tool on Windows.
 $Fixes = @{
   git     = "winget install --id Git.Git -e"
-  node    = "winget install --id OpenJS.NodeJS.LTS -e"
-  npm     = "winget install --id OpenJS.NodeJS.LTS -e"
+  node    = "Install Node.js 22 LTS with the Windows installer from https://nodejs.org/dist/latest-v22.x/"
+  npm     = "Install Node.js 22 LTS with the Windows installer from https://nodejs.org/dist/latest-v22.x/"
   python  = "winget install --id Python.Python.3.12 -e"
   ffmpeg  = "winget install --id Gyan.FFmpeg -e"
   ffprobe = "winget install --id Gyan.FFmpeg -e"
@@ -32,9 +32,9 @@ foreach ($tool in @("git", "node", "npm", "python")) {
   }
 }
 
-$nodeMajor = [int](node -p 'process.versions.node.split(".")[0]')
-if ($nodeMajor -lt 20) {
-  Stop-Install "Vibe Edit needs Node.js 20 or newer (found $(node -v))." "node"
+$nodeVersion = node -p process.versions.node
+if ($LASTEXITCODE -ne 0 -or [version]$nodeVersion -lt [version]"22.6.0") {
+  Stop-Install "Vibe Edit needs Node.js 22.6 or newer (found $nodeVersion)." "node"
 }
 
 $hasFfmpeg = [bool](Get-Command "ffmpeg" -ErrorAction SilentlyContinue)
@@ -55,18 +55,24 @@ if ($missing) {
 if (Test-Path (Join-Path $InstallDir ".git")) {
   Write-Host "Updating Vibe Edit in $InstallDir..."
   git -C $InstallDir fetch --quiet origin $Ref
+  if ($LASTEXITCODE -ne 0) { throw "Could not fetch $Ref. Check your connection and try again." }
   git -C $InstallDir checkout --quiet $Ref
+  if ($LASTEXITCODE -ne 0) { throw "Could not switch to $Ref. Check the files in $InstallDir." }
   git -C $InstallDir pull --ff-only --quiet origin $Ref
 } else {
   Write-Host "Cloning Vibe Edit into $InstallDir..."
   git clone --quiet --depth 1 --branch $Ref $RepoUrl $InstallDir
 }
 
+if ($LASTEXITCODE -ne 0) { throw "Could not install the source. Check the Git message above." }
+
 Push-Location $InstallDir
 try {
   Write-Host "Installing dependencies and building Vibe Edit..."
-  npm install --no-audit --no-fund
-  npm run build
+  npm.cmd install --no-audit --no-fund
+  if ($LASTEXITCODE -ne 0) { throw "Could not install dependencies. Check the npm message above." }
+  npm.cmd run build
+  if ($LASTEXITCODE -ne 0) { throw "Build failed. Check the build message above." }
 } finally {
   Pop-Location
 }
@@ -79,6 +85,9 @@ if (-not (Test-Path $Cli)) {
 
 # The launcher finds Node each time it starts, so AI apps keep working after Node updates.
 $Launcher = (node $Cli launcher --json | Out-String | ConvertFrom-Json).path
+if ($LASTEXITCODE -ne 0 -or -not $Launcher -or -not (Test-Path -LiteralPath $Launcher -PathType Leaf)) {
+  throw "Vibe Edit could not write the launcher. Check that your user folder is writable."
+}
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $cmdWrapper = @(
@@ -93,7 +102,7 @@ $cmdWrapper = @(
 Set-Content -Path (Join-Path $BinDir "vibe-edit.cmd") -Value ($cmdWrapper + "`r`n") -Encoding ASCII
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not ($userPath -split ";" | Where-Object { $_ -eq $BinDir })) {
+if (-not $env:VIBE_EDIT_BIN_DIR -and -not ($userPath -split ";" | Where-Object { $_ -eq $BinDir })) {
   [Environment]::SetEnvironmentVariable("Path", "$userPath;$BinDir", "User")
   Write-Host "Added $BinDir to your user PATH. Open a new terminal to use 'vibe-edit'."
 }

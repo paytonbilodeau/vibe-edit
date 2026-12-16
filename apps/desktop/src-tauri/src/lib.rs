@@ -227,9 +227,13 @@ pub fn run() {
             }
             let path = node::enriched_path();
             let Some(node) = node::find_node(&path) else {
-                startup_error(&handle, "Vibe Edit needs Node.js 22.6 or newer. Install the LTS version from nodejs.org, then reopen Vibe Edit.");
+                startup_error(&handle, "Vibe Edit needs Node.js 22.6 or newer. Install Node.js 22 LTS from nodejs.org, then reopen Vibe Edit.");
                 return Ok(());
             };
+            // Doctor and the engine should find the same Node as the launcher.
+            let path = std::env::join_paths(Path::new(&node).parent().into_iter().map(Path::to_path_buf)
+                .chain(std::env::split_paths(&path)))
+                .map(|p| p.to_string_lossy().into_owned()).unwrap_or(path);
             if let Some((port, maybe_child)) = spawn_local_server(&handle, &node, &path) {
                 let origin = if cfg!(debug_assertions) {
                     app.config().build.dev_url.as_ref().unwrap().origin().ascii_serialization()

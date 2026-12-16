@@ -25,5 +25,8 @@
     "@vitejs/plugin-react": "^4.4.0",
     "typescript": "^5.8.2",
     "vite": "^6.3.0"
+  },
+  "engines": {
+    "node": ">=22.6.0"
   }
 }

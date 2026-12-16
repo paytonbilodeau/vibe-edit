@@ -364,9 +364,9 @@ TOOLS: list[dict[str, Any]] = [
       pm={"macos": ("brew", "python@3.12"), "windows": ("winget", "Python.Python.3.12"),
           "linux": ("apt", "python3 python3-venv")},
       verify="python3 --version"),
-    T("node", "Node.js", "core", required=True, recommended=True, kind="binary", bins=["node"], min_version="20",
+    T("node", "Node.js", "core", required=True, recommended=True, kind="binary", bins=["node"], min_version="22.6",
       unlocks="Runs Studio, the CLI, the MCP server and HTML or Three.js renders.",
-      docs="https://nodejs.org/en/download", license="MIT",
+      docs="https://nodejs.org/en/download", download="https://nodejs.org/dist/latest-v22.x/", license="MIT",
       pm={"macos": ("brew", "node"), "windows": ("winget", "OpenJS.NodeJS.LTS"), "linux": ("apt", "nodejs npm")},
       verify="node --version"),
     T("python-env", "Vibe Edit Python environment", "core", recommended=True, kind="env",
@@ -1078,7 +1078,10 @@ def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[
         res = _bin(sx, "node", ["--version"])
         if res["status"] == "ok" and not at_least(res["version"], tool["min_version"]):
             res["status"] = "outdated"
-            res["detail"] = f"Vibe Edit needs Node.js {tool['min_version']} or newer."
+        if res["status"] in ("missing", "outdated"):
+            where = {"macos": "the macOS installer", "windows": "the Windows installer"}.get(sx.os, "the Linux build")
+            res["detail"] = (f"Vibe Edit needs Node.js {tool['min_version']} or newer. "
+                             f"Install Node.js 22 LTS with {where} from {tool['download']}")
         return res
     if tid == "python3":
         return _detect_python(sx, tool, ctx)
@@ -1284,7 +1287,7 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
 
     large = bool(tool.get("large"))
     if method == "auto":
-        if large:
+        if large or (tid == "node" and sx.os == "linux"):
             method = "download"
         elif tool.get("pip") and (tool.get("kind") == "python" or (sx.os == "linux" and tid == "yt-dlp")):
             method = "pip"
@@ -1516,6 +1519,9 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
         else:
             why = row.get("detail") or f"{row['name']} needs attention."
         cmd = FIX_COMMANDS.get(tid, f"vibe-edit setup {tid} --confirm")
+        if tid == "node":
+            why = row.get("detail") or why
+            cmd = None
         if tid == "python3":
             why = row.get("detail") or "Python 3.10 or newer is needed to run the engine."
             cmd = None

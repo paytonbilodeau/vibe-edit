@@ -6,12 +6,15 @@ import type { Paths } from "./paths.js";
  * The stable launcher every AI client runs: <Vibe Edit home>/bin/vibe-edit (vibe-edit.cmd on Windows).
  *
  * A client entry that names a Node binary breaks when a package manager moves that binary (a Homebrew upgrade
- * removes the old Cellar folder, nvm switches versions). The launcher looks for Node 20 or newer each time it
+ * removes the old Cellar folder, nvm switches versions). The launcher looks for Node 22.6 or newer each time it
  * starts, in stable places first, then runs the installed Vibe Edit CLI with the same arguments. Setup rewrites
  * it whenever Vibe Edit moves, so client configs never need to change.
  */
 
-export const MIN_NODE_MAJOR = 20;
+export const MIN_NODE_MAJOR = 22;
+const MIN_NODE_MINOR = 6;
+const MIN_NODE = `${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}`;
+const CHECK_NODE = `const [major, minor] = process.versions.node.split(/\\./).map(Number); process.exit(major > ${MIN_NODE_MAJOR} || (major === ${MIN_NODE_MAJOR} && minor >= ${MIN_NODE_MINOR}) ? 0 : 1)`;
 
 export function launcherPath(paths: Pick<Paths, "home">, platform: NodeJS.Platform = process.platform): string {
   return path.join(paths.home, "bin", platform === "win32" ? "vibe-edit.cmd" : "vibe-edit");
@@ -41,7 +44,7 @@ export function posixLauncher(cliPath: string, opts: LauncherOptions = {}): stri
     : "";
   return `#!/bin/sh
 # Vibe Edit launcher. AI apps run this file, so their connection keeps working after Node or Vibe Edit updates.
-# It finds Node ${MIN_NODE_MAJOR} or newer each time it starts, then runs the Vibe Edit CLI with the same arguments.
+# It finds Node ${MIN_NODE} or newer each time it starts, then runs the Vibe Edit CLI with the same arguments.
 # Written by vibe-edit setup. Repair it with: vibe-edit setup-mcp --repair
 CLI=${shQuote(cliPath)}
 ${home}if [ ! -f "$CLI" ]; then
@@ -50,7 +53,7 @@ ${home}if [ ! -f "$CLI" ]; then
 fi
 good() {
   [ -n "$1" ] && [ -x "$1" ] && [ ! -d "$1" ] &&
-    "$1" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= ${MIN_NODE_MAJOR} ? 0 : 1)' >/dev/null 2>&1
+    "$1" -e '${CHECK_NODE}' >/dev/null 2>&1
 }
 pick() {
   for n in "$@"; do
@@ -70,9 +73,10 @@ pick "\${VIBE_EDIT_NODE:-}" ${sys("/opt/homebrew/bin/node")} ${sys("/usr/local/b
     "$HOME/Library/Application Support/fnm/node-versions"/v*/installation/bin/node ||
   pick ${sys("/usr/bin/node")} ${sys("/snap/bin/node")}
 if [ -z "$NODE" ]; then
-  echo "Vibe Edit needs Node.js ${MIN_NODE_MAJOR} or newer and could not find it. Install it from https://nodejs.org, then start your AI app again." >&2
+  echo "Vibe Edit needs Node.js ${MIN_NODE} or newer. Install Node.js 22 LTS from https://nodejs.org/dist/latest-v22.x/ and restart your AI app." >&2
   exit 1
 fi
+case "$NODE" in /*) PATH="\${NODE%/*}:$PATH"; export PATH ;; esac
 exec "$NODE" "$CLI" "$@"
 `;
 }
@@ -82,7 +86,7 @@ export function windowsLauncher(cliPath: string, opts: LauncherOptions = {}): st
   const lines = [
     "@echo off",
     "rem Vibe Edit launcher. AI apps run this file, so their connection keeps working after Node or Vibe Edit updates.",
-    `rem It finds Node ${MIN_NODE_MAJOR} or newer each time it starts, then runs the Vibe Edit CLI with the same arguments.`,
+    `rem It finds Node ${MIN_NODE} or newer each time it starts, then runs the Vibe Edit CLI with the same arguments.`,
     "rem Written by vibe-edit setup. Repair it with: vibe-edit setup-mcp --repair",
     "setlocal",
     `set "CLI=${cliPath}"`,
@@ -97,18 +101,19 @@ export function windowsLauncher(cliPath: string, opts: LauncherOptions = {}): st
     "if not defined NODE call :check \"%LOCALAPPDATA%\\Programs\\nodejs\\node.exe\"",
     "if not defined NODE for /f \"delims=\" %%N in ('where node 2^>nul') do if not defined NODE call :check \"%%N\"",
     "if not defined NODE goto nonode",
+    'for %%N in ("%NODE%") do set "PATH=%%~dpN;%PATH%"',
     "\"%NODE%\" \"%CLI%\" %*",
     "exit /b %errorlevel%",
     ":check",
     "if \"%~1\"==\"\" goto :eof",
     "if not exist \"%~1\" goto :eof",
-    `"%~1" -e "process.exit(Number(process.versions.node.split('.')[0]) >= ${MIN_NODE_MAJOR} ? 0 : 1)" >nul 2>&1 && set "NODE=%~1"`,
+    `"%~1" -e "${CHECK_NODE}" >nul 2>&1 && set "NODE=%~1"`,
     "goto :eof",
     ":nocli",
     "echo Vibe Edit is not installed at %CLI%. Install it again, then run: vibe-edit setup-mcp --repair 1>&2",
     "exit /b 1",
     ":nonode",
-    `echo Vibe Edit needs Node.js ${MIN_NODE_MAJOR} or newer and could not find it. Install it from https://nodejs.org, then start your AI app again. 1>&2`,
+    `echo Vibe Edit needs Node.js ${MIN_NODE} or newer. Install Node.js 22 LTS from https://nodejs.org/dist/latest-v22.x/ and restart your AI app. 1>&2`,
     "exit /b 1",
   ];
   return lines.join("\r\n") + "\r\n";
