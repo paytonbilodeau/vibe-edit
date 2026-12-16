@@ -112,48 +112,104 @@ LU_UNDER_VOICE = 27.0
 FINAL_TP_LIMIT = "alimiter=limit=-2dB:attack=5:release=50:level=disabled:latency=true"
 
 
-def _cached_lufs(path: Path, cache: Path) -> float:
-    """Integrated loudness of a file, cached by path, size and modified time."""
+# Loudness needs at least one 400 ms block. A shorter sound (a click, a whoosh) is measured as one
+# block with silence after it: its energy over the window, so a short event reads quieter than a
+# held tone of the same peak, as it sounds.
+EVENT_WINDOW_SEC = 0.4
+# A sound effect never peaks more than this far above its loudness target, so a sharp click that
+# reads quiet over the window is not raised into a spike.
+SFX_PEAK_ABOVE_TARGET_DB = 15.0
+_EBU_I = re.compile(r"I:\s+(-?[\d.]+|-?inf|nan) LUFS")
+_EBU_PEAK = re.compile(r"Peak:\s+(-?[\d.]+|-?inf) dBFS")
+
+
+def _level(path: Path) -> dict[str, Any]:
+    """Loudness (LUFS over at least one 400 ms block) and sample peak (dBFS) of a file's sound.
+
+    Values are None when there is nothing to measure, with the reason: no audio or silence.
+    """
+    if not probe(path).get("hasAudio"):
+        return {"lufs": None, "peakDb": None, "reason": "no audio track"}
+    proc = ffmpeg(["-i", str(path), "-vn", "-af",
+                   f"apad=whole_dur={EVENT_WINDOW_SEC},ebur128=peak=sample:framelog=quiet", "-f", "null", "-"])
+    text = proc.stderr or ""
+    summary = text[text.rfind("Summary:"):] if "Summary:" in text else text
+    lm, pm = _EBU_I.search(summary), _EBU_PEAK.search(summary)
+
+    def value(m: re.Match[str] | None) -> float | None:
+        try:
+            v = float(m.group(1)) if m else math.nan
+        except ValueError:
+            return None
+        return v if math.isfinite(v) else None
+
+    lufs, peak = value(lm), value(pm)
+    if lufs is not None and lufs <= -69.0:  # under the absolute gate: no sound to place
+        lufs = None
+    return {"lufs": lufs, "peakDb": peak, "reason": None if lufs is not None else "silent"}
+
+
+def _cached_level(path: Path, cache: Path) -> dict[str, Any]:
+    """_level of a file, cached by path, size and modified time."""
     st = path.stat()
     key = hashlib.sha1(f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
-    spot = cache / f"lufs-{key}.json"
+    spot = cache / f"level-{key}.json"
     if spot.is_file():
         try:
-            return float(json.loads(spot.read_text())["lufs"])
-        except (OSError, ValueError, KeyError):
+            data = json.loads(spot.read_text())
+            if "lufs" in data and "peakDb" in data:
+                return data
+        except (OSError, ValueError):
             pass
-    lufs = float(measure_loudness(path)["integratedLufs"])
+    data = _level(path)
     try:
-        spot.write_text(json.dumps({"lufs": lufs}))
+        spot.write_text(json.dumps(data))
     except OSError:
         pass
-    return lufs
+    return data
+
+
+def _target(ctx: "Ctx") -> float:
+    return _num((ctx.doc.get("audio") or {}).get("targetLufs"), -16.0)
 
 
 def voice_lufs(ctx: "Ctx") -> float:
-    """Loudness of the dialogue: given by the plan, the target for a locked master, else measured."""
+    """Loudness of the dialogue the mix is built around.
+
+    The plan's measured voiceLufs wins. Otherwise the media itself is measured (a locked master
+    included). Footage with no measurable voice (no audio, or silence) uses the loudness target,
+    where the final lands.
+    """
     audio = ctx.doc.get("audio") or {}
-    if isinstance(audio.get("voiceLufs"), (int, float)):
+    if isinstance(audio.get("voiceLufs"), (int, float)) and math.isfinite(float(audio["voiceLufs"])):
         return float(audio["voiceLufs"])
-    if ctx.doc.get("media") == "master":
-        return _num(audio.get("targetLufs"), -16.0)
-    return _cached_lufs(ctx.media, ctx.cache)
+    measured = _cached_level(ctx.media, ctx.cache)["lufs"] if ctx.info.get("hasAudio") else None
+    return float(measured) if measured is not None else _target(ctx)
 
 
-def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float) -> float:
-    """File gain that puts a music or effect file lu_under LU below the voice."""
-    lufs = _cached_lufs(path, ctx.cache)
-    if lufs <= -69.0:
+def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float, peak_ceiling: bool = False) -> float:
+    """File gain that puts a music or effect file lu_under LU below the voice.
+
+    With peak_ceiling (sound effects), the gain also keeps the file's peak within
+    SFX_PEAK_ABOVE_TARGET_DB of its loudness target. A silent file gets no gain.
+    """
+    level = _cached_level(path, ctx.cache)
+    if level["lufs"] is None:
         return 0.0
-    return max(-60.0, min(24.0, voice_lufs(ctx) - lu_under - lufs))
+    target = voice_lufs(ctx) - lu_under
+    gain = target - float(level["lufs"])
+    if peak_ceiling and level["peakDb"] is not None:
+        gain = min(gain, target + SFX_PEAK_ABOVE_TARGET_DB - float(level["peakDb"]))
+    return max(-60.0, min(24.0, gain))
 
 
-def _layer_gain(ctx: "Ctx", params: dict[str, Any], path: Path, default_db: float) -> tuple[float, bool]:
+def _layer_gain(ctx: "Ctx", params: dict[str, Any], path: Path, default_db: float,
+                peak_ceiling: bool = False) -> tuple[float, bool]:
     """(gain in dB, relative) for a music or sfx edit: gainDb wins, else luUnderVoice (default 27 LU)."""
     if params.get("gainDb") is not None and params.get("luUnderVoice") is None:
         return _num(params.get("gainDb"), default_db), False
     lu = max(6.0, min(40.0, _num(params.get("luUnderVoice"), LU_UNDER_VOICE)))
-    return relative_gain_db(ctx, path, lu), True
+    return relative_gain_db(ctx, path, lu, peak_ceiling), True
 
 
 def _hex(color: Any, default: str) -> str:
@@ -1534,8 +1590,19 @@ def correct_loudness(out: Path, wav: Path | None, target: float, tmp: Path, quie
     """Measure the encoded mix and fix it to the target: constant gain, then a limiter for true-peak headroom.
 
     The picture is copied, never re-encoded. Up to two passes; the result reports the final measurement.
+    When integrated loudness cannot be measured, nothing is changed and the result says why with
+    null values: a silent mix passes (there is nothing to correct), a mix too short to measure does not.
     """
     m = measure_loudness(out)
+    if not math.isfinite(m["integratedLufs"]):
+        peak = _level(out)["peakDb"]
+        silent = peak is None or peak <= -70.0
+        tp = m["truePeakDbtp"]
+        return {"targetLufs": target, "integratedLufs": None,
+                "truePeakDbtp": round(tp, 2) if math.isfinite(tp) else None, "beforeLufs": None,
+                "gainDb": 0.0, "passes": 0, "passed": silent,
+                "unavailableReason": ("the mix is silent, so there is no loudness to correct" if silent else
+                                      "the mix is too short to measure integrated loudness")}
     first = dict(m)
     total = 0.0
     n = 0
@@ -1981,7 +2048,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             ls = g.label("sfx")
             dur = (w.f1 - w.f0) / fps
             g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                  f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={_db(_layer_gain(ctx, params, path, -6.0)[0]):.5f},"
+                  f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={_db(_layer_gain(ctx, params, path, -6.0, peak_ceiling=True)[0]):.5f},"
                   f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{ls}]")
             extra_audio.append(ls)
             used.append(e)
