@@ -94,3 +94,48 @@ describe("transcript edits", () => {
     assert.equal(out[1].beforeText, "a b");
   });
 });
+
+test("find requires replacement text, with empty text reserved for deletion", () => {
+  const original = words(["no", "way", "no", "thanks"]);
+  assert.throws(() => applyTranscriptEdits(original, [{ index: 3, replace: "yes" }, { find: "no" }]), /replace/);
+  assert.equal(text(original), "no way no thanks");
+  assert.equal(text(applyTranscriptEdits(original, [{ find: "no", replace: "" }]).words), "way thanks");
+});
+
+test("conflicting edits reject the entire batch", () => {
+  const original = words(["a", "b", "c", "d"]);
+  const remove = { op: "delete", index: 1 } as const;
+  const merge = { op: "merge", index: 0 } as const;
+  for (const edits of [
+    [{ op: "delete", index: 0, count: 2 }, remove],
+    [{ index: 3, replace: "end" }, { op: "delete", index: 3 }],
+    [merge, { op: "split", index: 1, replace: "a b" }],
+    [{ find: "b", replace: "new" }, remove],
+    [merge, { op: "insert", index: 0, text: "inside" }],
+  ] as Parameters<typeof applyTranscriptEdits>[1][]) {
+    assert.throws(() => applyTranscriptEdits(original, edits), /overlap/i);
+    assert.equal(text(original), "a b c d");
+  }
+});
+
+test("inserts at a shared boundary keep their order across splits, deletes and merges", () => {
+  const result = applyTranscriptEdits(words(["ab", "c", "d", "e"]), [
+    { op: "insert", index: 0, text: "one" },
+    { op: "insert", index: 0, text: "two" },
+    { op: "insert", index: 1, text: "three", position: "before" },
+    { op: "split", index: 0, replace: "a b" },
+    { op: "delete", index: 1 },
+    { op: "merge", index: 2 },
+  ]);
+  assert.equal(text(result.words), "a b one two three de");
+  assert.ok(result.words.every((w, i) => w.end > w.start && (!i || w.start >= result.words[i - 1].end)));
+});
+
+test("explicit insert times must fit the original gap", () => {
+  const original = words(["open", "app"]);
+  for (const [startSec, endSec] of [[10, 11], [0.45, 0.43], [0.2, 0.46], [0.46, 0.55], [0.45, 0.45]]) {
+    assert.throws(() => applyTranscriptEdits(original, [{ op: "insert", index: 0, text: "the", startSec, endSec }]), /gap|time/i);
+  }
+  const edit = { op: "insert", index: 0, text: "the", startSec: 0.42, endSec: 0.44 } as const;
+  assert.deepEqual(applyTranscriptEdits(original, [edit]).words[1], { word: "the", start: 0.42, end: 0.44 });
+});

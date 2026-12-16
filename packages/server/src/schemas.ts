@@ -182,11 +182,14 @@ export const transcriptEdit = z.object({
   index: z.number().int().min(0).optional(),
   find: z.string().min(1).optional(),
   replace: z.string().optional(),
+  replacement: z.string().optional(),
   text: z.string().min(1).max(200).optional(),
   position: z.enum(["before", "after"]).optional(),
   count: z.number().int().min(1).max(50).optional(),
   startSec: z.number().min(0).optional(),
   endSec: z.number().min(0).optional(),
+}).refine(e => !e.find || e.replace !== undefined || e.replacement !== undefined, {
+  message: "Find needs replacement text. Use an empty string to delete matches.",
 });
 
 export const transcriptFixBody = z.object({

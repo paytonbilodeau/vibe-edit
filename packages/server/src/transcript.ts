@@ -16,6 +16,7 @@ export interface TranscriptEdit {
   index?: number;
   find?: string;
   replace?: string;
+  replacement?: string;
   /** For insert: the new word(s); "before" or "after" the index (default after). */
   text?: string;
   position?: "before" | "after";
@@ -72,13 +73,18 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
   const words = input.map((w) => ({ ...w }));
   const applied: string[] = [];
   const skipped: string[] = [];
-  type Step = { index: number; order: number; run: () => number; note: string };
+  type Step = { index: number; count?: number; run: () => number };
+  const inserts = new Map<number, { text: string; before: boolean; start?: number; end?: number }[]>();
   const steps: Step[] = [];
 
-  edits.forEach((e, order) => {
+  edits.forEach((edit) => {
+    const e = { ...edit, replace: edit.replace ?? edit.replacement };
+    if (e.find !== undefined && e.replace === undefined) {
+      throw new Error("Find needs replacement text. Use an empty string to delete matches.");
+    }
     const op: TranscriptOp = e.op ?? "replace";
     const at = e.index;
-    const valid = (i: number | undefined): i is number => i !== undefined && i >= 0 && i < words.length;
+    const valid = (i: number | undefined): i is number => i !== undefined && Number.isInteger(i) && i >= 0 && i < words.length;
 
     if (op === "replace" && at === undefined && e.find) {
       const target = stripPunct(e.find);
@@ -89,7 +95,7 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
         if (w.word.toLowerCase() === e.find!.toLowerCase() || stripPunct(cleanWord(w.word)) === target) hits.push(i);
       });
       if (!hits.length) skipped.push(`"${e.find}" was not found.`);
-      for (const i of hits) steps.push(replaceStep(i, order, e.replace ?? ""));
+      for (const i of hits) steps.push(replaceStep(i, e.replace!));
       return;
     }
     if (!valid(at)) {
@@ -103,12 +109,13 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
           skipped.push(`${op} at ${at} needs replace text.`);
           return;
         }
-        steps.push(replaceStep(at, order, e.replace));
+        steps.push(replaceStep(at, e.replace));
         return;
       case "delete": {
         const n = Math.max(1, Math.min(e.count ?? 1, words.length - at));
+        applied.push(`Deleted ${n === 1 ? `word ${at}` : `words ${at} to ${at + n - 1}`}.`);
         steps.push({
-          index: at, order, note: `Deleted ${n === 1 ? `word ${at}` : `words ${at} to ${at + n - 1}`}.`,
+          index: at, count: n,
           run: () => {
             words.splice(at, n);
             return n;
@@ -123,34 +130,11 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
           return;
         }
         const before = e.position === "before";
-        steps.push({
-          index: at, order, note: `Inserted "${text}" ${before ? "before" : "after"} word ${at}.`,
-          run: () => {
-            const ref = words[at];
-            const prev = before ? words[at - 1] : ref;
-            const next = before ? ref : words[at + 1];
-            // Default timing: the gap between the neighbours, or a short slice of the reference word.
-            let start = e.startSec ?? (before ? (prev ? prev.end : Math.max(0, ref.start - 0.2)) : ref.end);
-            let end = e.endSec ?? (next ? next.start : ref.end + 0.2);
-            if (end - start < 0.05) {
-              // No gap: share the reference word's time.
-              const mid = (ref.start + ref.end) / 2;
-              if (before) {
-                start = ref.start;
-                end = mid;
-                ref.start = round(mid);
-              } else {
-                start = mid;
-                end = ref.end;
-                ref.end = round(mid);
-              }
-            }
-            const parts = text.split(" ");
-            const fresh = splitTimed({ word: text, start: round(start), end: round(Math.max(end, start + 0.05)) }, parts);
-            words.splice(before ? at : at + 1, 0, ...fresh);
-            return fresh.length;
-          },
-        });
+        const boundary = before ? at : at + 1;
+        const group = inserts.get(boundary) ?? [];
+        group.push({ text, before, start: e.startSec, end: e.endSec });
+        inserts.set(boundary, group);
+        applied.push(`Inserted "${text}" ${before ? "before" : "after"} word ${at}.`);
         return;
       }
       case "merge": {
@@ -159,8 +143,9 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
           skipped.push(`merge at ${at} needs a following word.`);
           return;
         }
+        applied.push(`Merged words ${at} to ${at + n - 1}.`);
         steps.push({
-          index: at, order, note: `Merged words ${at} to ${at + n - 1}.`,
+          index: at, count: n,
           run: () => {
             const group = words.slice(at, at + n);
             const text = cleanWord(e.replace ?? group.map((w) => cleanWord(w.word)).join(""));
@@ -178,15 +163,16 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
     }
   });
 
-  function replaceStep(i: number, order: number, replace: string): Step {
+  function replaceStep(i: number, replace: string): Step {
     const text = cleanWord(replace);
     if (!text) {
-      return { index: i, order, note: `Deleted word ${i}.`, run: () => (words.splice(i, 1), 1) };
+      applied.push(`Deleted word ${i}.`);
+      return { index: i, run: () => (words.splice(i, 1), 1) };
     }
     const parts = text.split(" ");
+    applied.push(parts.length > 1 ? `Split word ${i} into ${parts.length} words.` : `Word ${i} is now "${text}".`);
     return {
-      index: i, order,
-      note: parts.length > 1 ? `Split word ${i} into ${parts.length} words.` : `Word ${i} is now "${text}".`,
+      index: i,
       run: () => {
         const w = words[i];
         if (parts.length === 1) {
@@ -199,15 +185,62 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
     };
   }
 
-  // Later indexes first; for the same index keep the given order reversed so inserts stack in order.
-  steps.sort((a, b) => b.index - a.index || b.order - a.order);
-  let changed = 0;
-  const notes = new Map<number, string>();
-  for (const s of steps) {
-    changed += s.run();
-    notes.set(s.order * 100000 + s.index, s.note);
+  // Insertions belong to gaps, so "after i" and "before i + 1" share one ordered group.
+  for (const [index, group] of inserts) {
+    const prev = input[index - 1];
+    const next = input[index];
+    const left = prev?.end ?? 0;
+    const right = next?.start ?? Infinity;
+    const explicit = group.some(item => item.start !== undefined || item.end !== undefined);
+    const timed: WordTiming[] = [];
+    if (explicit) {
+      let cursor = left;
+      for (const item of group) {
+        const start = item.start ?? cursor;
+        const end = item.end ?? (next ? right : start + 0.2);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < cursor || end > right || round(end) <= round(start)) {
+          throw new Error("Insert times must fit the gap between the original words, in order.");
+        }
+        timed.push(...splitTimed({ word: item.text, start, end }, item.text.split(" ")));
+        cursor = end;
+      }
+    }
+    steps.push({
+      index, count: 0,
+      run: () => {
+        if (!explicit) {
+          let start = prev ? left : Math.max(0, right - 0.2);
+          let end = next ? right : left;
+          if (end - start < 0.05) {
+            // With no gap, borrow time only from a word that survived this batch.
+            const borrowNext = (group[0].before || !index) && words[index];
+            const ref = borrowNext ? words[index] : words[index - 1];
+            if (!ref) throw new Error("No time left for this insert. Give explicit times.");
+            const mid = round((ref.start + ref.end) / 2);
+            start = borrowNext ? ref.start : mid;
+            end = borrowNext ? mid : ref.end;
+            if (borrowNext) ref.start = mid;
+            else ref.end = mid;
+          }
+          const text = group.map(item => item.text).join(" ");
+          timed.push(...splitTimed({ word: text, start, end }, text.split(" ")));
+        }
+        if (timed.some(w => w.end <= w.start)) throw new Error("The gap is too short for these words.");
+        words.splice(index, 0, ...timed);
+        return timed.length;
+      },
+    });
   }
-  for (const key of [...notes.keys()].sort((a, b) => a - b)) applied.push(notes.get(key)!);
+
+  // A boundary may touch either end of an edit, but it cannot fall inside a consumed span.
+  steps.sort((a, b) => a.index - b.index || (a.count ?? 1) - (b.count ?? 1));
+  let end = 0;
+  for (const step of steps) {
+    if (step.index < end) throw new Error(`Transcript edits overlap at word ${step.index}. Edit that span once.`);
+    end = step.index + (step.count ?? 1);
+  }
+  let changed = 0;
+  for (const step of steps.reverse()) changed += step.run();
 
   // Clean every word on save, drop words left empty, keep times in order.
   const out: WordTiming[] = [];
@@ -215,6 +248,10 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
     const text = cleanWord(w.word);
     if (text !== w.word) changed++;
     if (!text) continue;
+    if (!Number.isFinite(w.start) || !Number.isFinite(w.end) || w.start < 0 || w.end < w.start ||
+        (out.length && w.start < out[out.length - 1].start)) {
+      throw new Error("Transcript times are out of order. Check the inserted words.");
+    }
     out.push({ ...w, word: text });
   }
   return { words: out, changed, applied, skipped };

@@ -443,7 +443,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_transcript",
-    description: "Return the word-level transcript and full spoken text for a project (kept output timeline or raw source).",
+    description: "Return timed words and spoken text. Each word keeps its sourceIndex through cuts and time filters. Use that value as index in vibe_fix_transcript.",
     inputSchema: {
       projectId: id,
       scope: z.enum(["kept", "all"]).default("kept").describe("kept maps words onto current output timeline; all returns source words"),
@@ -453,7 +453,7 @@ const CORE_TOOLS: ToolDef[] = [
     annotations: read("Get transcript"),
     handler: async (api, a) => {
       const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
-      let words = project.words ?? [];
+      let words = (project.words ?? []).map((w, sourceIndex) => ({ ...w, sourceIndex }));
       if (a.scope !== "all" && project.cutRanges.length) {
         const kept = project.cutRanges.filter((r) => r.kept);
         words = words.flatMap((w) => {
@@ -502,21 +502,24 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Indexes refer to the transcript before this call, so several edits can come from one vibe_get_transcript read. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
+    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Use sourceIndex from vibe_get_transcript as index, even for a filtered read. Read again after edits. Find requires replace. An empty string deletes matches. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
         z.object({
           op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional()
             .describe("replace (default); delete; insert text before/after index; merge count words; split a token with spaces"),
-          index: z.number().int().min(0).optional(),
+          index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
           find: z.string().min(1).optional(),
           replace: z.string().optional().describe("New text. Empty deletes the word; text with spaces splits it into timed words."),
+          replacement: z.string().optional().describe("Alias for replace"),
           text: z.string().min(1).max(200).optional().describe("Word(s) to insert"),
           position: z.enum(["before", "after"]).optional(),
           count: z.number().int().min(1).max(50).optional(),
           startSec: z.number().min(0).optional(),
           endSec: z.number().min(0).optional(),
+        }).refine(e => !e.find || e.replace !== undefined || e.replacement !== undefined, {
+          message: "Find needs replacement text. Use an empty string to delete matches.",
         }),
       ).min(1),
     },

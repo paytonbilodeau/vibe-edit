@@ -184,7 +184,13 @@ export class ProjectStore extends EventEmitter {
     const next = prev.catch(() => undefined).then(async () => {
       const p = structuredClone(await this.get(id));
       if (!p) throw new Error(`project ${id} not found`);
+      const words = p.words;
+      const active = p.activeVersionId;
       await fn(p);
+      if (p.words !== words && active === p.activeVersionId && p.sourceDurationSec > 0 &&
+          p.words.some(w => w.end > p.sourceDurationSec + 0.001)) {
+        throw new Error("Transcript times exceed the recording. Choose an earlier end time.");
+      }
       p.updatedAt = new Date().toISOString();
       await writeAtomic(path.join(this.dir(id), "project.json"), JSON.stringify(p, null, 2));
       this.cache.set(id, p);
