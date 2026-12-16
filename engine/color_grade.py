@@ -426,8 +426,18 @@ def prepare_lut(lut: str, dest_dir: Path) -> Path:
     if "\x00" in lut:
         raise EngineError("--lut path is not a file")
     src = Path(lut).expanduser()
+    if src.suffix.lower() == ".3dl":
+        # Lustre/Autodesk .3dl LUTs are converted to an equivalent .cube and staged like one.
+        from engine.lut_io import to_cube
+        if not src.is_file():
+            raise EngineError(f"LUT not found: {lut}")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        staged = dest_dir / "staged-lut.cube"
+        with tempfile.TemporaryDirectory(prefix="vibe-3dl-") as tmpd:
+            staged.write_bytes(to_cube(src, Path(tmpd)).read_bytes())
+        return staged
     if src.suffix.lower() != ".cube":
-        raise EngineError("--lut must be a .cube file")
+        raise EngineError("--lut must be a .cube or .3dl file")
     if not src.is_file():
         raise EngineError(f"LUT not found: {lut}")
     size = src.stat().st_size

@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { WebSocketServer, type WebSocket } from "ws";
 import { createApp, createContext, isAllowedLoopbackOrigin, VERSION, type AppContext } from "./app.js";
+import { runServerStartHooks } from "./extensions.js";
 import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
 
@@ -52,6 +53,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   ctx.store.on("project", onProject);
   ctx.store.on("delete", onDelete);
   wss.on("connection", (ws) => ws.send(JSON.stringify({ type: "hello", version: VERSION })));
+  const stopHooks = runServerStartHooks(ctx);
 
   // Pick up edits made by another process sharing this library (CLI in-process, a second server).
   await ctx.store.refresh(false).catch(() => undefined);
@@ -81,6 +83,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
     close: async () => {
       clearInterval(watcher);
       clearInterval(heartbeat);
+      await stopHooks();
       ctx.jobs.off("job", onJob);
       ctx.store.off("project", onProject);
       ctx.store.off("delete", onDelete);

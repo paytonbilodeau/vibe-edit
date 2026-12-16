@@ -8,6 +8,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { HttpVibeClient, type VibeApi } from "../client.js";
 import { createMcpServer, TOOL_NAMES, TOOLS } from "../index.js";
+import { EXTENSION_TOOLS } from "../tools-ext.js";
+
+// Feature modules add tools; the counts and annotation rules below cover the core set.
+const EXT = new Set(EXTENSION_TOOLS.map((t) => t.name));
 
 const CORE_18 = [
   "vibe_list_projects", "vibe_create_project", "vibe_get_project", "vibe_run_first_cut", "vibe_toggle_cut_range",
@@ -25,7 +29,12 @@ const READ_ONLY = new Set([
   "vibe_contact_sheet", "vibe_extract_frame", "vibe_sound_picture", "vibe_detect_faces", "vibe_detect_screen_activity", "vibe_check_lip_sync", "vibe_run_qa",
   "vibe_setup_check", "vibe_list_skills", "vibe_get_skill",
   "vibe_review_cut", "vibe_find_hooks", "vibe_find_sponsor_segments", "vibe_measure_levels",
+  "vibe_assets_list", "vibe_find_images", "vibe_narration_voices", "vibe_export_estimate",
 ]);
+const OPEN_WORLD = new Set([
+  "vibe_setup_install", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_fetch_video_clip",
+]);
+const DESTRUCTIVE = new Set(["vibe_delete_project", "vibe_asset_remove"]);
 
 type Call = { method: string; path: string; body?: unknown };
 
@@ -73,7 +82,8 @@ const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).conten
 describe("tool registry", () => {
   test("every tool, including the 18 core tools, is registered once with annotations and object schemas", async () => {
     const n = TOOLS.length;
-    assert.ok(n >= 74, `expected at least 74 tools, got ${n}`);
+    assert.ok(n >= 91, `expected at least 91 tools, got ${n}`);
+    assert.equal(TOOLS.length - EXT.size, 65, "core tool count");
     assert.equal(TOOL_NAMES.length, n);
     assert.equal(new Set(TOOL_NAMES).size, n, "duplicate tool names");
     for (const core of CORE_18) assert.ok(TOOL_NAMES.includes(core), `missing core tool ${core}`);
@@ -84,8 +94,8 @@ describe("tool registry", () => {
       assert.equal(t.inputSchema.type, "object", t.name);
       assert.ok(t.description && t.description.length > 20, t.name);
       assert.equal(t.annotations?.readOnlyHint, READ_ONLY.has(t.name), `${t.name} readOnlyHint`);
-      assert.equal(t.annotations?.openWorldHint, t.name === "vibe_setup_install", `${t.name} openWorldHint`);
-      assert.equal(t.annotations?.destructiveHint, t.name === "vibe_delete_project", `${t.name} destructiveHint`);
+      assert.equal(t.annotations?.openWorldHint, OPEN_WORLD.has(t.name), `${t.name} openWorldHint`);
+      assert.equal(t.annotations?.destructiveHint, DESTRUCTIVE.has(t.name), `${t.name} destructiveHint`);
     }
     const note = tools.find((t) => t.name === "vibe_add_note")!;
     assert.deepEqual([...(note.inputSchema.required ?? [])].sort(), ["category", "projectId", "text", "timestampSec"]);

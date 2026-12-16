@@ -3,6 +3,7 @@ import type { JobStatus } from "@vibe-edit/shared";
 import type { Paths } from "./paths.js";
 import { OPS_COMMANDS } from "./cli-ops.js";
 import { AUDIO_COMMANDS } from "./cli-audio.js";
+import { SOURCES_COMMANDS } from "./cli-sources.js";
 
 export interface CliApi {
   request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
@@ -52,6 +53,7 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...DIALOGUE_COMMANDS,
   ...OPS_COMMANDS,
   ...AUDIO_COMMANDS,
+  ...SOURCES_COMMANDS,
 };
 
 export function extensionHelp(): string {

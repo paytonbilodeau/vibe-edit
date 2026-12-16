@@ -611,7 +611,7 @@ export async function createSampleProject(ctx: Ctx): Promise<ProjectState> {
 
 /** Single allowlist for staging, the export browser and direct attachment links. */
 export async function inspectDeliverable(file: string) {
-  if (!/^[^.].*\.(mp4|mov|wav|otio|fcpxml|edl|srt|vtt|cube)$/i.test(path.basename(file))) return null;
+  if (!/^[^.].*(\.(mp4|mov|wav|otio|fcpxml|xml|edl|srt|vtt|cube)|-(chapters|description)\.txt)$/i.test(path.basename(file))) return null;
   const stat = await fs.lstat(file).catch(() => null);
   if (!stat?.isFile() || !stat.size) return null;
   if (/\.(srt|vtt)$/i.test(file)) {

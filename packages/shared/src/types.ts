@@ -276,6 +276,65 @@ export interface ProjectState {
   rules: { id: string; date: string; rule: string; sourceNoteId?: string }[];
   createdAt: string;
   updatedAt: string;
+  /** Media, references and files brought into the project. New entries are appended; ids never change. */
+  assets?: Asset[];
+  /** Imported caption tracks, timed to the source recording. */
+  captionTracks?: CaptionTrack[];
+  /** Folder whose new media is added to this project automatically while the server runs. */
+  watchFolder?: WatchFolderConfig | null;
+}
+
+export type AssetKind = "video" | "audio" | "image" | "lut" | "font" | "doc";
+export type AssetSource = "local" | "url" | "web" | "commons" | "clip" | "narration" | "generated";
+
+export interface Asset {
+  id: string;
+  kind: AssetKind;
+  /** Absolute path. Copies and links live inside the project folder (assets/<kind>/). */
+  path: string;
+  name: string;
+  source: AssetSource;
+  license?: string;
+  attribution?: string;
+  sourceUrl?: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  /** Rights or content still need a human check before publishing. */
+  needsReview?: boolean;
+  addedAt: string;
+  bytes?: number;
+  /** copy: bytes copied into the project. link: a link in the project points at the original. reference: original path only. */
+  storage?: "copy" | "link" | "reference";
+  originalPath?: string;
+  hasAudio?: boolean;
+  note?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface CaptionCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface CaptionTrack {
+  id: string;
+  name: string;
+  format: "srt" | "vtt";
+  /** Cues are always stored in source time; exports map them onto the current cut. */
+  timebase: "source";
+  language?: string;
+  assetId?: string;
+  cues: CaptionCue[];
+  addedAt: string;
+}
+
+export interface WatchFolderConfig {
+  path: string;
+  mode: "copy" | "reference";
+  importExisting: boolean;
+  setAt: string;
 }
 
 export interface ToolCheckResult {
