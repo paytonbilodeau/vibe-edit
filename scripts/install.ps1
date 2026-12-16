@@ -1,30 +1,65 @@
+# Install Vibe Edit for this user: clone, build, write the launcher AI apps run, and add `vibe-edit` to PATH.
+# Every tool it asks for is free. Overrides: VIBE_EDIT_DIR, VIBE_EDIT_REPO_URL, VIBE_EDIT_REF.
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = "https://github.com/paytonbilodeau/vibe-edit.git"
+$RepoUrl = if ($env:VIBE_EDIT_REPO_URL) { $env:VIBE_EDIT_REPO_URL } else { "https://github.com/paytonbilodeau/vibe-edit.git" }
+$Ref = if ($env:VIBE_EDIT_REF) { $env:VIBE_EDIT_REF } else { "main" }
 $InstallDir = if ($env:VIBE_EDIT_DIR) { $env:VIBE_EDIT_DIR } else { Join-Path $env:LOCALAPPDATA "vibe-edit" }
 $BinDir = Join-Path $env:LOCALAPPDATA "vibe-edit\bin"
 
+# The one command that installs a missing tool on Windows.
+$Fixes = @{
+  git     = "winget install --id Git.Git -e"
+  node    = "winget install --id OpenJS.NodeJS.LTS -e"
+  npm     = "winget install --id OpenJS.NodeJS.LTS -e"
+  python  = "winget install --id Python.Python.3.12 -e"
+  ffmpeg  = "winget install --id Gyan.FFmpeg -e"
+  ffprobe = "winget install --id Gyan.FFmpeg -e"
+}
+
+function Stop-Install([string]$Message, [string]$Tool) {
+  Write-Host ""
+  Write-Host $Message
+  Write-Host "Fix:"
+  Write-Host "  $($Fixes[$Tool])"
+  Write-Host "Then open a new terminal and run this script again."
+  exit 1
+}
+
 foreach ($tool in @("git", "node", "npm", "python")) {
   if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-    Write-Error "Missing required tool: $tool. Install it first, then re-run."
+    Stop-Install "Vibe Edit needs $tool, and it is not installed." $tool
   }
 }
 
 $nodeMajor = [int](node -p 'process.versions.node.split(".")[0]')
 if ($nodeMajor -lt 20) {
-  Write-Error "Vibe Edit requires Node.js 20 or newer."
+  Stop-Install "Vibe Edit needs Node.js 20 or newer (found $(node -v))." "node"
 }
 
-if (-not (Get-Command "ffmpeg" -ErrorAction SilentlyContinue)) {
-  Write-Warning "ffmpeg was not found on PATH. Install it (e.g. 'winget install Gyan.FFmpeg') before rendering."
+$hasFfmpeg = [bool](Get-Command "ffmpeg" -ErrorAction SilentlyContinue)
+$hasFfprobe = [bool](Get-Command "ffprobe" -ErrorAction SilentlyContinue)
+if (-not $hasFfmpeg -and -not $hasFfprobe) {
+  Stop-Install "Vibe Edit needs FFmpeg and ffprobe, and neither is installed." "ffmpeg"
+} elseif (-not $hasFfmpeg) {
+  Stop-Install "Vibe Edit needs FFmpeg. ffprobe is installed but ffmpeg is not." "ffmpeg"
+} elseif (-not $hasFfprobe) {
+  Stop-Install "Vibe Edit needs ffprobe, which comes with FFmpeg. ffmpeg is installed but ffprobe is not." "ffprobe"
+}
+$filters = (ffmpeg -hide_banner -filters 2>$null) -join "`n"
+$missing = @("ass", "subtitles", "drawtext") | Where-Object { $filters -notmatch "(?m)^\s*[A-Z.|]+\s+$_\s+" }
+if ($missing) {
+  Write-Warning "This FFmpeg has no $($missing -join ', ') filter, so captions and titles will not render. Install a full build: $($Fixes['ffmpeg'])"
 }
 
 if (Test-Path (Join-Path $InstallDir ".git")) {
   Write-Host "Updating Vibe Edit in $InstallDir..."
-  git -C $InstallDir pull --ff-only origin main
+  git -C $InstallDir fetch --quiet origin $Ref
+  git -C $InstallDir checkout --quiet $Ref
+  git -C $InstallDir pull --ff-only --quiet origin $Ref
 } else {
   Write-Host "Cloning Vibe Edit into $InstallDir..."
-  git clone --depth 1 $RepoUrl $InstallDir
+  git clone --quiet --depth 1 --branch $Ref $RepoUrl $InstallDir
 }
 
 Push-Location $InstallDir
@@ -36,9 +71,26 @@ try {
   Pop-Location
 }
 
+$Cli = Join-Path $InstallDir "packages\server\dist\cli.js"
+if (-not (Test-Path $Cli)) {
+  Write-Host "The build did not produce $Cli. Run 'npm run build' in $InstallDir to see the error."
+  exit 1
+}
+
+# The launcher finds Node each time it starts, so AI apps keep working after Node updates.
+$Launcher = (node $Cli launcher --json | Out-String | ConvertFrom-Json).path
+
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-$cmdWrapper = "@echo off`r`nnode `"$InstallDir\packages\server\dist\cli.js`" %*`r`n"
-Set-Content -Path (Join-Path $BinDir "vibe-edit.cmd") -Value $cmdWrapper -Encoding ASCII
+$cmdWrapper = @(
+  "@echo off",
+  "rem Vibe Edit command. Runs the launcher, which finds Node and starts Vibe Edit.",
+  "if not exist `"$Launcher`" goto direct",
+  "call `"$Launcher`" %*",
+  "exit /b %errorlevel%",
+  ":direct",
+  "node `"$Cli`" %*"
+) -join "`r`n"
+Set-Content -Path (Join-Path $BinDir "vibe-edit.cmd") -Value ($cmdWrapper + "`r`n") -Encoding ASCII
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not ($userPath -split ";" | Where-Object { $_ -eq $BinDir })) {
@@ -47,4 +99,9 @@ if (-not ($userPath -split ";" | Where-Object { $_ -eq $BinDir })) {
 }
 
 Write-Host ""
-Write-Host "Vibe Edit is installed. Run 'vibe-edit' to start Studio."
+Write-Host "Vibe Edit is installed."
+Write-Host "Launcher for AI apps: $Launcher"
+Write-Host ""
+Write-Host "Next: vibe-edit setup"
+Write-Host "It shows what it will do first: install the free core (a full FFmpeg, a managed Python, the speech model),"
+Write-Host "connect the AI apps it finds, add the core skills, and run a first cut on the sample."
