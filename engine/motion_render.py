@@ -832,6 +832,11 @@ def _srt_time(t: float) -> str:
 MIN_WORD_OVERLAP_SEC = 0.08
 
 
+def meets_word_overlap(seconds: float, minimum: float) -> bool:
+    """Accept an exact boundary even when subtracting two times rounds down."""
+    return seconds >= minimum - 1e-9
+
+
 def range_for_word(kept: list[dict[str, Any]], w: dict[str, Any], starts: list[float] | None = None,
                    disjoint: bool | None = None) -> dict[str, Any] | None:
     """The kept range a source word plays in: the one holding its midpoint, else the one that keeps
@@ -851,7 +856,7 @@ def range_for_word(kept: list[dict[str, Any]], w: dict[str, Any], starts: list[f
     best, best_ov = None, MIN_WORD_OVERLAP_SEC
     for x in kept:
         ov = min(w["end"], x["srcEnd"]) - max(w["start"], x["srcStart"])
-        if ov >= best_ov - 1e-9:
+        if meets_word_overlap(ov, best_ov):
             best, best_ov = x, ov
     return best
 

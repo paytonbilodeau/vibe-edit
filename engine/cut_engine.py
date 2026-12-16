@@ -1244,12 +1244,15 @@ def drop_subframe_keeps(ranges: list[dict[str, Any]], fps: float) -> tuple[list[
 def snap_to_frames(kept: list[list[float]], fps: float, duration: float) -> list[list[float]]:
     if fps <= 0:
         return kept
+    # Stored times have six decimal places. Undo rounding before expanding to frame edges.
+    tolerance = fps * 0.0000005 + 1e-9
+    full_frames = math.floor(duration * fps + tolerance)
     out = []
     for s, e in kept:
-        s2 = math.floor(s * fps + 1e-6) / fps
-        e2 = min(duration, math.ceil(e * fps - 1e-6) / fps)
-        if e2 - s2 >= 1.0 / fps:
-            out.append([round(s2, 6), round(e2, 6)])
+        first = math.floor(s * fps + tolerance)
+        stop = math.ceil(e * fps - tolerance)
+        if min(stop, full_frames) > first:
+            out.append([round(first / fps, 6), round(min(duration, stop / fps), 6)])
     return _merge(out)
 
 

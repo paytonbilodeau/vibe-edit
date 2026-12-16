@@ -49,6 +49,14 @@ class TrimmedWordMapping(unittest.TestCase):
         out = compose.Timeline.words(tl, [{"word": "If", "start": 152.32, "end": 152.84}])
         self.assertEqual([w["word"] for w in out], ["If"])
 
+    def test_exactly_80_ms_survives_in_both_plan_and_delivery(self):
+        tl = self._ctx([(0.8, 2.0)])
+        kept = [{"srcStart": 0.8, "srcEnd": 2.0}]
+        for end, expected in [(0.879999, False), (0.88, True), (0.880001, True)]:
+            word = {"word": "here", "start": 0.5, "end": end}
+            self.assertEqual(bool(compose.Timeline.words(tl, [word])), expected)
+            self.assertEqual(bool(compose.motion_render.range_for_word(kept, word)), expected)
+
     def test_word_mostly_cut_is_dropped(self):
         tl = self._ctx([(10.0, 12.0)])
         out = compose.Timeline.words(tl, [{"word": "gone", "start": 9.5, "end": 10.03}])

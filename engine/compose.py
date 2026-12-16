@@ -355,7 +355,7 @@ class Timeline:
                 best, best_ov = None, MIN_WORD_OVERLAP
                 for p in self.pieces:
                     ov = min(we, p.src1) - max(ws, p.src0)
-                    if ov >= best_ov:
+                    if motion_render.meets_word_overlap(ov, best_ov):
                         best, best_ov = p, ov
                 hits = [best] if best else []
             for p in hits:

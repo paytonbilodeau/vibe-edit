@@ -18,6 +18,16 @@ HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 WIN = 0.005
 
 
+class FrameEdges(unittest.TestCase):
+    def test_single_frames_survive_snapping_and_serialization(self):
+        for fps in (24, 30, 30000 / 1001, 60):
+            for i in range(int(3 * fps)):
+                span = [i / fps, (i + 1) / fps]
+                rounded = [round(t, 6) for t in span]
+                for edges in (span, rounded):
+                    self.assertEqual(cut_engine.snap_to_frames([edges], fps, 3), [rounded])
+
+
 def W(word, start, end):
     return {"word": word, "start": start, "end": end, "confidence": 0.9}
 
