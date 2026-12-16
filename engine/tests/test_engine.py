@@ -400,7 +400,7 @@ class QATests(EngineTestBase):
         self.assertTrue(rep["passed"], rep)
 
     def test_safe_zone(self) -> None:
-        boxes = [{"id": "ok", "x": 0.1, "y": 0.3, "w": 0.6, "h": 0.1},
+        boxes = [{"id": "ok", "x": 0.2, "y": 0.3, "w": 0.6, "h": 0.1},
                  {"id": "low", "x": 0.1, "y": 0.85, "w": 0.6, "h": 0.1}]
         bad = qa_checks.safe_zone_violations(boxes, 1080, 1920)
         self.assertEqual(len(bad), 1)

@@ -159,6 +159,31 @@ def filters() -> set[str]:
     return set(_cached_filters(FFMPEG))
 
 
+# What each text filter needs, in words a user can act on.
+FILTER_NEEDS = {"ass": "libass", "subtitles": "libass", "drawtext": "text support (libfreetype)"}
+SETUP_HINT = "run `vibe-edit setup` to install a full FFmpeg"
+
+
+def filter_message(name: str, feature: str) -> str:
+    return f"{feature} need an FFmpeg build with {FILTER_NEEDS.get(name, name)}; {SETUP_HINT}."
+
+
+def require_filter(name: str, feature: str) -> None:
+    """Fail in one sentence when this FFmpeg cannot run a filter a feature needs."""
+    have = filters()
+    if have and name not in have:
+        raise EngineError(filter_message(name, feature))
+
+
+_NO_FILTER = re.compile(r"No such filter: '([\w]+)'")
+
+
+def missing_filter(text: str) -> str | None:
+    """The filter an FFmpeg error says is missing, if any."""
+    m = _NO_FILTER.search(text or "")
+    return m.group(1) if m else None
+
+
 def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True) -> list[str]:
     """h264_videotoolbox on macOS when available, libx264 elsewhere."""
     enc = encoders()

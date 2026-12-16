@@ -19,11 +19,11 @@ def words(texts, step=0.3):
 
 class CaptionLines(unittest.TestCase):
     def test_counts_follow_words_not_spaces(self):
-        cues = compose.build_cues(words(["Wispr Flow", "is", "set", "up", "on", "his", "laptop"]), 13, 2)
+        cues = compose.build_cues(words(["New York", "is", "set", "up", "on", "his", "laptop"]), 13, 2)
         for cue in cues:
             self.assertEqual(sum(cue["counts"]), len(cue["words"]))
         first = cues[0]
-        self.assertEqual(first["lines"][0], "Wispr Flow is")
+        self.assertEqual(first["lines"][0], "New York is")
         self.assertEqual(first["counts"][0], 2)
 
     def test_offset_delays_and_keeps_order(self):

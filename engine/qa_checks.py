@@ -24,8 +24,19 @@ from engine.common import EngineError, emit, ffmpeg, measure_loudness, probe
 
 MIN_SHOT_SEC = 0.5
 SCENE_THRESHOLD = 0.35
-# 9:16 platform UI margins (normalized): captions/buttons cover the bottom and right edges
-SAFE_ZONE_916 = {"top": 0.10, "bottom": 0.20, "left": 0.06, "right": 0.14}
+# 9:16 safe zones from the measured platform controls, as rows of (top, bottom, left, right) in
+# fractions of the frame. Zones are symmetric so centered text stays centered. "all" covers one
+# file posted to every vertical app and is the default.
+SAFE_ZONE_ROWS: dict[str, list[tuple[float, float, float, float]]] = {
+    "all": [(0.1354, 0.3651, 0.0991, 0.9009), (0.3651, 0.4313, 0.1769, 0.8231), (0.4313, 0.7359, 0.1981, 0.8019)],
+    "reels": [(0.115, 0.435, 0.098, 0.902), (0.435, 0.736, 0.197, 0.803)],
+    "tiktok": [(0.135, 0.370, 0.055, 0.945), (0.370, 0.857, 0.177, 0.823)],
+    "shorts": [(0.126, 0.541, 0.055, 0.945), (0.541, 0.898, 0.165, 0.835)],
+}
+# Ink may pass the left edge (no control sits there) by this much of a 1080-wide frame.
+SAFE_ZONE_TOLERANCE_PX = 40
+# Kept for older callers: the single rectangle of the default zone's caption lane.
+SAFE_ZONE_916 = {"top": 0.135, "bottom": 0.264, "left": 0.198, "right": 0.198}
 
 _BLACK = re.compile(r"black_start:([\d.]+)\s+black_end:([\d.]+)\s+black_duration:([\d.]+)")
 _PTS = re.compile(r"pts_time:([\d.]+)")
@@ -69,17 +80,31 @@ def av_drift_frames(info: dict[str, Any]) -> float:
     return round(max(start, tail) * fps, 2)
 
 
-def safe_zone_violations(boxes: list[dict[str, Any]], width: int, height: int) -> list[str]:
+def safe_zone_violations(boxes: list[dict[str, Any]], width: int, height: int, platform: str = "all") -> list[str]:
+    """Boxes (normalized x, y, w, h) that reach a platform control in a 9:16 frame."""
     if not width or not height or abs(width / height - 9 / 16) > 0.02:
         return []
-    z = SAFE_ZONE_916
+    rows = SAFE_ZONE_ROWS.get(platform) or SAFE_ZONE_ROWS["all"]
+    top, bottom = rows[0][0], rows[-1][1]
+    tol = SAFE_ZONE_TOLERANCE_PX / 1080.0
     out = []
     for b in boxes:
         x, y, w, h = (float(b[k]) for k in ("x", "y", "w", "h"))
-        sides = [name for name, bad in (("top", y < z["top"]), ("bottom", y + h > 1 - z["bottom"]),
-                                        ("left", x < z["left"]), ("right", x + w > 1 - z["right"])) if bad]
+        sides = []
+        if y < top - 1e-4:
+            sides.append("top")
+        if y + h > bottom + 1e-4:
+            sides.append("bottom")
+        for r0, r1, left, right in rows:
+            if y + h <= r0 or y >= r1:
+                continue
+            if x < left - tol - 1e-4 and "left" not in sides:
+                sides.append("left")
+            if x + w > right + 1e-4 and "right" not in sides:
+                sides.append("right")
         if sides:
-            out.append(f"{b.get('id', 'box')}: outside 9:16 safe zone ({', '.join(sides)})")
+            when = f" at {float(b['startSec']):.2f} s" if b.get("startSec") is not None else ""
+            out.append(f"{b.get('id', 'box')}{when}: outside the 9:16 safe zone ({', '.join(sides)})")
     return out
 
 
@@ -114,9 +139,11 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
             notes.append(f"loudness {m['integratedLufs']:.1f} LUFS misses the {target:.0f} LUFS target (+/-1 LU)")
         if not peak_ok:
             notes.append(f"true peak {m['truePeakDbtp']:.1f} dBTP is above -1 dBTP")
-    safe = safe_zone_violations((layout or {}).get("boxes", []), info.get("width", 0), info.get("height", 0))
-    if info.get("height") and info.get("width") and info["height"] > info["width"] and not layout:
-        notes.append("9:16 safe-zone check needs a layout file with text boxes")
+    platform = str((layout or {}).get("platform") or "all")
+    safe = safe_zone_violations((layout or {}).get("boxes", []), info.get("width", 0), info.get("height", 0),
+                                platform if platform in SAFE_ZONE_ROWS else "all")
+    if len(safe) > 8:
+        safe = safe[:8] + [f"{len(safe) - 8} more boxes outside the safe zone"]
     blank = [b for b in [first_frame_blank(path)] if b] if info["hasVideo"] else []
     if drift > 1.0:
         notes.append(f"A/V offset {drift} frames")
@@ -126,7 +153,7 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
         "checkedAt": datetime.now(timezone.utc).isoformat(),
         "flashFrames": flashes,
         "lipSyncMaxDriftFrames": drift,
-        "safeZonesChecked": bool(layout and layout.get("boxes")),
+        "safeZonesChecked": layout is not None,
         "safeZoneViolations": safe,
         "blankFirstFrames": blank,
         "notes": notes,

@@ -83,10 +83,19 @@ def reframe_punch_in(src: Path, out: Path, *, aspect: str | None = None, zoom: f
     if z > 1.001:
         s0 = 0.0 if start_sec is None else max(0.0, start_sec)
         s1 = dur if end_sec is None else min(dur, end_sec)
+        if s0 >= dur - 0.01:
+            raise EngineError(f"the punch-in starts at {s0:.2f} s, after the end of this {dur:.2f} s video")
         zw = max(2, int(round(tw / z)) // 2 * 2)
         zh = max(2, int(round(th / z)) // 2 * 2)
-        cx = int(round((tw - zw) * ax))
-        cy = int(round((th - zh) * max(0.0, min(1.0, ay * 0.85))))
+        # Pivot on the eye point: where the eyes sit in the reframed picture stays put while scaling.
+        sw, sh = int(info["width"]), int(info["height"])
+        k = max(tw / sw, th / sh)
+        x0 = (sw * k - tw) * ax
+        y0 = (sh * k - th) * max(0.0, min(1.0, ay - 0.12))
+        ex = min(max((ax * sw * k - x0) / tw, 0.0), 1.0)
+        ey = min(max((ay * sh * k - y0) / th, 0.0), 1.0)
+        cx = int(round((tw - zw) * ex))
+        cy = int(round((th - zh) * ey))
         if s0 <= 0.01 and s1 >= dur - 0.05:
             vf = f"{base_vf},crop={zw}:{zh}:{cx}:{cy},scale={tw}:{th}:flags=lanczos,format=yuv420p"
             graph_args = ["-vf", vf]
