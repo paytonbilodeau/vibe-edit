@@ -1,5 +1,6 @@
 import { DIALOGUE_COMMANDS } from "./cli-dialogue.js";
 import type { JobStatus } from "@vibe-edit/shared";
+import { PLAN_COMMANDS } from "./cli-plan.js";
 import type { Paths } from "./paths.js";
 import { OPS_COMMANDS } from "./cli-ops.js";
 import { AUDIO_COMMANDS } from "./cli-audio.js";
@@ -54,6 +55,7 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...OPS_COMMANDS,
   ...AUDIO_COMMANDS,
   ...SOURCES_COMMANDS,
+  ...PLAN_COMMANDS,
 };
 
 export function extensionHelp(): string {

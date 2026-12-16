@@ -30,11 +30,12 @@ const READ_ONLY = new Set([
   "vibe_setup_check", "vibe_list_skills", "vibe_get_skill",
   "vibe_review_cut", "vibe_find_hooks", "vibe_find_sponsor_segments", "vibe_measure_levels",
   "vibe_assets_list", "vibe_find_images", "vibe_narration_voices", "vibe_export_estimate",
+  "vibe_plan_get", "vibe_edits_list", "vibe_mix_list",
 ]);
 const OPEN_WORLD = new Set([
   "vibe_setup_install", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_fetch_video_clip",
 ]);
-const DESTRUCTIVE = new Set(["vibe_delete_project", "vibe_asset_remove"]);
+const DESTRUCTIVE = new Set(["vibe_delete_project", "vibe_asset_remove", "vibe_mix_delete"]);
 
 type Call = { method: string; path: string; body?: unknown };
 
@@ -82,7 +83,7 @@ const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).conten
 describe("tool registry", () => {
   test("every tool, including the 18 core tools, is registered once with annotations and object schemas", async () => {
     const n = TOOLS.length;
-    assert.ok(n >= 91, `expected at least 91 tools, got ${n}`);
+    assert.ok(n >= 105, `expected at least 105 tools, got ${n}`);
     assert.equal(TOOLS.length - EXT.size, 65, "core tool count");
     assert.equal(TOOL_NAMES.length, n);
     assert.equal(new Set(TOOL_NAMES).size, n, "duplicate tool names");

@@ -8,6 +8,7 @@ import { register as registerOps } from "./routes-ops.js";
 import { registerAudioRoutes } from "./routes-audio.js";
 import { register as registerSources } from "./routes-sources.js";
 import { startWatchService, stopWatchService } from "./watch-sources.js";
+import { register as planRoutes } from "./routes-plan.js";
 
 /**
  * Feature modules add HTTP routes without editing app.ts. Each module exports
@@ -28,6 +29,7 @@ const ROUTE_MODULES: RouteModule[] = [
   registerOps,
   registerAudioRoutes,
   registerSources,
+  planRoutes,
 ];
 
 export function registerExtensionRoutes(app: Hono, deps: RouteDeps): void {

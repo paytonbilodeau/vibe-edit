@@ -1,4 +1,5 @@
 import { OPS_TOOLS } from "./tools-ops.js";
+import { PLAN_TOOLS } from "./tools-plan.js";
 import type { ToolDef } from "./tools.js";
 import { DIALOGUE_TOOLS } from "./tools-dialogue.js";
 import { AUDIO_TOOLS } from "./tools-audio.js";
@@ -10,4 +11,5 @@ export const EXTENSION_TOOLS: ToolDef[] = [
   ...OPS_TOOLS,
   ...AUDIO_TOOLS,
   ...SOURCES_TOOLS,
+  ...PLAN_TOOLS,
 ];

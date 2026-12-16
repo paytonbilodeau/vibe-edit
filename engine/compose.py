@@ -1,0 +1,2033 @@
+"""One timeline of reviewable edits, rendered in one pass.
+
+An edit plan lists changes anchored to SOURCE time of the main recording: zooms,
+B-roll and picture-in-picture overlays, alpha graphics, titles, captions,
+transitions at joins, speed changes, music beds with ducking, one-shot sound
+effects, reordered spans, grades and per-range gain. compose maps every anchor
+through the kept cut ranges (then moves, speed changes and transitions) to output
+time and builds ONE ffmpeg filter graph that writes the finished MP4 and a WAV
+mix. Picture and sound are cut on the same frame grid, so they end together.
+
+Plan document (plan.json)
+  {"source": "talk.mp4",             optional; --source overrides it
+   "media": "source" | "master",     master = the locked render of the kept ranges
+   "cutRanges": [...],               CutRange[] in source time; absent keeps everything
+   "words": [...],                   source-time words for captions and ducking
+   "mix": {"width": 1080, "height": 1920, "reframe": "face", "platform": "shorts"},
+   "fps": 30,                        optional; defaults to the media rate
+   "edits": [PlanEdit, ...]}         kept edits render; add --include-proposed for proposed ones
+
+Usage
+  python3 -m engine.compose render plan.json --out final.mp4 [--source talk.mp4] [--wav mix.wav]
+         [--range 12.0-18.5] [--preview 540] [--include-proposed] [--cache DIR]
+  python3 -m engine.compose preview-edit plan.json --edit e123 --before b.mp4 --after a.mp4 [--pad 1.0]
+  python3 -m engine.compose timeline plan.json [--source talk.mp4] [--include-proposed]
+  python3 -m engine.compose captions plan.json --format srt|vtt --out captions.srt
+  python3 -m engine.compose export plan.json --format fcpxml|otio --out timeline.otio [--source talk.mp4]
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import math
+import re
+import struct
+import sys
+import tempfile
+import wave
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+
+from engine import color_grade, inspect_media, motion_render
+from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filters, log, probe, progress,
+                           video_encoder_args)
+from engine.cut_engine import drop_subframe_keeps
+
+SR = 48000
+KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "music", "sfx", "move",
+         "grade", "audio_fx")
+STRUCTURAL = ("move", "speed", "transition")
+EPS = 1e-6
+
+# Caption and title safe zones as fractions of the frame: top, bottom, left, right.
+SAFE_ZONES: dict[str, tuple[float, float, float, float]] = {
+    "youtube": (0.05, 0.08, 0.05, 0.05),
+    "generic": (0.06, 0.10, 0.06, 0.06),
+    "shorts": (0.12, 0.22, 0.06, 0.16),
+    "tiktok": (0.12, 0.24, 0.06, 0.18),
+    "reels": (0.14, 0.24, 0.06, 0.14),
+}
+
+XFADE = {
+    ("dissolve", None): "fade",
+    ("dip_black", None): "fadeblack",
+    ("dip_white", None): "fadewhite",
+    ("zoom", None): "zoomin",
+    ("whip", "left"): "hblur", ("whip", "right"): "hblur", ("whip", "up"): "vuwind", ("whip", "down"): "vdwind",
+    ("push", "left"): "slideleft", ("push", "right"): "slideright", ("push", "up"): "slideup",
+    ("push", "down"): "slidedown",
+    ("slide", "left"): "coverleft", ("slide", "right"): "coverright", ("slide", "up"): "coverup",
+    ("slide", "down"): "coverdown",
+    ("wipe", "left"): "wipeleft", ("wipe", "right"): "wiperight", ("wipe", "up"): "wipeup",
+    ("wipe", "down"): "wipedown",
+}
+TRANSITION_KINDS = ("dissolve", "dip_black", "dip_white", "push", "slide", "wipe", "zoom", "whip")
+
+
+# --------------------------------------------------------------------------- small helpers
+
+def _num(value: Any, default: float) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _even(x: float) -> int:
+    return max(2, int(round(x / 2.0)) * 2)
+
+
+def _rate_str(rate: Fraction) -> str:
+    return f"{rate.numerator}/{rate.denominator}"
+
+
+def _db(gain_db: float) -> float:
+    return 10.0 ** (gain_db / 20.0)
+
+
+def _hex(color: Any, default: str) -> str:
+    text = str(color or default).strip().lstrip("#")
+    return text.upper() if re.fullmatch(r"[0-9a-fA-F]{6}", text) else default.lstrip("#").upper()
+
+
+def _esc(path: Path | str) -> str:
+    """Path inside a single-quoted filter argument."""
+    text = str(path).replace("\\", "/")
+    if "'" in text or any(ord(c) < 32 for c in text):
+        raise EngineError("asset path cannot be placed in a filter graph")
+    return text.replace(":", "\\:")
+
+
+def _edit_end(edit: dict[str, Any]) -> float | None:
+    end = edit.get("srcEnd")
+    return None if end is None else _num(end, 0.0)
+
+
+def active_edits(doc: dict[str, Any], include_proposed: bool = False, force: tuple[str, ...] = (),
+                 exclude: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Kept edits (and proposed ones on request), in a stable order."""
+    allowed = {"kept", "proposed"} if include_proposed else {"kept"}
+    out = []
+    for e in doc.get("edits") or []:
+        if not isinstance(e, dict) or e.get("kind") not in KINDS:
+            continue
+        eid = str(e.get("id") or "")
+        if eid in exclude:
+            continue
+        if eid in force or e.get("status", "kept") in allowed:
+            out.append(e)
+    return sorted(out, key=lambda e: (_num(e.get("srcStart"), 0.0), str(e.get("createdAt") or ""), str(e.get("id"))))
+
+
+# --------------------------------------------------------------------------- timeline
+
+@dataclass
+class Piece:
+    src0: float
+    src1: float
+    speed: float = 1.0
+    mute: bool = False
+    moved: str | None = None
+    copy: bool = False
+    speed_edit: str | None = None
+    frames: int = 0
+    out0: int = 0
+    media0: float = 0.0
+    media1: float = 0.0
+
+
+@dataclass
+class Join:
+    index: int
+    frames: int = 0
+    kind: str = "cut"
+    direction: str = "left"
+    edit: str | None = None
+    seamless: bool = False
+
+
+@dataclass
+class Timeline:
+    rate: Fraction
+    pieces: list[Piece]
+    joins: list[Join]
+    total: int
+    skipped: list[dict[str, Any]] = field(default_factory=list)
+    notes: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def fps(self) -> float:
+        return float(self.rate)
+
+    def sec(self, frames: float) -> float:
+        return frames / self.fps
+
+    def out_frames(self, piece: Piece, t: float) -> float:
+        return piece.out0 + (t - piece.src0) / piece.speed * self.fps
+
+    def locate(self, t: float, side: str = "start") -> tuple[float | None, bool]:
+        """Output seconds for a source time and whether it had to snap past removed material."""
+        for p in self.pieces:
+            if p.copy:
+                continue
+            if p.src0 - EPS <= t < p.src1 - EPS or (side == "end" and abs(t - p.src1) <= EPS):
+                return self.sec(self.out_frames(p, t)), False
+        originals = [p for p in self.pieces if not p.copy]
+        if side == "start":
+            later = [p for p in originals if p.src0 > t]
+            if later:
+                first = min(later, key=lambda p: p.src0)
+                return self.sec(first.out0), True
+        else:
+            earlier = [p for p in originals if p.src1 < t]
+            if earlier:
+                last = max(earlier, key=lambda p: p.src1)
+                return self.sec(last.out0 + last.frames), True
+        return None, True
+
+    def span(self, s: float, e: float) -> list[tuple[float, float]]:
+        """Output intervals that play source [s, e], merged where they touch."""
+        ivs = []
+        for p in self.pieces:
+            if p.copy:
+                continue
+            a, b = max(s, p.src0), min(e, p.src1)
+            if b - a > EPS:
+                ivs.append((self.sec(self.out_frames(p, a)), self.sec(self.out_frames(p, b))))
+        ivs.sort()
+        merged: list[list[float]] = []
+        for a, b in ivs:
+            if merged and a <= merged[-1][1] + 1.0 / self.fps:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        return [(a, b) for a, b in merged]
+
+    def words(self, words: list[dict[str, Any]], s: float = 0.0, e: float = math.inf) -> list[dict[str, Any]]:
+        """Words on output time, including repeated (copied) spans."""
+        out = []
+        for w in words:
+            try:
+                ws, we = float(w["start"]), float(w["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            text = str(w.get("word", "")).strip()
+            mid = (ws + we) / 2.0
+            if not text or not (s - EPS <= mid <= e + EPS):
+                continue
+            for p in self.pieces:
+                if p.src0 - EPS <= mid < p.src1:
+                    a = self.sec(self.out_frames(p, max(ws, p.src0)))
+                    b = self.sec(self.out_frames(p, min(we, p.src1)))
+                    out.append({"word": text, "start": a, "end": max(a + 0.04, b)})
+        out.sort(key=lambda w: w["start"])
+        return out
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "fps": round(self.fps, 6), "fpsRational": _rate_str(self.rate), "frames": self.total,
+            "durationSec": round(self.sec(self.total), 6),
+            "pieces": [{"srcStart": round(p.src0, 6), "srcEnd": round(p.src1, 6), "speed": p.speed,
+                        "outStart": round(self.sec(p.out0), 6), "outEnd": round(self.sec(p.out0 + p.frames), 6),
+                        "frames": p.frames, "moved": p.moved, "copy": p.copy, "muted": p.mute}
+                       for p in self.pieces],
+            "joins": [{"index": j.index, "outSec": round(self.sec(self.pieces[j.index + 1].out0), 6),
+                       "frames": j.frames, "kind": j.kind, "editId": j.edit}
+                      for j in self.joins if j.frames > 0],
+        }
+
+
+def _split(p: Piece, a: float, b: float) -> tuple[Piece | None, Piece, Piece | None]:
+    before = replace(p, src1=a) if a - p.src0 > EPS else None
+    mid = replace(p, src0=a, src1=b)
+    after = replace(p, src0=b) if p.src1 - b > EPS else None
+    return before, mid, after
+
+
+def _apply_move(pieces: list[Piece], edit: dict[str, Any]) -> tuple[list[Piece], str | None]:
+    s, e = _num(edit.get("srcStart"), 0.0), _edit_end(edit)
+    if e is None or e - s <= EPS:
+        return pieces, "A move needs an end time after its start."
+    params = edit.get("params") or {}
+    mode = "copy" if params.get("mode") == "copy" else "move"
+    to = str(params.get("to") or ("before" if params.get("toSrc") is not None else "start"))
+    to_src = params.get("toSrc")
+    if to == "before" and to_src is not None and s - EPS <= _num(to_src, -1) <= e + EPS:
+        return pieces, "The destination is inside the span being moved."
+    taken: list[Piece] = []
+    rest: list[Piece] = []
+    for p in pieces:
+        a, b = max(p.src0, s), min(p.src1, e)
+        if p.copy or b - a <= EPS:
+            rest.append(p)
+            continue
+        before, mid, after = _split(p, a, b)
+        taken.append(replace(mid, moved=str(edit.get("id")), copy=(mode == "copy")))
+        if mode == "copy":
+            rest.append(p)
+            continue
+        if before:
+            rest.append(before)
+        if after:
+            rest.append(after)
+    if not taken:
+        return pieces, "The span to move is no longer in the cut."
+    if to == "end":
+        return rest + taken, None
+    if to != "before" or to_src is None:
+        return taken + rest, None
+    t = _num(to_src, 0.0)
+    for i, p in enumerate(rest):
+        if p.copy:
+            continue
+        if p.src0 + EPS < t < p.src1 - EPS:
+            head, tail = replace(p, src1=t), replace(p, src0=t)
+            return rest[:i] + [head] + taken + [tail] + rest[i + 1:], None
+        if p.src0 >= t - EPS:
+            return rest[:i] + taken + rest[i:], None
+    return rest + taken, None
+
+
+def _apply_speed(pieces: list[Piece], edit: dict[str, Any]) -> tuple[list[Piece], str | None]:
+    s, e = _num(edit.get("srcStart"), 0.0), _edit_end(edit)
+    if e is None or e - s <= EPS:
+        return pieces, "A speed change needs an end time after its start."
+    params = edit.get("params") or {}
+    factor = max(0.1, min(16.0, _num(params.get("speed"), 2.0)))
+    mute = params.get("audio") == "mute"
+    out: list[Piece] = []
+    hit = False
+    for p in pieces:
+        a, b = max(p.src0, s), min(p.src1, e)
+        if b - a <= EPS:
+            out.append(p)
+            continue
+        hit = True
+        before, mid, after = _split(p, a, b)
+        out += [x for x in (before, replace(mid, speed=factor, mute=mute, speed_edit=str(edit.get("id"))), after) if x]
+    return (out, None) if hit else (pieces, "The span to retime is no longer in the cut.")
+
+
+def kept_spans(doc: dict[str, Any], media_fps: float, limit: float) -> list[tuple[float, float]]:
+    ranges = doc.get("cutRanges") or []
+    if not ranges:
+        return [(0.0, limit)]
+    cleaned, _ = drop_subframe_keeps([r for r in ranges if isinstance(r, dict)], media_fps)
+    out = []
+    for r in cleaned:
+        if not r.get("kept"):
+            continue
+        a, b = max(0.0, _num(r.get("srcStart"), 0.0)), min(limit, _num(r.get("srcEnd"), 0.0))
+        if b - a > EPS:
+            out.append((a, b))
+    if not out:
+        raise EngineError("no kept ranges to render")
+    return out
+
+
+def build_timeline(doc: dict[str, Any], edits: list[dict[str, Any]], rate: Fraction,
+                   kept: list[tuple[float, float]]) -> Timeline:
+    fps = float(rate)
+    pieces = [Piece(a, b) for a, b in kept]
+    skipped: list[dict[str, Any]] = []
+    notes: list[dict[str, Any]] = []
+    for kind, fn in (("move", _apply_move), ("speed", _apply_speed)):
+        for e in (x for x in edits if x.get("kind") == kind):
+            pieces, err = fn(pieces, e)
+            if err:
+                skipped.append({"id": e.get("id"), "kind": kind, "reason": err})
+    for p in pieces:
+        p.frames = int(round((p.src1 - p.src0) / p.speed * fps))
+    pieces = [p for p in pieces if p.frames >= 1]
+    if not pieces:
+        raise EngineError("the plan leaves nothing to render")
+    joins = [Join(i) for i in range(len(pieces) - 1)]
+    for j in joins:
+        a, b = pieces[j.index], pieces[j.index + 1]
+        j.seamless = (abs(a.src1 - b.src0) <= EPS and a.speed == b.speed and a.mute == b.mute
+                      and a.copy == b.copy and a.moved == b.moved)
+    for e in (x for x in edits if x.get("kind") == "transition"):
+        params = e.get("params") or {}
+        t = _num(e.get("srcStart"), 0.0)
+        tolerance = max(0.05, _num(params.get("toleranceSec"), 0.75))
+        best, dist = None, math.inf
+        for j in joins:
+            if j.seamless:
+                continue
+            a, b = pieces[j.index], pieces[j.index + 1]
+            d = min(abs(a.src1 - t), abs(b.src0 - t))
+            if d < dist:
+                best, dist = j, d
+        if best is None or dist > tolerance:
+            skipped.append({"id": e.get("id"), "kind": "transition", "reason": "No cut join near this time."})
+            continue
+        if best.frames > 0:
+            skipped.append({"id": e.get("id"), "kind": "transition", "reason": "Another transition already uses this join."})
+            continue
+        want = max(1, int(round(max(0.04, _num(params.get("durationSec"), 0.5)) * fps)))
+        left = pieces[best.index]
+        right = pieces[best.index + 1]
+        used_left = joins[best.index - 1].frames if best.index > 0 else 0
+        used_right = joins[best.index + 1].frames if best.index + 1 < len(joins) else 0
+        cap = min(int(0.45 * left.frames), left.frames - used_left - 1,
+                  int(0.45 * right.frames), right.frames - used_right - 1)
+        frames = min(want, cap)
+        if frames < 2:
+            skipped.append({"id": e.get("id"), "kind": "transition", "reason": "The clips on either side are too short."})
+            continue
+        if frames < want:
+            notes.append({"id": e.get("id"), "note": f"Transition shortened to {frames} frames to fit the clips."})
+        kind = str(params.get("type") or params.get("transition") or "dissolve")
+        if kind not in TRANSITION_KINDS:
+            kind = "dissolve"
+        best.frames, best.kind, best.edit = frames, kind, str(e.get("id"))
+        best.direction = str(params.get("direction") or "left")
+    pos = 0
+    for i, p in enumerate(pieces):
+        p.out0 = pos
+        pos += p.frames - (joins[i].frames if i < len(joins) else 0)
+    return Timeline(rate, pieces, joins, pos, skipped, notes)
+
+
+# --------------------------------------------------------------------------- context
+
+@dataclass
+class Ctx:
+    doc: dict[str, Any]
+    media: Path
+    info: dict[str, Any]
+    rate: Fraction
+    width: int
+    height: int
+    reframe: str
+    platform: str
+    cache: Path
+    tmp: Path
+    kept: list[tuple[float, float]]
+    master_map: list[tuple[float, float, float]] | None
+    words: list[dict[str, Any]]
+
+    @property
+    def fps(self) -> float:
+        return float(self.rate)
+
+    def media_time(self, t: float) -> float:
+        if not self.master_map:
+            return t
+        for s, e, rec in self.master_map:
+            if s - EPS <= t <= e + EPS:
+                return rec + (t - s)
+        raise EngineError("a piece falls outside the locked master")
+
+
+def _platform(doc_mix: dict[str, Any], width: int, height: int) -> str:
+    name = str(doc_mix.get("platform") or "")
+    if name in SAFE_ZONES:
+        return name
+    return "shorts" if height > width * 1.2 else "youtube" if width > height * 1.2 else "generic"
+
+
+def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: Path,
+             preview_height: int | None = None) -> Ctx:
+    media = Path(source or doc.get("source") or "")
+    if not str(media) or not media.is_file():
+        raise EngineError(f"source media not found: {media}")
+    info = probe(media)
+    if not info["hasVideo"]:
+        raise EngineError("the plan renderer needs a video source")
+    sw, sh = int(info["width"]), int(info["height"])
+    mix = doc.get("mix") or {}
+    width = int(_num(mix.get("width"), sw)) or sw
+    height = int(_num(mix.get("height"), sh)) or sh
+    if preview_height and preview_height < height:
+        width, height = _even(width * preview_height / height), _even(preview_height)
+    width, height = _even(width), _even(height)
+    if doc.get("fps"):
+        rate = motion_render._fps_fraction(_num(doc.get("fps"), 30.0))
+    else:
+        rate = motion_render._fps_fraction(float(info.get("fps") or 30.0), info.get("fpsRational"))
+    if rate <= 0:
+        rate = Fraction(30)
+    media_fps = float(info.get("fps") or rate)
+    master = doc.get("media") == "master"
+    limit = _num(doc.get("sourceDurationSec"), 0.0) if master else float(info["durationSec"])
+    if master and limit <= 0:
+        limit = max([_num(r.get("srcEnd"), 0.0) for r in doc.get("cutRanges") or []] + [float(info["durationSec"])])
+    kept = kept_spans(doc, media_fps, limit)
+    master_map = None
+    if master and doc.get("cutRanges"):
+        master_map, rec = [], 0.0
+        for a, b in kept:
+            master_map.append((a, b, rec))
+            rec += b - a
+    cache_dir = cache or (tmp / "cache")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return Ctx(doc, media, info, rate, width, height, str(mix.get("reframe") or "face"),
+               _platform(mix, width, height), cache_dir, tmp, kept, master_map,
+               [w for w in doc.get("words") or [] if isinstance(w, dict)])
+
+
+# --------------------------------------------------------------------------- expressions
+
+def _ease(kind: str) -> str:
+    return {"linear": "ld(0)", "ease_in": "ld(0)*ld(0)", "ease_out": "ld(0)*(2-ld(0))", "hold": "0"}.get(
+        kind, "ld(0)*ld(0)*(3-2*ld(0))")
+
+
+def _segment(ta: float, tb: float, va: float, vb: float, ease: str) -> str:
+    if abs(vb - va) < 1e-9 or tb - ta < 1e-6:
+        return f"{va:.6f}"
+    return f"({va:.6f}+({vb - va:.6f})*(st(0,clip((t-{ta:.6f})/{tb - ta:.6f},0,1));{_ease(ease)}))"
+
+
+def _piecewise(keys: list[tuple[float, float, str]]) -> str:
+    keys = sorted(keys, key=lambda k: k[0])
+    expr = f"{keys[-1][1]:.6f}"
+    for i in range(len(keys) - 2, -1, -1):
+        ta, va, ease = keys[i]
+        tb, vb, _ = keys[i + 1]
+        expr = f"if(lt(t,{tb:.6f}),{_segment(ta, tb, va, vb, ease)},{expr})"
+    return expr
+
+
+def _between(ctx: Ctx, f0: int, f1: int) -> str:
+    return f"between(t,{(f0 - 0.5) / ctx.fps:.6f},{(f1 - 0.5) / ctx.fps:.6f})"
+
+
+# --------------------------------------------------------------------------- faces and reframing
+
+def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
+    key = hashlib.sha1(f"{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
+    store = ctx.cache / "faces.json"
+    try:
+        known = json.loads(store.read_text()) if store.is_file() else {}
+    except (OSError, ValueError):
+        known = {}
+    if key not in known:
+        try:
+            det = inspect_media.detect_faces(ctx.media, max(0.0, at))
+            known[key] = [det["recommendedAnchor"]["x"], det["recommendedAnchor"]["eyeLineY"]] \
+                if det.get("facesDetected") else None
+        except EngineError:
+            known[key] = None
+        try:
+            store.write_text(json.dumps(known))
+        except OSError:
+            pass
+    value = known.get(key)
+    return (float(value[0]), float(value[1])) if value else None
+
+
+def _crop_geometry(ctx: Ctx) -> tuple[int, int] | None:
+    sw, sh = int(ctx.info["width"]), int(ctx.info["height"])
+    if abs(sw / sh - ctx.width / ctx.height) < 0.01 or ctx.reframe == "fit":
+        return None
+    k = max(ctx.width / sw, ctx.height / sh)
+    return _even(sw * k), _even(sh * k)
+
+
+def _piece_reframe(ctx: Ctx, piece: Piece) -> str:
+    """Per-piece crop for a different aspect, following the face when asked."""
+    geo = _crop_geometry(ctx)
+    if not geo:
+        return ""
+    cw, ch = geo
+    span_x, span_y = cw - ctx.width, ch - ctx.height
+    dur = (piece.media1 - piece.media0)
+    samples: list[tuple[float, float, float]] = []
+    if ctx.reframe == "face":
+        count = 1 if dur <= 6.0 else min(8, int(dur // 3.0) + 1)
+        for i in range(count):
+            local = dur * (i + 0.5) / count
+            found = _faces(ctx, piece.media0 + local)
+            if found:
+                samples.append((local / piece.speed, *found))
+    if not samples:
+        samples = [(0.0, 0.5, 0.42)]
+    xs = []
+    for t, fx, fy in samples:
+        x = min(max(fx * cw - ctx.width / 2.0, 0.0), float(span_x))
+        y = min(max(fy * ch - 0.38 * ctx.height, 0.0), float(span_y))
+        xs.append((t, x, y))
+    # Ignore jumps across the frame (a misread face), hold the previous framing instead.
+    smooth = [xs[0]]
+    for t, x, y in xs[1:]:
+        if abs(x - smooth[-1][1]) > 0.35 * ctx.width:
+            x = smooth[-1][1]
+        smooth.append((t, x, y))
+    if len(smooth) == 1:
+        x_expr, y_expr = f"{smooth[0][1]:.1f}", f"{smooth[0][2]:.1f}"
+    else:
+        x_expr = _piecewise([(t, x, "ease_in_out") for t, x, _ in smooth])
+        y_expr = _piecewise([(t, y, "ease_in_out") for t, _, y in smooth])
+    return (f"scale={cw}:{ch}:flags=bicubic,crop=w={ctx.width}:h={ctx.height}:"
+            f"x='floor({x_expr})':y='floor({y_expr})'")
+
+
+def _global_fit(ctx: Ctx, src: str, out: str) -> list[str]:
+    sw, sh = int(ctx.info["width"]), int(ctx.info["height"])
+    w, h = ctx.width, ctx.height
+    if abs(sw / sh - w / h) < 0.01:
+        return [f"[{src}]scale={w}:{h}:flags=bicubic,setsar=1[{out}]"]
+    if ctx.reframe != "fit":
+        return [f"[{src}]setsar=1[{out}]"]
+    blur = max(4, min(w, h) // 24)
+    return [
+        f"[{src}]split=2[{out}_a][{out}_b]",
+        f"[{out}_a]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+        f"boxblur=luma_radius={blur}:luma_power=2:chroma_radius={blur // 2}[{out}_bg]",
+        f"[{out}_b]scale={w}:{h}:force_original_aspect_ratio=decrease[{out}_fg]",
+        f"[{out}_bg][{out}_fg]overlay=x=(W-w)/2:y=(H-h)/2,setsar=1[{out}]",
+    ]
+
+
+# --------------------------------------------------------------------------- graph builder
+
+class Graph:
+    def __init__(self) -> None:
+        self.inputs: list[list[str]] = []
+        self.chains: list[str] = []
+        self.n = 0
+
+    def add_input(self, args: list[str]) -> int:
+        self.inputs.append(args)
+        return len(self.inputs) - 1
+
+    def label(self, prefix: str) -> str:
+        self.n += 1
+        return f"{prefix}{self.n}"
+
+    def add(self, chain: str) -> None:
+        self.chains.append(chain)
+
+    def text(self) -> str:
+        return ";\n".join(self.chains)
+
+
+@dataclass
+class Window:
+    f0: int
+    f1: int
+
+
+def _window(ctx: Ctx, tl: Timeline, edit: dict[str, Any], default_len: float | None = None,
+            whole: bool = False) -> tuple[list[Window], str | None, str | None]:
+    """Frame windows for a layered edit, plus a skip reason and an informational note."""
+    s = _num(edit.get("srcStart"), 0.0)
+    e = _edit_end(edit)
+    fps = tl.fps
+    if e is None and whole:
+        e = math.inf
+    if e is None:
+        start, snapped = tl.locate(s, "start")
+        if start is None or snapped:
+            return [], "Its moment was removed by the cut.", None
+        length = default_len if default_len is not None else 3.0
+        f0 = int(round(start * fps))
+        f1 = min(tl.total, f0 + max(1, int(round(length * fps))))
+        return ([Window(f0, f1)] if f1 > f0 else []), (None if f1 > f0 else "It starts after the end."), None
+    if e - s <= EPS:
+        return [], "The end time must be after the start time.", None
+    ivs = tl.span(s, e)
+    if not ivs:
+        return [], "Its moment was removed by the cut.", None
+    wins = [Window(int(round(a * fps)), int(round(b * fps))) for a, b in ivs]
+    wins = [w for w in wins if w.f1 > w.f0]
+    if not wins:
+        return [], "It is shorter than one frame after the cut.", None
+    note = None
+    if e != math.inf:
+        kept_src = sum(max(0.0, min(e, p.src1) - max(s, p.src0)) for p in tl.pieces if not p.copy)
+        if kept_src < (e - s) - 0.05:
+            note = "Part of its range was removed by the cut."
+    return wins, None, note
+
+
+def _single(wins: list[Window]) -> Window:
+    return Window(wins[0].f0, wins[0].f1)
+
+
+@dataclass
+class Plan:
+    ctx: Ctx
+    tl: Timeline
+    edits: list[dict[str, Any]]
+    resolved: list[dict[str, Any]] = field(default_factory=list)
+    skipped: list[dict[str, Any]] = field(default_factory=list)
+    notes: list[dict[str, Any]] = field(default_factory=list)
+
+
+def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
+    tl = build_timeline(ctx.doc, edits, ctx.rate, ctx.kept)
+    for p in tl.pieces:
+        p.media0, p.media1 = ctx.media_time(p.src0), ctx.media_time(p.src1)
+    plan = Plan(ctx, tl, edits, skipped=list(tl.skipped), notes=list(tl.notes))
+    skipped_ids = {s["id"] for s in plan.skipped}
+    for e in edits:
+        eid = e.get("id")
+        if eid in skipped_ids:
+            continue
+        kind = e["kind"]
+        if kind in ("move", "speed"):
+            ivs = tl.span(_num(e.get("srcStart"), 0.0), _edit_end(e) or 0.0)
+            if kind == "move":
+                ivs = [(tl.sec(p.out0), tl.sec(p.out0 + p.frames)) for p in tl.pieces if p.moved == eid]
+            plan.resolved.append({"id": eid, "kind": kind, "windows": [[round(a, 4), round(b, 4)] for a, b in ivs]})
+            continue
+        if kind == "transition":
+            j = next((j for j in tl.joins if j.edit == eid), None)
+            if j:
+                at = tl.sec(tl.pieces[j.index + 1].out0)
+                plan.resolved.append({"id": eid, "kind": kind, "windows": [[round(at, 4), round(at + tl.sec(j.frames), 4)]]})
+            continue
+        whole = kind in ("grade", "captions", "music", "audio_fx")
+        wins, reason, note = _window(ctx, tl, e, _default_length(ctx, e), whole=whole)
+        if reason:
+            plan.skipped.append({"id": eid, "kind": kind, "reason": reason})
+            continue
+        if note:
+            plan.notes.append({"id": eid, "note": note})
+        plan.resolved.append({"id": eid, "kind": kind,
+                              "windows": [[round(tl.sec(w.f0), 4), round(tl.sec(w.f1), 4)] for w in wins]})
+    return plan
+
+
+def _default_length(ctx: Ctx, edit: dict[str, Any]) -> float:
+    params = edit.get("params") or {}
+    if params.get("durationSec") is not None:
+        return max(0.1, _num(params.get("durationSec"), 3.0))
+    kind = edit["kind"]
+    path = params.get("path")
+    if kind in ("overlay", "graphic", "sfx") and path and Path(str(path)).is_file():
+        try:
+            info = probe(Path(str(path)))
+            dur = float(info.get("durationSec") or 0.0)
+            if dur > 0.05 and not str(path).lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                return max(0.1, dur - _num(params.get("inSec"), 0.0))
+        except EngineError:
+            pass
+    return {"title": 3.0, "overlay": 4.0, "graphic": 3.0, "sfx": 1.0, "zoom": 2.0}.get(kind, 3.0)
+
+
+# --------------------------------------------------------------------------- layers
+
+def _grade_filter(ctx: Ctx, params: dict[str, Any]) -> str:
+    parts: list[str] = []
+    preset = params.get("preset")
+    look = params.get("look") if isinstance(params.get("look"), dict) else {}
+    if preset and preset not in color_grade.LOOK_PRESETS:
+        raise EngineError(f"unknown grade preset {preset!r}")
+    level = str(params.get("level") or "")
+    if level and level not in color_grade.TIERS:
+        raise EngineError(f"unknown grade level {level!r}")
+    if level and color_grade.TIERS[level]:
+        parts += _split_filters(color_grade.TIERS[level])
+    merged: dict[str, Any] = {}
+    if preset:
+        merged.update(color_grade.LOOK_PRESETS[preset])
+    merged.update(look or {})
+    merged = color_grade.normalize_look(merged)
+    if merged:
+        digest = hashlib.sha256(json.dumps(merged, sort_keys=True).encode()).hexdigest()[:12]
+        lut = ctx.cache / f"look-{digest}.cube"
+        if not lut.is_file():
+            color_grade.compile_look_lut(merged, lut, name=str(preset or "Vibe Edit Look"))
+        parts.append(f"lut3d=file={color_grade.filter_path(lut)}:interp=tetrahedral")
+    if params.get("lutPath"):
+        staged = color_grade.prepare_lut(str(params["lutPath"]), ctx.cache / f"lut-{hashlib.sha1(str(params['lutPath']).encode()).hexdigest()[:10]}")
+        parts.append(f"lut3d=file={color_grade.filter_path(staged)}:interp=tetrahedral")
+    if not parts:
+        raise EngineError("a grade needs a preset, look, LUT or level")
+    return ",".join(parts)
+
+
+def _split_filters(chain: str) -> list[str]:
+    """Split a simple comma filter chain while keeping quoted arguments intact."""
+    out, cur, quoted, escaped = [], "", False, False
+    for ch in chain:
+        if escaped:
+            cur += ch
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            cur += ch
+            continue
+        if ch == "'":
+            quoted = not quoted
+        if ch == "," and not quoted:
+            out.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _with_enable(chain: str, enable: str | None) -> str:
+    if not enable:
+        return chain
+    return ",".join(f"{f}:enable='{enable}'" if "=" in f else f"{f}=enable='{enable}'" for f in _split_filters(chain))
+
+
+def _rounded_mask(ctx: Ctx, w: int, h: int, radius: float) -> Path:
+    r = max(1, int(round(radius)))
+    path = ctx.cache / f"mask-{w}x{h}-r{r}.png"
+    if not path.is_file():
+        expr = (f"255*clip({r}+0.5-hypot(max(max({r}-X\\,X-({w - 1}-{r}))\\,0)\\,"
+                f"max(max({r}-Y\\,Y-({h - 1}-{r}))\\,0))\\,0\\,1)")
+        ffmpeg(["-f", "lavfi", "-i", f"color=c=black:s={w}x{h}:d=0.04", "-vf", f"format=gray,geq=lum='{expr}'",
+                "-frames:v", "1", str(path)])
+    return path
+
+
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
+
+
+def _overlay_box(ctx: Ctx, params: dict[str, Any], src_w: int, src_h: int, default_mode: str) -> tuple[int, int, int, int, str]:
+    W, H = ctx.width, ctx.height
+    mode = str(params.get("mode") or default_mode)
+    if mode == "full":
+        return W, H, 0, 0, str(params.get("fit") or "cover")
+    scale = max(0.05, min(1.0, _num(params.get("scale"), 0.3)))
+    ow = _even(W * scale)
+    oh = _even(ow * src_h / max(1, src_w))
+    if oh > H:
+        oh = _even(H * 0.9)
+        ow = _even(oh * src_w / max(1, src_h))
+    margin = max(0.0, min(0.3, _num(params.get("margin"), 0.04)))
+    mx, my = int(round(W * margin)), int(round(H * margin))
+    pos = str(params.get("position") or "corner_br")
+    if params.get("x") is not None or params.get("y") is not None or pos == "custom":
+        x = int(round(_num(params.get("x"), 0.5) * W - (ow / 2 if params.get("centered") else 0)))
+        y = int(round(_num(params.get("y"), 0.5) * H - (oh / 2 if params.get("centered") else 0)))
+    else:
+        x, y = {
+            "corner_br": (W - ow - mx, H - oh - my), "corner_bl": (mx, H - oh - my),
+            "corner_tr": (W - ow - mx, my), "corner_tl": (mx, my),
+            "center": ((W - ow) // 2, (H - oh) // 2),
+            "left": (mx, (H - oh) // 2), "right": (W - ow - mx, (H - oh) // 2),
+        }.get(pos, (W - ow - mx, H - oh - my))
+    return ow, oh, x, y, "cover"
+
+
+def _asset_dims(path: Path) -> tuple[int, int, bool, float]:
+    info = probe(path)
+    if not info["hasVideo"]:
+        raise EngineError("the overlay file has no picture")
+    return int(info["width"]), int(info["height"]), bool(info["hasAudio"]), float(info.get("durationSec") or 0.0)
+
+
+def _graphic_asset(ctx: Ctx, params: dict[str, Any], frames: int) -> Path:
+    path = params.get("path")
+    if path:
+        p = Path(str(path))
+        if not p.is_file():
+            raise EngineError(f"graphic file not found: {p.name}")
+        return p
+    dur = frames / ctx.fps
+    if params.get("htmlPath"):
+        html = Path(str(params["htmlPath"]))
+        if not html.is_file():
+            raise EngineError(f"graphic page not found: {html.name}")
+        key = hashlib.sha1(f"{html.resolve()}|{html.stat().st_mtime_ns}|{ctx.width}x{ctx.height}|{dur:.3f}".encode()).hexdigest()[:14]
+        out = ctx.cache / f"html-{key}.mov"
+        if not out.is_file():
+            motion_render.render_html_graphic(html, out, width=ctx.width, height=ctx.height, fps=ctx.fps,
+                                              duration_sec=dur, alpha=True)
+        return out
+    text = str(params.get("text") or "").strip()
+    if not text:
+        raise EngineError("a graphic needs a plate file, an HTML page or text")
+    scene = {"id": "g", "text": text, "subtext": str(params.get("subtext") or "")}
+    style = params.get("style") if isinstance(params.get("style"), dict) else {}
+    key = hashlib.sha1(json.dumps([scene, style, ctx.width, ctx.height, frames], sort_keys=True).encode()).hexdigest()[:14]
+    out = ctx.cache / f"card-{key}.mov"
+    if not out.is_file():
+        motion_render.canvas_card(scene, style, ctx.width, ctx.height, ctx.fps, frames, out, alpha=True)
+    return out
+
+
+def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str) -> str:
+    W, H = ctx.width, ctx.height
+    style = str(params.get("style") or "lower_third")
+    top, bottom, left, right = SAFE_ZONES[ctx.platform]
+    font = motion_render._font()
+    fontpart = f"fontfile='{_esc(font)}':" if font else ""
+    ink = _hex(params.get("color"), "#F4F1EA")
+    accent = _hex(params.get("accent"), "#7CE0B5")
+    bg = _hex(params.get("bg"), "#0E1116")
+    dur = frames / ctx.fps
+    fade = max(0.0, min(dur / 3.0, _num(params.get("fadeSec"), 0.25)))
+    text = str(params.get("text") or "").strip()
+    sub = str(params.get("subtext") or "").strip()
+    if not text:
+        raise EngineError("a title needs text")
+    files = []
+    for key, value in (("t", text), ("s", sub)):
+        f = ctx.tmp / f"{label}_{key}.txt"
+        f.write_text(value)
+        files.append(f)
+    parts = [f"color=c=black@0.0:s={W}x{H}:r={_rate_str(ctx.rate)}:d={dur + 1.0 / ctx.fps:.6f}",
+             f"trim=end_frame={frames}", "format=rgba"]
+    portrait = H > W
+    if style == "card":
+        size = int(_num(params.get("fontSize"), (W * 0.085) if portrait else (H * 0.10)))
+        parts.append(f"drawbox=x=0:y=0:w={W}:h={H}:color=0x{bg}@1.0:t=fill:replace=1")
+        parts.append(f"drawtext={fontpart}textfile='{_esc(files[0])}':fontcolor=0x{accent}:fontsize={size}:"
+                     f"x=(w-text_w)/2:y=(h-text_h)/2-{size * 0.35:.0f}")
+        if sub:
+            parts.append(f"drawtext={fontpart}textfile='{_esc(files[1])}':fontcolor=0x{ink}:fontsize={int(size * 0.42)}:"
+                         f"x=(w-text_w)/2:y=(h/2)+{size * 0.55:.0f}")
+    else:
+        size = int(_num(params.get("fontSize"), (W * 0.055) if portrait else (H * 0.05)))
+        pad = max(6, int(size * 0.35))
+        x = int(W * left) + pad
+        base_y = int(H * (1.0 - bottom)) - (int(size * 2.4) if sub else int(size * 1.4))
+        anchor = str(params.get("position") or "left")
+        x_expr = str(x) if anchor == "left" else "(w-text_w)/2" if anchor == "center" else f"w-text_w-{int(W * right) + pad}"
+        parts.append(f"drawtext={fontpart}textfile='{_esc(files[0])}':fontcolor=0x{ink}:fontsize={size}:"
+                     f"x={x_expr}:y={base_y}:box=1:boxcolor=0x{bg}@0.86:boxborderw={pad}")
+        if anchor == "left":
+            parts.append(f"drawbox=x={max(0, x - pad - max(4, size // 6))}:y={base_y - pad}:w={max(4, size // 6)}:"
+                         f"h={size + 2 * pad}:color=0x{accent}@1.0:t=fill:replace=1")
+        if sub:
+            parts.append(f"drawtext={fontpart}textfile='{_esc(files[1])}':fontcolor=0x{accent}:fontsize={int(size * 0.62)}:"
+                         f"x={x_expr}:y={base_y + int(size * 1.45)}:box=1:boxcolor=0x{bg}@0.86:boxborderw={max(4, pad // 2)}")
+    if fade > 0:
+        parts.append(f"fade=t=in:st=0:d={fade:.3f}:alpha=1,fade=t=out:st={max(0.0, dur - fade):.3f}:d={fade:.3f}:alpha=1")
+    return ",".join(parts)
+
+
+def _caption_style(ctx: Ctx, params: dict[str, Any]) -> dict[str, Any]:
+    style = dict(params.get("style") or {}) if isinstance(params.get("style"), dict) else {}
+    style.update({k: v for k, v in params.items() if k != "style"})
+    portrait = ctx.height > ctx.width
+    return {
+        "font": str(style.get("font") or "Arial"),
+        "size": int(_num(style.get("size"), ctx.height * (0.042 if portrait else 0.055))),
+        "bold": str(style.get("weight") or ("bold" if portrait else "regular")) == "bold",
+        "color": _hex(style.get("color"), "#FFFFFF"),
+        "highlight": _hex(style.get("highlightColor"), "#72DFA5"),
+        "outlineColor": _hex(style.get("outlineColor"), "#000000"),
+        "outline": max(0.0, _num(style.get("outline"), 3.0 if portrait else 2.0)),
+        "shadow": max(0.0, _num(style.get("shadow"), 1.0)),
+        "box": bool(style.get("box", False)),
+        "boxColor": _hex(style.get("boxColor"), "#000000"),
+        "position": str(style.get("position") or "bottom"),
+        "maxChars": int(max(8, _num(style.get("maxChars"), 18 if portrait else 32))),
+        "maxLines": int(max(1, min(4, _num(style.get("maxLines"), 2)))),
+        "wordHighlight": bool(style.get("highlightWords", style.get("wordHighlight", False))),
+        "uppercase": bool(style.get("uppercase", False)),
+        "platform": str(style.get("platform") or style.get("safeZone") or ctx.platform),
+    }
+
+
+def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int = 2,
+               max_sec: float = 3.0, pause: float = 0.6) -> list[dict[str, Any]]:
+    """Group output words into caption cues of at most max_lines lines of max_chars."""
+    cues: list[dict[str, Any]] = []
+    cur: list[dict[str, Any]] = []
+    lines: list[str] = []
+
+    def flush() -> None:
+        nonlocal cur, lines
+        if cur:
+            cues.append({"start": cur[0]["start"], "end": cur[-1]["end"], "words": cur, "lines": lines})
+        cur, lines = [], []
+
+    for w in words:
+        text = w["word"]
+        if cur and (w["start"] - cur[-1]["end"] > pause or w["end"] - cur[0]["start"] > max_sec
+                    or cur[-1]["word"].rstrip()[-1:] in ".?!"):
+            flush()
+        if not lines:
+            lines = [text]
+        elif len(lines[-1]) + 1 + len(text) <= max_chars:
+            lines[-1] += " " + text
+        elif len(lines) < max_lines:
+            lines.append(text)
+        else:
+            flush()
+            lines = [text]
+        cur.append(w)
+    flush()
+    for i, c in enumerate(cues):
+        nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
+        c["end"] = min(nxt, c["end"] + 0.25)
+    return cues
+
+
+def _ass_time(t: float) -> str:
+    cs = max(0, int(round(t * 100)))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _ass_text(text: str) -> str:
+    return text.replace("\\", "/").replace("{", "(").replace("}", ")")
+
+
+def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: Path, shift: float = 0.0,
+              limit: float = math.inf) -> int:
+    W, H = ctx.width, ctx.height
+    top, bottom, left, right = SAFE_ZONES.get(style["platform"], SAFE_ZONES[ctx.platform])
+    align, margin_v = {"top": (8, int(H * top)), "middle": (5, 0)}.get(style["position"], (2, int(H * bottom)))
+
+    def col(hexv: str, alpha: int = 0) -> str:
+        return f"&H{alpha:02X}{hexv[4:6]}{hexv[2:4]}{hexv[0:2]}"
+
+    border = 3 if style["box"] else 1
+    back = col(style["boxColor"], 0x40) if style["box"] else col("000000", 0x80)
+    header = (
+        "[Script Info]\nScriptType: v4.00+\n"
+        f"PlayResX: {W}\nPlayResY: {H}\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+        "MarginR, MarginV, Encoding\n"
+        f"Style: Cap,{style['font']},{style['size']},{col(style['color'])},{col(style['highlight'])},"
+        f"{col(style['outlineColor'])},{back},{-1 if style['bold'] else 0},0,0,0,100,100,0,0,{border},"
+        f"{style['outline']:.1f},{style['shadow']:.1f},{align},{int(W * left)},{int(W * right)},{margin_v},1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    events = []
+
+    def fmt(word: str) -> str:
+        return _ass_text(word.upper() if style["uppercase"] else word)
+
+    for cue in cues:
+        a, b = cue["start"] - shift, min(cue["end"], limit) - shift
+        if b <= 0 or a >= limit - shift:
+            continue
+        if not style["wordHighlight"]:
+            text = "\\N".join(fmt(line) for line in cue["lines"])
+            events.append(f"Dialogue: 0,{_ass_time(max(0.0, a))},{_ass_time(b)},Cap,,0,0,0,,{text}")
+            continue
+        words = cue["words"]
+        per_line: list[list[int]] = []
+        idx = 0
+        for line in cue["lines"]:
+            count = len(line.split(" "))
+            per_line.append(list(range(idx, idx + count)))
+            idx += count
+        for k, w in enumerate(words):
+            ws = (w["start"] if k else cue["start"]) - shift
+            we = (words[k + 1]["start"] if k + 1 < len(words) else min(cue["end"], limit)) - shift
+            if we <= 0 or ws >= limit - shift:
+                continue
+            rendered = []
+            for line in per_line:
+                parts = []
+                for j in line:
+                    token = fmt(words[j]["word"]) if j < len(words) else ""
+                    parts.append(f"{{\\1c{col(style['highlight'])}&}}{token}{{\\1c{col(style['color'])}&}}" if j == k else token)
+                rendered.append(" ".join(parts))
+            line_text = "\\N".join(rendered)
+            events.append(f"Dialogue: 0,{_ass_time(max(0.0, ws))},{_ass_time(we)},Cap,,0,0,0,,{line_text}")
+    out.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
+    return len(events)
+
+
+def _speech_runs(words: list[dict[str, Any]], min_gap: float) -> list[tuple[float, float]]:
+    runs: list[list[float]] = []
+    for w in sorted(words, key=lambda x: x["start"]):
+        if runs and w["start"] - runs[-1][1] < min_gap:
+            runs[-1][1] = max(runs[-1][1], w["end"])
+        else:
+            runs.append([w["start"], w["end"]])
+    return [(a, b) for a, b in runs]
+
+
+def write_envelope(path: Path, duration: float, runs: list[tuple[float, float]], depth_db: float,
+                   attack: float, release: float, rate: int = 1000) -> None:
+    """Gain envelope for the music bed: 1.0 in gaps, the duck depth under speech, linear ramps."""
+    n = max(1, int(math.ceil(duration * rate)) + 1)
+    depth = _db(depth_db)
+    gain = [1.0] * n
+    for s, e in runs:
+        a0, a1 = s - attack, s
+        r0, r1 = e, e + release
+        lo, hi = max(0, int(math.floor(a0 * rate))), min(n, int(math.ceil(r1 * rate)) + 1)
+        for i in range(lo, hi):
+            t = i / rate
+            if t < a1:
+                v = 1.0 - (1.0 - depth) * ((t - a0) / max(1e-6, attack))
+            elif t <= r0:
+                v = depth
+            else:
+                v = depth + (1.0 - depth) * ((t - r0) / max(1e-6, release))
+            gain[i] = min(gain[i], max(depth, min(1.0, v)))
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b"".join(struct.pack("<h", int(round(g * 32767))) for g in gain))
+
+
+# --------------------------------------------------------------------------- render
+
+def _ffmpeg_with_fallback(build: Any) -> None:
+    args = build(True)
+    try:
+        ffmpeg(args)
+    except EngineError as exc:
+        if "h264_videotoolbox" not in args:
+            raise
+        log(f"hardware video encode failed ({exc}); retrying on the CPU encoder")
+        ffmpeg(build(False))
+
+
+def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, wav: Path | None = None,
+                range_sec: tuple[float, float] | None = None, preview_height: int | None = None,
+                include_proposed: bool = False, cache: Path | None = None, force: tuple[str, ...] = (),
+                exclude: tuple[str, ...] = (), quiet: bool = False) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="vibe-compose-") as tmpd:
+        tmp = Path(tmpd)
+        ctx = make_ctx(doc, source, cache, tmp, preview_height)
+        _guard_outputs(ctx, out, wav)
+        edits = active_edits(doc, include_proposed, force, exclude)
+        plan = resolve(ctx, edits)
+        if not quiet:
+            progress(10, f"Planned {len(plan.resolved)} edits on {len(plan.tl.pieces)} pieces")
+        result = _render(plan, out, wav, range_sec, quiet)
+    return result
+
+
+def _guard_outputs(ctx: Ctx, *paths: Path | None) -> None:
+    src = ctx.media.resolve()
+    for p in paths:
+        if p is not None and p.resolve() == src:
+            raise EngineError("the output would overwrite the source file")
+
+
+def _included(tl: Timeline, range_frames: tuple[int, int] | None) -> list[int]:
+    if not range_frames:
+        return list(range(len(tl.pieces)))
+    a, b = range_frames
+    return [i for i, p in enumerate(tl.pieces) if p.out0 < b and p.out0 + p.frames > a]
+
+
+def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, float] | None, quiet: bool) -> dict[str, Any]:
+    ctx, tl = plan.ctx, plan.tl
+    fps = tl.fps
+    W, H = ctx.width, ctx.height
+    rf = None
+    if range_sec:
+        a = max(0, int(round(range_sec[0] * fps)))
+        b = min(tl.total, int(round(range_sec[1] * fps)))
+        if b <= a:
+            raise EngineError("the range is empty or outside the timeline")
+        rf = (a, b)
+    idx = _included(tl, rf)
+    if not idx:
+        raise EngineError("the range is empty or outside the timeline")
+    base = tl.pieces[idx[0]].out0
+    g = Graph()
+    rate = _rate_str(ctx.rate)
+    has_audio = bool(ctx.info["hasAudio"])
+
+    # ---- runs: consecutive pieces that read the media forwards share one input.
+    runs: list[list[int]] = []
+    for i in idx:
+        p = tl.pieces[i]
+        if runs and p.media0 >= tl.pieces[runs[-1][-1]].media1 - 1e-3 and i == runs[-1][-1] + 1:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    seg_v: dict[int, str] = {}
+    seg_a: dict[int, str] = {}
+    # Sample-exact audio lengths from cumulative frame positions, so audio never drifts from video.
+    for run in runs:
+        start = max(0.0, tl.pieces[run[0]].media0 - 0.5)
+        end = tl.pieces[run[-1]].media1 + 0.5
+        k = g.add_input(["-ss", f"{start:.6f}", "-t", f"{end - start:.6f}", "-i", str(ctx.media)])
+        n = len(run)
+        vlabels = [g.label("vs") for _ in run]
+        g.add(f"[{k}:v:0]" + (f"split={n}" + "".join(f"[{x}]" for x in vlabels) if n > 1 else f"null[{vlabels[0]}]"))
+        if has_audio:
+            alabels = [g.label("as") for _ in run]
+            g.add(f"[{k}:a:0]" + (f"asplit={n}" + "".join(f"[{x}]" for x in alabels) if n > 1 else f"anull[{alabels[0]}]"))
+        for j, i in enumerate(run):
+            p = tl.pieces[i]
+            s0, s1 = p.media0 - start, p.media1 - start
+            vf = [f"trim=start={s0:.6f}:end={s1:.6f}", "setpts=PTS-STARTPTS"]
+            if abs(p.speed - 1.0) > 1e-6:
+                vf.append(f"setpts=PTS/{p.speed:.6f}")
+            vf.append(f"fps={rate}")
+            crop = _piece_reframe(ctx, p)
+            if crop:
+                vf.append(crop)
+            vf += ["setsar=1", "format=yuv420p", f"tpad=stop_mode=clone:stop={p.frames}", f"trim=end_frame={p.frames}",
+                   "setpts=PTS-STARTPTS"]
+            lv = g.label("v")
+            g.add(f"[{vlabels[j]}]" + ",".join(vf) + f"[{lv}]")
+            seg_v[i] = lv
+            la = g.label("a")
+            n_samples = _samples(tl, p.out0 + p.frames) - _samples(tl, p.out0)
+            af: list[str]
+            if has_audio:
+                af = [f"atrim=start={s0:.6f}:end={s1:.6f}", "asetpts=PTS-STARTPTS"]
+                if abs(p.speed - 1.0) > 1e-6:
+                    af.append(_atempo(p.speed))
+                if p.mute:
+                    af.append("volume=0")
+                af += [f"aresample={SR}", "aformat=sample_fmts=fltp:channel_layouts=stereo"]
+                src = f"[{alabels[j]}]"
+            else:
+                af = [f"aformat=sample_fmts=fltp:channel_layouts=stereo"]
+                src = f"anullsrc=r={SR}:cl=stereo,"
+            join_in = tl.joins[i - 1] if i > 0 else None
+            join_out = tl.joins[i] if i < len(tl.joins) else None
+            fade = 0.005
+            if has_audio and not (join_in and (join_in.seamless or join_in.frames)) and i != idx[0]:
+                af.append(f"afade=t=in:d={fade}:curve=hsin")
+            af += [f"apad=whole_len={n_samples}", f"atrim=end_sample={n_samples}"]
+            if has_audio and not (join_out and (join_out.seamless or join_out.frames)) and i != idx[-1]:
+                af.append(f"afade=t=out:st={max(0.0, n_samples / SR - fade):.6f}:d={fade}:curve=hsin")
+            g.add(src + ",".join(af) + f"[{la}]")
+            seg_a[i] = la
+
+    # ---- assemble: hard cuts concat, transitions xfade + acrossfade on the same frame counts.
+    groups: list[list[int]] = [[idx[0]]]
+    for i in idx[1:]:
+        j = tl.joins[i - 1]
+        if j.frames > 0:
+            groups.append([i])
+        else:
+            groups[-1].append(i)
+    acc_v = acc_a = ""
+    acc_frames = 0
+    for gi, group in enumerate(groups):
+        if len(group) > 1:
+            lv, la = g.label("gv"), g.label("ga")
+            # concat answers on a microsecond timebase; put the group back on the frame and sample grid.
+            g.add("".join(f"[{seg_v[i]}]" for i in group) + f"concat=n={len(group)}:v=1:a=0,"
+                  f"settb={ctx.rate.denominator}/{ctx.rate.numerator},setpts=N/({rate})/TB[{lv}]")
+            g.add("".join(f"[{seg_a[i]}]" for i in group) + f"concat=n={len(group)}:v=0:a=1,"
+                  f"asettb=1/{SR},asetpts=N/SR/TB[{la}]")
+        else:
+            lv, la = seg_v[group[0]], seg_a[group[0]]
+        frames = sum(tl.pieces[i].frames for i in group) - sum(tl.joins[i].frames for i in group[:-1])
+        if gi == 0:
+            acc_v, acc_a, acc_frames = lv, la, frames
+            continue
+        j = tl.joins[group[0] - 1]
+        d = j.frames
+        xf = XFADE.get((j.kind, None)) or XFADE.get((j.kind, j.direction)) or "fade"
+        nv, na = g.label("xv"), g.label("xa")
+        g.add(f"[{acc_v}][{lv}]xfade=transition={xf}:duration={d / fps:.6f}:offset={(acc_frames - d) / fps:.6f}[{nv}]")
+        g.add(f"[{acc_a}][{la}]acrossfade=ns={_samples(tl, d)}:c1=tri:c2=tri[{na}]")
+        acc_v, acc_a, acc_frames = nv, na, acc_frames + frames - d
+
+    shift = base / fps
+    end_frame = base + acc_frames
+
+    def local(w: Window) -> Window | None:
+        a, b = max(w.f0, base), min(w.f1, end_frame)
+        return Window(a - base, b - base) if b > a else None
+
+    # ---- picture layers
+    v = acc_v
+    fit = _global_fit(ctx, v, "vfit")
+    for chain in fit:
+        g.add(chain)
+    v = "vfit"
+    resolved = {r["id"]: r for r in plan.resolved}
+    used: list[dict[str, Any]] = []
+    skipped = list(plan.skipped)
+
+    def wins_for(e: dict[str, Any]) -> list[Window]:
+        r = resolved.get(e.get("id"))
+        if not r:
+            return []
+        out_w = []
+        for a, b in r["windows"]:
+            w = local(Window(int(round(a * fps)), int(round(b * fps))))
+            if w:
+                out_w.append(w)
+        return out_w
+
+    def fail(e: dict[str, Any], exc: Exception) -> None:
+        skipped.append({"id": e.get("id"), "kind": e.get("kind"), "reason": str(exc)})
+
+    layered = [e for e in plan.edits if e.get("id") in resolved and e["kind"] not in STRUCTURAL]
+
+    zooms = []
+    for e in (x for x in layered if x["kind"] == "zoom"):
+        try:
+            zooms += _zoom_keys(ctx, tl, e, wins_for(e))
+            used.append(e)
+        except EngineError as exc:
+            fail(e, exc)
+    if zooms:
+        z_expr, x_expr, y_expr = "1", "0.5", "0.5"
+        for w, zk, xk, yk in reversed(zooms):
+            cond = _between(ctx, w.f0, w.f1)
+            z_expr = f"if({cond},{_piecewise(zk)},{z_expr})"
+            x_expr = f"if({cond},{_piecewise(xk)},{x_expr})"
+            y_expr = f"if({cond},{_piecewise(yk)},{y_expr})"
+        lz = g.label("vz")
+        # crop reads its input size once, so the scaled size is spelled out from the same zoom expression.
+        sw, sh = f"2*trunc({W}*({z_expr})/2)", f"2*trunc({H}*({z_expr})/2)"
+        g.add(f"[{v}]scale=w='{sw}':h='{sh}':eval=frame:flags=bicubic,"
+              f"crop=w={W}:h={H}:x='floor(({sw}-{W})*({x_expr}))':y='floor(({sh}-{H})*({y_expr}))',setsar=1[{lz}]")
+        v = lz
+
+    for e in (x for x in layered if x["kind"] == "grade"):
+        try:
+            ws = wins_for(e)
+            if not ws:
+                continue
+            chain = _grade_filter(ctx, e.get("params") or {})
+            whole = e.get("srcEnd") is None and ws[0].f0 <= 0 and ws[-1].f1 >= end_frame - base
+            enable = None if whole else "+".join(_between(ctx, w.f0, w.f1) for w in ws)
+            lg = g.label("vg")
+            g.add(f"[{v}]{_with_enable(chain, enable)}[{lg}]")
+            v = lg
+            used.append(e)
+        except EngineError as exc:
+            fail(e, exc)
+
+    extra_audio: list[str] = []
+    mutes: list[Window] = []
+    order = {"overlay": 0, "graphic": 1, "title": 2}
+    for e in sorted((x for x in layered if x["kind"] in order), key=lambda x: (order[x["kind"]], _num(x.get("srcStart"), 0))):
+        ws = wins_for(e)
+        if not ws:
+            continue
+        w = _single(ws)
+        frames = w.f1 - w.f0
+        params = e.get("params") or {}
+        try:
+            lo = g.label("ov")
+            if e["kind"] == "title":
+                g.add(_title_chain(ctx, params, frames, lo) + f",setpts=PTS-STARTPTS+{w.f0}/({rate})/TB[{lo}]")
+                ox, oy = 0, 0
+            else:
+                path = Path(str(params.get("path"))) if e["kind"] == "overlay" else _graphic_asset(ctx, params, frames)
+                if e["kind"] == "overlay" and (not params.get("path") or not path.is_file()):
+                    raise EngineError(f"overlay file not found: {path.name if params.get('path') else '(none)'}")
+                is_image = path.suffix.lower() in IMAGE_EXT
+                sw, sh, s_audio, s_dur = _asset_dims(path)
+                in_sec = max(0.0, _num(params.get("inSec"), 0.0))
+                if is_image:
+                    k = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(path)])
+                else:
+                    k = g.add_input(["-ss", f"{in_sec:.6f}", "-i", str(path)])
+                ow, oh, ox, oy, fit_mode = _overlay_box(ctx, params, sw, sh, "full" if e["kind"] == "overlay" else "full")
+                chain = [f"[{k}:v:0]setpts=PTS-STARTPTS", f"fps={rate}"]
+                if fit_mode == "contain":
+                    chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=decrease,pad={ow}:{oh}:(ow-iw)/2:(oh-ih)/2:color=black")
+                else:
+                    chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh}")
+                chain += ["setsar=1", "format=yuva420p", f"trim=end_frame={frames}"]
+                if not is_image and e["kind"] == "overlay" and params.get("hold", True):
+                    chain.append(f"tpad=stop_mode=clone:stop={frames}")
+                    chain.append(f"trim=end_frame={frames}")
+                radius = _num(params.get("radius"), 0.0)
+                if radius > 0 and (ow < W or oh < H):
+                    r_px = radius * oh if radius <= 0.5 else radius
+                    mask = _rounded_mask(ctx, ow, oh, min(r_px, min(ow, oh) / 2))
+                    km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(mask)])
+                    lm = g.label("mk")
+                    g.add(f"[{km}:v:0]format=gray,trim=end_frame={frames}[{lm}]")
+                    lp = g.label("pa")
+                    g.add(",".join(chain) + f"[{lp}]")
+                    chain = [f"[{lp}][{lm}]alphamerge"]
+                fade = _num(params.get("fadeSec"), 0.2 if (ow < W or oh < H) else 0.0)
+                fade = max(0.0, min(fade, frames / fps / 3))
+                if fade > 0:
+                    chain.append(f"fade=t=in:st=0:d={fade:.3f}:alpha=1,fade=t=out:st={frames / fps - fade:.3f}:d={fade:.3f}:alpha=1")
+                chain.append(f"setpts=PTS-STARTPTS+{w.f0}/({rate})/TB")
+                g.add(",".join(chain) + f"[{lo}]")
+                mode = str(params.get("audio") or "mute")
+                if e["kind"] == "overlay" and s_audio and mode in ("mix", "replace") and not is_image:
+                    la = g.label("oa")
+                    dur = frames / fps
+                    gain = _db(_num(params.get("gainDb"), 0.0))
+                    g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
+                          f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain:.5f},"
+                          f"afade=t=in:d=0.03,afade=t=out:st={max(0.0, dur - 0.05):.4f}:d=0.05,"
+                          f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{la}]")
+                    extra_audio.append(la)
+                    if mode == "replace":
+                        mutes.append(w)
+            lv2 = g.label("vo")
+            g.add(f"[{v}][{lo}]overlay=x={ox}:y={oy}:eof_action=pass:enable='{_between(ctx, w.f0, w.f1)}'[{lv2}]")
+            v = lv2
+            used.append(e)
+        except (EngineError, OSError) as exc:
+            fail(e, exc)
+
+    captions = [e for e in layered if e["kind"] == "captions"]
+    cue_count = 0
+    if captions:
+        e = captions[0]
+        for extra in captions[1:]:
+            skipped.append({"id": extra.get("id"), "kind": "captions", "reason": "Only one captions track renders per mix."})
+        try:
+            params = e.get("params") or {}
+            s = _num(e.get("srcStart"), 0.0)
+            end = _edit_end(e)
+            words = tl.words(ctx.words, s, end if end is not None else math.inf)
+            if not words:
+                raise EngineError("No timed words to caption. Transcribe the recording first.")
+            style = _caption_style(ctx, params)
+            cues = build_cues(words, style["maxChars"], style["maxLines"])
+            ass = ctx.tmp / "captions.ass"
+            cue_count = write_ass(ctx, cues, style, ass, shift=shift, limit=end_frame / fps)
+            if cue_count:
+                lc = g.label("vc")
+                g.add(f"[{v}]ass=filename='{_esc(ass)}'[{lc}]")
+                v = lc
+                used.append(e)
+        except EngineError as exc:
+            fail(e, exc)
+
+    # ---- sound layers
+    a = acc_a
+    gains = []
+    for e in (x for x in layered if x["kind"] == "audio_fx"):
+        params = e.get("params") or {}
+        gain = 0.0 if params.get("mute") else _db(_num(params.get("gainDb"), 0.0))
+        ramp = max(0.005, _num(params.get("rampSec"), 0.02))
+        for w in wins_for(e):
+            t0, t1 = w.f0 / fps, w.f1 / fps
+            gains.append(f"(1+({gain:.5f}-1)*clip(min((t-{t0:.5f})/{ramp:.4f},({t1:.5f}-t)/{ramp:.4f}),0,1))")
+        used.append(e)
+    for w in mutes:
+        t0, t1 = w.f0 / fps, w.f1 / fps
+        gains.append(f"(1-clip(min((t-{t0:.5f})/0.02,({t1:.5f}-t)/0.02),0,1))")
+    if gains:
+        lg = g.label("ag")
+        g.add(f"[{a}]volume='{'*'.join(gains)}':eval=frame[{lg}]")
+        a = lg
+
+    musics = [x for x in layered if x["kind"] == "music"]
+    sidechain_users = [m for m in musics if str((m.get("params") or {}).get("duck") or "") == "sidechain"]
+    dialog_sc: list[str] = []
+    if sidechain_users:
+        labels = [g.label("dsc") for _ in range(len(sidechain_users) + 1)]
+        g.add(f"[{a}]asplit={len(labels)}" + "".join(f"[{x}]" for x in labels))
+        a, dialog_sc = labels[0], labels[1:]
+    all_words = tl.words(ctx.words)
+    for e in musics:
+        params = e.get("params") or {}
+        try:
+            path = Path(str(params.get("path") or ""))
+            if not params.get("path") or not path.is_file():
+                raise EngineError(f"music file not found: {path.name if params.get('path') else '(none)'}")
+            ws = wins_for(e)
+            if not ws:
+                continue
+            w = Window(ws[0].f0, ws[-1].f1)
+            dur = (w.f1 - w.f0) / fps
+            in_sec = max(0.0, _num(params.get("inSec"), 0.0))
+            loop = ["-stream_loop", "-1"] if params.get("loop", True) else []
+            k = g.add_input([*loop, "-ss", f"{in_sec:.6f}", "-i", str(path)])
+            gain = _db(_num(params.get("gainDb"), -14.0))
+            fi = max(0.0, min(dur / 2, _num(params.get("fadeInSec"), 1.0)))
+            fo = max(0.0, min(dur / 2, _num(params.get("fadeOutSec"), 1.5)))
+            lm = g.label("mu")
+            chain = (f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
+                     f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={dur:.6f},atrim=0:{dur:.6f},"
+                     f"volume={gain:.5f}")
+            if fi > 0:
+                chain += f",afade=t=in:d={fi:.3f}"
+            if fo > 0:
+                chain += f",afade=t=out:st={dur - fo:.4f}:d={fo:.3f}"
+            mode = str(params.get("duck") or ("words" if all_words else "sidechain"))
+            depth = min(0.0, _num(params.get("duckDb"), -14.0))
+            if mode == "words" and all_words:
+                runs = [(s0 - w.f0 / fps, s1 - w.f0 / fps) for s0, s1 in
+                        _speech_runs([{"start": x["start"] - shift, "end": x["end"] - shift} for x in all_words],
+                                     max(0.05, _num(params.get("minGapSec"), 0.5)))]
+                env = ctx.tmp / f"{lm}_env.wav"
+                write_envelope(env, dur, runs, depth, max(0.02, _num(params.get("attackSec"), 0.25)),
+                               max(0.02, _num(params.get("releaseSec"), 0.6)))
+                ke = g.add_input(["-i", str(env)])
+                le = g.label("env")
+                g.add(f"[{ke}:a:0]aresample={SR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                      f"apad=whole_dur={dur:.6f},atrim=0:{dur:.6f}[{le}]")
+                g.add(chain + f"[{lm}_raw]")
+                g.add(f"[{lm}_raw][{le}]amultiply,adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
+            elif mode == "sidechain" and dialog_sc:
+                g.add(chain + f",adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}_raw]")
+                sc = dialog_sc.pop(0)
+                ratio = max(1.5, min(20.0, _num(params.get("ratio"), 8.0)))
+                g.add(f"[{lm}_raw][{sc}]sidechaincompress=threshold=0.02:ratio={ratio:.2f}:"
+                      f"attack={max(1.0, _num(params.get('attackSec'), 0.02) * 1000):.0f}:"
+                      f"release={max(10.0, _num(params.get('releaseSec'), 0.4) * 1000):.0f}:makeup=1[{lm}]")
+            else:
+                g.add(chain + f",adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
+            extra_audio.append(lm)
+            used.append(e)
+        except EngineError as exc:
+            fail(e, exc)
+    for leftover in dialog_sc:
+        g.add(f"[{leftover}]anullsink")
+
+    for e in (x for x in layered if x["kind"] == "sfx"):
+        params = e.get("params") or {}
+        try:
+            path = Path(str(params.get("path") or ""))
+            if not params.get("path") or not path.is_file():
+                raise EngineError(f"sound file not found: {path.name if params.get('path') else '(none)'}")
+            ws = wins_for(e)
+            if not ws:
+                continue
+            w = ws[0]
+            k = g.add_input(["-i", str(path)])
+            ls = g.label("sfx")
+            dur = (w.f1 - w.f0) / fps
+            g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
+                  f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={_db(_num(params.get('gainDb'), -6.0)):.5f},"
+                  f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{ls}]")
+            extra_audio.append(ls)
+            used.append(e)
+        except (EngineError, OSError) as exc:
+            fail(e, exc)
+
+    if extra_audio:
+        lmix = g.label("mix")
+        g.add(f"[{a}]" + "".join(f"[{x}]" for x in extra_audio) +
+              f"amix=inputs={1 + len(extra_audio)}:duration=first:dropout_transition=0:normalize=0,"
+              f"alimiter=limit=0.891:attack=5:release=50:level=disabled:latency=true[{lmix}]")
+        a = lmix
+
+    # ---- range trim and outputs
+    total_frames = acc_frames
+    if rf:
+        r0, r1 = rf[0] - base, rf[1] - base
+        lt, la2 = g.label("vt"), g.label("at")
+        g.add(f"[{v}]trim=start_frame={r0}:end_frame={r1},setpts=PTS-STARTPTS[{lt}]")
+        g.add(f"[{a}]atrim=start_sample={_samples(tl, rf[0]) - _samples(tl, base)}:"
+              f"end_sample={_samples(tl, rf[1]) - _samples(tl, base)},asetpts=PTS-STARTPTS[{la2}]")
+        v, a = lt, la2
+        total_frames = r1 - r0
+    g.add(f"[{v}]format=yuv420p[vout]")
+    if wav:
+        g.add(f"[{a}]asplit=2[aout][awav]")
+    else:
+        g.add(f"[{a}]anull[aout]")
+
+    graph = g.text()
+    script = ctx.tmp / "graph.txt"
+    script.write_text(graph)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    def build(prefer_hw: bool) -> list[str]:
+        args: list[str] = []
+        for inp in g.inputs:
+            args += inp
+        args += ["-/filter_complex", str(script), "-map", "[vout]",
+                 *video_encoder_args(W, H, fps, prefer_hw=prefer_hw), "-r", rate, "-fps_mode", "cfr",
+                 "-map", "[aout]", *audio_encoder_args("320k"), "-ar", str(SR),
+                 "-movflags", "+faststart", str(out)]
+        if wav:
+            args += ["-map", "[awav]", "-c:a", "pcm_s24le", "-ar", str(SR), str(wav)]
+        return args
+
+    if not quiet:
+        progress(25, f"Rendering {total_frames / fps:.1f}s in one pass")
+    _ffmpeg_with_fallback(build)
+    oinfo = probe(out)
+    expected = total_frames / fps
+    v_dur = float(oinfo.get("videoDuration") or 0.0)
+    a_dur = float(oinfo.get("audioDuration") or 0.0)
+    if not quiet:
+        progress(100, "Plan render ready")
+    used_ids = {e.get("id") for e in used} | {r["id"] for r in plan.resolved if r["kind"] in STRUCTURAL}
+    return {
+        "outputPath": str(out), "wavPath": str(wav) if wav else None,
+        "width": W, "height": H, "fps": round(fps, 6), "fpsRational": rate,
+        "frames": total_frames, "expectedDurationSec": round(expected, 6),
+        "durationSec": round(float(oinfo.get("durationSec") or 0.0), 6),
+        "videoDurationSec": round(v_dur, 6), "audioDurationSec": round(a_dur, 6),
+        "avDeltaSec": round(abs(v_dur - a_dur), 6) if v_dur and a_dur else None,
+        "range": [round(rf[0] / fps, 6), round(rf[1] / fps, 6)] if rf else None,
+        "timelineDurationSec": round(tl.sec(tl.total), 6),
+        "rendered": sorted(str(x) for x in used_ids if x),
+        "edits": plan.resolved, "skipped": skipped, "notes": plan.notes, "captionCues": cue_count,
+        "timeline": tl.describe(), "media": ctx.doc.get("media") or "source",
+    }
+
+
+def _samples(tl: Timeline, frames: int) -> int:
+    return int(round(frames * SR / tl.fps))
+
+
+def _atempo(speed: float) -> str:
+    stages, rem = [], speed
+    while rem > 2.0:
+        stages.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5:
+        stages.append("atempo=0.5")
+        rem /= 0.5
+    stages.append(f"atempo={rem:.6f}")
+    return ",".join(stages)
+
+
+def _zoom_keys(ctx: Ctx, tl: Timeline, e: dict[str, Any], wins: list[Window]
+               ) -> list[tuple[Window, list[tuple[float, float, str]], list[tuple[float, float, str]], list[tuple[float, float, str]]]]:
+    """Scale and anchor keyframes per window, in seconds of the rendered stream (windows are local)."""
+    if not wins:
+        return []
+    params = e.get("params") or {}
+    fps = tl.fps
+    anchor = params.get("anchor") if isinstance(params.get("anchor"), dict) else {}
+    ax, ay = _num(anchor.get("x"), 0.5), _num(anchor.get("y"), 0.42)
+    if params.get("face"):
+        mid = (_num(e.get("srcStart"), 0.0) + (_edit_end(e) or _num(e.get("srcStart"), 0.0))) / 2.0
+        try:
+            found = _faces(ctx, ctx.media_time(mid))
+        except EngineError:
+            found = None
+        if found:
+            ax, ay = _face_in_mix(ctx, found)
+    ax, ay = min(max(ax, 0.0), 1.0), min(max(ay, 0.0), 1.0)
+    w0 = wins[0]
+    origin = w0.f0 / fps
+    span = (wins[-1].f1 - w0.f0) / fps
+    keys = params.get("keyframes")
+    ease = str(params.get("easing") or "ease_in_out")
+    if isinstance(keys, list) and keys:
+        zk, xk, yk = [], [], []
+        for kf in keys:
+            if not isinstance(kf, dict):
+                continue
+            at = origin + max(0.0, _num(kf.get("at"), 0.0))
+            zk.append((at, max(1.0, min(4.0, _num(kf.get("scale"), 1.0))), str(kf.get("ease") or ease)))
+            xk.append((at, min(max(_num(kf.get("x"), ax), 0.0), 1.0), str(kf.get("ease") or ease)))
+            yk.append((at, min(max(_num(kf.get("y"), ay), 0.0), 1.0), str(kf.get("ease") or ease)))
+        if not zk:
+            raise EngineError("zoom keyframes are empty")
+    else:
+        z0 = max(1.0, min(4.0, _num(params.get("from"), _num(params.get("scale"), 1.12))))
+        z1 = max(1.0, min(4.0, _num(params.get("to"), z0)))
+        ramp = max(0.0, min(span / 2, _num(params.get("rampSec"), 0.0)))
+        if abs(z1 - z0) < 1e-6 and ramp > 0:
+            zk = [(origin, 1.0, ease), (origin + ramp, z0, ease), (origin + span - ramp, z0, ease), (origin + span, 1.0, ease)]
+        else:
+            zk = [(origin, z0, ease), (origin + span, z1, ease)]
+        tx = params.get("panTo") if isinstance(params.get("panTo"), dict) else {}
+        bx, by = _num(tx.get("x"), ax), _num(tx.get("y"), ay)
+        xk = [(origin, ax, ease), (origin + span, min(max(bx, 0.0), 1.0), ease)]
+        yk = [(origin, ay, ease), (origin + span, min(max(by, 0.0), 1.0), ease)]
+    return [(w, zk, xk, yk) for w in wins]
+
+
+def _face_in_mix(ctx: Ctx, face: tuple[float, float]) -> tuple[float, float]:
+    """Face position in the mix frame, as a crop anchor (0 keeps the left edge, 1 the right)."""
+    geo = _crop_geometry(ctx)
+    fx, fy = face
+    if not geo:
+        return fx, fy
+    cw, ch = geo
+    x = min(max(fx * cw - ctx.width / 2.0, 0.0), cw - ctx.width)
+    px = (fx * cw - x) / ctx.width
+    return min(max(px, 0.0), 1.0), fy
+
+
+# --------------------------------------------------------------------------- before and after
+
+def preview_edit(doc: dict[str, Any], edit_id: str, before: Path, after: Path, *, source: Path | None = None,
+                 pad: float = 1.0, preview_height: int | None = 540, include_proposed: bool = True,
+                 cache: Path | None = None) -> dict[str, Any]:
+    edit = next((e for e in doc.get("edits") or [] if str(e.get("id")) == edit_id), None)
+    if not edit:
+        raise EngineError(f"edit {edit_id} not found in the plan")
+    with tempfile.TemporaryDirectory(prefix="vibe-before-after-") as tmpd:
+        tmp = Path(tmpd)
+        ctx = make_ctx(doc, source, cache, tmp, preview_height)
+        _guard_outputs(ctx, before, after)
+        with_edit = resolve(ctx, active_edits(doc, include_proposed, force=(edit_id,)))
+        without = resolve(ctx, active_edits(doc, include_proposed, exclude=(edit_id,)))
+        r_after = next((r for r in with_edit.resolved if r["id"] == edit_id), None)
+        if not r_after:
+            reason = next((s["reason"] for s in with_edit.skipped if s["id"] == edit_id), "It does not render.")
+            raise EngineError(f"This edit cannot be previewed: {reason}")
+        a0, a1 = r_after["windows"][0][0], r_after["windows"][-1][1]
+        if edit["kind"] == "move":
+            b0, b1 = a0, a1
+        else:
+            s = _num(edit.get("srcStart"), 0.0)
+            e = _edit_end(edit)
+            if edit["kind"] == "transition" or e is None:
+                at, _ = without.tl.locate(s, "start")
+                at = at if at is not None else a0
+                b0, b1 = at, at + (a1 - a0)
+            else:
+                ivs = without.tl.span(s, e)
+                b0, b1 = (ivs[0][0], ivs[-1][1]) if ivs else (a0, a1)
+        rng_after = (max(0.0, a0 - pad), min(with_edit.tl.sec(with_edit.tl.total), a1 + pad))
+        rng_before = (max(0.0, b0 - pad), min(without.tl.sec(without.tl.total), b1 + pad))
+        progress(10, "Rendering after")
+        res_after = _render(with_edit, after, None, rng_after, quiet=True)
+        progress(55, "Rendering before")
+        res_before = _render(without, before, None, rng_before, quiet=True)
+    progress(100, "Before and after ready")
+    return {"editId": edit_id, "afterPath": str(after), "beforePath": str(before),
+            "afterRange": res_after["range"], "beforeRange": res_before["range"],
+            "afterDurationSec": res_after["durationSec"], "beforeDurationSec": res_before["durationSec"],
+            "skipped": res_after["skipped"]}
+
+
+# --------------------------------------------------------------------------- timeline report, captions, exports
+
+def timeline_report(doc: dict[str, Any], *, source: Path | None = None, include_proposed: bool = False) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="vibe-plan-") as tmpd:
+        ctx = make_ctx(doc, source, None, Path(tmpd))
+        plan = resolve(ctx, active_edits(doc, include_proposed))
+        return {**plan.tl.describe(), "edits": plan.resolved, "skipped": plan.skipped, "notes": plan.notes,
+                "width": ctx.width, "height": ctx.height}
+
+
+def _srt_time(t: float, sep: str = ",") -> str:
+    ms = max(0, int(round(t * 1000)))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d}{sep}{ms % 1000:03d}"
+
+
+def caption_file(doc: dict[str, Any], out: Path, fmt: str, *, source: Path | None = None,
+                 include_proposed: bool = False) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="vibe-captions-") as tmpd:
+        ctx = make_ctx(doc, source, None, Path(tmpd))
+        edits = active_edits(doc, include_proposed)
+        plan = resolve(ctx, edits)
+        cap = next((e for e in edits if e["kind"] == "captions"), None)
+        params = (cap or {}).get("params") or {}
+        s = _num((cap or {}).get("srcStart"), 0.0)
+        end = _edit_end(cap) if cap else None
+        words = plan.tl.words(ctx.words, s, end if end is not None else math.inf)
+        if not words:
+            raise EngineError("No timed words to caption. Transcribe the recording first.")
+        style = _caption_style(ctx, params)
+        cues = build_cues(words, style["maxChars"], style["maxLines"])
+    fps = plan.tl.fps
+    lines = ["WEBVTT\n"] if fmt == "vtt" else []
+    prev = 0
+    for i, cue in enumerate(cues, 1):
+        f0 = max(prev, int(math.floor(cue["start"] * fps)))
+        f1 = max(f0 + 1, int(math.ceil(cue["end"] * fps)))
+        prev = f1
+        text = "\n".join(line.upper() if style["uppercase"] else line for line in cue["lines"])
+        a, b = f0 / fps, f1 / fps
+        if fmt == "vtt":
+            lines.append(f"{_srt_time(a, '.')} --> {_srt_time(b, '.')}\n{text}\n")
+        else:
+            lines.append(f"{i}\n{_srt_time(a)} --> {_srt_time(b)}\n{text}\n")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines))
+    return {"outputPath": str(out), "format": fmt, "cues": len(cues)}
+
+
+def _marker_text(e: dict[str, Any]) -> tuple[str, str]:
+    params = e.get("params") or {}
+    label = str(e.get("label") or e["kind"])
+    detail = {k: v for k, v in params.items() if k not in ("keyframes",) and not isinstance(v, (dict, list))}
+    note = (str(e.get("reason") or "") + " " + json.dumps(detail, sort_keys=True)).strip()
+    return f"{e['kind']}: {label}"[:120], note[:900]
+
+
+def export_timeline(doc: dict[str, Any], out: Path, fmt: str, *, source: Path,
+                    include_proposed: bool = False) -> dict[str, Any]:
+    """FCPXML or OTIO carrying the plan where the format can represent it, markers for the rest."""
+    src_doc = {**doc, "media": "source", "source": str(source)}
+    with tempfile.TemporaryDirectory(prefix="vibe-export-") as tmpd:
+        ctx = make_ctx(src_doc, source, None, Path(tmpd))
+        edits = active_edits(src_doc, include_proposed)
+        if fmt == "fcpxml":
+            # The FCPXML spine plays each piece at 1x with hard cuts; speed and transitions become markers.
+            flat = [e for e in edits if e["kind"] != "transition"]
+            flat = [({**e, "kind": "move"} if e["kind"] == "move" else e) for e in flat if e["kind"] != "speed"]
+            plan = resolve(ctx, flat)
+            return _export_fcpxml(plan, edits, source, out)
+        plan = resolve(ctx, edits)
+        return _export_otio(plan, edits, source, out)
+
+
+def _export_fcpxml(plan: Plan, edits: list[dict[str, Any]], source: Path, out: Path) -> dict[str, Any]:
+    tl = plan.tl
+    cut = {"cutRanges": [{"id": f"p{i:04d}", "srcStart": p.src0, "srcEnd": p.src1, "kept": True,
+                          "recStart": tl.sec(p.out0), "duration": p.src1 - p.src0, "text": ""}
+                         for i, p in enumerate(tl.pieces)]}
+    resolved = {r["id"]: r for r in plan.resolved}
+    cutaways = []
+    for e in edits:
+        params = e.get("params") or {}
+        r = resolved.get(e.get("id"))
+        if r and e["kind"] in ("overlay", "graphic") and params.get("path") and Path(str(params["path"])).is_file() \
+                and Path(str(params["path"])).suffix.lower() not in IMAGE_EXT:
+            cutaways.append({"path": str(params["path"]), "start": r["windows"][0][0], "end": r["windows"][0][1],
+                             "id": e.get("id")})
+    motion_render.export_fcpxml(cut, source, out, [{"path": c["path"], "start": c["start"], "end": c["end"]} for c in cutaways])
+    as_cutaway = {c["id"] for c in cutaways}
+    # Re-read the file written a moment ago by export_fcpxml (our own output, not user input).
+    root = ET.fromstring(out.read_text())
+    src_info = probe(source)
+    rate = motion_render._fps_fraction(float(src_info.get("fps") or 30.0), src_info.get("fpsRational"))
+    spine = root.find(".//spine")
+    clips = spine.findall("asset-clip") if spine is not None else []
+    markers = 0
+    for e in edits:
+        if e.get("id") in as_cutaway or e["kind"] == "move":
+            continue
+        if e["kind"] in ("speed", "transition"):
+            at, _ = tl.locate(_num(e.get("srcStart"), 0.0), "start")
+        else:
+            r = resolved.get(e.get("id"))
+            at = r["windows"][0][0] if r else None
+        if at is None or not clips:
+            continue
+        frame = motion_render._frames(at, rate)
+        host = None
+        for el in clips:
+            off = Fraction(el.get("offset").rstrip("s")) * rate
+            dur = Fraction(el.get("duration").rstrip("s")) * rate
+            if off <= frame < off + dur:
+                host = (el, int(off))
+                break
+        if host is None:
+            host = (clips[-1], int(Fraction(clips[-1].get("offset").rstrip("s")) * rate))
+        el, off = host
+        start = int(Fraction(el.get("start", "0s").rstrip("s")) * rate)
+        value, note = _marker_text(e)
+        ET.SubElement(el, "marker", start=motion_render._t(start + max(0, frame - off), rate),
+                      duration=motion_render._t(1, rate), value=value, note=note)
+        markers += 1
+    ET.indent(root)
+    xml = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + ET.tostring(root, encoding="unicode")
+    out.write_text(xml)
+    verification = motion_render.verify_fcpxml(out)
+    return {"outputPath": str(out), "format": "fcpxml", "clips": len(clips), "connected": len(cutaways),
+            "markers": markers, "verification": verification}
+
+
+def _export_otio(plan: Plan, edits: list[dict[str, Any]], source: Path, out: Path) -> dict[str, Any]:
+    tl = plan.tl
+    info = probe(source)
+    rate = float(tl.rate)
+    src_rate = motion_render._fps_fraction(float(info.get("fps") or 30.0), info.get("fpsRational"))
+    available = motion_render._frames(info.get("videoDuration") or info["durationSec"], src_rate, "ceil")
+
+    def rt(v: float, r: float = rate) -> dict[str, Any]:
+        return {"OTIO_SCHEMA": "RationalTime.1", "rate": r, "value": v}
+
+    def trange(start: float, dur: float, r: float = rate) -> dict[str, Any]:
+        return {"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(start, r), "duration": rt(dur, r)}
+
+    def ref(path: Path, dur_frames: float | None = None) -> dict[str, Any]:
+        return {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "name": path.name, "metadata": {},
+                                  "target_url": path.resolve().as_uri(),
+                                  "available_range": trange(0, dur_frames) if dur_frames else None}}
+
+    def clip(name: str, path: Path, start: float, dur: float, effects: list | None = None, meta: dict | None = None,
+             avail: float | None = None) -> dict[str, Any]:
+        return {"OTIO_SCHEMA": "Clip.2", "name": name, "enabled": True, "effects": effects or [], "markers": [],
+                "metadata": {"vibe_edit": meta or {}}, "source_range": trange(start, dur),
+                "media_references": ref(path, avail), "active_media_reference_key": "DEFAULT_MEDIA"}
+
+    def gap(dur: float) -> dict[str, Any]:
+        return {"OTIO_SCHEMA": "Gap.1", "name": "", "enabled": True, "effects": [], "markers": [], "metadata": {},
+                "source_range": trange(0, dur)}
+
+    def main_track(kind: str) -> dict[str, Any]:
+        children: list[dict[str, Any]] = []
+        for i, p in enumerate(tl.pieces):
+            left = tl.joins[i - 1].frames if i > 0 else 0
+            right = tl.joins[i].frames if i < len(tl.joins) else 0
+            trim_l, trim_r = left / 2.0, right / 2.0
+            src_start = p.src0 * rate + trim_l * p.speed
+            dur = p.frames - trim_l - trim_r
+            effects = []
+            if abs(p.speed - 1.0) > 1e-6:
+                effects.append({"OTIO_SCHEMA": "LinearTimeWarp.1", "name": "speed", "effect_name": "LinearTimeWarp",
+                                "time_scalar": p.speed, "metadata": {"vibe_edit": {"editId": p.speed_edit, "muted": p.mute}}})
+            if i > 0 and left:
+                j = tl.joins[i - 1]
+                children.append({"OTIO_SCHEMA": "Transition.1", "name": j.kind, "transition_type": "SMPTE_Dissolve",
+                                 "in_offset": rt(left / 2.0), "out_offset": rt(left / 2.0),
+                                 "metadata": {"vibe_edit": {"editId": j.edit, "kind": j.kind, "direction": j.direction}}})
+            children.append(clip(f"piece {i + 1}", source, src_start, dur, effects,
+                                 {"srcStart": p.src0, "srcEnd": p.src1, "moved": p.moved, "copy": p.copy},
+                                 available * rate / float(src_rate)))
+        return {"OTIO_SCHEMA": "Track.1", "name": kind, "kind": kind, "enabled": True, "effects": [], "markers": [],
+                "metadata": {}, "source_range": None, "children": children}
+
+    resolved = {r["id"]: r for r in plan.resolved}
+
+    def layer_track(name: str, kind: str, kinds: tuple[str, ...]) -> tuple[dict[str, Any] | None, set[str]]:
+        items = []
+        for e in edits:
+            r = resolved.get(e.get("id"))
+            params = e.get("params") or {}
+            if e["kind"] not in kinds or not r or not params.get("path") or not Path(str(params["path"])).is_file():
+                continue
+            a, b = r["windows"][0][0], r["windows"][-1][1]
+            items.append((a * rate, (b - a) * rate, e))
+        if not items:
+            return None, set()
+        items.sort(key=lambda x: x[0])
+        children, cursor, done = [], 0.0, set()
+        for start, dur, e in items:
+            if start < cursor - 1e-6:
+                continue
+            if start > cursor:
+                children.append(gap(start - cursor))
+            params = e.get("params") or {}
+            children.append(clip(str(e.get("label") or e["kind"]), Path(str(params["path"])),
+                                 _num(params.get("inSec"), 0.0) * rate, dur, meta={"editId": e.get("id"), "params": params}))
+            cursor = start + dur
+            done.add(str(e.get("id")))
+        return ({"OTIO_SCHEMA": "Track.1", "name": name, "kind": kind, "enabled": True, "effects": [], "markers": [],
+                 "metadata": {}, "source_range": None, "children": children}, done)
+
+    tracks = [main_track("Video")]
+    represented: set[str] = set()
+    v2, done = layer_track("Overlays", "Video", ("overlay", "graphic"))
+    if v2:
+        tracks.append(v2)
+        represented |= done
+    if info["hasAudio"]:
+        tracks.append(main_track("Audio"))
+    for name, kinds in (("Music", ("music",)), ("Effects", ("sfx",))):
+        tr, done = layer_track(name, "Audio", kinds)
+        if tr:
+            tracks.append(tr)
+            represented |= done
+    represented |= {str(e.get("id")) for e in edits if e["kind"] in ("move", "speed", "transition")
+                    and (e.get("id") in resolved)}
+    markers = []
+    for e in edits:
+        if str(e.get("id")) in represented:
+            continue
+        r = resolved.get(e.get("id"))
+        if not r:
+            continue
+        a, b = r["windows"][0][0], r["windows"][-1][1]
+        value, note = _marker_text(e)
+        markers.append({"OTIO_SCHEMA": "Marker.2", "name": value, "color": "GREEN",
+                        "marked_range": trange(a * rate, max(1.0, (b - a) * rate)), "comment": note,
+                        "metadata": {"vibe_edit": {"editId": e.get("id"), "kind": e["kind"], "params": e.get("params") or {}}}})
+    tracks[0]["markers"] = markers
+    doc = {"OTIO_SCHEMA": "Timeline.1", "name": "Vibe Edit plan",
+           "metadata": {"vibe_edit": {"version": "2.0.0", "durationSec": tl.sec(tl.total)}},
+           "global_start_time": None,
+           "tracks": {"OTIO_SCHEMA": "Stack.1", "name": "tracks", "enabled": True, "effects": [], "markers": [],
+                      "metadata": {}, "source_range": None, "children": tracks}}
+    out.write_text(json.dumps(doc, indent=2))
+    return {"outputPath": str(out), "format": "otio", "clips": len(tl.pieces), "tracks": len(tracks),
+            "markers": len(markers), "durationSec": round(tl.sec(tl.total), 6)}
+
+
+# --------------------------------------------------------------------------- CLI
+
+def _parse_range(text: str | None) -> tuple[float, float] | None:
+    if not text:
+        return None
+    m = re.fullmatch(r"\s*([\d.]+)\s*[-:,]\s*([\d.]+)\s*", text)
+    if not m:
+        raise EngineError("--range must look like 12.5-20")
+    a, b = float(m.group(1)), float(m.group(2))
+    if b <= a:
+        raise EngineError("--range end must be after its start")
+    return a, b
+
+
+def load_doc(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise EngineError(f"cannot read plan file: {exc}") from exc
+    if isinstance(data, list):
+        data = {"edits": data}
+    if not isinstance(data, dict):
+        raise EngineError("the plan file must hold a JSON object")
+    if "plan" in data and "edits" not in data and isinstance(data["plan"], dict):
+        data = {**data, "edits": data["plan"].get("edits", [])}
+    return data
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("render")
+    r.add_argument("plan")
+    r.add_argument("--source")
+    r.add_argument("--out", required=True)
+    r.add_argument("--wav")
+    r.add_argument("--range")
+    r.add_argument("--preview", type=int)
+    r.add_argument("--include-proposed", action="store_true")
+    r.add_argument("--cache")
+    pe = sub.add_parser("preview-edit")
+    pe.add_argument("plan")
+    pe.add_argument("--edit", required=True)
+    pe.add_argument("--before", required=True)
+    pe.add_argument("--after", required=True)
+    pe.add_argument("--source")
+    pe.add_argument("--pad", type=float, default=1.0)
+    pe.add_argument("--preview", type=int, default=540)
+    pe.add_argument("--cache")
+    t = sub.add_parser("timeline")
+    t.add_argument("plan")
+    t.add_argument("--source")
+    t.add_argument("--include-proposed", action="store_true")
+    c = sub.add_parser("captions")
+    c.add_argument("plan")
+    c.add_argument("--format", choices=["srt", "vtt"], default="srt")
+    c.add_argument("--out", required=True)
+    c.add_argument("--source")
+    c.add_argument("--include-proposed", action="store_true")
+    x = sub.add_parser("export")
+    x.add_argument("plan")
+    x.add_argument("--format", choices=["fcpxml", "otio"], required=True)
+    x.add_argument("--out", required=True)
+    x.add_argument("--source")
+    x.add_argument("--include-proposed", action="store_true")
+    args = ap.parse_args()
+    try:
+        doc = load_doc(Path(args.plan))
+        source = Path(args.source) if getattr(args, "source", None) else None
+        if args.cmd == "render":
+            emit(render_plan(doc, Path(args.out), source=source, wav=Path(args.wav) if args.wav else None,
+                             range_sec=_parse_range(args.range), preview_height=args.preview,
+                             include_proposed=args.include_proposed, cache=Path(args.cache) if args.cache else None))
+        elif args.cmd == "preview-edit":
+            emit(preview_edit(doc, args.edit, Path(args.before), Path(args.after), source=source, pad=args.pad,
+                              preview_height=args.preview, cache=Path(args.cache) if args.cache else None))
+        elif args.cmd == "timeline":
+            emit(timeline_report(doc, source=source, include_proposed=args.include_proposed))
+        elif args.cmd == "captions":
+            emit(caption_file(doc, Path(args.out), args.format, source=source, include_proposed=args.include_proposed))
+        else:
+            src = source or (Path(doc["source"]) if doc.get("source") else None)
+            if not src:
+                raise EngineError("--source is required for timeline exports")
+            emit(export_timeline(doc, Path(args.out), args.format, source=src, include_proposed=args.include_proposed))
+    except EngineError as exc:
+        log(f"ERROR {exc}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

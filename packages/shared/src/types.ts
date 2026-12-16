@@ -282,6 +282,8 @@ export interface ProjectState {
   captionTracks?: CaptionTrack[];
   /** Folder whose new media is added to this project automatically while the server runs. */
   watchFolder?: WatchFolderConfig | null;
+  /** Output mixes, each with its own edit plan. A "main" mix exists once any plan tool runs. */
+  mixes?: Mix[];
 }
 
 export type AssetKind = "video" | "audio" | "image" | "lut" | "font" | "doc";
@@ -400,4 +402,79 @@ export interface JobStatus {
   error?: string;
   startedAt: string;
   finishedAt?: string;
+}
+
+// ---------------------------------------------------------------------------- edit plan (one timeline of reviewable edits)
+
+export type PlanEditKind =
+  | "zoom"
+  | "overlay"
+  | "graphic"
+  | "captions"
+  | "title"
+  | "transition"
+  | "speed"
+  | "music"
+  | "sfx"
+  | "move"
+  | "grade"
+  | "audio_fx";
+
+export type PlanEditStatus = "proposed" | "kept" | "rejected";
+
+/**
+ * One reviewable change. Times are SOURCE seconds of the main recording, so an edit
+ * survives cut changes; the renderer maps them to output time through the kept ranges.
+ */
+export interface PlanEdit {
+  id: string;
+  kind: PlanEditKind;
+  status: PlanEditStatus;
+  label: string;
+  reason?: string;
+  srcStart: number;
+  srcEnd?: number;
+  params: Record<string, unknown>;
+  /** Edits that are reviewed together (keep, reject and reopen move as one). */
+  linkedTo?: string[];
+  needsReview?: boolean;
+  reviewNote?: string;
+  /** Problems found by plan validation or the last render (missing file, removed by the cut, overlap). */
+  issues?: string[];
+  createdBy: "engine" | "agent" | "user";
+  createdAt: string;
+  updatedAt: string;
+  /** Latest before and after clips for this edit, when rendered. */
+  preview?: { beforeUrl: string; afterUrl: string; renderedAt: string };
+}
+
+export interface EditPlan {
+  edits: PlanEdit[];
+}
+
+export type MixAspect = "16:9" | "9:16" | "1:1" | "4:5" | "custom";
+
+export interface Mix {
+  id: string;
+  name: string;
+  aspect: MixAspect;
+  width: number;
+  height: number;
+  /** How the main picture fills a different aspect: follow the face, centre crop, or fit with bars. */
+  reframe: "face" | "center" | "fit";
+  /** Caption safe-zone profile for this mix. */
+  platform?: "generic" | "youtube" | "shorts" | "tiktok" | "reels";
+  plan: EditPlan;
+  /** Latest full render of this mix. */
+  lastRender?: {
+    url: string;
+    path: string;
+    mode: "preview" | "final";
+    renderedAt: string;
+    edits: number;
+    /** Second in this file where each rendered edit starts, by edit id. */
+    editsAt?: Record<string, number>;
+  };
+  createdAt: string;
+  updatedAt: string;
 }

@@ -28,6 +28,7 @@ import { Library } from "./Library";
 import { StyleLab } from "./StyleLab";
 import { Feedback, useNotes } from "./Feedback";
 import { spokenAt } from "./timeline";
+import { EditsView } from "./EditsPanel";
 function paint(
   ctx: CanvasRenderingContext2D,
   marks: FrameMark[],
@@ -88,14 +89,16 @@ export function MotionTab() {
         <h1>Finish</h1>
         <Choices
           label="Motion workspace"
-          items={["Video & feedback", "Library & beats", "Style Lab"].map(
+          items={["Video & feedback", "Edits", "Library & beats", "Style Lab"].map(
             (v) => [v, v],
           )}
           value={view}
           change={setView}
         />
       </div>
-      {view === "Library & beats" ? (
+      {view === "Edits" ? (
+        <EditsView />
+      ) : view === "Library & beats" ? (
         <Library />
       ) : view === "Style Lab" ? (
         <StyleLab />

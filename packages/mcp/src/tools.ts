@@ -2,6 +2,7 @@ import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
 import { EXTENSION_TOOLS } from "./tools-ext.js";
+import { AS_PLAN_EDIT, opAsPlanEdit } from "./tools-plan.js";
 
 export interface ToolAnnotations {
   title: string;
@@ -631,10 +632,12 @@ const CORE_TOOLS: ToolDef[] = [
       minGapSec: z.number().min(0.2).max(15).default(2.0),
       musicGainDb: z.number().min(-40).max(6).default(-14),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Duck music under dialogue"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "duck", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/audio/duck`, compact(rest)));
     },
   },
@@ -831,10 +834,12 @@ const CORE_TOOLS: ToolDef[] = [
       anchorY: z.number().min(0).max(1).optional(),
       autoFace: z.boolean().default(true),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Reframe or punch-in"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "punch_in", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/punch-in`, compact(rest)));
     },
   },
@@ -851,10 +856,12 @@ const CORE_TOOLS: ToolDef[] = [
       endSec: z.number().min(0).optional(),
       audio: z.enum(["main", "overlay", "both"]).default("main"),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Compose PiP or split-screen"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "pip", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/pip`, compact(rest)));
     },
   },
@@ -885,10 +892,12 @@ const CORE_TOOLS: ToolDef[] = [
       speed: z.number().min(0.25).max(16).default(4.0),
       keepAudio: z.boolean().default(false),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Apply speed ramp"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "speed_ramp", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/speed-ramp`, compact(rest)));
     },
   },
@@ -936,10 +945,12 @@ const CORE_TOOLS: ToolDef[] = [
       primaryColor: z.string().default("#FFFFFF"),
       accentColor: z.string().default("#72DFA5"),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Burn styled captions"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "captions", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/captions`, compact(rest)));
     },
   },
