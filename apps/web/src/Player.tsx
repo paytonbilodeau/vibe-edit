@@ -17,9 +17,10 @@ import {
   Square,
 } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
-import { timecode } from "./studio";
+import { api, timecode } from "./studio";
 import { ignoreShortcut } from "./keys";
 import { guideWindow, versionTitle } from "./format";
+import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
 
 type GuideMode = "off" | "9:16" | "16:9";
@@ -59,7 +60,12 @@ export function Player({
   /** Hide Compare when there is only the source to show. */
   simple?: boolean;
 }) {
-  const [speed, setSpeed] = useState(1),
+  const [crop, setCrop] = useState<{
+      key: string;
+      win: { left: number; top: number; width: number; height: number };
+      onFace: boolean;
+    } | null>(null),
+    [speed, setSpeed] = useState(1),
     [rawTime, setRawTime] = useState(0),
     [playing, setPlaying] = useState(false),
     [compare, setCompare] = useState(false),
@@ -259,7 +265,35 @@ export function Player({
   const displayTime = showRaw ? rawTime : time;
   const frameW = (showRaw ? p.sourceWidth : version?.width) || p.sourceWidth || version?.width || 16;
   const frameH = (showRaw ? p.sourceHeight : version?.height) || p.sourceHeight || version?.height || 9;
-  const win = guide === "off" ? null : guideWindow(frameW, frameH, guide === "9:16" ? 9 / 16 : 16 / 9);
+  // On wide footage the 9:16 guide shows the window the engine would crop, centered on the face.
+  const cropKey = showRaw || !version ? "source" : version.id;
+  const wantsCrop = guide === "9:16" && frameW / frameH > 9 / 16 + 0.01;
+  const pausedAt = Math.round(displayTime * 2) / 2;
+  useEffect(() => {
+    if (!wantsCrop || playing) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      api<{ crop916?: { x: number; y: number; w: number; h: number }; method?: string; facesDetected?: number }>(
+        "projects/" + encodeURIComponent(p.id) + "/inspect/faces",
+        "POST",
+        { atSec: pausedAt, versionId: cropKey },
+      )
+        .then((res) => {
+          const pct = cropWindowPct(res.crop916);
+          if (active && pct) setCrop({ key: cropKey, win: pct, onFace: res.method !== "fallback" && (res.facesDetected ?? 0) > 0 });
+        })
+        .catch(() => undefined); // Keep the centered guide when the check is not available.
+    }, 350);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [wantsCrop, playing, cropKey, pausedAt, p.id]);
+  const engineCrop = wantsCrop && crop?.key === cropKey ? crop : null;
+  const win =
+    guide === "off"
+      ? null
+      : engineCrop?.win ?? guideWindow(frameW, frameH, guide === "9:16" ? 9 / 16 : 16 / 9);
   const cropped = !!win && (win.width < 99.5 || win.height < 99.5);
   const leftLabel = showRaw ? "Raw footage" : version ? `${version.id} · ${versionTitle(version)}` : "Edit";
   const rightLabel = refVer ? `${refVer.id} · ${versionTitle(refVer)}` : "Raw footage";
@@ -316,7 +350,11 @@ export function Player({
                 style={{ left: win.left + "%", top: win.top + "%", width: win.width + "%", height: win.height + "%" }}
                 aria-hidden="true"
               >
-                {cropped && <span className="sg-crop-label">{guide} crop</span>}
+                {cropped && (
+                  <span className="sg-crop-label">
+                    {guide} crop{engineCrop ? (engineCrop.onFace ? " · on the face" : " · centered") : ""}
+                  </span>
+                )}
                 {guide === "9:16" ? (
                   <>
                     <div className="sg-band sg-top">Top 14% header</div>

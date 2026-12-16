@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
+import { timingKeys, type CaptionTiming } from "./finish";
 
 export type Tab = ProjectState["currentTab"];
 export async function api<T>(
@@ -64,6 +65,17 @@ function remember(key: string, jobId: string | null) {
   else delete all[key];
   sessionStorage.setItem(JOBS_KEY, JSON.stringify(all));
 }
+const TIMING_KEY = "vibe.captionTiming";
+/** Caption timing checks from renders, by project then by "version:<id>" or "url:<file>". Kept in this browser. */
+type Timings = Record<string, Record<string, CaptionTiming>>;
+function savedTimings(): Timings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TIMING_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
 function useStudioState() {
   const [projects, setProjects] = useState<ProjectState[]>([]);
   const [id, setId] = useState("");
@@ -72,6 +84,7 @@ function useStudioState() {
   const [pending, setPending] = useState(0);
   const [jobs, setJobs] = useState<Record<string, JobStatus>>({});
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
+  const [timings, setTimings] = useState<Timings>(savedTimings);
   const currentId = useRef(id);
   currentId.current = id;
   const project = projects.find((p) => p.id === id);
@@ -205,6 +218,23 @@ function useStudioState() {
       remember(jobKey(j), null);
       if (j.status === "failed" && (jobKey(j) === currentId.current || jobKey(j) === SETUP_JOB))
         setError(j.error || j.stageLabel);
+      const res = j.result as { captionTiming?: CaptionTiming | null; versionId?: string | null; url?: string | null } | undefined;
+      if (j.status === "succeeded" && j.kind === "render_plan" && j.projectId && res?.captionTiming) {
+        const keys = timingKeys(res);
+        setTimings((old) => {
+          const forProject = { ...(old[j.projectId] ?? {}) };
+          for (const k of keys) forProject[k] = res.captionTiming!;
+          // Keep the newest 40 entries per project.
+          const trimmed = Object.fromEntries(Object.entries(forProject).slice(-40));
+          const next = { ...old, [j.projectId]: trimmed };
+          try {
+            localStorage.setItem(TIMING_KEY, JSON.stringify(next));
+          } catch {
+            /* Storage full or blocked: the badge shows for this session only. */
+          }
+          return next;
+        });
+      }
       if (j.status === "succeeded" && j.projectId && j.kind !== "setup_tool") {
         void api<{ project: ProjectState }>("projects/" + encodeURIComponent(j.projectId))
           .then(({ project: p }) => {
@@ -248,6 +278,12 @@ function useStudioState() {
   // Only this project's own job blocks its controls. Setup installs and other projects never do.
   const busy = pending > 0 || jobActive(job);
   const setupBusy = jobActive(setupJob);
+  /** The caption timing check of the render that made this version or file, when one ran in this browser. */
+  const captionTiming = (key: { versionId?: string | null; url?: string | null }) => {
+    const forProject = timings[id] ?? {};
+    for (const k of timingKeys(key)) if (forProject[k]) return forProject[k];
+    return undefined;
+  };
   return {
     projects,
     project,
@@ -270,6 +306,7 @@ function useStudioState() {
     setupJob,
     jobs,
     stopping,
+    captionTiming,
   };
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState> | null>(
