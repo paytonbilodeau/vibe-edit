@@ -566,7 +566,8 @@ const CASES = [
   }],
   ["vibe_asset_download", async () => {
     if (!opt("network") || !state.image) skip("needs --network and a search result");
-    return fileOk(latestJobPath(await call("vibe_asset_download", { projectId: M(), title: state.image, maxWidth: 1280 })));
+    const r = await call("vibe_asset_download", { projectId: M(), title: state.image, maxWidth: 1280 });
+    return `${fileOk(latestJobPath(r) || r.asset?.path)}, ${r.asset?.license ?? "license unknown"}`;
   }],
   ["vibe_fetch_video_clip", async () => {
     if (!opt("network")) skip("needs --network (downloads from a public video page)");

@@ -700,6 +700,33 @@ def png_size(path: Path) -> tuple[int, int]:
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
 
+def _capture_with_chrome(chrome: str, url: str, out: Path, width: int, height: int, scale: float,
+                         wait_ms: int, timeout_sec: float) -> dict[str, Any]:
+    """Viewport capture with the installed Chrome in headless mode, on a throwaway profile."""
+    progress(10, "Opening the page in headless Chrome")
+    with tempfile.TemporaryDirectory(prefix="vibe-capture-") as profile:
+        cmd = [chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+               "--no-default-browser-check", f"--user-data-dir={profile}", f"--window-size={int(width)},{int(height)}",
+               f"--force-device-scale-factor={scale}", f"--virtual-time-budget={max(500, int(wait_ms))}",
+               f"--screenshot={out}", url]
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout_sec + 30)
+        except subprocess.TimeoutExpired as exc:
+            raise EngineError("The page took too long to capture") from exc
+    if proc.returncode != 0 or not out.is_file():
+        tail = (proc.stderr or "").strip().splitlines()
+        raise EngineError(f"Web capture failed: {(tail[-1] if tail else 'unknown error')[:300]}")
+    w, h = png_size(out)
+    record = {"url": url, "finalUrl": url, "title": "", "capturedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "httpStatus": None, "viewport": {"width": width, "height": height}, "deviceScale": scale,
+              "fullPage": False, "selector": None, "via": "chrome-headless"}
+    sidecar = out.with_suffix(".json")
+    sidecar.write_text(json.dumps(record, indent=2))
+    progress(100, "Captured")
+    return {"outputPath": str(out), "metadataPath": str(sidecar), "kind": "image", "width": w, "height": h,
+            "bytes": out.stat().st_size, **record}
+
+
 def capture_web(url: str, out: Path, *, width: int = 1920, height: int = 1080, scale: float = 1.0,
                 full_page: bool = False, selector: str | None = None, wait_ms: int = 0,
                 timeout_sec: float = 45.0) -> dict[str, Any]:
@@ -716,12 +743,15 @@ def capture_web(url: str, out: Path, *, width: int = 1920, height: int = 1080, s
     if not node:
         raise EngineError("Node.js is required for web captures")
     pw_dir = find_playwright()
-    if not pw_dir:
-        raise EngineError("Web capture needs Playwright. Install it with `vibe-edit setup playwright` "
-                          "(npm install -g playwright && npx playwright install chromium).")
     from engine.setup_tools import _chromium
     chrome = _chromium() or ""
     out.parent.mkdir(parents=True, exist_ok=True)
+    if not pw_dir:
+        if not chrome or full_page or selector:
+            raise EngineError("Web capture needs Playwright for full-page or element captures, or Google Chrome for "
+                              "a viewport capture. Install it with `vibe-edit setup playwright` "
+                              "(npm install -g playwright && npx playwright install chromium).")
+        return _capture_with_chrome(chrome, url, out, width, height, scale, wait_ms, timeout_sec)
     progress(10, "Opening the page")
     with tempfile.TemporaryDirectory(prefix="vibe-capture-") as tmpd:
         driver = Path(tmpd) / "capture.cjs"
