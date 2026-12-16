@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { promises as fs, existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -16,6 +16,23 @@ const paths = resolvePaths({ home, userHome: home });
 const ctx = createContext(paths);
 const app = createApp(ctx);
 const file = path.join(paths.repoRoot, "assets/field-notes.mp4");
+
+test("direct media commands check all inputs before any probe or engine work", async (t) => {
+  const blocked = path.join(home, "blocked.mov");
+  const open = fs.open;
+  t.mock.method(fs, "open", async (source: string, flags: string) => {
+    if (source === blocked) throw Object.assign(new Error("denied"), { code: "EPERM" });
+    return open(source, flags);
+  });
+  for (const [cmd, ...args] of [
+    ["cut", blocked], ["frame", blocked, "--at", "0"], ["grade", blocked], ["master", file, "--video", blocked],
+    ["color-match", file, "--ref", blocked], ["pip", file, blocked], ["multicam", file, file, blocked],
+    ["levels", blocked], ["review", blocked, "--ranges", "ranges.json"], ["compose", "plan.json", "--source", blocked],
+  ]) {
+    await assert.rejects(validateFlags(cmd, args), { code: "FOLDER_ACCESS" }, cmd);
+  }
+  await validateFlags("cut-words", ["project", blocked]);
+});
 
 test("unknown and incomplete flags stop the command before it writes anything", async () => {
   for (const [name, command] of Object.entries(EXTENSION_COMMANDS)) {

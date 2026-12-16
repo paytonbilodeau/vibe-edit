@@ -1,3 +1,4 @@
+import { assertReadable } from "./folder-access.js";
 import { probeMedia } from "./media.js";
 import { checkTimes } from "./time-input.js";
 
@@ -46,6 +47,13 @@ const flags: Record<string, string> = {
   "export-estimate": "project version / sample", "lut-convert": "out", "lut-import": "project name",
 };
 
+// These commands hand local files straight to the engine. Check access before stat or a media probe.
+const singleMedia = new Set([
+  "cut", "audit", "master", "grade", "color-analyze", "color-match", "beats", "loudness", "contact-sheet",
+  "frame", "punch-in", "speed-ramp", "captions", "clips", "qa", "levels", "even-levels", "asset-add", "export-estimate",
+]);
+const multipleMedia = new Set(["sync", "duck", "pip", "transition", "split-edit", "multicam"]);
+
 export async function validateFlags(cmd: string, args: string[]) {
   if (cmd === "connect-mcp") cmd = "connect";
   const spec = Object.hasOwn(flags, cmd) ? flags[cmd] : "";
@@ -69,6 +77,15 @@ export async function validateFlags(cmd: string, args: string[]) {
     const n = Number(opts.get(name));
     if (opts.has(name) && (!Number.isInteger(n) || n < 1)) throw new Error(`${name} must be a positive integer.`);
   }
+  const files = new Set<string>();
+  if (multipleMedia.has(cmd)) pos.forEach((file) => files.add(file));
+  if (pos[0] && (singleMedia.has(cmd) || (opts.has("--ranges") && ["review", "tighten"].includes(cmd)))) files.add(pos[0]);
+  for (const flag of ["--ref", "--video", "--source", "--wav"]) {
+    const file = opts.get(flag);
+    if (file) files.add(file);
+  }
+  await Promise.all([...files].map((file) => assertReadable(file)));
+
   if (!["color-analyze", "color-match", "contact-sheet", "speed-ramp", "punch-in", "pip"].includes(cmd)) return;
   const seconds = (name: string) => opts.has(name) ? Number(opts.get(name)) : undefined;
   const times = { atSec: seconds("--at"), startSec: seconds("--start"), endSec: seconds("--end"), focusSec: seconds("--focus") };
