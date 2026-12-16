@@ -148,6 +148,10 @@ export const exportBody = z.object({
   format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
 });
 
+export const cutSpan = z
+  .object({ srcStart: z.number().min(0), srcEnd: z.number().min(0), kept: z.boolean() })
+  .strict();
+
 export const batchCutEdits = z.object({
   edits: z.array(
     z.object({
@@ -163,17 +167,24 @@ export const selectTakeBody = z.object({
   takeIndex: z.number().int().min(1),
 });
 
-export const transcriptFixBody = z.object({
-  replacements: z.array(
-    z.object({
-      index: z.number().int().min(0).optional(),
-      find: z.string().min(1).optional(),
-      replace: z.string(),
-      startSec: z.number().min(0).optional(),
-      endSec: z.number().min(0).optional(),
-    }),
-  ).min(1),
+export const transcriptEdit = z.object({
+  /** replace (default), delete, insert, merge or split. An empty replace deletes; a replace with spaces splits. */
+  op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional(),
+  index: z.number().int().min(0).optional(),
+  find: z.string().min(1).optional(),
+  replace: z.string().optional(),
+  text: z.string().min(1).max(200).optional(),
+  position: z.enum(["before", "after"]).optional(),
+  count: z.number().int().min(1).max(50).optional(),
+  startSec: z.number().min(0).optional(),
+  endSec: z.number().min(0).optional(),
 });
+
+export const transcriptFixBody = z.object({
+  replacements: z.array(transcriptEdit).max(500).optional(),
+  /** Same as replacements; either name works. */
+  edits: z.array(transcriptEdit).max(500).optional(),
+}).refine((b) => (b.replacements?.length ?? 0) + (b.edits?.length ?? 0) > 0, { message: "send at least one edit" });
 
 export const colorAnalyzeBody = z.object({
   atSec: z.number().min(0).optional(),

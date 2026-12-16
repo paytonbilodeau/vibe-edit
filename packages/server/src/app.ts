@@ -14,6 +14,8 @@ import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
+import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
+import { applySpan } from "./cut-span.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -199,31 +201,20 @@ export function createApp(ctx: AppContext): Hono {
   app.patch("/api/projects/:id/transcript", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const { replacements } = S.transcriptFixBody.parse(await body(c));
-    let changed = 0;
+    const b = S.transcriptFixBody.parse(await body(c));
+    const edits = [...(b.replacements ?? []), ...(b.edits ?? [])];
+    let result: ReturnType<typeof applyTranscriptEdits> | undefined;
     const updated = await store.update(id, (proj) => {
-      for (const rep of replacements) {
-        if (rep.index !== undefined) {
-          const w = proj.words[rep.index];
-          if (w) {
-            w.word = rep.replace;
-            changed++;
-          }
-        } else if (rep.find) {
-          for (const w of proj.words) {
-            if (rep.startSec !== undefined && w.end < rep.startSec) continue;
-            if (rep.endSec !== undefined && w.start > rep.endSec) continue;
-            if (w.word.toLowerCase() === rep.find.toLowerCase() || w.word.replace(/[.,!?;:]+$/, "").toLowerCase() === rep.find.toLowerCase()) {
-              w.word = rep.replace;
-              changed++;
-            }
-          }
-        }
-      }
+      result = applyTranscriptEdits(proj.words, edits);
+      proj.words = result.words;
+      if (proj.cutRanges.length) proj.cutRanges = refreshRangeTexts(proj.cutRanges, proj.words);
     });
-    await store.logDecision(id, `Transcript updated (${changed} word(s) fixed)`);
-    return c.json({ project: updated, changed });
+    const changed = result?.changed ?? 0;
+    await store.logDecision(id, `Transcript updated (${changed} word(s) changed)`);
+    return c.json({ project: updated, changed, applied: result?.applied ?? [], skipped: result?.skipped ?? [] });
   });
+
+  app.get("/api/projects/:id/transcript/check", async (c) => c.json(await W.checkTranscript(wf, c.req.param("id"))));
 
   app.get("/api/projects/:id/media/*", async (c) => {
     const p = await project(c.req.param("id"));
@@ -323,6 +314,31 @@ export function createApp(ctx: AppContext): Hono {
     });
     await store.logDecision(id, `Batch edited ${edits.length} cut range(s)`);
     return c.json({ project: updated, editedCount: edits.length });
+  });
+
+  // Cut or keep any span of the source; ranges crossing its edges are split.
+  app.post("/api/projects/:id/cuts/span", async (c) => {
+    const id = c.req.param("id");
+    const span = S.cutSpan.parse(await body(c));
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+        throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
+      }
+      let ranges;
+      try {
+        ranges = applySpan(proj.cutRanges, span, proj.words);
+      } catch (e) {
+        throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
+      }
+      if (!proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
+      proj.cutRanges = ranges;
+      proj.cutsPending = true;
+      proj.cutLocked = false;
+    });
+    await store.logDecision(id, `Span ${span.srcStart.toFixed(3)}-${span.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
+    return c.json({ project: updated });
   });
 
   app.post("/api/projects/:id/takes/:groupId/select", async (c) => {
