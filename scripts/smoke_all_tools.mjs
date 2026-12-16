@@ -175,7 +175,7 @@ const needs = (...ids) => {
   const missing = ids.filter((id) => state.tools[id] === false);
   if (missing.length) skip(`${missing.join(", ")} not installed`);
 };
-const latestJobPath = (r) => r.finished?.result?.outputPath ?? r.finished?.result?.outPath ?? r.finished?.result?.asset?.path ?? "";
+const latestJobPath = (r) => r.finished?.result?.outputPath ?? r.finished?.result?.outPath ?? r.finished?.result?.asset?.path ?? r.finished?.result?.path ?? "";
 
 const STYLE = {
   id: "smoke-style", name: "Smoke Style", mode: "dark",
@@ -193,8 +193,10 @@ const CASES = [
   }],
   ["vibe_setup_check", async () => {
     const r = await call("vibe_setup_check");
-    for (const t of r.tools) state.tools[t.id] = t.installed;
-    return `${r.tools.filter((t) => t.installed).length}/${r.tools.length} tools installed`;
+    const rows = (r.groups ?? []).flatMap((g) => g.tools);
+    for (const t of rows) state.tools[t.id] = t.status === "ok";
+    if (!rows.length) throw new Error(`no tool rows: ${JSON.stringify(r).slice(0, 120)}`);
+    return `${rows.filter((t) => t.status === "ok").length}/${rows.length} tools ready`;
   }],
   ["vibe_list_skills", async () => `${(await call("vibe_list_skills")).skills.length} skills`],
   ["vibe_get_skill", async () => `${(await call("vibe_get_skill", { name: "vibe-edit-dialogue-pass" })).skill.content.length} chars`],
@@ -468,8 +470,14 @@ const CASES = [
     return `${formats.length} formats${left.length ? ` (${left.join("; ")})` : ""}`;
   }],
   ["vibe_scaffold_starter", async () => {
-    const r = await call("vibe_scaffold_starter", { template: "html", outDir: path.join(tmp, "starter") });
+    state.starterDir = path.join(tmp, "starter");
+    const r = await call("vibe_scaffold_starter", { template: "html", outDir: state.starterDir });
     return `${r.files?.length ?? 0} files`;
+  }],
+  ["vibe_render_starter", async () => {
+    needs("playwright", "chromium");
+    const r = await call("vibe_render_starter", { dir: state.starterDir ?? skip("no starter"), projectId: M() });
+    return fileOk(latestJobPath(r) || r.outputPath || r.plate?.path);
   }],
   ["vibe_connect_agent", async () => {
     const r = await call("vibe_connect_agent", { target: "cursor" });
@@ -492,6 +500,55 @@ const CASES = [
     const r = await call("vibe_diagnostics");
     return `${fileOk(r.path)} (${r.files.length} files, ${r.summary.failedJobs} failed jobs)`;
   }],
+  ["vibe_mix_list", async () => `${(await call("vibe_mix_list", { projectId: M() })).mixes.length} mix(es)`],
+  ["vibe_plan_get", async () => JSON.stringify(Object.keys(await call("vibe_plan_get", { projectId: M() }))).slice(0, 80)],
+  ["vibe_edit_add", async () => {
+    // Place both edits inside kept source time so the preview and render have a moment to show.
+    const p = await call("vibe_get_project", { projectId: M(), include: ["cutRanges"] });
+    const spans = (p.cutRanges ?? []).filter((x) => x.kept && x.srcEnd - x.srcStart >= 1.5).sort((a, b) => (b.srcEnd - b.srcStart) - (a.srcEnd - a.srcStart));
+    if (!spans.length) skip("no kept range long enough for an edit");
+    const a = spans[0], b = spans[1] ?? spans[0];
+    const r = await call("vibe_edit_add", { projectId: M(), edits: [
+      { kind: "title", srcStart: a.srcStart + 0.1, label: "Opening title", params: { text: "Smoke test", durationSec: 1.2 } },
+      { kind: "zoom", srcStart: b.srcStart + 0.1, srcEnd: Math.min(b.srcEnd - 0.1, b.srcStart + 2.5), label: "Push in", params: { scale: 1.15, rampSec: 0.4 } },
+    ] });
+    state.edits = (r.added ?? []).map((e) => e.id);
+    if (state.edits.length !== 2) throw new Error(`expected 2 edits: ${JSON.stringify(r).slice(0, 120)}`);
+    return `${state.edits.length} proposed edits`;
+  }],
+  ["vibe_edits_list", async () => {
+    const r = await call("vibe_edits_list", { projectId: M(), filter: "proposed" });
+    if (r.edits.length < 2) throw new Error("proposed edits not listed");
+    return `${r.edits.length} proposed`;
+  }],
+  ["vibe_edit_update", async () => {
+    const r = await call("vibe_edit_update", { projectId: M(), editId: state.edits?.[1] ?? skip("no edit"), label: "Push in slowly", params: { rampSec: 0.6 } });
+    return r.edit.label;
+  }],
+  ["vibe_plan_validate", async () => JSON.stringify(await call("vibe_plan_validate", { projectId: M() })).slice(0, 90)],
+  ["vibe_edit_review", async () => {
+    const r = await call("vibe_edit_review", { projectId: M(), editIds: state.edits ?? skip("no edits"), decision: "keep" });
+    return `${r.changed.length} kept`;
+  }],
+  ["vibe_plan_undo", async () => JSON.stringify(await call("vibe_plan_undo", { projectId: M() })).slice(0, 70)],
+  ["vibe_plan_redo", async () => {
+    await call("vibe_plan_redo", { projectId: M() });
+    const kept = (await call("vibe_edits_list", { projectId: M(), filter: "kept" })).edits.length;
+    if (kept !== 2) throw new Error(`expected 2 kept edits after redo, got ${kept}`);
+    return "undo and redo restored 2 kept edits";
+  }],
+  ["vibe_preview_edit", async () => {
+    const r = await call("vibe_preview_edit", { projectId: M(), editId: state.edits?.[1] ?? skip("no edit"), previewHeight: 360 });
+    return `${fileOk(r.finished?.result?.beforePath)} and ${fileOk(r.finished?.result?.afterPath)}`;
+  }],
+  ["vibe_render_plan", async () => fileOk(latestJobPath(await call("vibe_render_plan", { projectId: M(), mode: "preview", previewHeight: 360 })))],
+  ["vibe_mix_create", async () => {
+    const r = await call("vibe_mix_create", { projectId: M(), name: "Vertical", aspect: "9:16", platform: "shorts" });
+    state.mix = r.mix?.id;
+    return `${state.mix} ${r.mix?.width}x${r.mix?.height}`;
+  }],
+  ["vibe_mix_update", async () => (await call("vibe_mix_update", { projectId: M(), mixId: state.mix ?? skip("no mix"), name: "Vertical cut" })).mix.name],
+  ["vibe_mix_delete", async () => (await call("vibe_mix_delete", { projectId: M(), mixId: state.mix ?? skip("no mix") })).deleted],
   ["vibe_asset_add", async () => {
     const r = await call("vibe_asset_add", { projectId: M(), path: refImage, mode: "copy", license: "CC0", attribution: "smoke test" });
     state.asset = r.asset?.id ?? r.id;
