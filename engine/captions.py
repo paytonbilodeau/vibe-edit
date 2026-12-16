@@ -5,8 +5,9 @@ from them run early. This module measures the dialogue's own sound and moves eac
 word start onto the spoken onset:
 
   1. The media's mono audio is split into 5 ms windows (RMS, dBFS).
-  2. The sound line is the room tone (quietest fifth of windows, 99th percentile)
-     plus 16.3 dB, the same line the cut engine uses.
+  2. The sound line is the cut engine's own calibrated line (sounddet.sound_line):
+     room tone (quietest fifth of windows, 99th percentile) plus 16.3 dB, or the
+     speech level minus 30 dB for footage with no pauses.
   3. A word whose reported start sits in quiet moves forward to the first sustained
      sound (4 of 6 windows above the line) before its end. A word that starts inside
      sound moves back to the rise that began it, if that rise is within 0.12 s.
@@ -60,9 +61,15 @@ class Envelope:
     def __init__(self, dbs: Sequence[float], line_offset_db: float = sounddet.DEFAULT_LINE_OFFSET_DB) -> None:
         self.dbs = list(dbs)
         self.win = WIN_SEC
-        self.room_median, self.room_p99 = sounddet.room_tone(self.dbs)
-        self.line = self.room_p99 + line_offset_db
+        # The same calibrated line as the cut engine, including footage with no pauses.
+        cal = sounddet.sound_line(self.dbs, self.win, line_offset_db)
+        self.room_median, self.room_p99 = cal["roomMedian"], cal["roomP99"]
+        self.line = cal["line"]
+        self.no_pauses = cal["noPauses"]
         self.duration = len(self.dbs) * self.win
+        loud = sum(1 for v in self.dbs if v >= self.line)
+        # Quiet can only mean "not heard" when the line splits the recording into sound and quiet.
+        self.reliable = not cal["digitalSilence"] and 0 < loud < len(self.dbs)
 
     def idx(self, t: float) -> int:
         return min(max(0, int(math.floor(t / self.win + 1e-9))), max(0, len(self.dbs) - 1))
@@ -108,8 +115,9 @@ def envelope_for(media: Path, cache: Path | None = None) -> Envelope:
 # --------------------------------------------------------------------------- onset snapping
 
 def find_onset(env: Envelope, start: float, end: float, lo: float = 0.0, hi: float = math.inf) -> float | None:
-    """Spoken onset for a word reported at [start, end], inside [lo, hi]. None when no rise is found."""
-    if not env.dbs:
+    """Spoken onset for a word reported at [start, end], inside [lo, hi]. None when no rise is found,
+    or when the recording gives no reliable split between sound and quiet (timings then stay intact)."""
+    if not env.dbs or not env.reliable:
         return None
     hi = min(hi, env.duration)
     i0 = env.idx(max(lo, start))

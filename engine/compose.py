@@ -275,7 +275,12 @@ class Timeline:
         return [(a, b) for a, b in merged]
 
     def words(self, words: list[dict[str, Any]], s: float = 0.0, e: float = math.inf) -> list[dict[str, Any]]:
-        """Words on output time, including repeated (copied) spans."""
+        """Words on output time, including repeated (copied) spans.
+
+        A word belongs to the piece holding its midpoint. When a cut removed the midpoint, it stays
+        in the piece that keeps the most of it, if at least MIN_WORD_OVERLAP of it is kept (the same
+        rule as delivery, the server and the Studio). A word a piece edge cuts into is marked clipped.
+        """
         out = []
         for w in words:
             try:
@@ -299,7 +304,10 @@ class Timeline:
             for p in hits:
                 a = self.sec(self.out_frames(p, max(ws, p.src0)))
                 b = self.sec(self.out_frames(p, min(we, p.src1)))
-                out.append({"word": text, "start": a, "end": max(a + 0.04, b)})
+                item = {"word": text, "start": a, "end": max(a + 0.04, b)}
+                if ws < p.src0 - EPS or we > p.src1 + EPS:
+                    item["clipped"] = True
+                out.append(item)
         out.sort(key=lambda w: w["start"])
         return out
 
@@ -1392,7 +1400,9 @@ def caption_words(ctx: Ctx, tl: Timeline, style: dict[str, Any], s: float = 0.0,
                   e: float = math.inf) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Output-time caption words on the spoken onsets, plus a timing report against the sound.
 
-    Words clipped by a cut whose kept part holds no sound are left out (they were not heard).
+    A word an edit cut into whose kept part holds no sound is left out (it was not heard). Words
+    that play whole always stay, and timings stay as transcribed when the sound gives no reliable
+    split between speech and quiet.
     """
     words = tl.words(ctx.words, s, e)
     if not words or not ctx.info.get("hasAudio"):
@@ -1424,7 +1434,8 @@ def caption_words(ctx: Ctx, tl: Timeline, style: dict[str, Any], s: float = 0.0,
             heard.append(w)
             owners.append(None)
             continue
-        if not env.any_sound(m["start"], m["end"]) and (m["end"] - m["start"]) < 0.25:
+        if (w.get("clipped") and env.reliable and not env.any_sound(m["start"], m["end"])
+                and (m["end"] - m["start"]) < 0.25):
             continue
         prev_end = prev[1] if prev and prev[0] is p else p.media0
         lo, hi = max(p.media0, prev_end - 0.03), p.media1
