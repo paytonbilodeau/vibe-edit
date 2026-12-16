@@ -829,7 +829,7 @@ export async function exportDeliverable(
 }
 
 const EXPORT_LABELS: Record<string, string> = {
-  mp4: "MP4 saved", prores_alpha_plates: "ProRes alpha plates saved", fcpxml: "Final Cut timeline saved",
+  mp4: "MP4 saved", prores_alpha_plates: "ProRes alpha plates saved", fcpxml: "FCPXML timeline saved",
   otio: "OpenTimelineIO timeline saved", edl: "EDL saved", srt: "SRT captions saved", vtt: "WebVTT captions saved",
   wav_stem: "WAV stem saved",
 };
