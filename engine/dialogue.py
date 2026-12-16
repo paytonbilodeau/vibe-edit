@@ -125,41 +125,146 @@ def _run_is_quiet(full_db: list[float], win: float, t0: float, t1: float, quiet_
     return seg[min(len(seg) - 1, int(len(seg) * 0.9))] <= quiet_max
 
 
+def _level(full_db: list[float], win: float, t: float) -> float:
+    """Peak of the 15 ms around t, steady enough to follow a decay or an onset."""
+    i = int(t / win)
+    seg = full_db[max(0, i - 1):i + 2]
+    return max(seg) if seg else sounddet.FLOOR_DB
+
+
+def speech_end_after(full_db: list[float], win: float, t: float, floor: float, decay: float = 0.12,
+                     burst_max: float = 0.16) -> float:
+    """Where a word's sound really ends after `t`, the point it fell under the sound line.
+
+    Follows the decay for up to `decay` seconds while it stays above `floor` and keeps falling.
+    After a dip of up to 120 ms, a burst of up to 160 ms is a stop release ("work", "that") or a
+    voiced tail ("-ing") and belongs to the word. Steady noise, a new rise without a dip, or a
+    longer event (a breath) ends the scan.
+    """
+    end, k = t, t
+    low = _level(full_db, win, t)
+    while k < t + decay:
+        lvl = _level(full_db, win, k)
+        if lvl <= floor or lvl > low + 6.0:
+            break
+        end, low = k + win, min(low, lvl)
+        k += win
+    else:
+        return end  # still above the floor after the decay window: room noise, not the word
+    if _level(full_db, win, k) > floor:
+        return end  # a new rise without a dip
+    j = k
+    while j < k + 0.12 and _level(full_db, win, j) <= floor:
+        j += win
+    if j >= k + 0.12:
+        return end
+    b = j
+    while b < j + 0.2 and _level(full_db, win, b) > floor:
+        b += win
+    return b if b - j <= burst_max else end
+
+
+def speech_start_before(full_db: list[float], win: float, t: float, floor: float, onset: float = 0.12) -> float:
+    """Where a word's sound really starts before `t`: soft onsets ("and", "h", "f") sit under
+    the sound line. Follows the onset back for up to `onset` seconds while it stays above
+    `floor` and keeps falling."""
+    start, k = t, t - win
+    low = _level(full_db, win, t)
+    while k > max(0.0, t - onset):
+        lvl = _level(full_db, win, k)
+        if lvl <= floor or lvl > low + 6.0:
+            break
+        start, low = k, min(low, lvl)
+        k -= win
+    return start
+
+
+def pause_runs(quiet_runs: list[dict[str, float]], min_pause: float, full_db: list[float] | None = None,
+               win: float = 0.005, quiet_max: float | None = None,
+               word_spans: list[tuple[float, float]] | None = None, soft_floor: float | None = None
+               ) -> list[tuple[float, float]]:
+    """Measured pauses as (end of the sound before, start of the sound after).
+
+    A run below the sound line that lasts `min_pause` is a pause candidate: no consonant
+    closure inside a word lasts that long. Guards, when the audio is given: a run that holds a
+    whole word with sound under it is speech (a soft trailing "there"); a run that holds the
+    middle of a word must sit near room tone (`quiet_max`), so soft words in a noisy room stay;
+    and each edge follows the word's real decay, stop release or soft onset down to the
+    pause's own floor, never into breath or room noise.
+    """
+    runs = [q for q in quiet_runs if q["end"] - q["start"] >= min_pause]
+    if not (full_db and quiet_max is not None):
+        return [(q["start"], q["end"]) for q in runs]
+    spans = sorted(word_spans or [])
+    mids = [(a + b) / 2 for a, b in spans]
+    heard = soft_floor if soft_floor is not None else quiet_max
+
+    def holds_mid(q: dict[str, float]) -> bool:
+        i = bisect.bisect_left(mids, q["start"] + 0.02)
+        return i < len(mids) and mids[i] < q["end"] - 0.02
+
+    def holds_whole(q: dict[str, float]) -> bool:
+        i = bisect.bisect_left(spans, (q["start"] - 0.02, -1.0))
+        return any(b - a >= 0.06 and b <= q["end"] + 0.02
+                   and sounddet.level_between(full_db, win, a, b, "max") > heard
+                   for a, b in spans[i:i + 4] if a < q["end"])
+
+    out = []
+    for q in runs:
+        if spans and (holds_whole(q) or (holds_mid(q) and not _run_is_quiet(full_db, win, q["start"], q["end"], quiet_max))):
+            continue
+        left, right = q["start"], q["end"]
+        if soft_floor is not None:
+            seg = sorted(full_db[int(q["start"] / win):int(q["end"] / win)])
+            floor = max(soft_floor, (seg[len(seg) // 2] + 4.0) if seg else soft_floor)
+            left = speech_end_after(full_db, win, q["start"], floor)
+            right = speech_start_before(full_db, win, q["end"], floor)
+        if right - left >= min_pause * 0.6:
+            out.append((left, right))
+    return out
+
+
+def cut_pauses(kept: list[list[float]], pauses: list[tuple[float, float]], tail_margin: float = 0.03,
+               head_margin: float = 0.03, keep_air: float = 0.0) -> list[list[float]]:
+    """Remove measured pauses from inside kept pieces, leaving small margins (and at least
+    `keep_air` seconds of the pause) so decays and onsets stay whole."""
+    out: list[list[float]] = []
+    for s, e in kept:
+        pieces = [[s, e]]
+        for left, right in pauses:
+            last = pieces[-1]
+            if left <= last[0] + 0.02 or right >= last[1] - 0.02:
+                continue
+            c0, c1 = left + tail_margin, right - head_margin
+            extra = max(0.0, keep_air - (tail_margin + head_margin))
+            c0, c1 = c0 + extra / 2, c1 - extra / 2
+            if c1 - c0 < 0.04:
+                continue
+            pieces[-1:] = [[last[0], c0], [c1, last[1]]]
+        out.extend(pieces)
+    return out
+
+
 def split_at_pauses(groups: list[list[Any]], quiet_runs: list[dict[str, float]], min_pause: float,
                     full_db: list[float] | None = None, win: float = 0.005,
-                    quiet_max: float | None = None, word_mids: list[float] | None = None
-                    ) -> list[list[Any]]:
-    """Split [start, end, soft_head, artic_tail] groups at measured pauses inside them.
-
-    Word timestamps often touch across a real pause (the decoder stretches a word over it), so
-    pauses are taken from the audio. A run below the sound line that lasts `min_pause` is a
-    pause: no consonant closure inside a word lasts that long. A run that holds the middle of a
-    word must also sit near room tone (`quiet_max`), so soft words in a noisy room are never
-    split out with the pause.
-    """
+                    quiet_max: float | None = None, word_spans: list[tuple[float, float]] | None = None,
+                    soft_floor: float | None = None) -> list[list[Any]]:
+    """Split [start, end, soft_head, artic_tail] groups at measured pauses (see pause_runs)."""
     if not quiet_runs:
         return groups
-    runs = [q for q in quiet_runs if q["end"] - q["start"] >= min_pause]
-    if full_db and quiet_max is not None and word_mids:
-        mids = sorted(word_mids)
-
-        def holds_word(q: dict[str, float]) -> bool:
-            i = bisect.bisect_left(mids, q["start"] + 0.02)
-            return i < len(mids) and mids[i] < q["end"] - 0.02
-
-        runs = [q for q in runs if not holds_word(q) or _run_is_quiet(full_db, win, q["start"], q["end"], quiet_max)]
+    pauses = pause_runs(quiet_runs, min_pause, full_db, win, quiet_max, word_spans, soft_floor)
     out: list[list[Any]] = []
     for g in groups:
         s, e = g[0], g[1]
         cursor = s
-        inside = [q for q in runs if q["start"] > s + 0.02 and q["end"] < e - 0.02]
+        inside = [(a, b) for a, b in pauses if a > s + 0.02 and b < e - 0.02]
         if not inside:
             out.append(g)
             continue
         head = g[2]
-        for q in inside:
-            out.append([cursor, q["start"], head, True])
-            cursor = q["end"]
+        for a, b in inside:
+            out.append([cursor, a, head, True])
+            cursor = b
             head = True
         out.append([cursor, e, head, g[3]])
     return out
@@ -323,8 +428,9 @@ def review_cut(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None,
     if real and kept:
         last_line = sentences(real)[-1]
         lw = [real[i] for i in last_line]
-        mid = (lw[-1]["start"] + lw[-1]["end"]) / 2
-        if not any(r["srcStart"] <= mid < r["srcEnd"] for r in kept):
+        w0, w1 = lw[-1]["start"], lw[-1]["end"]
+        heard = sum(max(0.0, min(r["srcEnd"], w1) - max(r["srcStart"], w0)) for r in kept)
+        if heard < min(0.1, 0.3 * (w1 - w0)):
             items.append({"atSec": round(lw[0]["start"], 3), "kind": "final_line_removed", "severity": "check",
                           "message": "The last spoken line is not in the cut: '"
                                      + " ".join(w["word"] for w in lw)[:80] + "'."})

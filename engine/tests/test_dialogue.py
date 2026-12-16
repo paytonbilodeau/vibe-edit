@@ -71,15 +71,42 @@ class PauseAndJoinTest(unittest.TestCase):
         paint(db, 2.3, 3.0, -35.0)
         groups = [[1.0, 3.0, False, False]]
         runs = [{"start": 1.8, "end": 2.3}]
-        out = dialogue.split_at_pauses(groups, runs, 0.22, db, 0.005, -52.0, [2.05])
+        out = dialogue.split_at_pauses(groups, runs, 0.22, db, 0.005, -52.0, [(1.7, 2.4)])
         self.assertEqual(len(out), 1)
 
     def test_quiet_pause_is_split_even_under_a_stretched_word(self):
         db = paint(flat_db(4.0, -90.0), 1.0, 1.8, -40.0)
         paint(db, 2.3, 3.0, -40.0)
         out = dialogue.split_at_pauses([[1.0, 3.0, False, False]], [{"start": 1.8, "end": 2.3}],
-                                       0.22, db, 0.005, -75.0, [2.05])
+                                       0.22, db, 0.005, -75.0, [(1.7, 2.4)])
         self.assertEqual(len(out), 2)
+
+    def test_soft_trailing_word_inside_a_run_is_kept(self):
+        db = paint(flat_db(4.0, -90.0), 1.0, 1.8, -40.0)
+        paint(db, 1.95, 2.15, -62.0)        # soft "there" under the sound line, clear of room
+        paint(db, 2.6, 3.0, -40.0)
+        out = dialogue.pause_runs([{"start": 1.8, "end": 2.6}], 0.22, db, 0.005, -75.0,
+                                  [(1.0, 1.8), (1.95, 2.15), (2.6, 3.0)], -82.0)
+        self.assertEqual(out, [])
+
+    def test_stop_release_after_a_closure_belongs_to_the_word(self):
+        db = paint(flat_db(3.0, -90.0), 1.0, 1.5, -35.0)
+        paint(db, 1.56, 1.6, -55.0)         # "work" -> silent closure, then the "k" burst
+        end = dialogue.speech_end_after(db, 0.005, 1.5, -80.0)
+        self.assertGreaterEqual(end, 1.6)
+        self.assertLess(end, 1.62)
+
+    def test_breath_after_a_word_is_not_a_release(self):
+        db = paint(flat_db(3.0, -90.0), 1.0, 1.5, -35.0)
+        paint(db, 1.56, 1.9, -55.0)         # 340 ms event: a breath, not a release
+        self.assertLess(dialogue.speech_end_after(db, 0.005, 1.5, -80.0), 1.52)
+
+    def test_pause_is_cut_inside_a_padded_piece_with_margins(self):
+        out = dialogue.cut_pauses([[0.9, 3.1]], [(1.8, 2.3)])
+        self.assertEqual(len(out), 2)
+        self.assertAlmostEqual(out[0][1], 1.83)
+        self.assertAlmostEqual(out[1][0], 2.27)
+        self.assertEqual(dialogue.cut_pauses([[0.9, 3.1]], [(1.8, 1.84)]), [[0.9, 3.1]])
 
     def test_small_gaps_merge_but_fenced_gaps_stay(self):
         kept = [[0.0, 1.0], [1.1, 2.0], [2.1, 3.0]]

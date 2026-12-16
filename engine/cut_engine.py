@@ -1174,6 +1174,16 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         if aligned_words else ([], [])
     )
     labels = sorted(marker_labels + auto_labels, key=lambda s: s["start"])
+    if full_db and aligned_words:
+        # a removed word's stop release ("cut" -> "t") trails past its timestamp; take it out too
+        floor = levels["roomToneP99Dbfs"] + 8.0
+        starts = sorted(w["start"] for w in aligned_words)
+        for lab in labels:
+            nxt = next((t for t in starts if t >= lab["end"] - 1e-6), None)
+            end = dialogue.speech_end_after(full_db, win, lab["end"], floor, burst_max=0.08)
+            if nxt is not None:
+                end = min(end, nxt - 0.01)
+            lab["end"] = max(lab["end"], end)
     breaths = classify_breaths(sounds, aligned_words, full_db, hf_db, win)
     protected = protected_media(sounds, aligned_words)
 
@@ -1225,13 +1235,6 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         else:
             groups.append([s, e, soft_head, artic_tail])
 
-    # word timestamps often touch across a real pause; split where the audio says so
-    if aligned_words:
-        groups = dialogue.split_at_pauses(groups, levels.get("quietRuns", []), cfg["split_pause"],
-                                          full_db, win,
-                                          min(levels["roomToneP99Dbfs"] + 15.0, sounddet.percentile(full_db, 90) - 10.0),
-                                          [(w["start"] + w["end"]) / 2 for w in aligned_words])
-
     kept = [
         [
             max(0.0, s - (cfg["head_h"] if soft_head else cfg["head"])),
@@ -1240,6 +1243,15 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         for s, e, soft_head, artic_tail in groups
     ]
     kept = _merge(kept)
+
+    # word timestamps often touch across a real pause: cut the pauses the audio measures, after
+    # padding, leaving small margins past each decay and before each onset
+    if aligned_words:
+        pauses = dialogue.pause_runs(levels.get("quietRuns", []), cfg["split_pause"], full_db, win,
+                                     min(levels["roomToneP99Dbfs"] + 15.0, sounddet.percentile(full_db, 90) - 10.0),
+                                     [(w["start"], w["end"]) for w in aligned_words],
+                                     levels["roomToneP99Dbfs"] + 8.0)
+        kept = dialogue.cut_pauses(kept, pauses)
 
     # keep markers, mistakes, retakes, and removed fillers strictly out even after padding
     for lab in labels:
@@ -1477,35 +1489,20 @@ def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
     """
     full_db, hf_db, win, levels, duration = _analysis(src)
     words = words or []
-    tail_pad, head_pad = 0.085, 0.06
-    keep_air = max(max_pause, tail_pad + head_pad)
     quiet_max = min(levels["roomToneP99Dbfs"] + 15.0, sounddet.percentile(full_db, 90) - 10.0)
-    mids = [(w["start"] + w["end"]) / 2 for w in words]
-    runs = [q for q in levels["quietRuns"] if q["end"] - q["start"] > keep_air + 0.02]
-    pauses = [q for q in dialogue.split_at_pauses([[0.0, duration, False, False]], runs, 0.0,
-                                                  full_db, win, quiet_max, mids)]
-    gaps = [(a[1], b[0]) for a, b in zip(pauses, pauses[1:])]
+    spans = [(w["start"], w["end"]) for w in words]
+    pauses = dialogue.pause_runs(levels["quietRuns"], max(0.2, max_pause), full_db, win, quiet_max, spans,
+                                 levels["roomToneP99Dbfs"] + 8.0)
+    pauses = [(max(p0, start), min(p1, end)) for p0, p1 in pauses if p1 > start and p0 < end]
+    keep_air = max(max_pause, 0.05)
     out: list[dict[str, Any]] = []
     cuts = 0
     for r in sorted(ranges, key=lambda x: x["srcStart"]):
         if not r["kept"] or r["srcEnd"] <= start or r["srcStart"] >= end:
             out.append(dict(r))
             continue
-        pieces = [[r["srcStart"], r["srcEnd"]]]
-        for g0, g1 in gaps:
-            lo, hi = max(g0, start, r["srcStart"]), min(g1, end, r["srcEnd"])
-            if hi - lo <= keep_air:
-                continue
-            c0, c1 = lo + tail_pad, hi - head_pad
-            c0 += max(0.0, (keep_air - tail_pad - head_pad) / 2)
-            c1 -= max(0.0, (keep_air - tail_pad - head_pad) / 2)
-            if c1 - c0 < 0.04:
-                continue
-            last = pieces[-1]
-            if c0 <= last[0] or c1 >= last[1]:
-                continue
-            pieces[-1:] = [[last[0], c0], [c1, last[1]]]
-            cuts += 1
+        pieces = dialogue.cut_pauses([[r["srcStart"], r["srcEnd"]]], pauses, keep_air=keep_air)
+        cuts += len(pieces) - 1
         kept_pieces, _, _ = check_edges([p for p in pieces], full_db, hf_db, win, levels["soundLineDbfs"], duration)
         kept_pieces, undone = dialogue.merge_small_gaps(kept_pieces, 0.12, [])
         cuts -= undone
