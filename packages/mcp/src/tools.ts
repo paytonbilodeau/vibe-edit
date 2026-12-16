@@ -1014,7 +1014,7 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Creative Stack Setup, Skills & Agent Wiring
   {
     name: "vibe_list_skills",
-    description: "List all 28 portable Vibe Edit workflow skills bundled with this installation.",
+    description: "List every portable Vibe Edit workflow skill bundled with this installation.",
     inputSchema: {},
     annotations: read("List Vibe Edit skills"),
     handler: async (api) => api.request("GET", "/api/skills"),

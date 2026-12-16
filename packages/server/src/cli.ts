@@ -9,12 +9,12 @@ import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
 import { createCliApi } from "./connect.js";
 import { legacyHomeHint } from "./migrate.js";
 
-const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + 66 MCP tools)
+const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + MCP tools)
 
 Usage
   vibe-edit [serve] [--port 4173] [--host 127.0.0.1] [--no-open]   start Studio and open the browser
   vibe-edit mcp                                                      MCP server on stdio (for Claude, Codex, Antigravity, Cursor, Grok...)
-  vibe-edit tools [--json]                                           list all 66 MCP tools callable via CLI
+  vibe-edit tools [--json]                                           list every MCP tool callable via CLI
   vibe-edit tool <name> ['{"projectId":"..."}']                      call any MCP tool directly from the CLI
 
 Setup, Creative Stack & AI Wiring
