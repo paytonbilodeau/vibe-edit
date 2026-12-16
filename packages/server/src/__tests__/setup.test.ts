@@ -186,19 +186,21 @@ describe("AI client connections", () => {
         const file = res.configPath!;
         assert.ok(file.startsWith(home), `${platform} ${id} wrote outside the home: ${file}`);
         const text = readFileSync(file, "utf8");
-        const { command, args } = cmd();
+        const { command, args } = mcpCommand(p, platform);
+        assert.ok(command.includes(path.join(".vibe-edit", "bin")) || args.some((a) => a.includes(path.join(".vibe-edit", "bin"))), `${id} runs the launcher`);
         if (id === "codex" || id === "grok") {
           const parsed = tomlParse(text);
           if (parsed) {
             const ours = (parsed.mcp_servers as Record<string, Record<string, unknown>>)["vibe-edit"];
             assert.equal(ours.command, command);
             assert.deepEqual(ours.args, args);
-            if (id === "grok") assert.equal(ours.enabled, true);
+            // Grok Build documents no enabled key; servers are switched with /mcps.
+            if (id === "grok") assert.equal(ours.enabled, undefined);
           }
           continue;
         }
         const doc = JSON.parse(text) as Record<string, Record<string, Record<string, unknown>>>;
-        if (id === "vscode") assert.deepEqual(doc.servers["vibe-edit"], { type: "stdio", command, args });
+        if (id === "vscode") assert.deepEqual(doc.mcpServers["vibe-edit"], { command, args });
         else if (id === "zed") assert.deepEqual(doc.context_servers["vibe-edit"], { command, args, env: {} });
         else if (id === "opencode") assert.deepEqual(doc.mcp["vibe-edit"], { type: "local", command: [command, ...args], enabled: true });
         else if (id === "claude") assert.deepEqual(doc.mcpServers["vibe-edit"], { type: "stdio", command, args, env: {} });
@@ -208,17 +210,20 @@ describe("AI client connections", () => {
     }
     const mac = path.join(tmp, "home-darwin");
     assert.ok(existsSync(path.join(mac, "Library", "Application Support", "Claude", "claude_desktop_config.json")));
-    assert.ok(existsSync(path.join(mac, "Library", "Application Support", "Code", "User", "mcp.json")));
+    assert.ok(existsSync(path.join(mac, ".copilot", "mcp-config.json")));
+    assert.ok(existsSync(path.join(mac, ".config", "devin", "mcp_config.json")));
+    assert.equal(existsSync(path.join(mac, "Library", "Application Support", "Code", "User", "mcp.json")), false, "the older VS Code file is only updated when it already has our entry");
     assert.ok(existsSync(path.join(mac, ".gemini", "config", "mcp_config.json")));
     assert.ok(existsSync(path.join(mac, ".grok", "config.toml")));
     assert.ok(existsSync(path.join(mac, ".config", "zed", "settings.json")));
     const win = path.join(tmp, "home-win32");
     assert.ok(existsSync(path.join(win, "AppData", "Roaming", "Claude", "claude_desktop_config.json")));
     assert.ok(existsSync(path.join(win, "AppData", "Roaming", "Zed", "settings.json")));
-    assert.ok(existsSync(path.join(win, "AppData", "Roaming", "Code", "User", "mcp.json")));
+    assert.ok(existsSync(path.join(win, ".copilot", "mcp-config.json")));
+    assert.ok(existsSync(path.join(win, "AppData", "Roaming", "devin", "mcp_config.json")));
     const linux = path.join(tmp, "home-linux");
     assert.ok(existsSync(path.join(linux, ".config", "Claude", "claude_desktop_config.json")));
-    assert.ok(existsSync(path.join(linux, ".config", "Code", "User", "mcp.json")));
+    assert.ok(existsSync(path.join(linux, ".copilot", "mcp-config.json")));
   });
 
   test("idempotent, backs up before writing, keeps other servers and comments", async () => {
@@ -273,7 +278,7 @@ describe("AI client connections", () => {
     assert.equal(existsSync(dry.configPath!), false);
     assert.equal(existsSync(path.join(home, ".cursor", "skills")), false);
 
-    const bad = path.join(home, ".codeium", "windsurf", "mcp_config.json");
+    const bad = path.join(home, ".config", "devin", "mcp_config.json");
     mkdirSync(path.dirname(bad), { recursive: true });
     writeFileSync(bad, `{"mcpServers": {`);
     const broken = await connectClient("windsurf", p, { skills: false });
@@ -307,7 +312,11 @@ describe("AI client connections", () => {
     const p = { ...paths, userHome: home };
     const res = await connectClient("codex", p, {});
     assert.equal(res.ok, true);
-    assert.ok(res.skills && res.skills.count >= 25);
+    assert.equal(res.skills?.count, 6, "connect installs the core set");
+    assert.ok(existsSync(path.join(home, ".agents", "skills", "vibe-edit-captions", "SKILL.md")));
+    assert.equal(existsSync(path.join(home, ".agents", "skills", "vibe-edit-creative-stack")), false);
+    const every = await connectClient("codex", p, { skillSet: "all" });
+    assert.ok(every.skills && every.skills.count >= 25);
     assert.ok(existsSync(path.join(home, ".agents", "skills", "vibe-edit-creative-stack", "SKILL.md")));
     const desk = await connectClient("claude-desktop", p, {});
     assert.equal(desk.skills, null, "Claude Desktop has no skills folder");
@@ -329,6 +338,8 @@ describe("AI client connections", () => {
     assert.deepEqual(statuses.filter((s) => s.detected).map((s) => s.id).sort(), ["grok", "opencode"]);
     assert.equal(resolveClientId("claude-code"), "claude");
     assert.equal(resolveClientId("copilot"), "vscode");
+    assert.equal(resolveClientId("devin"), "windsurf");
+    assert.equal(resolveClientId("grok-build"), "grok");
     assert.equal(resolveClientId("nope"), null);
     const many = await connectClients("detected", p, { skills: false, env: { envPath: bin, platform: "linux" } });
     assert.ok("results" in many);
@@ -351,7 +362,7 @@ describe("AI client connections", () => {
 
   test("the setup prompt names the real commands", () => {
     const prompt = setupPrompt(paths);
-    for (const s of ["doctor", "setup recommended", "--confirm", "connect", "scaffold html", "needsUser"]) assert.match(prompt, new RegExp(s));
+    for (const s of ["setup --confirm", "setup-mcp", "--repair", "doctor", "sample", "needsUser", "First real job"]) assert.match(prompt, new RegExp(s));
     assert.doesNotMatch(prompt, /\u2014/);
   });
 });
