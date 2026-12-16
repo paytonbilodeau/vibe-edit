@@ -8,7 +8,7 @@ import { startServer } from "./server.js";
 import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
 import { createCliApi } from "./connect.js";
 import { legacyHomeHint } from "./migrate.js";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 
 // Homebrew's plain ffmpeg has no libass/freetype, so captions and titles fail. Prefer the keg-only
 // ffmpeg-full when the user has not set VIBE_FFMPEG/VIBE_FFPROBE; the Python engine inherits this.
@@ -308,6 +308,11 @@ async function main(argv: string[]): Promise<void> {
       const at = flag(rest, "at");
       const out = flag(rest, "out");
       if (!file || !at || !out) throw new Error("usage: vibe-edit frame <file> --at <sec> --out <frame.jpg>");
+      const source = statSync(file, { bigint: true });
+      const dest = statSync(out, { bigint: true, throwIfNoEntry: false });
+      if (dest && source.dev === dest.dev && source.ino === dest.ino) {
+        throw new Error("Choose a different file for the frame. The output points to the recording.");
+      }
       const args = ["frame", path.resolve(file), "--at", at, "--out", path.resolve(out)];
       if (flag(rest, "crop")) args.push("--crop", flag(rest, "crop")!);
       if (flag(rest, "max-width")) args.push("--max-width", flag(rest, "max-width")!);

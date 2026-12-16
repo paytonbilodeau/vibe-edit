@@ -149,18 +149,16 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
 def extract_frame(src: Path, at_sec: float, out: Path, *, crop: tuple[float, float, float, float] | None = None,
                   max_width: int = 1280, include_base64: bool = False) -> dict[str, Any]:
     """Extract a single frame (optionally cropped to [left, top, right, bottom] %) with Log/HDR conversion."""
+    if src.resolve() == out.resolve() or (out.exists() and src.samefile(out)):
+        raise EngineError("Choose a different file for the frame. The output points to the recording.")
+    if not math.isfinite(at_sec) or max_width <= 0:
+        raise EngineError("Use a finite frame time and a positive width.")
     info = probe(src)
     if not info["hasVideo"]:
         raise EngineError("source has no video stream")
-    dur = float(info["durationSec"])
-    fps = float(info.get("fps") or 30.0)
-    last = max(0.0, dur - 2.0 / max(1.0, fps))
-    ts = max(0.0, min(at_sec, last))
+    dur = float(info["videoDuration"])
+    ts = max(0.0, at_sec)
     note = None
-    if at_sec > dur + 1e-3:
-        note = f"{at_sec:.2f} s is past the end of this {dur:.2f} s video, so this is its last frame."
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="vibe-frame-") as tmpd:
         vf = _preview_color_filters(info, Path(tmpd))
         if crop is not None:
@@ -169,16 +167,35 @@ def extract_frame(src: Path, at_sec: float, out: Path, *, crop: tuple[float, flo
                 raise EngineError("crop must be [left, top, right, bottom] in 0..100 with left<right and top<bottom")
             vf.append(f"crop=iw*{(r - l) / 100.0:.4f}:ih*{(b - t) / 100.0:.4f}:iw*{l / 100.0:.4f}:ih*{t / 100.0:.4f}")
         vf.append(f"scale='min({max_width},iw)':-2,format=yuvj420p")
-        ffmpeg(["-ss", f"{ts:.3f}", "-i", str(src), "-an", "-vf", ",".join(vf),
-                "-frames:v", "1", "-strict", "unofficial", "-q:v", "2", str(out)])
-        if not out.is_file() or not out.stat().st_size:
-            # Seeking near the end can decode nothing: take the last frame the file has.
-            ffmpeg(["-sseof", "-1", "-i", str(src), "-an", "-vf", ",".join(vf), "-update", "1",
-                    "-strict", "unofficial", "-q:v", "2", str(out)])
-            ts = last
-        if not out.is_file() or not out.stat().st_size:
-            raise EngineError(f"no frame could be read at {at_sec:.2f} s; this video is {dur:.2f} s long")
-    finfo = probe(out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=out.parent, suffix=out.suffix, delete=False) as temp:
+            still = Path(temp.name)
+        try:
+            output = ["-strict", "unofficial", "-q:v", "2", "-update", "1", str(still)]
+            if ts < dur or not dur:
+                ffmpeg(["-ss", f"{ts:.6f}", "-i", str(src), "-map", "0:v:0", "-vf", ",".join(vf),
+                        "-frames:v", "1", *output])
+            if not still.stat().st_size:
+                # Keep the last decoded frame and its presentation time, even with trailing audio.
+                tail = [*vf, "metadata=mode=add:key=frame:value=1", "metadata=print:key=frame:file=-"]
+                for start in dict.fromkeys([max(0.0, dur - 1.0), 0.0]):
+                    proc = ffmpeg(["-copyts", "-start_at_zero", "-ss", f"{start:.6f}", "-i", str(src),
+                                   "-map", "0:v:0", "-vf", ",".join(tail), "-fps_mode", "passthrough", *output])
+                    times = _PTS_RE.findall(proc.stdout)
+                    if times and still.stat().st_size:
+                        ts = float(times[-1])
+                        break
+                else:
+                    raise EngineError("No frame could be read. Check the video file.")
+                if at_sec >= dur:
+                    note = f"{at_sec:.2f} s is past the end of this {dur:.2f} s video, so this is its last frame."
+            finfo = probe(still)
+            if not finfo.get("width") or not finfo.get("height"):
+                raise EngineError("The frame could not be verified. Try a different time.")
+            ffmpeg(["-v", "error", "-xerror", "-i", str(still), "-frames:v", "1", "-f", "null", "-"])
+            still.replace(out)
+        finally:
+            still.unlink(missing_ok=True)
     res: dict[str, Any] = {
         "outputPath": str(out),
         "timestampSec": round(ts, 3),
