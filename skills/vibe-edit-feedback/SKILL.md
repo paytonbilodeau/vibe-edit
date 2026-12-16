@@ -1,35 +1,62 @@
 ---
 name: vibe-edit-feedback
-description: Process timestamped video review notes, circled frame annotations, and Bike Method rules from Vibe Edit Studio or Vibe Feedback into single-pass revisions and permanent editing rules.
+description: Turn review notes into the next version in Vibe Edit. Import a vibe-note file from Vibe Feedback or the Studio, sort each note into a cut, audio, caption, picture or graphic change, apply it with the right tool, check every noted moment again, resolve the notes and save lasting rules.
 ---
 
-# Vibe Edit: Timestamped Feedback & Learning Pass Skill
+# Vibe Edit: Apply Review Notes
 
-Use this skill whenever the user pastes a **Video Revision Brief** from [**Vibe Feedback**](https://github.com/paytonbilodeau/vibe-feedback) or queues notes inside Vibe Edit Studio (Tab 2 or Tab 3).
+Use this when the user hands back notes: a vibe-note JSON file from [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback), notes left in the Studio, or a pasted list. Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
-## Execution Protocol
+## 1. Bring the notes in
 
-1. **Parse Every Note Precisely**
-   For each numbered feedback item, extract:
-   - Exact timestamp or range (`MM:SS.d`) and optional spoken quote.
-   - Category (`cut`, `pacing`, `audio`, `color`, `motion`, `caption`, `style`, `other`).
-   - Normalized screen coordinates `[0..1]` (`circle`, `box`, `arrow`, `pin`, `freehand`) and any attached annotated frame PNG.
-   - Whether `promotedToRule` / Bike Method fields are present.
+- **A vibe-note file:** `vibe_import_feedback { projectId, path }` (or `document` with the JSON itself). Each note lands on the active cut at the words it quotes, and at its time when it has no quote. Read the reply: `placed`, `byQuote`, `outOfRange`, `skipped` and `warnings`. A warning that the notes name another cut or another length means the reviewer watched a different version; say so before you change anything.
+- **Studio notes:** `vibe_call` with `vibe_list_notes { projectId, unresolvedOnly: true }`.
+- **A pasted list:** add each note with `vibe_call` and `vibe_add_note { projectId, timestampSec, text, category }` so it can be resolved later.
+- To send notes back out: `vibe_call` with `vibe_export_notes { projectId }` returns the same format.
 
-2. **Separate Cut Changes From Motion Changes**
-   - If notes request restoring a trimmed breath, removing a mistake, or tightening a pause, apply them cleanly to the cut list (`cutRanges`) and re-render via **single-pass FFmpeg** (never concatenate already-encoded segments in multiple passes).
-   - If notes target a motion graphic or caption overlay, isolate and patch only the affected beat(s) (`beatId`) and re-composite only the changed slice(s) instead of re-rendering the entire video from scratch.
+## 2. Read every note
 
-3. **Verify Before Handing Back**
-   - Capture an updated still frame at every timestamp mentioned in the feedback brief.
-   - Confirm each circled defect is visually resolved and no regression (flash frame, caption clip, audio jump) was introduced.
-   - Create a new immutable version (`vN`) and mark resolved notes with `resolvedInVersion`.
+For each note, write down:
 
-4. **Run the Bike Method Learning Pass**
-   For every note marked as a permanent rule:
-   - Record:
-     - **Date**: `YYYY-MM-DD`
-     - **Observed Failure**: What broke in the render.
-     - **Viewer Impact**: Why it hurt watchability or clarity.
-     - **Invariant Rule**: One concrete, testable rule to prevent recurrence.
-   - Append to `.vibe-edit/rules.md` (or the user's style `SKILL.md`) without deleting previous dated rules unless explicitly superseded.
+- The time or range, and the spoken quote if there is one. Quotes win over times: the cut may have moved since the note was written.
+- The kind of change: `cut`, `pacing`, `audio`, `color`, `motion`, `caption`, `style` or `other`.
+- Any drawing on the frame (box, circle, arrow, pin or freehand, in 0 to 1 coordinates). Look at that frame with `vibe_call` and `vibe_extract_frame { projectId, atSec }` before you change it.
+- Whether the note says it should always apply.
+
+If a note is unclear, ask one question instead of guessing.
+
+## 3. Apply each kind with its tool
+
+| Note asks for | Tool |
+| --- | --- |
+| Cut or restore words | `vibe_cut_words { projectId, phrase }`, `keep: true` to restore |
+| Cut or restore a span | `vibe_cut_span { projectId, srcStart, srcEnd, kept, snap: "words" }` |
+| A different take | `vibe_select_take { projectId, groupId, takeIndex }` |
+| Tighter pauses in one part | `vibe_call` with `vibe_tighten_range { projectId, startSec, endSec }` |
+| A word or caption spelled wrong | `vibe_call` with `vibe_fix_transcript` |
+| Caption, zoom, music, title or graphic | `vibe_edit_add`, or change an edit with `vibe_call` and `vibe_edit_update` |
+| Level or noise | `vibe-edit-audio-cleanup` skill (only before the master, or by locking again) |
+| Colour | `vibe_call` with `vibe_apply_grade` or `vibe_match_color` |
+
+Notes use output time; cut tools use source time. Map one to the other with `vibe_get_project { projectId, include: ["cutRanges"] }`: a kept range plays from `recStart` for its `duration` and covers `srcStart` to `srcEnd`. Or pass `timeBase: "output"` to `vibe_edit_add`.
+
+Change only what the notes ask for. Never drop spoken words the user asked to keep.
+
+## 4. Render once
+
+- Cut changes: `vibe_apply_cut_feedback { projectId }` renders every pending cut edit as one new version. Leave out `noteIds`: with note ids it hands the notes to the AI app set up in the Studio instead of using the edits you made.
+- Mix changes: `vibe_render_plan { projectId, mixId, mode: "preview" }`, and `mode: "final"` when approved.
+
+## 5. Check every noted moment
+
+- Look again at each noted time on the new version (`vibe_call` with `vibe_extract_frame` or `vibe_sound_picture`). Confirm the change is there and nothing new broke near it: no clipped word, no flash frame, no caption moved into the face.
+- `vibe_review_cut { projectId }` after any cut change.
+- Mark each note done: `vibe_call` with `vibe_resolve_note { projectId, noteId }`. Tell the user which notes you changed, which you could not, and why.
+
+## 6. Save lasting rules
+
+For a note the user says should always apply, `vibe_call` with `vibe_promote_rule { projectId, noteId, rule }`. Write the rule as one testable sentence after what failed and why it hurt. Saved rules come back in `vibe_get_project { projectId, include: ["rules"] }` and apply to every later edit. Never delete an older rule unless the user replaces it.
+
+## Before you call it done
+
+Run `vibe-edit-final-review` on the new version, and send the user a review copy: `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }`.

@@ -3,7 +3,7 @@ name: vibe-edit-reverse-style
 description: Reverse-engineer the structural motion, palette, typography, card geometry, and pacing rhythm of any reference video into a reusable Vibe Edit style-tokens.json and portable SKILL.md using free local tools and your existing AI subscription.
 ---
 
-# Vibe Edit: Reverse Any Reference Video Into a Style (REA Method)
+# Vibe Edit: Turn a Reference Video Into a Style
 
 Use this skill when the user shares a reference video clip, URL, or set of reference frames and says "make my motion graphics look like this", "reverse this editing style", or "turn this reference into a Vibe Edit style".
 
@@ -34,8 +34,8 @@ Inspect the extracted frames and measure concrete values:
 5. **Pacing & Sound Rules (`pacingRules`)**:
    - `maxConsecutiveAnimations` (recommended `2` so viewers get A-roll breathing room)
    - `minHoldSec` (minimum readable hold before exiting)
-   - `maxSfxPer30s` and `sfxLevelLuUnderVoice` (e.g. `[-24, -16]`)
-6. **Never List (`neverList`)**: Explicit anti-patterns that break the reference aesthetic (e.g. no neon drop shadows, no idle floating bounce, no text inside bottom 12% safe zone).
+   - `maxSfxPer30s` and `sfxLevelLuUnderVoice` (effects sit about 27 LU under the voice by default, for example `[-28, -25]`)
+6. **Never List (`neverList`)**: Explicit anti-patterns that break the reference look (for example no neon drop shadows, no idle floating bounce, no text over the platform controls).
 
 ## Step 3: Output Validated `style-tokens.json`
 Return strict JSON matching the Vibe Edit `StyleTokens` schema so the user can drop it directly into **Style Lab -> Import Style JSON** or save it via `vibe_save_style_pack`:
@@ -50,8 +50,8 @@ Return strict JSON matching the Vibe Edit `StyleTokens` schema so the user can d
     "surface": "#151817",
     "ink": "#F2F0EF",
     "muted": "#9CA8A1",
-    "accent": "#72DFA5",
-    "accentDeep": "#0F583D"
+    "accent": "#F2B84B",
+    "accentDeep": "#8A5A12"
   },
   "fonts": {
     "display": "Instrument Sans, Arial, sans-serif",
@@ -63,14 +63,14 @@ Return strict JSON matching the Vibe Edit `StyleTokens` schema so the user can d
   "faceCamSlot": true,
   "neverList": [
     "No idle floating bounce on text cards",
-    "No captions inside bottom 12% safe margin",
+    "No text over the platform controls on 9:16",
     "No more than 2 consecutive motion plates without A-roll"
   ],
   "pacingRules": {
     "maxConsecutiveAnimations": 2,
     "minHoldSec": 1.6,
     "maxSfxPer30s": 2,
-    "sfxLevelLuUnderVoice": [-22, -16]
+    "sfxLevelLuUnderVoice": [-28, -25]
   }
 }
 ```

@@ -17,7 +17,7 @@ Use this skill when the user wants to capture a consistent visual identity for m
    - Background treatment: `flat`, `centre-glow`, `floor-wash`, or `grain`.
    - Face-cam slot behavior (`true` / `false`) and safe-zone margins (`16:9` vs `9:16`).
    - Pacing limits: `maxConsecutiveAnimations`, `minHoldSec`, `maxSfxPer30s`, `sfxLevelLuUnderVoice`.
-   - Explicit **Never List** (e.g., no generic neon purple gradients, no idle bouncing icons, no captions below bottom 12% safe margin).
+   - Explicit **Never List** (for example no generic neon purple gradients, no idle bouncing icons, no text over the platform controls on 9:16).
 
 2. **Run the Rebrand Verification Test**
    Before locking a style, apply `style-tokens.json` to **3 distinct sample templates** (e.g., `stat-counter`, `split-compare`, `kinetic-quote`) and inspect frame stills at `t = 0.0s`, `t = 50%`, and `t = 90%`:
@@ -30,5 +30,5 @@ Use this skill when the user wants to capture a consistent visual identity for m
    - `style-tokens.json` (machine-readable theme consumed directly by HyperFrames, Remotion, and Canvas templates).
    - `SKILL.md` (human + AI instructions including the exact tokens, approved template slugs, and Never List).
 
-4. **Prevent Global Skill Pollution**
-   Store project-specific or client-specific styles inside the project's `.vibe-edit/styles/<slug>/` folder unless the user explicitly asks to install them globally across all projects.
+4. **Keep styles where they belong**
+   `vibe_save_style_pack` saves the style in the library folder (`<home>/styles/<id>/`, with `home` from `vibe_status`), where every project can use it. Do not install a client's style as a skill in the user's AI unless they ask.

@@ -1,50 +1,120 @@
 ---
 name: vibe-edit
-description: Edit recorded videos end to end with Vibe Edit's local 3-tab pipeline (single-pass acoustic cutting, free 4-mic audio mastering, auto-Log color grading, motion graphics library, deterministic QA, and NLE export) using your existing AI subscription.
+description: Edit a recorded talking-head video, short or tutorial with Vibe Edit's MCP tools or CLI, from the first look to the final check. Covers pacing, takes, exact word cuts, review copies, notes, the locked master, captions and music on a mix, loudness and delivery. No desktop app needed.
 ---
 
-# Vibe Edit: Open AI Video Editing Skill
+# Vibe Edit
 
-Use this skill when editing a recorded talking-head, tutorial, YouTube video, or short-form clip inside a Vibe Edit workspace via MCP (`vibe-edit`) or the local CLI (`vibe-edit`).
+Use this skill to edit a recording on the user's computer with the `vibe-edit` MCP server or the `vibe-edit` CLI. Everything runs locally. The Studio and desktop app are optional; the user can open them to watch and leave notes.
 
-## Core Pipeline (3 Strict Stages)
+## Calling tools
 
-Never jump straight to motion graphics before locking the A-cut.
+- **Default tool list.** The MCP server lists the core tools below plus `vibe_list_tools` and `vibe_call`. Call core tools directly.
+- **Every other tool.** Call it with `vibe_call { name, arguments }`. Read its inputs first with `vibe_list_tools { name }`. When the user starts the server with `VIBE_EDIT_MCP=full`, every tool is listed and can be called directly. In this skill, a tool that is not core is written `vibe_call` plus its name.
+- **Unknown inputs fail.** Inputs are checked strictly. A misspelled or extra key returns an error that lists the accepted keys. Fix the key and call again.
+- **Terminal.** Any tool also runs as `vibe-edit tool <name> '<json>'`.
+- **Background jobs.** Tools that render return `{ job: { id } }` at once. Check with `vibe_get_project { projectId, jobId }` every 10 to 30 seconds. A finished job has `status: "succeeded"` and `result.outputPath`; a failed one has `error` and the last log lines.
 
-### Stage 1: First cut (Tab 1)
-1. Confirm the four starter settings from the user or project config:
-   - **Cut Level**: `conservative` (keeps natural breathing room, cuts mistakes/dead air), `balanced` (default clean YouTube/short pacing), or `tight` (fast-paced short-form).
-   - **Mic Profile**: `no_mic`, `wireless`, `dynamic`, `shotgun`, or `off`.
-   - **Color Grade**: `off`, `light`, `normal`, or `heavy` (plus optional `.cube` LUT).
-   - **Aspect Ratio**: `16:9`, `9:16`, or `1:1`.
-2. For large videos, use a local path in place. Browser uploads use a streamed local copy. Keep sources unchanged and verify the intended workspace before editing.
-3. Call `vibe_run_first_cut` (or `POST /api/projects/:id/first-cut`).
-3. Verify the engine ran:
-   - Room-tone-adaptive sound detection (never a fixed global dB threshold).
-   - Spoken marker stripping (`"cut cut"`, `"full stop restart"`, `"command ... command"`).
-   - Single-pass FFmpeg `filter_complex` concat (prevents ~20ms/cut cumulative AAC lip-sync drift).
+Core tools: `vibe_status`, `vibe_list_projects`, `vibe_create_project`, `vibe_get_project`, `vibe_run_first_cut`, `vibe_get_transcript`, `vibe_cut_words`, `vibe_cut_span`, `vibe_select_take`, `vibe_review_cut`, `vibe_open_studio`, `vibe_import_feedback`, `vibe_apply_cut_feedback`, `vibe_lock_cut_and_master`, `vibe_plan_get`, `vibe_edit_add`, `vibe_edit_review`, `vibe_render_plan`, `vibe_run_qa`, `vibe_export_deliverable`.
 
-### Stage 2: Review, Cut Lock & Mastering (Tab 2)
-1. Present the first cut (`v1`) and join/breath diagnostics (`joinMetrics`) so the user can review at `1x–3x` speed.
-2. Check the first and last lines against the original and listen across every suspicious join. Discard invented text only with audio evidence. Use the current version’s clock for notes. Restore the reviewed media to apply older notes.
-3. Apply any queued timestamped notes or restored cut ranges via `vibe_toggle_cut_range` and `vibe_add_note` / `vibe_resolve_note`. Never silently discard spoken segments the user asked to restore.
-   - When `cutsPending` is true the preview still shows the earlier render. Use **Render changes** or POST `/api/projects/:id/apply-cut-feedback` with `{"noteIds":[]}` to hear the new version before asking for approval. Reset only the pending changes with `POST /api/projects/:id/reset-cuts` when requested.
-   - Check the version ID, removed duration and words on both sides of the join. Confirm intentional pauses survived. A saved note alone does not change footage.
-4. Once the user locks the cut (`vibe_lock_cut_and_master`), run **one deterministic mastering pass**:
-   - **Free 4-Mic Local Audio Mastering**: `-6 dB` headroom -> DeepFilterNet3 (or FFmpeg `arnndn`/`afftdn` fallback) -> mic-matched HPF, vocal body/presence EQ, de-ess, compression -> two-pass loudness measurement + fixed linear gain (`volume=<gain>dB`) + lookahead true-peak limiter (`-2.0 dBTP`) -> `-16.0 LUFS` mono `48 kHz` (`aac_at` on macOS). Never use FFmpeg `loudnorm` dynamic output mode on speech.
-   - **Color Grading**: Auto-detect Log profiles (`S-Log3`, `Apple Log`, `D-Log M`, `V-Log`, `C-Log`) before applying the chosen grade tier or user `.cube` LUT.
+If a tool fails or something is missing: `vibe_status`, then `vibe_call` with `vibe_setup_check`. For a report the user can share: `vibe_call` with `vibe_diagnostics`.
 
-### Stage 3: Motion Graphics, Style Locking & Final QA (Tab 3)
-1. For videos longer than 2 minutes, lock visual taste on the **first 60 seconds** (`sixtySecondTest: true`) before planning or rendering the full timeline.
-2. Choose beats from the live **Motion Graphics Library** (`vibe_list_motion_library`, `vibe_curate_template`) using the locked Style (`vibe_save_style_pack`), plan beats (`vibe_plan_beats`), and render (`vibe_render_motion`).
-3. Obey pacing anti-slop laws:
-   - Never stack more than 2–3 consecutive motion graphics without returning to clean A-roll breathing room.
-   - Author motion scenes at `1080p` logical CSS/canvas coordinates and render final plates at target resolution (`1080p` or `4K`).
-   - Place SFX selectively (max 1–2 cues per 30s, mixed `-14` to `-18 LU` below dialogue).
-4. Check `version.qa`. Review any flash frames, blank opening or audio flags. The export check allows ±1 LU around −16 LUFS and a true peak at or below −1 dBTP. Stream timing alone cannot establish lip sync. Without a text layout, report safe zones as unchecked.
-5. Use `vibe_export_deliverable` for MP4, alpha plates, FCPXML, OTIO, SRT, VTT or WAV. Confirm a playable file, caption cues or timeline frame count before handing it off. If QA flags an MP4, describe the flag. A successful export alone cannot approve the cut.
+## The edit loop
 
-## Safety & Learning Rules
-- Keep renders outside cloud-synced folders (OneDrive / iCloud Desktop) when possible to avoid file-lock stalls.
-- Whenever a user promotes a feedback note via the **Bike Method** (`what failed` / `why it hurts` / `permanent rule`), persist it to `.vibe-edit/rules.md` with today's date and read `.vibe-edit/rules.md` before every new edit.
-- Keep all private credentials, API keys, and local media paths strictly local. Never upload user footage externally without explicit consent.
+### 1. First look
+
+1. `vibe_status`, then `vibe_list_projects`. Start a project with `vibe_create_project { name, sourceVideoPath, cutLevel, micProfile, aspectRatio }`. The path is the absolute path of the recording; nothing is copied or uploaded. `vibe_call` with `vibe_create_sample` makes a demo project.
+2. Ask what the video is for: a short, a long talking-head video or a tutorial, where it will be posted, and which microphone was used. Ask for any line or sound the user wants kept.
+3. Read the user's saved rules: `vibe_get_project { projectId, include: ["rules"] }`. Follow them over the defaults in this skill.
+4. Look at the footage: `vibe_call` with `vibe_contact_sheet { projectId, count: 12 }`.
+
+### 2. Choose the pace
+
+| Level | What the engine does | Use it for |
+| --- | --- | --- |
+| `tight` | Fast pace for shorts. Cuts every pause of 0.15 s or more and every breath between phrases, without clipping words. Fillers and look-alike takes are listed for you to check. | Shorts, and any on-camera stretch the user wants brisk. |
+| `balanced` | Natural pace for longer videos. Pauses under 0.3 s stay and longer ones become a short beat. Most breaths go; a breath before a new thought stays. | Long talking-head videos, narration, tutorials. |
+| `conservative` | Mistakes only. Keeps pauses under 1 s and every breath, and shortens longer silences to a short beat. Only takes you call out with a marker are removed. | Interviews, conversations, anything where timing is part of the content. |
+
+### 3. First cut
+
+`vibe_run_first_cut { projectId, cutLevel }`. It transcribes, removes pauses and breaths at the chosen pace, and renders version `v1`.
+
+- **Spoken markers** ("cut cut" and "full stop restart" by default, or your own with `spokenMarkers`) remove the failed attempt and the marker and keep the redo. If the speaker talks about a marker phrase as content, check that the mention survived.
+- **False starts go; takes and fillers arrive as proposals.** An attempt that broke off before a complete take and a quick word stutter ("the the") are removed. A complete line said twice and an isolated "um" stay in the cut and show up in `vibe_review_cut` as `proposal` items. Approve or reject each one; nothing else is removed on a guess. For a take, `vibe_select_take` with the take to keep removes the others. For a filler, cut its range with `vibe_cut_span` or `vibe_call` with `vibe_toggle_cut_range { projectId, rangeId, kept: false }`. `removeFillers: true` removes every isolated filler when the user asks for that.
+- **Best take.** By default the latest clean, complete take wins. Never join the first half of an abandoned take to the end of a later one when a complete take exists.
+
+### 4. Review the cut
+
+Read these before you change anything:
+
+- `vibe_review_cut { projectId }`: every item has a source time, a kind and a severity. Fix every `fix` item (a cut inside a word, the next line starting before the cut, the same word on both sides of a join). Play every `check` item (proposals, a dropped final line, a mid-sentence ending, very short pieces). Read every `info` item (long pauses kept).
+- `vibe_get_project { projectId, include: ["cutRanges", "takeGroups"] }`: the kept and removed ranges, the take groups, and the join numbers in `joinMetrics` (`medianSec`, `maxSec`, `over010Count`). On camera, aim for a median near 0.05 s and no join over 0.10 s unless the pause is chosen.
+- `vibe_get_transcript { projectId }`: the kept words in output time. Read the whole cut as text once. `scope: "all"` returns the source words with their numbers.
+- `vibe_call` with `vibe_audit_joins` and `vibe_check_repeats` for join levels, repeated phrases and stray short clips.
+
+### 5. Fix
+
+Each fix is a pending cut edit. Render pending edits with `vibe_apply_cut_feedback { projectId }`; it makes the next version. `vibe_call` with `vibe_reset_cuts` throws pending edits away.
+
+- **Exact words:** `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. The cut falls in the quiet between words. A phrase said more than once needs `occurrence` or `nearSec` (source seconds). `startWord` and `endWord` take word numbers from `vibe_get_transcript { projectId, scope: "all" }`. `keep: true` puts the words back.
+- **Any span:** `vibe_cut_span { projectId, srcStart, srcEnd, kept, snap }`. `kept: false` cuts, `kept: true` restores. `snap: "words"` moves an edge that lands inside a word to the quiet beside it.
+- **Takes:** `vibe_select_take { projectId, groupId, takeIndex }` keeps a different take from a group in `takeGroups`.
+- **One section drags:** `vibe_call` with `vibe_tighten_range { projectId, startSec, endSec, apply: false }` to preview, then apply.
+- **Many ranges at once:** `vibe_call` with `vibe_batch_edit_cuts` or `vibe_toggle_cut_range`.
+
+Rules for fixing:
+
+- A cut that starts or ends inside sound is moved, never cleared because the transcript reads clean. The final check fails while one remains.
+- Keep the speaker's own clean asides, even when they are not in a script. Flag a doubtful line with its time instead of cutting it.
+- Never leave a piece of a few frames between two cuts; merge it or drop it.
+- Run `vibe_review_cut` again after every round of fixes.
+
+### 6. Show the user
+
+- A fast review copy: `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }` (1080p or 720p, the original frame rate, mono). For a phone: `preset: "phone"` keeps the file under 30 MB.
+- To watch and mark the cut: `vibe_open_studio { projectId }`.
+- Notes from Vibe Feedback or another reviewer arrive as a vibe-note JSON file: `vibe_import_feedback { projectId, path }` places each note on the active cut by its quote, then its time. Then follow the `vibe-edit-feedback` skill.
+
+### 7. Lock and master
+
+When the user approves the cut: `vibe_lock_cut_and_master { projectId, micProfile }`. Mic profiles: `no_mic` (phone or laptop), `wireless` (clip-on), `dynamic`, `shotgun`, `podcast`, `broadcast`, `off`. This processes the voice once: hum notch, denoise, mic EQ and dynamics, an exact gain to the loudness target, mono 48 kHz. It also applies the colour grade and runs QA. Never master audio that is already mastered.
+
+### 8. Captions, zooms, music and graphics on a mix
+
+Build finishing work as reviewable edits on a mix, then render once.
+
+1. For a vertical version: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. It follows the face and sets the caption safe zone.
+2. `vibe_edit_add { projectId, mixId, edits }` with `captions`, `zoom`, `music`, `sfx`, `title`, `overlay`, `graphic` and other kinds. Times are source seconds unless `timeBase: "output"`. New edits are proposed.
+3. `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }` for the edits the user approves. `vibe_plan_get` shows the plan; `vibe_call` with `vibe_plan_validate` finds anchors the cut removed, overlaps and offscreen placement.
+4. `vibe_render_plan { projectId, mixId, mode: "preview" }` while reviewing, then `mode: "final"`. The final render measures and corrects loudness on the encoded mix, checks caption timing against the voice and the transcript, and runs QA with the safe-zone check.
+
+### 9. Before you call it done
+
+Run the `vibe-edit-final-review` skill on the final file and report every line as checked, fixed or not checked.
+
+### 10. Deliver
+
+`vibe_run_qa { projectId }`, then `vibe_export_deliverable { projectId, format }` with `mp4`, `fcpxml`, `otio`, `edl`, `srt`, `vtt`, `wav_stem` or `prores_alpha_plates`. FCPXML opens in DaVinci Resolve and Final Cut Pro. Confirm the file plays and report the path. A finished export alone does not approve the cut; if QA flags the MP4, say what it flagged.
+
+## Loudness and channels
+
+- **Delivery target:** -16 LUFS integrated, true peak at or below -1 dBTP, measured on the encoded file after the mix. The master lands within 0.5 LU; QA allows 1 LU.
+- **Limiter:** the master and the final mix limit at -2 dBFS on purpose. That extra decibel is room for encoding, so the encoded file stays at or under -1 dBTP. It is not a second target.
+- **Mono:** single-mic speech stays mono. The master writes one channel at 48 kHz.
+- **Music and effects:** about 27 LU under the voice. A `music` or `sfx` edit with no `gainDb` gets that level from the engine; set `luUnderVoice` in its params to change it.
+- **Another target:** pass `targetLufs` to `vibe_lock_cut_and_master`. QA and the final mix then follow the project's target.
+
+## Where files land
+
+The library folder is `home` in `vibe_status`. Each project lives in `<home>/projects/<projectId>/`. Cuts, masters and plan renders become versions (`vibe_call` with `vibe_list_versions`). Deliverables and effect renders go to `exports/`. Frames and contact sheets go to `work/`. Every job result gives the exact path.
+
+## Learning from notes
+
+When the user says a note should always apply, save it with `vibe_call` and `vibe_promote_rule { projectId, noteId, rule }`: what failed, why it hurts, and one rule that prevents it. Saved rules come back in `vibe_get_project { include: ["rules"] }` and apply to every later edit.
+
+## Safety
+
+- Keep source files unchanged and never upload footage.
+- Ask before installing anything (`vibe_setup_install` is a dry run until `confirm: true`).
+- Keep renders out of folders that sync to the cloud when you can, to avoid locked files.

@@ -1,28 +1,33 @@
 ---
 name: vibe-edit-music-duck
-description: Mix a background music track cleanly under spoken dialogue using FFmpeg sidechain compression so music dips automatically under every word and swells naturally in pauses.
+description: Put a quiet music bed and sound effects under a locked, mastered voice in Vibe Edit, about 27 LU under the voice, mono with the dialogue, and check loudness on the final mix.
 ---
 
-# Vibe Edit: Music Under Speech Skill (`/music-under-speech`)
+# Vibe Edit: Music Under Speech
 
-Use this skill when the user wants a background music bed added under a mastered talking-head or explainer video.
+Use this after the cut is locked and the voice is mastered (`vibe_lock_cut_and_master`). Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
-## Deterministic FFmpeg Ducking Chain
-Run music mixing AFTER the voice stem is locked at `-16.0 LUFS` mono `48 kHz`:
+## Levels
 
-```bash
-ffmpeg -y -i "$MASTER_VIDEO" -stream_loop -1 -i "$MUSIC_TRACK" \
-  -filter_complex "\
-    [0:a]asplit=2[voice][sc];\
-    [1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume=-22dB,highpass=f=60,lowpass=f=12000[bed];\
-    [bed][sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350:makeup=1[ducked];\
-    [voice]aformat=channel_layouts=stereo[v_st];\
-    [v_st][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=-1.5dB:latency=true[mix]" \
-  -map 0:v:0 -map "[mix]" -c:v copy -c:a aac -b:a 256k -ar 48000 -movflags +faststart "$OUT_VIDEO"
-```
+- A bed sits about 27 LU under the voice, measured against the mastered dialogue. On a busy track go one LU lower; never closer than 25 LU.
+- At that level a bed needs no ducking. Ducking is for a bed the user wants louder.
+- Effects also sit about 27 LU under the voice. They are heard, never loud.
+- Single-mic speech stays mono, and music and effects fold into the mono mix.
+- The final mix is measured on the encoded file and corrected to -16 LUFS with a true peak at or below -1 dBTP.
 
-## Guardrails
-- Keep music `18` to `24 LU` quieter than speech (`volume=-22dB` base before sidechain ducking).
-- Use smooth attack (`20–30 ms`) and natural release (`300–450 ms`) so pauses swell gently without pumping.
-- Never let background music push dialogue below `-16.0 LUFS` or cause true peaks above `-1.0 dBTP`.
-- Verify the finished mix with `python3 -m engine.qa_checks "$OUT_VIDEO"`.
+## Steps (on a mix)
+
+1. **Music edit:** `vibe_edit_add { projectId, mixId, edits }` with `kind: "music"`, `srcStart` on the cut where the bed should enter (on a short, the cut that ends the hook), `srcEnd` where it should stop, and `params: { path, fadeInSec: 1, fadeOutSec: 1.5 }`. Leave out `gainDb`: the engine then sets the bed `luUnderVoice` LU under the voice (27 by default) and does not duck it. To change the level, set `luUnderVoice` in params.
+2. **A louder bed with ducking:** set `params: { path, luUnderVoice: 20, duck: "words", duckDb: -8 }`. `duck: "words"` dips the bed under every spoken phrase and lets it rise in the gaps.
+3. **Long videos:** usually no bed. Ask before adding one.
+4. **Effects:** `kind: "sfx"` at the frame of the word or visual it belongs to, `params: { path }` with no `gainDb`. Use few. Never use one sample for different events in a row, and leave out bells and chimes unless the user asks.
+5. **Keep and render:** `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }`, then `vibe_render_plan { projectId, mixId, mode: "preview" }` to listen, and `mode: "final"` for delivery. The final job reports the loudness it measured and corrected, and the QA result.
+6. **Listen** to the first entrance, one loud line and the fade out with `vibe_call` and `vibe_extract_audio_clip { projectId, startSec, endSec }` on the rendered version. The voice must stay clear over every bar.
+
+## One-shot file (no mix)
+
+`vibe_call` with `vibe_duck_music { projectId, musicPath }` mixes a bed under a rendered version by file gain (`musicGainDb`, default -14) and dips it under speech (`depthDb`, default -18). It writes a file to the project's exports folder, does not measure against the voice and does not correct the final loudness. Check the level by ear and the file with `vibe-edit qa <file>` in a terminal. Prefer the mix route above.
+
+## Before you call it done
+
+Run `vibe-edit-final-review`, line 10 (audio) at least, on the final file.

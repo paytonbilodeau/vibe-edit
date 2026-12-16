@@ -1,20 +1,34 @@
 ---
 name: vibe-edit-punch-in
-description: Add clean framing punch-ins (1.0x to 1.12x) on jump cuts and key emphasis lines so single-camera talking-head edits feel intentional and dynamic without jarring zooms.
+description: Add subtle punch-ins to a single-camera talking-head video in Vibe Edit. Frame once, pivot on the measured eye line, change scale only on existing cuts or strong lines, and return on a later cut, never inside a phrase.
 ---
 
-# Vibe Edit: Talking-Head Punch-In Skill (`/punch-in`)
+# Vibe Edit: Punch-Ins
 
-Use this skill when the user asks to smooth visible jump cuts or add subtle emphasis framing on a single-camera talking-head video.
+Use this to make jump cuts feel chosen and to lift a key line. Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
 ## Rules
-1. **Reserve punch-ins for cut joins and key claims**:
-   - Alternate cleanly between wide (`1.0x`) and tight (`1.10x` to `1.14x`) only on real cuts or sentence-level emphasis shifts.
-   - Hold each framing state at least `3.0` seconds before switching back so the viewer never feels seasick.
-2. **Preserve head-room and eye-line**:
-   - Anchor the zoom bias around eye height (`y = 0.36 * ih`, `x = 0.50 * iw`), never cutting off the top of the speaker's head.
-   - Only punch in up to `1.15x` on `1080p` footage (or up to `1.35x` on `4K` footage delivered at `1080p`) so image sharpness never softens.
-3. **Single-pass render**:
-   - Apply the punch-in crop/scale inside one FFmpeg slice pass over the locked master audio stem so lip-sync stays locked at `0` frames drift.
-4. **QA gate**:
-   - Inspect frames right before and after each punch-in cut and confirm zero flash frames or misaligned framing.
+
+- **Subtle.** About 1.04 to 1.06 when the frame is already tight (for example a 9:16 crop of a wide shot). About 1.10 to 1.14 on a wide frame. Sharpness drops past about 1.15 on 1080p footage.
+- **On a cut or a strong line.** Change scale on an existing jump cut, or ease in on a strong point. Never on a timer, never inside a word, and never to hide a clipped word.
+- **Return later.** Go back out on a later cut, or reverse the same eased move. Hold each framing for about 3 s or more.
+- **Eyes stay put.** Choose one base frame per camera setup with the eyes near the upper third. Every scale pivots on the measured eye line, so the eyes do not move during a push, a hold or the return. No re-centering during a move.
+- **Do not overuse them.** The cut and the speaker carry the video; a punch-in is punctuation.
+
+## On a mix (recommended)
+
+1. Find the cuts: `vibe_get_project { projectId, include: ["cutRanges"] }`. Each kept range starts at a cut (`srcStart`).
+2. Add a `zoom` edit per punch-in with `vibe_edit_add { projectId, mixId, edits }`: `srcStart` on a cut, `srcEnd` on a later cut, `params: { scale: 1.12 }`. The zoom pivots on the detected eyes by default (`face` is on unless you set an `anchor`). For an eased push on a strong line, add `rampSec`.
+3. Keep the approved ones with `vibe_edit_review`, preview with `vibe_render_plan { projectId, mixId, mode: "preview" }`, and render `mode: "final"`.
+
+## One-shot render
+
+`vibe_call` with `vibe_reframe_punch_in { projectId, startSec, endSec }` renders a punch-in on the active version. Leave `zoom` out for 1.05 on a close frame and 1.12 on a wide one. A timed punch-in starts and ends on a cut or a phrase edge. `vibe_call` with `vibe_detect_faces { projectId, atSec }` returns the eye-line anchor if you need to check it.
+
+## Check
+
+Look at the frames just before and after every punch-in (`vibe_call` with `vibe_extract_frame { projectId, atSec }`): the eyes sit at the same height, nothing jumps sideways, the top of the head is not cut off, and there is no flash frame.
+
+## Before you call it done
+
+Run `vibe-edit-final-review`, line 8 (framing) at least, on the final file.
