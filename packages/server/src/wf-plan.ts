@@ -643,7 +643,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
       if (old) await fs.rm(old, { force: true });
     }
     const result = {
-      mixId: mix.id, mode: opts.mode, media, url, path: filePath, versionId,
+      mixId: mix.id, mode: opts.mode, media, url, path: filePath, versionId: versionId ?? null,
       wavPath: wav, wavUrl: wav ? renderUrl(ctx, id, wav) : null,
       width: res.width, height: res.height, fps: res.fps, frames: res.frames, durationSec: res.videoDurationSec,
       avDeltaSec: res.avDeltaSec, range: res.range, rendered: res.rendered, skipped: res.skipped, notes: res.notes,
