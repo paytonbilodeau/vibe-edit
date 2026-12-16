@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, promises as fs, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, promises as fs, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
@@ -34,26 +34,28 @@ function trimJob(j: JobStatus, lines = 30) {
   };
 }
 
-/** Keep a short on-disk history of finished jobs so a problem report survives a restart. */
+/**
+ * Keep a short on-disk history of finished jobs so a problem report survives a restart.
+ * The line is written synchronously inside the job event, so it is on disk before any code
+ * awaiting the job resumes, and no history write is still running once a job has ended.
+ */
 export function recordJobHistory(ctx: AppContext): void {
   const file = jobHistoryPath(ctx.paths.home);
   const written = new Set<string>();
-  let chain: Promise<void> = Promise.resolve();
   ctx.jobs.on("job", (j: JobStatus) => {
     if (!isTerminal(j.status) || written.has(j.id)) return;
     written.add(j.id);
     if (written.size > 1000) written.clear();
-    const line = JSON.stringify(trimJob(j)) + "\n";
-    chain = chain
-      .then(async () => {
-        await fs.mkdir(path.dirname(file), { recursive: true });
-        await fs.appendFile(file, line);
-        if ((await fs.stat(file)).size > HISTORY_MAX_BYTES) {
-          const keep = (await fs.readFile(file, "utf8")).trim().split("\n").slice(-HISTORY_KEEP_LINES);
-          await fs.writeFile(file, keep.join("\n") + "\n");
-        }
-      })
-      .catch(() => undefined);
+    try {
+      mkdirSync(path.dirname(file), { recursive: true });
+      appendFileSync(file, JSON.stringify(trimJob(j)) + "\n");
+      if (statSync(file).size > HISTORY_MAX_BYTES) {
+        const keep = readFileSync(file, "utf8").trim().split("\n").slice(-HISTORY_KEEP_LINES);
+        writeFileSync(file, keep.join("\n") + "\n");
+      }
+    } catch {
+      // Best effort: a full disk or a removed library must never fail the job itself.
+    }
   });
 }
 
