@@ -60,6 +60,11 @@ test("import and export work through the built tool registry, CLI and Studio rou
   assert.equal(out.notes[1].frameImage, doc.notes[0].frameImage);
   assert.deepEqual(out.notes[1].rule, doc.notes[0].rule);
   assert.equal(out.notes[1].markedAtSec, 4.5);
+  const marks = [{ id: "m1", kind: "point", points: [{ x: 0.2, y: 0.3 }], color: "#ABC" }];
+  cli("vibe_add_note", { timestampSec: 2, endTimestampSec: 3, markedAtSec: 2.4, marks, category: "cut", text: "Start sooner" });
+  const marked = cli("vibe_export_notes").notes.find((row: { text: string }) => row.text === "Start sooner");
+  assert.equal(marked.markedAtSec, 2.4);
+  assert.deepEqual(marked.marks[0].points, marks[0].points);
   doc.compare.name = doc.notes[1].sourceCut = "Talk-v1.mp4";
   const matching = await post();
   assert.equal(matching.placed, 1);

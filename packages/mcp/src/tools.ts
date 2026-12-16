@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import { createNote, exportBody } from "@vibe-edit/server/schemas";
 import { keptRangeForWord, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
@@ -43,7 +44,6 @@ const colorLook = z
   })
   .describe("Parametric color look controls");
 const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
-const category = z.enum(["cut", "audio", "color", "motion", "caption", "pacing", "style", "other"]);
 const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 const enc = encodeURIComponent;
 
@@ -242,14 +242,10 @@ const CORE_TOOLS: ToolDef[] = [
     name: "vibe_add_note",
     description: "Add a timestamped feedback note on a version (output time in seconds). Optional what-failed / why / rule breakdown.",
     inputSchema: {
+      ...createNote.shape,
       projectId: id,
-      versionId: z.string().optional().describe("Defaults to the active version"),
-      tab: z.enum(["review", "motion"]).default("review"),
-      timestampSec: z.number().min(0),
-      endTimestampSec: z.number().min(0).optional(),
-      text: z.string().min(1),
-      category,
-      spokenQuote: z.string().optional(),
+      versionId: createNote.shape.versionId.optional().describe("Defaults to the active version"),
+      tab: createNote.shape.tab.default("review"),
       whatFailed: z.string().optional(),
       whyItHurts: z.string().optional(),
       invariantRule: z.string().optional(),
@@ -261,13 +257,12 @@ const CORE_TOOLS: ToolDef[] = [
         const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
         versionId = project.activeVersionId ?? "source";
       }
-      const bikeMethod = a.whatFailed || a.whyItHurts || a.invariantRule
-        ? { whatFailed: String(a.whatFailed ?? ""), whyItHurts: String(a.whyItHurts ?? ""), invariantRule: String(a.invariantRule ?? "") }
-        : undefined;
-      return api.request("POST", `/api/projects/${enc(String(a.projectId))}/notes`, {
-        versionId, tab: a.tab ?? "review", timestampSec: a.timestampSec, endTimestampSec: a.endTimestampSec, text: a.text,
-        category: a.category, spokenQuote: a.spokenQuote, bikeMethod, marks: [],
-      });
+      const { projectId, whatFailed, whyItHurts, invariantRule, ...note } = a;
+      // Older calls sent the three rule fields separately.
+      const bikeMethod = note.bikeMethod ?? (whatFailed || whyItHurts || invariantRule
+        ? { whatFailed: whatFailed ?? "", whyItHurts: whyItHurts ?? "", invariantRule: invariantRule ?? "" }
+        : undefined);
+      return api.request("POST", `/api/projects/${enc(String(projectId))}/notes`, { ...note, versionId, bikeMethod });
     },
   },
   {
@@ -394,9 +389,9 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. MP4 and WAV keep the input channels unless specified. MP4 presets make mono copies. QA covers the original before compression.",
     inputSchema: {
       projectId: id,
-      format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
-      channels: z.enum(["mono", "stereo"]).optional().describe("Audio channels for mp4 and wav_stem. Omit to keep the original."),
-      preset: z.enum(["review", "phone"]).optional().describe("MP4 only. Review copy: 1080p or 720p H.264 at the original frame rate. Phone copy: under 30 MB, 540p or audio only."),
+      format: exportBody.shape.format,
+      channels: exportBody.shape.channels.describe("Audio channels for mp4 and wav_stem. Omit to keep the original."),
+      preset: exportBody.shape.preset.describe("MP4 only. Review copy: 1080p or 720p H.264 at the original frame rate. Phone copy: under 30 MB, 540p or audio only."),
     },
     annotations: write("Export deliverable"),
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`,
