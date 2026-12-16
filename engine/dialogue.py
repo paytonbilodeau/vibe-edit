@@ -211,8 +211,12 @@ def pause_runs(quiet_runs: list[dict[str, float]], min_pause: float, full_db: li
 
     def holds_whole(q: dict[str, float]) -> bool:
         i = bisect.bisect_left(spans, (q["start"] - 0.02, -1.0))
+        # measure only the part of the word inside the run: recognizer times run 80 to 140 ms
+        # off, so a word placed in a pause often reaches into the speech on either side
         return any(b - a >= 0.06 and b <= q["end"] + 0.02
-                   and sounddet.level_between(full_db, win, a, b, "max") > heard
+                   and min(b, q["end"]) - max(a, q["start"]) >= 0.07
+                   and sounddet.level_between(full_db, win, max(a, q["start"]) + 0.02, min(b, q["end"]) - 0.02,
+                                              "max") > heard
                    for a, b in spans[i:i + 4] if a < q["end"])
 
     out = []
@@ -234,18 +238,20 @@ def cut_pauses(kept: list[list[float]], pauses: list[tuple[float, ...]], tail_ma
                head_margin: float = 0.03, keep_air: float = 0.0) -> list[list[float]]:
     """Remove measured pauses from inside kept pieces, leaving small margins (and at least
     `keep_air` seconds of the pause) so decays and onsets stay whole. A pause given as
-    (left, right, tail) uses its own tail margin, e.g. more room after a sentence ends."""
+    (left, right, tail) or (left, right, tail, head) uses its own margins, e.g. more room after a
+    sentence ends or before a soft onset."""
     out: list[list[float]] = []
     for s, e in kept:
         pieces = [[s, e]]
         for pause in pauses:
             left, right = pause[0], pause[1]
             tail = pause[2] if len(pause) > 2 else tail_margin
+            head = pause[3] if len(pause) > 3 else head_margin
             last = pieces[-1]
             if left <= last[0] + 0.02 or right >= last[1] - 0.02:
                 continue
-            c0, c1 = left + tail, right - head_margin
-            extra = max(0.0, keep_air - (tail + head_margin))
+            c0, c1 = left + tail, right - head
+            extra = max(0.0, keep_air - (tail + head))
             c0, c1 = c0 + extra / 2, c1 - extra / 2
             if c1 - c0 < 0.04:
                 continue
@@ -377,13 +383,35 @@ def _kept_words(words: list[dict[str, Any]], s: float, e: float) -> list[dict[st
     return [w for w in words if s <= (w["start"] + w["end"]) / 2 < e]
 
 
+def _joined_kept(ranges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Kept ranges with touching neighbours joined: a range split only to carry its own label
+    (a take, a proposal) plays straight through, so it makes no join."""
+    out: list[dict[str, Any]] = []
+    for r in ranges:
+        if not r["kept"]:
+            continue
+        if out and abs(r["srcStart"] - out[-1]["srcEnd"]) <= 1e-4:
+            out[-1] = {**out[-1], "srcEnd": r["srcEnd"]}
+        else:
+            out.append({**r})
+    return out
+
+
 def review_cut(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None, full_db: list[float],
-               win: float, room_p99: float, line: float, duration: float) -> dict[str, Any]:
+               win: float, room_p99: float, line: float, duration: float,
+               extra: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Checks a person should see before export. Each item has a source time, kind, message and
-    severity (info, check, fix)."""
-    items: list[dict[str, Any]] = []
+    severity (info, check, fix). `extra` adds items the planner found on the way."""
+    items: list[dict[str, Any]] = list(extra or [])
     words = words or []
-    kept = [r for r in ranges if r["kept"]]
+    for r in ranges:
+        if r["kept"] and r.get("proposed") and r.get("proposal"):
+            items.append({"atSec": round(r["srcStart"], 3), "kind": "proposal", "severity": "check",
+                          "rangeId": r.get("id"), "message": r["proposal"]})
+        elif not r["kept"] and r.get("reviewNote"):
+            items.append({"atSec": round(r["srcStart"], 3), "kind": "removed_for_review", "severity": "check",
+                          "rangeId": r.get("id"), "message": r["reviewNote"]})
+    kept = _joined_kept(ranges)
     # Speech sits well above the sound line; breaths and room noise sit around it. Flag a join only
     # when the level on both sides is clearly voiced (above the line, short of loud speech).
     speech = sounddet.percentile(full_db, 90) if full_db else line
@@ -448,9 +476,12 @@ def review_cut(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None,
             items.append({"atSec": round(kept[-1]["srcEnd"], 3), "kind": "ends_mid_sentence", "severity": "check",
                           "message": "The video ends mid-sentence."})
     for r in kept:
-        if r["srcEnd"] - r["srcStart"] < 0.35 and r is not kept[0]:
+        dur = r["srcEnd"] - r["srcStart"]
+        no_word = bool(words) and not _kept_words(words, r["srcStart"], r["srcEnd"])
+        if r is not kept[0] and (dur < 0.35 or (dur < 0.5 and no_word)):
             items.append({"atSec": round(r["srcStart"], 3), "kind": "short_piece", "severity": "check",
-                          "message": f"Only {r['srcEnd'] - r['srcStart']:.2f} s kept between two cuts."})
+                          "message": f"Only {dur:.2f} s kept between two cuts"
+                                     + (", with no words in it." if no_word else ".")})
     items.sort(key=lambda x: x["atSec"])
     counts: dict[str, int] = {}
     for it in items:

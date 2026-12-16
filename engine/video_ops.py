@@ -52,26 +52,110 @@ def _target_dims(info: dict[str, Any], aspect: str | None) -> tuple[int, int]:
     raise EngineError(f"unknown aspect ratio {aspect!r}; use 16:9, 9:16, 1:1, 4:5 or WxH")
 
 
-def reframe_punch_in(src: Path, out: Path, *, aspect: str | None = None, zoom: float = 1.12,
+# Punch-in strength: a small push on a close frame, a clear one on a wide frame.
+PUNCH_TIGHT_ZOOM = 1.05        # 1.04x to 1.06x when the face already fills the frame
+PUNCH_WIDE_ZOOM = 1.12         # about 1.10x to 1.14x on a wider frame
+TIGHT_FACE_SHARE = 0.30        # a face this tall (share of frame height) or more is a close frame
+PUNCH_MIN_HOLD_SEC = 1.0       # a punch-in holds at least this long
+PUNCH_SNAP_TO_CUT_SEC = 0.6    # a start or end this close to a cut moves onto the cut
+
+
+def punch_zoom_for(face_height: float | None) -> tuple[float, str]:
+    """Default punch-in zoom for a frame: (zoom, "tight" or "wide")."""
+    if face_height is not None and face_height >= TIGHT_FACE_SHARE:
+        return PUNCH_TIGHT_ZOOM, "tight"
+    return PUNCH_WIDE_ZOOM, "wide"
+
+
+def snap_punch_window(start: float, end: float, joins: list[float], words: list[dict[str, Any]],
+                      duration: float, min_hold: float = PUNCH_MIN_HOLD_SEC) -> tuple[float, float, list[str]]:
+    """Place a punch-in on cuts or phrase edges so it never pushes in or eases out mid-phrase.
+
+    Times are seconds of the video being reframed. A start or end near a cut moves onto the cut.
+    Otherwise the start moves back to the start of its phrase and the end on to the end of its phrase
+    (a phrase ends at a full stop, a comma or a pause of 0.15 s or more). Returns (start, end, notes).
+    """
+    notes: list[str] = []
+    joins = sorted(j for j in joins if 0.0 < j < duration)
+    ws = sorted((w for w in words if w.get("end", 0) > w.get("start", 0)), key=lambda w: w["start"])
+
+    def phrase_end(i: int) -> bool:
+        w = ws[i]
+        return i + 1 >= len(ws) or ws[i + 1]["start"] - w["end"] >= 0.15 or w["word"].rstrip()[-1:] in ".?!,;:"
+
+    def near_join(t: float) -> float | None:
+        best = min(joins, key=lambda j: abs(j - t), default=None)
+        return best if best is not None and abs(best - t) <= PUNCH_SNAP_TO_CUT_SEC else None
+
+    j = near_join(start)
+    if j is not None:
+        start = j
+        notes.append("starts on a cut")
+    elif ws:
+        inside = [i for i, w in enumerate(ws) if w["start"] <= start < w["end"] + 0.15]
+        if inside:
+            i = inside[0]
+            while i > 0 and not phrase_end(i - 1) and start - ws[i - 1]["start"] <= 1.5:
+                i -= 1
+            start = max(0.0, ws[i]["start"] - 0.02)
+            notes.append("starts with a phrase")
+    j = near_join(end)
+    if j is not None and j - start >= min_hold:
+        end = j
+        notes.append("ends on a cut")
+    elif ws:
+        inside = [i for i, w in enumerate(ws) if w["end"] >= end - 0.05 and w["start"] - 0.15 < end]
+        if inside:
+            i = inside[0]
+            while not phrase_end(i) and i + 1 < len(ws) and ws[i + 1]["end"] - end <= 2.5:
+                i += 1
+            end = min(duration, ws[i]["end"] + 0.05)
+            notes.append("ends with a phrase")
+    if end - start < min_hold:
+        later = [x for x in joins if x - start >= min_hold] + \
+            [ws[i]["end"] + 0.05 for i in range(len(ws)) if phrase_end(i) and ws[i]["end"] + 0.05 - start >= min_hold]
+        end = min(later) if later else min(duration, start + min_hold)
+        notes.append(f"held for at least {min_hold:.1f} s")
+    return round(start, 3), round(min(end, duration), 3), notes
+
+
+def reframe_punch_in(src: Path, out: Path, *, aspect: str | None = None, zoom: float | None = None,
                      start_sec: float | None = None, end_sec: float | None = None,
                      anchor_x: float | None = None, anchor_y: float | None = None,
-                     auto_face: bool = True) -> dict[str, Any]:
-    """Reframe aspect ratio and/or apply a presenter punch-in zoom anchored to the speaker's eye midpoint."""
+                     auto_face: bool = True, snap: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Reframe aspect ratio and/or apply a presenter punch-in zoom anchored to the speaker's eye midpoint.
+
+    Without `zoom`, the strength follows the frame: 1.05x when the face already fills it, 1.12x on a
+    wider one. `snap` ({"joins": [...], "words": [...]}, in this video's seconds) moves a timed
+    punch-in onto cuts or phrase edges.
+    """
     info = probe(src)
     if not info["hasVideo"]:
         raise EngineError("source has no video stream")
     tw, th = _target_dims(info, aspect)
     fps = float(info.get("fps") or 30.0)
     dur = float(info["durationSec"])
-    z = max(1.0, min(2.5, zoom))
 
     ax, ay = anchor_x, anchor_y
     face_method = "manual"
-    if (ax is None or ay is None) and auto_face:
+    face_h: float | None = None
+    if ((ax is None or ay is None) or zoom is None) and auto_face:
         fdet = inspect_media.detect_faces(src, start_sec if start_sec is not None else min(1.0, dur * 0.25))
-        ax = ax if ax is not None else fdet["recommendedAnchor"]["x"]
-        ay = ay if ay is not None else fdet["recommendedAnchor"]["eyeLineY"]
-        face_method = fdet["method"]
+        if ax is None or ay is None:
+            ax = ax if ax is not None else fdet["recommendedAnchor"]["x"]
+            ay = ay if ay is not None else fdet["recommendedAnchor"]["eyeLineY"]
+            face_method = fdet["method"]
+        if fdet.get("facesDetected"):
+            face_h = float(fdet["faces"][0]["h"])
+    frame = "manual"
+    if zoom is None:
+        zoom, frame = punch_zoom_for(face_h)
+    z = max(1.0, min(2.5, zoom))
+    snap_notes: list[str] = []
+    if snap and z > 1.001 and (start_sec is not None or end_sec is not None):
+        start_sec, end_sec, snap_notes = snap_punch_window(
+            0.0 if start_sec is None else start_sec, dur if end_sec is None else end_sec,
+            [float(x) for x in snap.get("joins", [])], snap.get("words", []), dur)
     ax = 0.5 if ax is None else max(0.05, min(0.95, ax))
     ay = 0.33 if ay is None else max(0.05, min(0.95, ay))
 
@@ -121,8 +205,9 @@ def reframe_punch_in(src: Path, out: Path, *, aspect: str | None = None, zoom: f
     ffmpeg(args)
     progress(100, "Reframe ready")
     return {
-        "outputPath": str(out), "width": tw, "height": th, "zoom": z,
+        "outputPath": str(out), "width": tw, "height": th, "zoom": z, "frame": frame,
         "anchor": {"x": round(ax, 3), "y": round(ay, 3), "method": face_method},
+        "window": {"startSec": start_sec, "endSec": end_sec, "placed": snap_notes},
     }
 
 
@@ -659,12 +744,15 @@ def main() -> None:
     pi.add_argument("input")
     pi.add_argument("--out", required=True)
     pi.add_argument("--aspect")
-    pi.add_argument("--zoom", type=float, default=1.12)
+    pi.add_argument("--zoom", type=float, default=None,
+                    help="leave out for 1.05 on a close frame and 1.12 on a wider one")
     pi.add_argument("--start", type=float)
     pi.add_argument("--end", type=float)
     pi.add_argument("--anchor-x", type=float)
     pi.add_argument("--anchor-y", type=float)
     pi.add_argument("--no-face", action="store_true")
+    pi.add_argument("--snap-json", help="JSON file with joins and words in this video's seconds; a timed "
+                                       "punch-in then starts and ends on cuts or phrase edges")
 
     ch = sub.add_parser("channels")
     ch.add_argument("input")
@@ -737,9 +825,10 @@ def main() -> None:
         if args.cmd == "channels":
             emit(set_channels(Path(args.input), Path(args.out), args.channels))
         elif args.cmd == "punch-in":
+            snap = json.loads(Path(args.snap_json).read_text()) if args.snap_json else None
             emit(reframe_punch_in(Path(args.input), Path(args.out), aspect=args.aspect, zoom=args.zoom,
                                   start_sec=args.start, end_sec=args.end, anchor_x=args.anchor_x,
-                                  anchor_y=args.anchor_y, auto_face=not args.no_face))
+                                  anchor_y=args.anchor_y, auto_face=not args.no_face, snap=snap))
         elif args.cmd == "pip":
             emit(compose_pip(Path(args.main), Path(args.overlay), Path(args.out), layout=args.layout,
                              scale_pct=args.scale, margin_pct=args.margin, start_sec=args.start,

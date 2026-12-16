@@ -398,7 +398,9 @@ def kept_spans(doc: dict[str, Any], media_fps: float, limit: float) -> list[tupl
         if not r.get("kept"):
             continue
         a, b = max(0.0, _num(r.get("srcStart"), 0.0)), min(limit, _num(r.get("srcEnd"), 0.0))
-        if b - a > EPS:
+        if out and abs(a - out[-1][1]) <= 1e-4:  # kept ranges that touch play as one piece
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        elif b - a > EPS:
             out.append((a, b))
     if not out:
         raise EngineError("no kept ranges to render")

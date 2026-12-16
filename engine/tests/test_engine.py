@@ -269,19 +269,25 @@ class CutEngineTests(EngineTestBase):
         self.assertEqual(sliver[0]["reason"], "silence")
 
     def test_render_drops_subframe_sliver(self) -> None:
+        # a sliver on its own is dropped; one that touches kept ranges plays straight through with them
         ranges = [
             {"id": "a", "srcStart": 0.0, "srcEnd": 1.0, "kept": True, "reason": "speech"},
             {"id": "b", "srcStart": 1.0, "srcEnd": 1.001, "kept": True, "reason": "speech"},
-            {"id": "c", "srcStart": 1.001, "srcEnd": 2.0, "kept": True, "reason": "speech"},
+            {"id": "c", "srcStart": 1.001, "srcEnd": 1.5, "kept": True, "reason": "speech"},
+            {"id": "d", "srcStart": 1.5, "srcEnd": 1.6, "kept": False, "reason": "silence"},
+            {"id": "e", "srcStart": 1.6, "srcEnd": 1.601, "kept": True, "reason": "speech"},
+            {"id": "f", "srcStart": 1.601, "srcEnd": 1.7, "kept": False, "reason": "silence"},
+            {"id": "g", "srcStart": 1.7, "srcEnd": 2.2, "kept": True, "reason": "speech"},
         ]
         path = self.tmp / "sliver_ranges.json"
         path.write_text(json.dumps({"cutRanges": ranges}))
         res = cut_engine.render_ranges(self.mp4, path, self.tmp / "sliver_out")
-        sliver = next(r for r in res["cutRanges"] if r["id"] == "b")
-        self.assertFalse(sliver["kept"])
+        by_id = {r["id"]: r for r in res["cutRanges"]}
+        self.assertTrue(by_id["b"]["kept"])
+        self.assertFalse(by_id["e"]["kept"])
         self.assertEqual(res["droppedShortKeeps"], 1)
         info = probe(res["outputPath"])
-        self.assertGreater(info["durationSec"], 1.5)
+        self.assertGreater(info["durationSec"], 1.85)
         self.assertLess(abs(info["audioDuration"] - info["videoDuration"]), 0.05)
 
 
