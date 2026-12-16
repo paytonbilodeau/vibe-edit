@@ -71,7 +71,6 @@ export async function assertReadable(file: string, opts: { timeoutMs?: number; h
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => resolve("timeout"), opts.timeoutMs ?? ACCESS_TIMEOUT_MS);
-    timer.unref?.();
   });
   try {
     const opened = open(file).then(() => "ok" as const);

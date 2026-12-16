@@ -282,6 +282,17 @@ describe("skills", () => {
 });
 
 describe("protected folders", () => {
+  test("a CLI with no other work stays alive until the access check answers", () => {
+    const code = `
+      import { assertReadable } from ${JSON.stringify(new URL("../folder-access.js", import.meta.url))};
+      assertReadable("/Volumes/Media/talk.mov", { platform: "darwin", timeoutMs: 20, open: () => new Promise(() => {}) })
+        .catch(err => console.log(err.code));
+    `;
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", timeout: 5000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout.trim(), "FOLDER_ACCESS");
+  });
+
   test("Desktop, Documents, Downloads, iCloud and drives are named on macOS only", () => {
     assert.equal(protectedFolder("/home/editor/Desktop/x.mov", "/home/editor", "darwin"), "Desktop");
     assert.equal(protectedFolder("/home/editor/Documents/p/x.mov", "/home/editor", "darwin"), "Documents");
