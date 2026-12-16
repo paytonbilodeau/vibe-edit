@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from engine import sounddet
+from engine import dialogue, sounddet
 from engine.common import (FFMPEG, EngineError, audio_encoder_args, emit, ffmpeg, log, probe, progress, run,
                            video_encoder_args, which, write_json)
 
@@ -50,6 +50,9 @@ LEVELS: dict[str, dict[str, Any]] = {
         "remove_breaths": True,
         "auto_retakes": True,
         "remove_fillers": True,
+        "split_pause": 0.22,
+        "sentence_tail": 0.12,
+        "min_cut": 0.15,
     },
     # long-form: pauses over 0.35 s go, natural beat at each join, automatic retake cleanup
     "balanced": {
@@ -61,6 +64,9 @@ LEVELS: dict[str, dict[str, Any]] = {
         "remove_breaths": False,
         "auto_retakes": True,
         "remove_fillers": False,
+        "split_pause": 0.40,
+        "sentence_tail": 0.18,
+        "min_cut": 0.25,
     },
     # mistakes, markers and pauses over 0.80 s only; breaths and natural rhythm stay
     "conservative": {
@@ -72,6 +78,9 @@ LEVELS: dict[str, dict[str, Any]] = {
         "remove_breaths": False,
         "auto_retakes": True,
         "remove_fillers": False,
+        "split_pause": 0.85,
+        "sentence_tail": 0.25,
+        "min_cut": 0.40,
     },
 }
 
@@ -313,6 +322,23 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
                 if before["word"].rstrip()[-1:] in ".?!" or words[k]["start"] - before["end"] >= 0.5:
                     break
             take_start_idx = k
+            # "... support-wise. So, cut cut. I mean, I'm invested ... loyalty-wise.": the broken
+            # take is the whole sentence before a short tail, when the line after redoes it
+            if i - take_start_idx <= 4:
+                prev_end = take_start_idx - 1
+                ps = prev_end
+                while ps - 1 > last_end_idx and not used[ps - 1] and words[ps]["start"] - words[ps - 1]["end"] < 1.5 \
+                        and words[ps - 1]["word"].rstrip()[-1:] not in ".?!":
+                    ps -= 1
+                ne = i + n
+                while ne < len(words) - 1 and ne - (i + n) < 40 and words[ne]["word"].rstrip()[-1:] not in ".?!":
+                    ne += 1
+                if prev_end > last_end_idx and not used[prev_end] and ne < len(words):
+                    before_toks = set(_content_tokens(toks[ps:prev_end + 1]))
+                    after_toks = set(_content_tokens(toks[i + n:ne + 1]))
+                    shared = before_toks & after_toks
+                    if len(shared) >= 2 and len(shared) / max(1, len(before_toks)) >= 0.5:
+                        take_start_idx = ps
             if take_start_idx < i:
                 spans.append({"start": words[take_start_idx]["start"], "end": words[i - 1]["end"],
                               "reason": "mistake", "instruction": ""})
@@ -435,6 +461,11 @@ def _competing_takes(a_idx: list[int], b_idx: list[int], words: list[dict[str, A
     content_jaccard = _jaccard(a_content, b_content)
     a_ends_punct = words[a_idx[-1]]["word"].rstrip()[-1:] in ".?!"
 
+    # The speaker reset and restarted the same thought, possibly with different wording
+    gap = words[b_idx[0]]["start"] - words[a_idx[-1]]["end"]
+    if dialogue.restart_after_pause(a_toks, b_toks, gap):
+        return True, "retake"
+
     # Case 1: Full-sentence retake (high content overlap across the whole thought)
     if len(a_toks) >= 2 and len(b_toks) >= 2 and (full_jaccard >= 0.62 or (prefix >= 2 and content_jaccard >= 0.55)):
         return True, "retake"
@@ -472,6 +503,7 @@ def detect_retakes_and_mistakes(
     *,
     auto_retakes: bool = True,
     remove_fillers: bool = False,
+    sounds: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Detect unmarked false starts, repeated takes (picking the best take), stutters, and isolated fillers.
 
@@ -559,6 +591,10 @@ def detect_retakes_and_mistakes(
             scored = []
             for pos, (m_idx, u) in enumerate(zip(members, utts)):
                 score, notes = _score_take(u, words, full_db, win, speech_p80, max_words, pos, len(utts))
+                support = dialogue.acoustic_support(sounds or [], words, u)
+                if support < 0.5:
+                    score = round(max(0.0, score - 60.0 * (0.5 - support) / 0.5 - 20.0), 1)
+                    notes = notes + ["little speech heard under the words"]
                 text = " ".join(words[k]["word"] for k in u).strip()
                 scored.append({
                     "memberIdx": m_idx,
@@ -756,7 +792,7 @@ def compute_level_bars(full_db: list[float], line: float) -> dict[str, float]:
 
 
 def check_edges(kept: list[list[float]], full_db: list[float], hf_db: list[float], win: float, line: float,
-                duration: float) -> tuple[list[list[float]], int, int]:
+                duration: float, fences: list[tuple[float, float]] | None = None) -> tuple[list[list[float]], int, int]:
     """Push kept edges outward past word decays, fricatives, and stop-consonant releases.
 
     Returns (kept, fixed, residual).
@@ -790,10 +826,26 @@ def check_edges(kept: list[list[float]], full_db: list[float], hf_db: list[float
             t += win
         return burst_end
 
+    fence_list = sorted(fences or [])
+
+    def fenced(t: float) -> bool:
+        # an edge that meets a removed take or filler was already placed in the speech valley;
+        # growing it would let the removed words leak back in
+        return any(f0 - 0.06 <= t <= f1 + 0.06 for f0, f1 in fence_list)
+
     fixed = residual = 0
     for idx, rng in enumerate(kept):
         lo = kept[idx - 1][1] if idx > 0 else 0.0
         hi = kept[idx + 1][0] if idx + 1 < len(kept) else duration
+        end_fenced, start_fenced = fenced(rng[1]), fenced(rng[0])
+        if end_fenced:
+            hi = rng[1]
+        else:
+            hi = min([hi] + [f0 for f0, _ in fence_list if f0 >= rng[1]])
+        if start_fenced:
+            lo = rng[0]
+        else:
+            lo = max([lo] + [f1 for _, f1 in fence_list if f1 <= rng[0]])
         # Tail contact + stop-consonant release protection
         if touching(rng[1] - 0.015, rng[1]):
             end, limit = rng[1], min(hi, rng[1] + MAX_EDGE_EXTEND)
@@ -1138,10 +1190,20 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     marker_labels = find_markers(aligned_words, markers) if aligned_words else []
     auto_labels, take_groups = (
         detect_retakes_and_mistakes(aligned_words, full_db, win, marker_labels,
-                                    auto_retakes=do_retakes, remove_fillers=do_fillers)
+                                    auto_retakes=do_retakes, remove_fillers=do_fillers, sounds=sounds)
         if aligned_words else ([], [])
     )
     labels = sorted(marker_labels + auto_labels, key=lambda s: s["start"])
+    if full_db and aligned_words:
+        # a removed word's stop release ("cut" -> "t") trails past its timestamp; take it out too
+        floor = levels["roomToneP99Dbfs"] + 8.0
+        starts = sorted(w["start"] for w in aligned_words)
+        for lab in labels:
+            nxt = next((t for t in starts if t >= lab["end"] - 1e-6), None)
+            end = dialogue.speech_end_after(full_db, win, lab["end"], floor, burst_max=0.08)
+            if nxt is not None:
+                end = min(end, nxt - 0.01)
+            lab["end"] = max(lab["end"], end)
     breaths = classify_breaths(sounds, aligned_words, full_db, hf_db, win)
     protected = protected_media(sounds, aligned_words)
 
@@ -1149,44 +1211,74 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         spoken = [[w["start"], w["end"], w] for w in aligned_words
                   if not any(lab["start"] <= (w["start"] + w["end"]) / 2 <= lab["end"] for lab in labels)]
         units = []
+        order = {id(w): i for i, w in enumerate(aligned_words)}
         for s, e, w in spoken:
+            i = order[id(w)]
+            nxt = aligned_words[i + 1] if i + 1 < len(aligned_words) else None
+            prv = aligned_words[i - 1] if i > 0 else None
+            # Decoders often end a word early, especially the last word before a pause. Grow the
+            # word to the end of the sound it sits in, unless another word starts in that sound.
             snd = _sound_at(sounds, e)
-            if snd and snd["end"] - e <= 0.3:
-                e = max(e, snd["end"])
+            if snd and snd["end"] > e:
+                limit = nxt["start"] if nxt and nxt["start"] < snd["end"] else snd["end"]
+                if limit - e <= (1.0 if not (nxt and nxt["start"] < snd["end"]) else 0.3):
+                    e = max(e, limit)
             snd = _sound_at(sounds, s)
-            if snd and s - snd["start"] <= 0.2:
-                s = min(s, snd["start"])
-            units.append([s, e, _has_soft_onset(w["word"]), _has_articulation_tail(w["word"])])
+            if snd and snd["start"] < s:
+                limit = prv["end"] if prv and prv["end"] > snd["start"] else snd["start"]
+                if s - limit <= (0.6 if not (prv and prv["end"] > snd["start"]) else 0.2):
+                    s = min(s, limit)
+            units.append([s, e, _has_soft_onset(w["word"]), _has_articulation_tail(w["word"]), dialogue.ends_sentence(w["word"])])
     else:
-        units = [[s["start"], s["end"], False, False] for s in sounds]
+        units = [[s["start"], s["end"], False, False, False] for s in sounds]
 
     # non-word sounds that must stay (breaths kept unless tight; protected media always)
     if not cfg["remove_breaths"] and aligned_words:
-        units += [[b["start"], b["end"], False, False] for b in breaths]
+        # A kept breath belongs to the line it leads into. Breaths in pre-roll, after the last
+        # line or before a removed take would play as lone gasps between cuts.
+        word_starts = [u[0] for u in units]
+        units += [[b["start"], b["end"], False, False, False] for b in breaths
+                  if any(b["end"] - 0.05 <= ws <= b["end"] + 0.8 for ws in word_starts)]
     if cfg["remove_breaths"] and not aligned_words:
         units = [u for u in units if not any(abs(u[0] - b["start"]) < 1e-6 for b in breaths)]
-    units += [[p0, p1, False, False] for p0, p1 in protected]
+    units += [[p0, p1, False, False, False] for p0, p1 in protected]
     units = [u for u in units if not any(lab["start"] - 1e-6 <= u[0] and u[1] <= lab["end"] + 1e-6 for lab in labels)]
     units.sort()
 
     # group units whose gaps are shorter than the level's silence threshold
     groups: list[list[Any]] = []
-    for s, e, soft_head, artic_tail in units:
+    for s, e, soft_head, artic_tail, sentence_end in units:
         if groups and s - groups[-1][1] < cfg["min_silence"]:
             if e >= groups[-1][1]:
                 groups[-1][1] = e
                 groups[-1][3] = artic_tail
+                groups[-1][4] = sentence_end
         else:
-            groups.append([s, e, soft_head, artic_tail])
+            groups.append([s, e, soft_head, artic_tail, sentence_end])
 
     kept = [
         [
             max(0.0, s - (cfg["head_h"] if soft_head else cfg["head"])),
-            min(duration, e + (cfg["tail_articulation"] if artic_tail else cfg["tail"])),
+            # a sentence end gets room to land before the next line starts
+            min(duration, e + max(cfg["tail_articulation"] if artic_tail else cfg["tail"],
+                                  cfg["sentence_tail"] if sentence_end else 0.0)),
         ]
-        for s, e, soft_head, artic_tail in groups
+        for s, e, soft_head, artic_tail, sentence_end in groups
     ]
     kept = _merge(kept)
+
+    # word timestamps often touch across a real pause: cut the pauses the audio measures, after
+    # padding, leaving small margins past each decay and before each onset
+    if aligned_words:
+        pauses = dialogue.pause_runs(levels.get("quietRuns", []), cfg["split_pause"], full_db, win,
+                                     min(levels["roomToneP99Dbfs"] + 15.0, sounddet.percentile(full_db, 90) - 10.0),
+                                     [(w["start"], w["end"]) for w in aligned_words],
+                                     levels["roomToneP99Dbfs"] + 8.0)
+        ends = sorted((w["end"], w["word"]) for w in aligned_words)
+        def tail_for(left: float) -> float:
+            i = bisect.bisect_right(ends, (left + 0.15, "\uffff")) - 1
+            return cfg["sentence_tail"] if i >= 0 and dialogue.ends_sentence(ends[i][1]) else 0.03
+        kept = dialogue.cut_pauses(kept, [(l, r, tail_for(l)) for l, r in pauses])
 
     # keep markers, mistakes, retakes, and removed fillers strictly out even after padding
     for lab in labels:
@@ -1201,16 +1293,24 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
                 trimmed.append([lab["end"], e])
         kept = trimmed
 
-    kept, fixed, residual = check_edges(kept, full_db, hf_db, win, line, duration)
+    fences = [(lab["start"], lab["end"]) for lab in labels]
+    kept = dialogue.snap_to_valleys(kept, fences, full_db, win)
+    kept = [k for k in kept if k[1] - k[0] > 0.0]
+    kept, fixed, residual = check_edges(kept, full_db, hf_db, win, line, duration, fences)
+    gap_fences = fences + ([(b["start"], b["end"]) for b in breaths] if cfg["remove_breaths"] else [])
+    kept, merged_gaps = dialogue.merge_small_gaps(kept, cfg["min_cut"], gap_fences)
     kept = snap_to_frames(kept, fps, duration)
     breath_labels = [{"start": b["start"], "end": b["end"], "reason": "breath"} for b in breaths]
     ranges = build_ranges(kept, duration, labels + breath_labels, aligned_words, protected, take_groups)
     retake_count = sum(1 for lab in labels if lab["reason"] in ("retake", "mistake"))
     filler_count = sum(1 for lab in labels if lab["reason"] == "filler")
     metrics = join_metrics(ranges, sounds, levels, residual, len(breaths), retake_count, filler_count)
+    metrics["jumpCutsAvoided"] = merged_gaps
+    review = dialogue.review_cut(ranges, aligned_words, full_db, win, levels["roomToneP99Dbfs"], line, duration)
     return {
         "cutRanges": ranges,
         "joinMetrics": metrics,
+        "review": review,
         "tailContactsFixed": fixed,
         "markers": labels,
         "takeGroups": take_groups,
@@ -1320,11 +1420,15 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     hf_db = sounddet.window_db(raw_h, sr)
     levels = sounddet.analyze_levels(full_db, sounddet.WINDOW_MS / 1000.0, line_offset)
     duration = info["durationSec"] or levels["durationSec"]
+    ghost_lines: list[dict[str, Any]] = []
     if words:
         before = len(words)
         words = trim_unsupported_tail(words, levels["sounds"])
         if len(words) < before:
             log(f"Discarded {before - len(words)} low-confidence tokens over trailing room tone")
+        words, ghost_lines = dialogue.clean_transcript(words, levels["sounds"], duration)
+        for g in ghost_lines:
+            log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
     progress(65, f"Planning {level} cut")
     result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
                   markers if markers is not None else DEFAULT_MARKERS,
@@ -1350,6 +1454,8 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         "removedSpans": removed_spans(ranges),
         "markers": result["markers"],
         "takeGroups": result["takeGroups"],
+        "review": result["review"],
+        "ignoredTranscript": ghost_lines,
         "breaths": result["breaths"],
         "protectedMedia": result["protectedMedia"],
         "roomTone": {k: levels[k] for k in ("roomToneMedianDbfs", "roomToneP99Dbfs", "soundLineDbfs")},
@@ -1382,6 +1488,68 @@ def render_ranges(src: Path, ranges_path: Path, out_dir: Path, fade_ms: float = 
     return result
 
 
+def _analysis(src: Path) -> tuple[list[float], list[float], float, dict[str, Any], float]:
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="vibe-review-") as tmpd:
+        full_wav, hf_wav = extract_analysis(src, Path(tmpd))
+        raw, sr = sounddet.read_wav_int16(full_wav)
+        full_db = sounddet.window_db(raw, sr)
+        raw_h, _ = sounddet.read_wav_int16(hf_wav)
+        hf_db = sounddet.window_db(raw_h, sr)
+    win = sounddet.WINDOW_MS / 1000.0
+    levels = sounddet.analyze_levels(full_db, win)
+    return full_db, hf_db, win, levels, len(full_db) * win
+
+
+def review_ranges(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Pre-export review of the current cut (including hand edits) against the source audio."""
+    full_db, _, win, levels, duration = _analysis(src)
+    return dialogue.review_cut(ranges, words, full_db, win, levels["roomToneP99Dbfs"], levels["soundLineDbfs"], duration)
+
+
+def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None,
+                  start: float, end: float, max_pause: float = 0.15) -> dict[str, Any]:
+    """Shorten pauses inside kept speech between `start` and `end` (source seconds).
+
+    Every pause there that runs past `max_pause` is cut down, keeping the word decay before it
+    and the onset after it. Ranges outside the window are returned untouched.
+    """
+    full_db, hf_db, win, levels, duration = _analysis(src)
+    words = words or []
+    quiet_max = min(levels["roomToneP99Dbfs"] + 15.0, sounddet.percentile(full_db, 90) - 10.0)
+    spans = [(w["start"], w["end"]) for w in words]
+    pauses = dialogue.pause_runs(levels["quietRuns"], max(0.2, max_pause), full_db, win, quiet_max, spans,
+                                 levels["roomToneP99Dbfs"] + 8.0)
+    pauses = [(max(p0, start), min(p1, end)) for p0, p1 in pauses if p1 > start and p0 < end]
+    keep_air = max(max_pause, 0.05)
+    out: list[dict[str, Any]] = []
+    cuts = 0
+    for r in sorted(ranges, key=lambda x: x["srcStart"]):
+        if not r["kept"] or r["srcEnd"] <= start or r["srcStart"] >= end:
+            out.append(dict(r))
+            continue
+        pieces = dialogue.cut_pauses([[r["srcStart"], r["srcEnd"]]], pauses, keep_air=keep_air)
+        cuts += len(pieces) - 1
+        kept_pieces, _, _ = check_edges([p for p in pieces], full_db, hf_db, win, levels["soundLineDbfs"], duration)
+        kept_pieces, undone = dialogue.merge_small_gaps(kept_pieces, 0.12, [])
+        cuts -= undone
+        prev_end = None
+        for n, (ps, pe) in enumerate(kept_pieces):
+            if prev_end is not None and ps > prev_end:
+                out.append({"id": f"{r['id']}p{n}", "srcStart": prev_end, "srcEnd": ps, "kept": False, "reason": "silence"})
+            item = dict(r)
+            item.update({"srcStart": ps, "srcEnd": pe})
+            if n:
+                item["id"] = f"{r['id']}k{n}"
+            out.append(item)
+            prev_end = pe
+    ranges_out = finalize_ranges(out, words if words else None)
+    removed_sec = sum(r["srcEnd"] - r["srcStart"] for r in ranges if r["kept"]) - \
+        sum(r["duration"] for r in ranges_out if r["kept"])
+    return {"cutRanges": ranges_out, "pausesShortened": cuts, "removedSec": round(removed_sec, 3),
+            "window": {"startSec": start, "endSec": end}, "maxPauseSec": keep_air}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1412,8 +1580,28 @@ def main() -> None:
     cr.add_argument("--min-silence", type=float, default=1.5)
     cr.add_argument("--min-clip", type=float, default=0.45)
 
+    rv = sub.add_parser("review")
+    rv.add_argument("input")
+    rv.add_argument("--ranges", required=True)
+
+    tg = sub.add_parser("tighten")
+    tg.add_argument("input")
+    tg.add_argument("--ranges", required=True)
+    tg.add_argument("--start", type=float, default=0.0)
+    tg.add_argument("--end", type=float, default=1e9)
+    tg.add_argument("--max-pause", type=float, default=0.15)
+
     args = ap.parse_args()
     try:
+        if args.cmd in ("review", "tighten"):
+            data = json.loads(Path(args.ranges).read_text())
+            ranges = data["cutRanges"] if isinstance(data, dict) else data
+            words = data.get("words") if isinstance(data, dict) else None
+            if args.cmd == "review":
+                emit(review_ranges(Path(args.input), ranges, words))
+            else:
+                emit(tighten_range(Path(args.input), ranges, words, args.start, args.end, args.max_pause))
+            return
         if args.cmd == "cut":
             markers = [m.strip() for m in args.markers.split(",") if m.strip()]
             auto_retakes = False if args.no_auto_retakes else None

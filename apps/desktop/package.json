@@ -1,6 +1,6 @@
 {
   "name": "@vibe-edit/desktop",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "private": true,
   "description": "Vibe Edit standalone desktop app powered by Tauri 2",
   "scripts": {

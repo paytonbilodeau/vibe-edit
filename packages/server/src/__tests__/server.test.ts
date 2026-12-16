@@ -60,7 +60,7 @@ before(() => {
   makeClip(other, 330);
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 describe("projects and media", () => {
   test("timeline rates agree across slightly irregular proxies and real fractional sources", () => {
@@ -384,14 +384,19 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     }
   });
 
-  test("connect-mcp writes config with .bak backup", async () => {
+  test("connect-mcp writes config, backs up before changes, and is idempotent", async () => {
     const first = await json<{ ok: boolean; configPath: string; backupPath?: string }>(await send("POST", "/api/setup/agents/cursor/connect-mcp"));
     assert.equal(first.ok, true);
     assert.equal(first.backupPath, undefined);
     const cfg = JSON.parse(readFileSync(first.configPath, "utf8"));
     assert.deepEqual(cfg.mcpServers["vibe-edit"].args.slice(-1), ["mcp"]);
-    const second = await json<{ backupPath?: string }>(await send("POST", "/api/setup/agents/cursor/connect-mcp"));
-    assert.ok(second.backupPath && existsSync(second.backupPath));
+    const second = await json<{ backupPath?: string; action: string }>(await send("POST", "/api/setup/agents/cursor/connect-mcp"));
+    assert.equal(second.action, "unchanged");
+    assert.equal(second.backupPath, undefined);
+    cfg.mcpServers["vibe-edit"].command = "/moved/node";
+    writeFileSync(first.configPath, JSON.stringify(cfg));
+    const third = await json<{ backupPath?: string }>(await send("POST", "/api/setup/agents/cursor/connect-mcp"));
+    assert.ok(third.backupPath && existsSync(third.backupPath));
 
     const toml = path.join(paths.userHome, ".codex", "config.toml");
     mkdirSync(path.dirname(toml), { recursive: true });

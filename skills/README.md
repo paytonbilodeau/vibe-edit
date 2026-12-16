@@ -21,13 +21,17 @@ Every skill in this folder is a plain Markdown `SKILL.md` file. Install the enti
 
 | Skill | Trigger | What it does |
 | --- | --- | --- |
-| [`vibe-edit-dialogue-pass`](vibe-edit-dialogue-pass/SKILL.md) | `/dialogue-pass` | Articulation-safe pause, false-start, best-take & filler cleanup plus acoustic join audit. |
+| [`vibe-edit-dialogue-pass`](vibe-edit-dialogue-pass/SKILL.md) | `/dialogue-pass` | Word-ending-safe cleanup of pauses, false starts, reworded restarts and fillers, with the pre-export cut review. |
 | [`vibe-edit-feedback`](vibe-edit-feedback/SKILL.md) | Revision brief | Turns timestamped feedback notes, circled frame PNGs, and Vibe Feedback briefs into single-pass edits and permanent rules. |
 | [`vibe-edit-clips`](vibe-edit-clips/SKILL.md) | `/clips` | Extracts 3 to 5 standalone 15 to 60 second vertical 9:16 shorts from a locked long-form video without touching the main edit. |
 | [`vibe-edit-multicam`](vibe-edit-multicam/SKILL.md) | `/multi-cam` | Cross-correlation audio sync across 2+ cameras, clock-drift detection, active-speaker switching, and color matching. |
 | [`vibe-edit-split-edits`](vibe-edit-split-edits/SKILL.md) | `/split-edits` | J-cuts and L-cuts so the next voice leads into its shot or dialogue carries over B-roll and reactions. |
 | [`vibe-edit-speed-waits`](vibe-edit-speed-waits/SKILL.md) | `/speed-through-waits` | Detects static loading/install stretches and speeds them up (4x-12x) while keeping surrounding speech at 1.0x. |
-| [`vibe-edit-hook-fit`](vibe-edit-hook-fit/SKILL.md) | `/hook` | Picks the strongest later payoff as a cold-open hook and trims an edit cleanly to a target runtime. |
+| [`vibe-edit-hook-fit`](vibe-edit-hook-fit/SKILL.md) | `/hook`, `/fit-length` | Scores cold-open hook lines and fits the cut to a target runtime by dropping whole low-value sentences. |
+| [`vibe-edit-tighten-pauses`](vibe-edit-tighten-pauses/SKILL.md) | `/tighten-pauses-here` | Shortens the pauses in one stretch of the cut only, keeping word endings and onsets. |
+| [`vibe-edit-sponsor-segue`](vibe-edit-sponsor-segue/SKILL.md) | `/sponsor-segue` | Finds sponsor reads and lands clean segues into and out of them. |
+| [`vibe-edit-even-levels`](vibe-edit-even-levels/SKILL.md) | `/even-levels` | Rides each spoken phrase toward one level, with every move in a pause, before the master. |
+| [`vibe-edit-final-review`](vibe-edit-final-review/SKILL.md) | `/final-review` | Pre-export pass over joins, endings, pauses, levels, picture, captions and QA. |
 
 ## Sound & Color
 

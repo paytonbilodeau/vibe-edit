@@ -2,6 +2,48 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.0.0] - 2026-12-16
+
+### Cutting that keeps every word
+- **Cuts follow the real sound:** Each word's end grows to its measured decay. Stop consonants keep their release even after a short closure tick, and soft onsets (`h`, `f`, `s`, `w`) are kept. Breaths are not mistaken for releases.
+- **Sentence ends get room:** After a sentence ends, the cut keeps a short tail of air (0.12 s Tight, 0.18 s Balanced, 0.25 s Conservative), so joins no longer sound rushed.
+- **Pauses are cut after padding:** Long pauses are measured and shortened after word padding is applied, with their own tail margin, so the Tight level trims air without clipping endings.
+- **Redo removal:** When a spoken retake marker (such as "cut cut") follows a short fragment and the next sentence rewords the previous one, the whole first attempt is removed, not just the fragment.
+- **Measured against 1.5.2 and 2.0.0:** On five real recordings at Tight, clipped word endings fell from 6, 9, 7, 10 and 3 (1.5.2) and 0, 1, 1, 3 and 0 (2.0.0) to at most 1 per recording, and in the final blind listening round the new cuts were preferred in all three pairs.
+
+### Cut review, tighten, fit, hooks and sponsors
+- `vibe_review_cut` checks the current cut before export: joins inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny kept pieces, each with a source time, severity and plain message.
+- `vibe_tighten_range` shortens pauses in a chosen range only. `vibe_fit_length` reaches a target length by dropping whole low-value sentences while protecting the opening and closing lines.
+- `vibe_find_hooks` ranks cold-open lines from later in the video, and `vibe_find_sponsor_segments` finds sponsor reads with where to segue in and where to return.
+- Studio's new **Checks** panel runs all of these and seeks to each flagged moment. New skills: `/final-review`, `/tighten-pauses`, `/sponsor-segue`.
+
+### Audio
+- **Even levels:** Each spoken phrase rides toward one level (median-referenced, limited to plus or minus 6 dB, with a dead band) with gain moves placed in the pauses and a limiter on the output. Video is copied untouched. `vibe_measure_levels` reports the spread first. Available in Studio Checks, MCP, CLI (`levels`, `even-levels`) and the new `/even-levels` skill.
+- **Mono stays mono:** Transitions, J and L cuts, and picture in picture keep a mono dialogue track mono.
+
+### One library, live in Studio
+- Studio, the desktop app, the CLI and every MCP client share one library folder. A running server announces itself in `server.json`, and edits made by any AI appear in the open Studio within a second or two.
+- `vibe-edit migrate` brings projects from older per-folder libraries. `vibe-edit diagnose` writes a problem report with no media or transcripts.
+- Each bundled skill is also an MCP prompt.
+
+### Sources, imports and deliverables
+- Project assets (copy, link or reference), link import, watch folders, caption import (SRT and VTT), web page capture (headless Chrome when Playwright is not installed), openly licensed image search with attribution, local narration voices, and clip fetches from public video pages, all marked for review where the license needs a look.
+- New exports: Premiere XML, chapters with a description block, size estimates and `.3dl` LUTs.
+
+### Edit plan and mixes
+- One reviewable timeline of edits per mix: zooms, B-roll, graphics, captions, titles, transitions, speed, music and sound effects, pinned to source words so they survive cut changes.
+- Keep, reject or reopen each edit, preview before and after, undo and redo up to 50 steps, validate, and render the whole plan in one pass. Separate mixes for 16:9, 9:16 and other formats.
+- Studio's **Edits** view in Finish reviews the plan.
+
+### Setup
+- Per-platform detection grouped by Core, Speech and audio, Motion and 3D, Framing and sources, and AI clients, with versions and what each tool unlocks.
+- Installs are dry runs until confirmed. Steps that need a password hand back the exact command. Large apps link to their official downloads.
+- One-command starters for HTML, Three.js, Blender, HyperFrames and Remotion each render a 3 second test plate. `connect` adds the MCP server to Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok, VS Code, Windsurf and Zed, with a backup of any changed config.
+
+### Tools and tests
+- 106 MCP tools (from 66) with read-only, destructive and open-world annotations on every tool, and 32 skills.
+- `scripts/smoke_all_tools.mjs` calls every MCP tool against a real project (99 pass, the rest need optional tools or `--network`).
+
 ## [2.0.0] - 2026-12-15
 
 ### Articulation-Safe Cutting & Automatic Best-Take Picker

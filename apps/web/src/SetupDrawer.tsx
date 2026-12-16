@@ -1,341 +1,420 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Plug, Download, Sparkles, FolderPlus, Layers } from "lucide-react";
-import type {
-  ToolCheckResult,
-  ToolCategory,
-  AgentConnectionStatus,
-  SkillSummary,
-} from "@vibe-edit/shared";
+import { Copy, Download, ExternalLink, FolderPlus, Play, Plug, RefreshCw, Wrench } from "lucide-react";
+import type { AiClientStatus, SetupReport, ToolCheckResult, ToolInstallPlan, ToolStatus } from "@vibe-edit/shared";
 import { Progress, Sheet } from "./components";
 import { api, useStudio } from "./studio";
 
-export type SetupData = {
-  tools: ToolCheckResult[];
-  categories?: ToolCategory[];
-  aiPrompts?: Record<string, string>;
-  computeTips: Record<string, string>;
+export type SetupData = SetupReport;
+
+const TABS = [
+  { id: "core", label: "Core" },
+  { id: "audio_speech", label: "Speech and audio" },
+  { id: "motion_3d", label: "Motion and 3D" },
+  { id: "pro_media", label: "Framing and sources" },
+  { id: "clients", label: "AI clients" },
+] as const;
+type TabId = (typeof TABS)[number]["id"];
+
+const STATUS: Record<ToolStatus, string> = {
+  ok: "Ready",
+  missing: "Not installed",
+  outdated: "Update needed",
+  broken: "Broken",
+  inactive: "Not active",
+  not_applicable: "Not for this computer",
 };
 
-const STARTERS: Array<{ id: "threejs" | "html" | "blender" | "hyperframes" | "remotion"; label: string; sub: string }> = [
-  { id: "threejs", label: "Three.js 3D", sub: "WebGL alpha plate" },
-  { id: "html", label: "HTML Graphic", sub: "Seekable lower-third" },
-  { id: "blender", label: "Blender bpy", sub: "Headless 3D script" },
-  { id: "hyperframes", label: "HyperFrames", sub: "HTML video engine" },
-  { id: "remotion", label: "Remotion", sub: "React composition" },
-];
+const STARTERS = [
+  { id: "html", label: "HTML" },
+  { id: "threejs", label: "Three.js" },
+  { id: "blender", label: "Blender" },
+  { id: "hyperframes", label: "HyperFrames" },
+  { id: "remotion", label: "Remotion" },
+] as const;
 
-export function SetupDrawer({
-  close,
-  onReady,
-}: {
-  close: () => void;
-  onReady: (v: boolean) => void;
-}) {
-  const { run, launch, busy, job, error: actionError } = useStudio(),
-    [tools, setTools] = useState<SetupData>(),
-    [agents, setAgents] = useState<AgentConnectionStatus[]>([]),
-    [skills, setSkills] = useState<SkillSummary[]>([]),
+/** A pending action waiting for the user to approve the exact commands or file changes. */
+interface Pending {
+  key: string;
+  title: string;
+  lines: string[];
+  notes: string[];
+  confirmLabel: string;
+  run: () => Promise<unknown>;
+}
+
+function Plan({ plan }: { plan: ToolInstallPlan }) {
+  if (!plan.commandLines.length && !plan.downloadUrl && !plan.notes.length) return null;
+  return (
+    <div className="setup-plan">
+      <span className="setup-plan-label">{plan.commandLines.length ? "Dry run: these commands would run" : "Manual step"}</span>
+      {plan.commandLines.map((l) => (
+        <code key={l}>{l}</code>
+      ))}
+      {plan.downloadUrl && (
+        <a href={plan.downloadUrl} target="_blank" rel="noreferrer">
+          {plan.downloadUrl} <ExternalLink size={12} />
+        </a>
+      )}
+      {plan.notes.slice(0, 2).map((n) => (
+        <small key={n}>{n}</small>
+      ))}
+    </div>
+  );
+}
+
+function DocsLink({ href }: { href: string }) {
+  return (
+    <a className="setup-docs" href={href} target="_blank" rel="noreferrer" title="Docs">
+      Docs <ExternalLink size={11} />
+    </a>
+  );
+}
+
+function StatusPill({ status, label }: { status: string; label: string }) {
+  return <span className={"setup-pill " + status}>{label}</span>;
+}
+
+export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v: boolean) => void }) {
+  const { run, launch, busy, job, id: projectId, error: actionError } = useStudio(),
+    [report, setReport] = useState<SetupData>(),
+    [tab, setTab] = useState<TabId>("core"),
+    [pending, setPending] = useState<Pending | null>(null),
     [message, setMessage] = useState(""),
-    [tab, setTab] = useState("Core & Audio"),
     [error, setError] = useState(""),
+    [starter, setStarter] = useState<{ dir: string; template: string; warnings: string[] } | null>(null),
     [revision, setRevision] = useState(0);
 
   useEffect(() => {
     let live = true;
-    Promise.all([
-      api<SetupData>("setup/tools"),
-      api<{ agents: AgentConnectionStatus[] }>("setup/agents"),
-      api<{ skills: SkillSummary[] }>("skills").catch(() => ({ skills: [] })),
-    ])
-      .then(([t, a, s]) => {
-        if (live) {
-          setTools(t);
-          setAgents(a.agents);
-          setSkills(s.skills);
-          onReady(
-            t.tools.length > 0 &&
-              t.tools.filter((x) => x.required).every((x) => x.installed),
-          );
-          setError("");
-        }
+    api<SetupData>("setup/tools")
+      .then((r) => {
+        if (!live) return;
+        setReport(r);
+        onReady(Boolean(r.summary?.ready));
+        setError(r.error ?? "");
       })
-      .catch((e) => live && setError(e.message));
+      .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };
   }, [job?.status, revision, onReady]);
 
-  async function copy(text: string) {
+  async function copy(text: string, what = "Copied") {
     await navigator.clipboard.writeText(text);
-    setMessage("Copied to clipboard.");
+    setMessage(`${what} to the clipboard.`);
   }
 
-  const byId = new Map((tools?.tools ?? []).map((t) => [t.id, t]));
-  const categories = tools?.categories ?? [];
-  const coreCats = categories.filter((c) => c.id === "core" || c.id === "audio_speech");
-  const motionCats = categories.filter((c) => c.id === "motion_3d" || c.id === "pro_media");
+  const setupJob = job?.kind === "setup_tool" ? job : null;
+  const byId = new Map((report?.tools ?? []).map((t) => [t.id, t]));
 
-  function renderToolList(cats: ToolCategory[]) {
-    if (!tools && !error) return <p>Checking installed tools…</p>;
-    return cats.map((cat) => (
-      <div className="stack" key={cat.id}>
-        <div>
-          <h3>{cat.title}</h3>
-          <small>{cat.description}</small>
+  function askInstall(t: ToolCheckResult, method?: string, plan?: ToolInstallPlan | null) {
+    const p = plan ?? t.install;
+    if (!p) return;
+    setMessage("");
+    setPending({
+      key: t.id,
+      title: `${t.action === "repair" ? "Repair" : "Install"} ${t.name}`,
+      lines: p.commandLines,
+      notes: p.needsSudo ? [...p.notes, "This needs admin rights. If it stops at a password prompt, run the command yourself."] : p.notes,
+      confirmLabel: "Run these commands",
+      run: () => launch(`setup/tools/${t.id}/install`, { confirm: true, ...(method ? { method } : {}) }),
+    });
+  }
+
+  async function askRecommended() {
+    const plan = await api<{ commandLines: string[]; message: string; tools?: unknown[] }>("setup/tools/recommended/install", "POST", {});
+    if (!plan.commandLines.length) {
+      setMessage(plan.message);
+      return;
+    }
+    setPending({
+      key: "recommended",
+      title: "Install the recommended core set",
+      lines: plan.commandLines,
+      notes: [plan.message],
+      confirmLabel: "Run these commands",
+      run: () => launch("setup/tools/recommended/install", { confirm: true }),
+    });
+  }
+
+  async function askConnect(target: string, label: string) {
+    type One = { ok: boolean; action?: string; message: string; configPath?: string };
+    const res = await api<One & { results?: Record<string, One> }>(`setup/clients/${target}/connect`, "POST", { dryRun: true });
+    const rows = res.results ? Object.values(res.results) : [res];
+    const changes = rows.filter((r) => r.ok && r.action !== "unchanged");
+    if (!changes.length) {
+      setMessage(rows.map((r) => r.message).join(" ") || res.message);
+      return;
+    }
+    setPending({
+      key: "connect-" + target,
+      title: `Connect ${label}`,
+      lines: changes.map((r) => r.configPath ?? ""),
+      notes: ["Each file is backed up first. Other servers in it are kept.", ...rows.filter((r) => !r.ok).map((r) => r.message)],
+      confirmLabel: "Write these files",
+      run: async () => {
+        const done = await api<{ message: string }>(`setup/clients/${target}/connect`, "POST", {});
+        setMessage(done.message);
+        setRevision((v) => v + 1);
+      },
+    });
+  }
+
+  function confirmBox(key: string) {
+    if (!pending || pending.key !== key) return null;
+    return (
+      <div className="setup-confirm" role="group" aria-label={pending.title}>
+        <strong>{pending.title}</strong>
+        {pending.lines.map((l) => (
+          <code key={l}>{l}</code>
+        ))}
+        {pending.notes.filter(Boolean).map((n) => (
+          <small key={n}>{n}</small>
+        ))}
+        <div className="toolbar">
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const p = pending;
+                setPending(null);
+                await p.run();
+              })
+            }
+          >
+            <Play size={14} /> {pending.confirmLabel}
+          </button>
+          <button onClick={() => setPending(null)}>Cancel</button>
+          {pending.lines.length > 0 && (
+            <button onClick={() => void run(() => copy(pending.lines.join("\n"), "Commands copied"))}>
+              <Copy size={14} /> Copy
+            </button>
+          )}
         </div>
-        {cat.tools.map((tid) => {
-          const t = byId.get(tid);
-          if (!t) return null;
-          return (
-            <article className="setup-item" key={t.id}>
-              <div className="between">
-                <strong>
-                  <i className={"dot " + (t.installed ? "ready" : "")} />
-                  {t.name}
-                </strong>
-                <code>
-                  {t.installed
-                    ? t.version || "Installed"
-                    : t.required
-                      ? "Required"
-                      : "Optional"}
-                </code>
-              </div>
-              <small>{t.license}</small>
-              {!t.installed && (
-                <>
-                  <code className="command">{t.installHint}</code>
-                  <div className="toolbar">
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void run(() =>
-                          launch("setup/tools/" + t.id + "/install"),
-                        )
-                      }
-                    >
-                      <Download size={14} />
-                      Install
-                    </button>
-                    <button
-                      onClick={() => void run(() => copy(t.installHint))}
-                    >
-                      <Copy size={14} />
-                      Copy command
-                    </button>
-                  </div>
-                </>
-              )}
-            </article>
-          );
-        })}
       </div>
-    ));
+    );
   }
+
+  function toolRow(t: ToolCheckResult) {
+    const status = (t.status ?? (t.installed ? "ok" : "missing")) as ToolStatus;
+    const plan = t.install;
+    const needsWork = status !== "ok" && status !== "not_applicable";
+    const isDownload = plan && !plan.commandLines.length && plan.downloadUrl;
+    return (
+      <article className={"setup-row " + status} key={t.id}>
+        <div className="setup-row-head">
+          <strong>{t.name}</strong>
+          {t.version && status !== "missing" && <code>{t.version}</code>}
+          {t.docsUrl && <DocsLink href={t.docsUrl} />}
+          <StatusPill status={status} label={STATUS[status]} />
+        </div>
+        {t.unlocks && <p className="setup-unlocks">{t.unlocks}</p>}
+        {needsWork && t.detail && <small className={"setup-detail " + (status === "missing" ? "" : "warn")}>{t.detail}</small>}
+        {needsWork && plan && <Plan plan={plan} />}
+        {needsWork && plan && (plan.commandLines.length > 0 || isDownload) && (
+        <div className="toolbar">
+          {plan.commandLines.length > 0 && (
+            <button disabled={busy} onClick={() => askInstall(t)}>
+              {t.action === "repair" ? <Wrench size={14} /> : <Download size={14} />}
+              {t.action === "repair" ? "Repair" : "Install"}
+            </button>
+          )}
+          {isDownload && (
+            <a className="button-link" href={plan.downloadUrl} target="_blank" rel="noreferrer">
+              <Download size={14} /> Download
+            </a>
+          )}
+          {isDownload && t.packageManagerInstall?.commandLines.length ? (
+            <button disabled={busy} onClick={() => askInstall(t, "package_manager", t.packageManagerInstall)}>
+              <Download size={14} /> Use {t.packageManagerInstall.manager ?? "package manager"}
+            </button>
+          ) : null}
+        </div>
+        )}
+        {confirmBox(t.id)}
+      </article>
+    );
+  }
+
+  function clientRow(c: AiClientStatus) {
+    const [state, label] = c.current
+      ? ["ok", "Connected"]
+      : c.configured
+        ? ["outdated", "Other install"]
+        : c.detected
+          ? ["missing", "Not connected"]
+          : ["not_applicable", "Not found"];
+    return (
+      <article className={"setup-row " + state} key={c.id}>
+        <div className="setup-row-head">
+          <strong>{c.name}</strong>
+          <code>{c.format.toUpperCase()}</code>
+          <DocsLink href={c.docsUrl} />
+          <StatusPill status={state} label={label} />
+        </div>
+        <small className="setup-path">{c.configPath}</small>
+        {c.configError && <small className="setup-detail">{c.configError}</small>}
+        {c.skillsDir && <small>Skills: {c.skillsInstalled ? "installed" : "not installed"} in {c.skillsDir}</small>}
+        {!c.current && (
+          <div className="toolbar">
+            <button disabled={busy} onClick={() => void run(() => askConnect(c.id, c.name))}>
+              <Plug size={14} /> {c.configured ? "Update" : "Connect"}
+            </button>
+          </div>
+        )}
+        {confirmBox("connect-" + c.id)}
+      </article>
+    );
+  }
+
+  const group = report?.groups.find((g) => g.id === tab);
+  const rows = (group?.tools ?? []).map((tid) => byId.get(tid)).filter((t): t is ToolCheckResult => Boolean(t));
+  const missingCore = report?.recommended.missing ?? [];
+  const clients = [...(report?.clients ?? [])].sort((a, b) => Number(b.detected) - Number(a.detected));
+  const detectedOpen = clients.filter((c) => c.detected && !c.current).length;
+  const starterResult =
+    setupJob?.status === "succeeded" ? (setupJob.result as { outputPath?: string; importedPath?: string } | undefined) : undefined;
 
   return (
-    <Sheet title="Creative Stack & AI Setup" close={close}>
-      <div className="sheet-body stack">
-        <div className="segments">
-          {["Core & Audio", "Motion & 3D", "AI & Skills", "Compute"].map((t) => (
-            <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
-              {t}
+    <Sheet title="Setup" close={close}>
+      <div className="sheet-body stack setup">
+        <div className="between setup-summary">
+          <span>
+            <i className={"dot " + (report?.summary.ready ? "ready" : "")} />
+            {report ? (report.summary.ready ? "Ready to edit" : "Core tools missing") : "Checking this computer"}
+            {report && <small> {report.summary.ok} ready, {report.summary.missing} not installed</small>}
+          </span>
+          <button className="icon-button" aria-label="Check again" title="Check again" disabled={busy} onClick={() => setRevision((v) => v + 1)}>
+            <RefreshCw size={15} />
+          </button>
+        </div>
+        <div className="segments" role="tablist">
+          {TABS.map((t) => (
+            <button key={t.id} role="tab" aria-pressed={t.id === tab} aria-selected={t.id === tab} onClick={() => setTab(t.id)}>
+              {t.label}
             </button>
           ))}
         </div>
         {(error || actionError) && <p role="alert">{error || actionError}</p>}
         {message && <p role="status">{message}</p>}
-        {job?.kind === "setup_tool" && <Progress />}
-
-        {tab === "Core & Audio" && renderToolList(coreCats)}
-
-        {tab === "Motion & 3D" && (
-          <>
-            <article className="setup-item">
-              <div className="between">
-                <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <FolderPlus size={14} />
-                  <span>Scaffold a starter scene</span>
-                </strong>
-                <small className="tag">Ready to render</small>
-              </div>
-              <p>Create a working starter in your workspace for Three.js, HTML motion graphics, Blender 3D, HyperFrames, or Remotion.</p>
-              <div className="toolbar">
-                {STARTERS.map((st) => (
-                  <button
-                    key={st.id}
-                    disabled={busy}
-                    title={st.sub}
-                    onClick={() =>
-                      void run(async () => {
-                        const res = await api<{ outDir: string; nextCommand: string }>(
-                          "setup/scaffold",
-                          "POST",
-                          { template: st.id },
-                        );
-                        setMessage(`Created ${st.label} starter at ${res.outDir}`);
-                      })
-                    }
-                  >
-                    {st.label}
-                  </button>
-                ))}
-              </div>
-            </article>
-            {renderToolList(motionCats)}
-          </>
+        {setupJob && <Progress />}
+        {setupJob && (setupJob.status === "running" || setupJob.status === "failed") && setupJob.logs.length > 0 && (
+          <pre className="setup-log">{setupJob.logs.slice(-6).join("\n")}</pre>
         )}
+        {starterResult?.outputPath && (
+          <p role="status">
+            Plate ready: <code>{starterResult.importedPath ?? starterResult.outputPath}</code>
+          </p>
+        )}
+        {!report && !error && <p>Checking installed tools...</p>}
 
-        {tab === "AI & Skills" && (
-          <>
-            <h3>Connect MCP &amp; Install Skills</h3>
-            <p>
-              Use any AI subscription you already pay for. Vibe Edit exposes 65 MCP tools and{" "}
-              {skills.length || 28} portable editing skills with zero extra API keys.
-            </p>
-            <div className="toolbar" style={{ padding: 0 }}>
-              <button
-                className="primary"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    const res = await api<{ message: string }>(
-                      "setup/agents/all/connect-mcp",
-                      "POST",
-                      {},
-                    );
-                    setMessage(res.message);
-                    setRevision((v) => v + 1);
-                  })
-                }
-              >
-                <Plug size={14} /> Connect MCP (All clients)
-              </button>
-              <button
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    const res = await api<{ message: string }>(
-                      "setup/skills/all/install",
-                      "POST",
-                      {},
-                    );
-                    setMessage(res.message);
-                  })
-                }
-              >
-                <Layers size={14} /> Install {skills.length || 28} Skills (All)
-              </button>
+        {tab === "core" && report && (
+          <article className="setup-card">
+            <div className="between">
+              <strong>Recommended core set</strong>
+              <StatusPill status={missingCore.length ? "missing" : "ok"} label={missingCore.length ? `${missingCore.length} to install` : "Installed"} />
             </div>
-            {agents.map((a) => (
-              <article className="setup-item" key={a.id + a.name}>
-                <div className="between">
-                  <strong>{a.name}</strong>
-                  <small>{a.detected ? "Detected" : "Not detected"}</small>
-                </div>
-                <p>{a.notes}</p>
-                {a.id !== "manual" && (
-                  <div className="toolbar">
-                    <button
-                      disabled={busy || a.mcpConfigured}
-                      onClick={() =>
-                        void run(async () => {
-                          const res = await api<{ message: string }>(
-                            "setup/agents/" + a.id + "/connect-mcp",
-                            "POST",
-                            {},
-                          );
-                          setMessage(res.message);
-                          setRevision((v) => v + 1);
-                        })
-                      }
-                    >
-                      {a.mcpConfigured ? <Check size={14} /> : <Plug size={14} />}{" "}
-                      {a.mcpConfigured ? "MCP Connected" : "Connect MCP"}
-                    </button>
-                    {["claude", "codex", "antigravity", "cursor"].includes(a.id) && (
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          void run(async () => {
-                            const res = await api<{ message: string }>(
-                              "setup/skills/" + a.id + "/install",
-                              "POST",
-                              {},
-                            );
-                            setMessage(res.message);
-                          })
-                        }
-                      >
-                        <Sparkles size={14} /> Install skills
-                      </button>
-                    )}
-                  </div>
-                )}
-              </article>
-            ))}
-            <article className="setup-item">
-              <strong>Let your AI set up the full Creative Stack</strong>
-              <p>Paste this prompt into Claude, Codex, Antigravity, Cursor, or Grok to install missing tools and verify MCP + skills.</p>
+            <p>{report.recommended.ids.map((i) => byId.get(i)?.name ?? i).join(", ")}</p>
+            {missingCore.length > 0 && (
               <div className="toolbar">
-                <button
-                  onClick={() =>
-                    void run(() =>
-                      copy(
-                        tools?.aiPrompts?.full_stack ||
-                          "Run `vibe-edit doctor --json`, install missing Creative Stack tools (FFmpeg, Python, Whisper, Remotion, HyperFrames, Three.js, Playwright, Blender), connect MCP, and install Vibe Edit skills.",
-                      ),
-                    )
-                  }
-                >
-                  <Copy size={14} /> Copy full-stack AI prompt
-                </button>
-                <button
-                  onClick={() =>
-                    void run(() =>
-                      copy(
-                        tools?.aiPrompts?.motion_3d ||
-                          "Set up HyperFrames, Remotion, Three.js, Playwright Chromium, and Blender for Vibe Edit and verify with `vibe-edit doctor`.",
-                      ),
-                    )
-                  }
-                >
-                  <Copy size={14} /> Copy 3D &amp; Motion prompt
+                <button className="primary" disabled={busy} onClick={() => void run(askRecommended)}>
+                  <Download size={14} /> Install recommended
                 </button>
               </div>
-            </article>
-          </>
+            )}
+            {confirmBox("recommended")}
+          </article>
         )}
 
-        {tab === "Compute" && (
-          <>
-            <h3>100% free local editing</h3>
-            <p>
-              {tools?.computeTips.local} Pause background renders while
-              recording in OBS to reduce heat and dropped frames.
-            </p>
-            <h3>Optional cloud offload</h3>
-            <p>
-              Use your own account. Check current credits and pricing before
-              starting a machine.
-            </p>
-            {[
-              ["Modal", "https://modal.com/pricing", "modal"],
-              ["Boat.dev", "https://boat.dev", "boat"],
-              ["Hetzner VPS", "https://www.hetzner.com/cloud/", "vps"],
-            ].map(([name, url, k]) => (
-              <article className="setup-item" key={k}>
-                <a target="_blank" rel="noreferrer" href={url}>
-                  {name} ↗
-                </a>
-                <p>
-                  {tools?.computeTips[k] ||
-                    (k === "modal"
-                      ? "See eligibility for the $30 free starter credit."
-                      : "Bring your own compute account.")}
-                </p>
-              </article>
+        {tab === "motion_3d" && (
+          <article className="setup-card">
+            <div className="between">
+              <strong className="setup-title">
+                <FolderPlus size={14} /> Starters
+              </strong>
+              <small className="tag">3 second test plate</small>
+            </div>
+            <p>A runnable starter in your workspace. Render its plate to check the stack end to end{projectId ? "; the plate is added to this project's exports" : ""}.</p>
+            <div className="toolbar">
+              {STARTERS.map((s) => (
+                <button
+                  key={s.id}
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      const res = await api<{ outDir: string; warnings?: string[] }>("setup/scaffold", "POST", { template: s.id });
+                      setStarter({ dir: res.outDir, template: s.label, warnings: res.warnings ?? [] });
+                      setMessage("");
+                    })
+                  }
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+            {starter && (
+              <div className="setup-confirm">
+                <strong>{starter.template} starter created</strong>
+                <code>{starter.dir}</code>
+                {starter.warnings.map((w) => (
+                  <small key={w}>{w}</small>
+                ))}
+                <div className="toolbar">
+                  <button
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void run(() => launch("setup/starters/render", { dir: starter.dir, ...(projectId ? { projectId } : {}) }))}
+                  >
+                    <Play size={14} /> Render test plate
+                  </button>
+                  <button onClick={() => void run(() => copy(starter.dir, "Folder path copied"))}>
+                    <Copy size={14} /> Copy path
+                  </button>
+                </div>
+              </div>
+            )}
+          </article>
+        )}
+
+        {tab !== "clients" && rows.map(toolRow)}
+
+        {tab === "core" && report && report.encoders.length > 0 && (
+          <article className="setup-card">
+            <strong>Hardware encoders</strong>
+            {report.encoders.map((e) => (
+              <div className="between setup-encoder" key={e.id}>
+                <span>{e.name}</span>
+                <StatusPill
+                  status={e.usable ? "ok" : e.compiled.length ? "broken" : "not_applicable"}
+                  label={e.usable ? "Works" : e.compiled.length ? "Built in, not working" : "Not in this FFmpeg"}
+                />
+              </div>
             ))}
+            <small>{report.computeTips.local}</small>
+          </article>
+        )}
+
+        {tab === "clients" && report && (
+          <>
+            <article className="setup-card">
+              <strong>Connect your AI</strong>
+              <p>Adds the Vibe Edit MCP server to each app in its own config format and installs the editing skills. Files are backed up first.</p>
+              <div className="toolbar">
+                <button className="primary" disabled={busy || !detectedOpen} onClick={() => void run(() => askConnect("detected", "every detected app"))}>
+                  <Plug size={14} /> Connect detected ({detectedOpen})
+                </button>
+                <button onClick={() => void run(() => copy(report.setupPrompt, "Setup prompt copied"))}>
+                  <Copy size={14} /> Copy setup prompt
+                </button>
+              </div>
+              {confirmBox("connect-detected")}
+              <details>
+                <summary>Setup prompt for any AI with a terminal</summary>
+                <pre>{report.setupPrompt}</pre>
+              </details>
+            </article>
+            {clients.map(clientRow)}
           </>
         )}
       </div>

@@ -101,6 +101,8 @@ const today = () => new Date().toISOString().slice(0, 10);
 export class ProjectStore extends EventEmitter {
   private cache = new Map<string, ProjectState>();
   private locks = new Map<string, Promise<unknown>>();
+  /** project.json identity (inode, size, mtime) when cached: another process may share this home. */
+  private sigs = new Map<string, string>();
 
   constructor(readonly paths: Paths) {
     super();
@@ -127,17 +129,52 @@ export class ProjectStore extends EventEmitter {
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
+  private async sig(id: string): Promise<string | null> {
+    try {
+      const st = await fs.stat(path.join(this.dir(id), "project.json"));
+      return `${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      return null;
+    }
+  }
+
   async get(id: string): Promise<ProjectState | null> {
     if (!/^[\w-]+$/.test(id)) return null;
     const cached = this.cache.get(id);
-    if (cached) return cached;
+    const sig = await this.sig(id);
+    if (cached && sig === this.sigs.get(id)) return cached;
+    if (!sig) {
+      this.cache.delete(id);
+      this.sigs.delete(id);
+      return null;
+    }
     try {
       const p = JSON.parse(await fs.readFile(path.join(this.dir(id), "project.json"), "utf8")) as ProjectState;
       hydrateVersions(p);
       this.cache.set(id, p);
+      this.sigs.set(id, sig);
       return p;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Pick up projects another process created, changed or deleted in this home and emit
+   * "project" / "delete" so open Studios refresh. The first call only primes the cache.
+   */
+  async refresh(emit = true): Promise<void> {
+    const ids = existsSync(this.paths.projectsDir) ? await fs.readdir(this.paths.projectsDir) : [];
+    for (const id of ids) {
+      const before = this.cache.get(id);
+      const p = await this.get(id);
+      if (emit && p && p !== before) this.emit("project", p);
+    }
+    for (const id of [...this.cache.keys()]) {
+      if (ids.includes(id) && (await this.sig(id))) continue;
+      this.cache.delete(id);
+      this.sigs.delete(id);
+      if (emit) this.emit("delete", id);
     }
   }
 
@@ -151,6 +188,7 @@ export class ProjectStore extends EventEmitter {
       p.updatedAt = new Date().toISOString();
       await writeAtomic(path.join(this.dir(id), "project.json"), JSON.stringify(p, null, 2));
       this.cache.set(id, p);
+      this.sigs.set(id, (await this.sig(id)) ?? "");
       this.emit("project", p);
       return p;
     });
@@ -192,6 +230,7 @@ export class ProjectStore extends EventEmitter {
     await fs.mkdir(path.join(this.dir(id), "versions", "objects"), { recursive: true });
     await writeAtomic(path.join(this.dir(id), "project.json"), JSON.stringify(project, null, 2));
     this.cache.set(id, project);
+    this.sigs.set(id, (await this.sig(id)) ?? "");
     await this.logDecision(id, `Project created from ${path.basename(source)}`);
     this.emit("project", project);
     return project;
@@ -203,7 +242,9 @@ export class ProjectStore extends EventEmitter {
     if (!p) return false;
     await fs.rm(this.dir(id), { recursive: true, force: true });
     this.cache.delete(id);
+    this.sigs.delete(id);
     this.locks.delete(id);
+    this.emit("delete", id);
     return true;
   }
 

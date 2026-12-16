@@ -1,0 +1,268 @@
+import { z } from "zod";
+import type { PlanEditKind } from "@vibe-edit/shared";
+import { colorLook, colorPreset } from "./schemas.js";
+
+export const PLAN_KINDS = [
+  "zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "music", "sfx", "move", "grade", "audio_fx",
+] as const satisfies readonly PlanEditKind[];
+
+/** Kinds that need an end time: they act on a span of the recording. */
+export const SPAN_KINDS: readonly PlanEditKind[] = ["speed", "move", "audio_fx"];
+
+const unit = z.number().min(0).max(1);
+const point = z.object({ x: unit, y: unit }).strict();
+const ease = z.enum(["linear", "ease_in", "ease_out", "ease_in_out", "hold"]);
+const hex = z.string().regex(/^#?[0-9a-fA-F]{6}$/, "use a hex color like #FFFFFF");
+const filePath = z.string().min(1).max(4096);
+const seconds = z.number().min(0).max(24 * 3600);
+const gainDb = z.number().min(-60).max(24);
+
+export const positions = ["corner_br", "corner_bl", "corner_tr", "corner_tl", "center", "left", "right", "custom"] as const;
+export const transitionTypes = ["dissolve", "dip_black", "dip_white", "push", "slide", "wipe", "zoom", "whip"] as const;
+export const platforms = ["generic", "youtube", "shorts", "tiktok", "reels"] as const;
+
+const placement = {
+  mode: z.enum(["full", "pip"]),
+  position: z.enum(positions),
+  x: unit,
+  y: unit,
+  centered: z.boolean(),
+  scale: z.number().min(0.05).max(1),
+  margin: z.number().min(0).max(0.3),
+  radius: z.number().min(0).max(2000),
+  fit: z.enum(["cover", "contain"]),
+  fadeSec: z.number().min(0).max(5),
+  durationSec: z.number().min(0.04).max(3600),
+};
+
+export const zoomParams = z.object({
+  scale: z.number().min(1).max(4),
+  from: z.number().min(1).max(4),
+  to: z.number().min(1).max(4),
+  rampSec: z.number().min(0).max(60),
+  anchor: point,
+  panTo: point,
+  face: z.boolean(),
+  easing: ease,
+  keyframes: z.array(z.object({
+    at: seconds, scale: z.number().min(1).max(4), x: unit.optional(), y: unit.optional(), ease: ease.optional(),
+  }).strict()).min(1).max(64),
+}).partial().strict();
+
+export const overlayParams = z.object({
+  path: filePath,
+  ...placement,
+  inSec: seconds,
+  audio: z.enum(["mute", "mix", "replace"]),
+  gainDb,
+  hold: z.boolean(),
+}).partial().required({ path: true }).strict();
+
+export const graphicParams = z.object({
+  path: filePath,
+  htmlPath: filePath,
+  text: z.string().min(1).max(200),
+  subtext: z.string().max(200),
+  style: z.record(z.string(), z.unknown()),
+  renderer: z.enum(["plate", "html", "canvas", "threejs", "blender", "hyperframes", "remotion"]),
+  ...placement,
+}).partial().strict()
+  .refine((p) => Boolean(p.path || p.htmlPath || p.text), { message: "a graphic needs path, htmlPath or text" });
+
+export const captionsParams = z.object({
+  font: z.string().min(1).max(80),
+  size: z.number().int().min(8).max(240),
+  weight: z.enum(["regular", "bold"]),
+  color: hex,
+  highlightColor: hex,
+  outlineColor: hex,
+  outline: z.number().min(0).max(12),
+  shadow: z.number().min(0).max(12),
+  box: z.boolean(),
+  boxColor: hex,
+  position: z.enum(["bottom", "middle", "top"]),
+  maxChars: z.number().int().min(8).max(80),
+  maxLines: z.number().int().min(1).max(4),
+  highlightWords: z.boolean(),
+  uppercase: z.boolean(),
+  platform: z.enum(platforms),
+}).partial().strict();
+
+export const titleParams = z.object({
+  text: z.string().min(1).max(200),
+  subtext: z.string().max(200),
+  style: z.enum(["lower_third", "card"]),
+  position: z.enum(["left", "center", "right"]),
+  color: hex,
+  accent: hex,
+  bg: hex,
+  fontSize: z.number().int().min(8).max(400),
+  fadeSec: z.number().min(0).max(5),
+  durationSec: z.number().min(0.2).max(600),
+}).partial().required({ text: true }).strict();
+
+export const transitionParams = z.object({
+  type: z.enum(transitionTypes),
+  durationSec: z.number().min(0.04).max(5),
+  direction: z.enum(["left", "right", "up", "down"]),
+  toleranceSec: z.number().min(0.05).max(5),
+}).partial().strict();
+
+export const speedParams = z.object({
+  speed: z.number().min(0.1).max(16),
+  audio: z.enum(["pitch", "mute"]),
+}).partial().strict();
+
+export const musicParams = z.object({
+  path: filePath,
+  gainDb,
+  fadeInSec: z.number().min(0).max(30),
+  fadeOutSec: z.number().min(0).max(30),
+  duck: z.enum(["words", "sidechain", "none"]),
+  duckDb: z.number().min(-40).max(0),
+  attackSec: z.number().min(0.01).max(5),
+  releaseSec: z.number().min(0.01).max(10),
+  minGapSec: z.number().min(0.05).max(15),
+  ratio: z.number().min(1.5).max(20),
+  loop: z.boolean(),
+  inSec: seconds,
+}).partial().required({ path: true }).strict();
+
+export const sfxParams = z.object({
+  path: filePath,
+  gainDb,
+  durationSec: z.number().min(0.02).max(600),
+}).partial().required({ path: true }).strict();
+
+export const moveParams = z.object({
+  mode: z.enum(["move", "copy"]),
+  to: z.enum(["start", "end", "before"]),
+  toSrc: seconds,
+}).partial().strict()
+  .refine((p) => p.to !== "before" || p.toSrc !== undefined, { message: "to: before needs toSrc" });
+
+export const gradeParams = z.object({
+  preset: colorPreset,
+  look: colorLook,
+  lutPath: filePath,
+  level: z.enum(["light", "normal", "heavy"]),
+}).partial().strict()
+  .refine((p) => Boolean(p.preset || p.look || p.lutPath || p.level), { message: "a grade needs preset, look, lutPath or level" });
+
+export const audioFxParams = z.object({
+  gainDb,
+  mute: z.boolean(),
+  rampSec: z.number().min(0.005).max(2),
+}).partial().strict();
+
+export const PARAMS_BY_KIND: Record<PlanEditKind, z.ZodType> = {
+  zoom: zoomParams,
+  overlay: overlayParams,
+  graphic: graphicParams,
+  captions: captionsParams,
+  title: titleParams,
+  transition: transitionParams,
+  speed: speedParams,
+  music: musicParams,
+  sfx: sfxParams,
+  move: moveParams,
+  grade: gradeParams,
+  audio_fx: audioFxParams,
+};
+
+const editId = z.string().regex(/^[\w-]{1,64}$/, "ids use letters, digits, - and _");
+const status = z.enum(["proposed", "kept", "rejected"]);
+
+export const planEditInput = z.object({
+  id: editId.optional(),
+  kind: z.enum(PLAN_KINDS),
+  label: z.string().max(120).optional(),
+  reason: z.string().max(2000).optional(),
+  srcStart: seconds,
+  srcEnd: seconds.optional(),
+  params: z.record(z.string(), z.unknown()).default({}),
+  status: status.optional(),
+  linkedTo: z.array(editId).max(50).optional(),
+  needsReview: z.boolean().optional(),
+  reviewNote: z.string().max(2000).optional(),
+  createdBy: z.enum(["engine", "agent", "user"]).optional(),
+}).strict();
+
+const timeBase = z.enum(["source", "output"]).default("source")
+  .describe("source: seconds of the original recording. output: seconds of the current cut (kept ranges).");
+
+export const addEditsBody = z.object({
+  mixId: editId.optional(),
+  timeBase,
+  link: z.boolean().default(false),
+  edits: z.array(planEditInput).min(1).max(200),
+}).strict();
+
+export const updateEditBody = z.object({
+  mixId: editId.optional(),
+  timeBase,
+  label: z.string().max(120).optional(),
+  reason: z.string().max(2000).optional(),
+  srcStart: seconds.optional(),
+  srcEnd: seconds.nullable().optional(),
+  params: z.record(z.string(), z.unknown()).optional(),
+  replaceParams: z.boolean().default(false),
+  status: status.optional(),
+  linkedTo: z.array(editId).max(50).optional(),
+  needsReview: z.boolean().optional(),
+  reviewNote: z.string().max(2000).nullable().optional(),
+}).strict();
+
+export const reviewBody = z.object({
+  mixId: editId.optional(),
+  editIds: z.array(editId).min(1).max(500),
+  decision: z.enum(["keep", "reject", "reopen"]),
+  note: z.string().max(2000).optional(),
+}).strict();
+
+export const editFilter = z.enum(["all", "needs_review", "proposed", "kept", "rejected"]).default("all");
+
+const range = z.union([
+  z.string().regex(/^\s*\d+(\.\d+)?\s*-\s*\d+(\.\d+)?\s*$/, "range looks like 12.5-20"),
+  z.object({ startSec: seconds, endSec: seconds }).strict(),
+]);
+
+export const renderPlanBody = z.object({
+  mixId: editId.optional(),
+  mode: z.enum(["preview", "final"]).default("preview"),
+  range: range.optional(),
+  includeProposed: z.boolean().optional(),
+  previewHeight: z.union([z.literal(360), z.literal(540), z.literal(720)]).default(540),
+  saveVersion: z.boolean().optional(),
+}).strict();
+
+export const previewEditBody = z.object({
+  mixId: editId.optional(),
+  padSec: z.number().min(0).max(5).default(1),
+  previewHeight: z.union([z.literal(360), z.literal(540), z.literal(720)]).default(540),
+}).strict();
+
+export const mixAspect = z.enum(["16:9", "9:16", "1:1", "4:5", "custom"]);
+const dim = z.number().int().min(64).max(8192);
+
+export const mixCreateBody = z.object({
+  name: z.string().min(1).max(80),
+  aspect: mixAspect,
+  width: dim.optional(),
+  height: dim.optional(),
+  fromMixId: editId.default("main"),
+  copyEdits: z.boolean().default(true),
+  reframe: z.enum(["face", "center", "fit"]).optional(),
+  platform: z.enum(platforms).optional(),
+}).strict();
+
+export const mixUpdateBody = z.object({
+  name: z.string().min(1).max(80).optional(),
+  aspect: mixAspect.optional(),
+  width: dim.optional(),
+  height: dim.optional(),
+  reframe: z.enum(["face", "center", "fit"]).optional(),
+  platform: z.enum(platforms).optional(),
+}).strict();
+
+export const mixIdBody = z.object({ mixId: editId.optional() }).strict();

@@ -36,7 +36,7 @@ export interface CutRange {
   recStart: number;
   duration: number;
   kept: boolean;
-  reason?: "speech" | "silence" | "breath" | "mistake" | "command" | "retake" | "filler" | "protected_media";
+  reason?: "speech" | "silence" | "breath" | "mistake" | "command" | "retake" | "filler" | "protected_media" | "trim";
   beforeText?: string;
   text?: string;
   afterText?: string;
@@ -276,6 +276,67 @@ export interface ProjectState {
   rules: { id: string; date: string; rule: string; sourceNoteId?: string }[];
   createdAt: string;
   updatedAt: string;
+  /** Media, references and files brought into the project. New entries are appended; ids never change. */
+  assets?: Asset[];
+  /** Imported caption tracks, timed to the source recording. */
+  captionTracks?: CaptionTrack[];
+  /** Folder whose new media is added to this project automatically while the server runs. */
+  watchFolder?: WatchFolderConfig | null;
+  /** Output mixes, each with its own edit plan. A "main" mix exists once any plan tool runs. */
+  mixes?: Mix[];
+}
+
+export type AssetKind = "video" | "audio" | "image" | "lut" | "font" | "doc";
+export type AssetSource = "local" | "url" | "web" | "commons" | "clip" | "narration" | "generated";
+
+export interface Asset {
+  id: string;
+  kind: AssetKind;
+  /** Absolute path. Copies and links live inside the project folder (assets/<kind>/). */
+  path: string;
+  name: string;
+  source: AssetSource;
+  license?: string;
+  attribution?: string;
+  sourceUrl?: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  /** Rights or content still need a human check before publishing. */
+  needsReview?: boolean;
+  addedAt: string;
+  bytes?: number;
+  /** copy: bytes copied into the project. link: a link in the project points at the original. reference: original path only. */
+  storage?: "copy" | "link" | "reference";
+  originalPath?: string;
+  hasAudio?: boolean;
+  note?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface CaptionCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface CaptionTrack {
+  id: string;
+  name: string;
+  format: "srt" | "vtt";
+  /** Cues are always stored in source time; exports map them onto the current cut. */
+  timebase: "source";
+  language?: string;
+  assetId?: string;
+  cues: CaptionCue[];
+  addedAt: string;
+}
+
+export interface WatchFolderConfig {
+  path: string;
+  mode: "copy" | "reference";
+  importExisting: boolean;
+  setAt: string;
 }
 
 export interface ToolCheckResult {
@@ -287,6 +348,78 @@ export interface ToolCheckResult {
   required: boolean;
   installHint: string;
   license: string;
+  /** Setup report fields (vibe-edit doctor). */
+  group?: string;
+  status?: ToolStatus;
+  detail?: string;
+  recommended?: boolean;
+  unlocks?: string;
+  docsUrl?: string;
+  usedBy?: string[];
+  large?: boolean;
+  action?: "none" | "install" | "repair";
+  install?: ToolInstallPlan | null;
+  packageManagerInstall?: ToolInstallPlan | null;
+  extras?: string[];
+  verify?: string | null;
+}
+
+export type ToolStatus = "ok" | "missing" | "outdated" | "broken" | "inactive" | "not_applicable";
+
+/** Dry-run install plan for this computer. Nothing runs until it is confirmed. */
+export interface ToolInstallPlan {
+  method: string;
+  manager?: string | null;
+  available?: boolean;
+  needsSudo?: boolean;
+  downloadUrl?: string;
+  notes: string[];
+  commandLines: string[];
+  steps?: Array<{ label: string; command: string; sudo?: boolean }>;
+}
+
+export interface EncoderFamily {
+  id: string;
+  name: string;
+  compiled: string[];
+  usable: boolean;
+  usedByEngine?: boolean;
+  detail?: string;
+}
+
+/** An AI app that can load the Vibe Edit MCP server. */
+export interface AiClientStatus {
+  id: string;
+  name: string;
+  detected: boolean;
+  evidence: string[];
+  configPath: string;
+  configExists: boolean;
+  format: "json" | "jsonc" | "toml";
+  configured: boolean;
+  current: boolean;
+  configError?: string;
+  skillsDir: string | null;
+  skillsInstalled: boolean;
+  docsUrl: string;
+  restart: string;
+}
+
+export interface SetupReport {
+  platform: Record<string, unknown>;
+  tools: ToolCheckResult[];
+  groups: ToolCategory[];
+  categories: ToolCategory[];
+  encoders: EncoderFamily[];
+  folders: Record<string, unknown>;
+  recommended: { ids: string[]; missing: string[] };
+  summary: { ready: boolean; requiredMissing: string[]; ok: number; missing: number; needsAttention: string[] };
+  aiPrompts: Record<string, string>;
+  computeTips: Record<string, string>;
+  clients: AiClientStatus[];
+  setupPrompt: string;
+  python: string;
+  error?: string;
 }
 
 export interface ToolCategory {
@@ -327,7 +460,11 @@ export interface JobStatus {
     | "video_op"
     | "color_op"
     | "audio_op"
-    | "inspect";
+    | "inspect"
+    | "render_plan"
+    | "import_media"
+    | "generate_media"
+    | "analysis";
   status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   progressPct: number;
   stageLabel: string;
@@ -337,4 +474,79 @@ export interface JobStatus {
   error?: string;
   startedAt: string;
   finishedAt?: string;
+}
+
+// ---------------------------------------------------------------------------- edit plan (one timeline of reviewable edits)
+
+export type PlanEditKind =
+  | "zoom"
+  | "overlay"
+  | "graphic"
+  | "captions"
+  | "title"
+  | "transition"
+  | "speed"
+  | "music"
+  | "sfx"
+  | "move"
+  | "grade"
+  | "audio_fx";
+
+export type PlanEditStatus = "proposed" | "kept" | "rejected";
+
+/**
+ * One reviewable change. Times are SOURCE seconds of the main recording, so an edit
+ * survives cut changes; the renderer maps them to output time through the kept ranges.
+ */
+export interface PlanEdit {
+  id: string;
+  kind: PlanEditKind;
+  status: PlanEditStatus;
+  label: string;
+  reason?: string;
+  srcStart: number;
+  srcEnd?: number;
+  params: Record<string, unknown>;
+  /** Edits that are reviewed together (keep, reject and reopen move as one). */
+  linkedTo?: string[];
+  needsReview?: boolean;
+  reviewNote?: string;
+  /** Problems found by plan validation or the last render (missing file, removed by the cut, overlap). */
+  issues?: string[];
+  createdBy: "engine" | "agent" | "user";
+  createdAt: string;
+  updatedAt: string;
+  /** Latest before and after clips for this edit, when rendered. */
+  preview?: { beforeUrl: string; afterUrl: string; renderedAt: string };
+}
+
+export interface EditPlan {
+  edits: PlanEdit[];
+}
+
+export type MixAspect = "16:9" | "9:16" | "1:1" | "4:5" | "custom";
+
+export interface Mix {
+  id: string;
+  name: string;
+  aspect: MixAspect;
+  width: number;
+  height: number;
+  /** How the main picture fills a different aspect: follow the face, centre crop, or fit with bars. */
+  reframe: "face" | "center" | "fit";
+  /** Caption safe-zone profile for this mix. */
+  platform?: "generic" | "youtube" | "shorts" | "tiktok" | "reels";
+  plan: EditPlan;
+  /** Latest full render of this mix. */
+  lastRender?: {
+    url: string;
+    path: string;
+    mode: "preview" | "final";
+    renderedAt: string;
+    edits: number;
+    /** Second in this file where each rendered edit starts, by edit id. */
+    editsAt?: Record<string, number>;
+  };
+  createdAt: string;
+  updatedAt: string;
 }

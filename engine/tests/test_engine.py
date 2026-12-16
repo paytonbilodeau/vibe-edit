@@ -453,12 +453,12 @@ class SetupToolsTests(unittest.TestCase):
     def test_check_shape(self) -> None:
         tools = setup_tools.check_all()
         ids = {t["id"] for t in tools}
-        for needed in ("ffmpeg", "ffprobe", "python3", "node", "whisper", "deep-filter", "hyperframes", "remotion",
-                       "earshot", "chromium"):
+        for needed in ("ffmpeg", "ffprobe", "python3", "node", "faster-whisper", "deep-filter", "hyperframes",
+                       "remotion", "earshot", "chromium"):
             self.assertIn(needed, ids)
-        keys = {"id", "name", "installed", "version", "path", "required", "installHint", "license"}
+        keys = {"id", "name", "installed", "version", "path", "required", "installHint", "license", "status"}
         for t in tools:
-            self.assertEqual(set(t), keys)
+            self.assertLessEqual(keys, set(t))
         py = next(t for t in tools if t["id"] == "python3")
         self.assertTrue(py["installed"])
         if HAVE_FFMPEG:

@@ -54,6 +54,102 @@ fn is_video_file(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The per-user library shared with the CLI and every MCP client (same rules as paths.ts):
+/// macOS ~/Library/Application Support/Vibe Edit, Windows %LOCALAPPDATA%\Vibe Edit,
+/// Linux ${XDG_DATA_HOME:-~/.local/share}/vibe-edit. VIBE_EDIT_HOME overrides it.
+fn canonical_home() -> Option<PathBuf> {
+    let env_dir = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = env_dir("VIBE_EDIT_HOME") {
+        return Some(dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return env_dir("HOME").map(|h| h.join("Library").join("Application Support").join("Vibe Edit"));
+    }
+    #[cfg(windows)]
+    {
+        return env_dir("LOCALAPPDATA")
+            .or_else(|| env_dir("USERPROFILE").map(|h| h.join("AppData").join("Local")))
+            .map(|d| d.join("Vibe Edit"));
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        return env_dir("XDG_DATA_HOME")
+            .or_else(|| env_dir("HOME").map(|h| h.join(".local").join("share")))
+            .map(|d| d.join("vibe-edit"));
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    norm(a) == norm(b)
+}
+
+/// Read /api/health from a local port. Returns the JSON body only for a Vibe Edit server.
+fn vibe_edit_health(port: u16) -> Option<serde_json::Value> {
+    let addr = format!("127.0.0.1:{port}").parse().ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(150)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+    let req = format!("GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    let _ = stream.take(16 * 1024).read_to_end(&mut raw);
+    let resp = String::from_utf8_lossy(&raw);
+    if !(resp.starts_with("HTTP/1.") && resp.lines().next().unwrap_or("").contains(" 200")) {
+        return None;
+    }
+    let body = resp.split("\r\n\r\n").nth(1)?;
+    let json: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    json.get("workspaceRoot")?.as_str()?;
+    Some(json)
+}
+
+/// A server the CLI or an AI client already started for this library, at this app's version.
+/// Attaching keeps one server per library so AI edits and job progress show live in the window.
+fn attach_existing_server(home: &Path) -> Option<u16> {
+    let info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("server.json")).ok()?).ok()?;
+    let port = u16::try_from(info.get("port")?.as_u64()?).ok()?;
+    let health = vibe_edit_health(port)?;
+    let root = health.get("workspaceRoot")?.as_str()?;
+    let version = health.get("version")?.as_str()?;
+    (same_path(Path::new(root), home) && version == env!("CARGO_PKG_VERSION")).then_some(port)
+}
+
+/// Older desktop builds kept projects in an app-local projects-home. Move them into the shared
+/// library once, through the CLI's migrate command, and only when the library has no projects yet.
+fn migrate_old_projects_home(app: &tauri::AppHandle, node_bin: &str, cli_path: &Path, root: &Path, path_env: &str, home: &Path) {
+    let Ok(old) = app.path().app_local_data_dir().map(|d| d.join("projects-home")) else {
+        return;
+    };
+    let marker = old.join(".migrated");
+    let has_projects = std::fs::read_dir(old.join("projects"))
+        .map(|mut entries| entries.any(|e| e.map(|e| e.path().join("project.json").is_file()).unwrap_or(false)))
+        .unwrap_or(false);
+    if !has_projects || marker.exists() || same_path(&old, home) {
+        return;
+    }
+    let output = Command::new(node_bin)
+        .arg(cli_path)
+        .args(["migrate", "--from"])
+        .arg(&old)
+        .args(["--if-empty", "--json"])
+        .current_dir(root)
+        .env("PATH", path_env)
+        .env("VIBE_EDIT_HOME", home)
+        .stdin(Stdio::null())
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let report = String::from_utf8_lossy(&out.stdout).to_string();
+            eprintln!("vibe-edit: projects-home migration: {}", report.trim());
+            let _ = std::fs::write(&marker, report);
+        }
+        Ok(out) => eprintln!("vibe-edit: projects-home migration failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
+        Err(err) => eprintln!("vibe-edit: projects-home migration could not run: {err}"),
+    }
+}
+
 /// Verify an already-listening local server is actually Vibe Edit (not an unrelated dev server on 4173).
 fn is_vibe_edit_server(port: u16) -> bool {
     let Ok(addr) = format!("127.0.0.1:{port}").parse() else {
@@ -104,14 +200,19 @@ fn resolve_server_entry(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
-    // Never attach a desktop window or forward dropped paths to a pre-existing listener.
+    // Attach only to a server announced in this library's server.json that reports the same
+    // library and version; never to an arbitrary listener on 4173.
     let (root, cli_path) = resolve_server_entry(app)?;
-    let port = find_free_port(4173);
     let path_env = enriched_path();
     let node_bin = find_node(&path_env);
 
-    let home = app.path().app_local_data_dir().ok()?.join("projects-home");
+    let home = canonical_home()?;
     std::fs::create_dir_all(&home).ok()?;
+    migrate_old_projects_home(app, &node_bin, &cli_path, &root, &path_env, &home);
+    if let Some(port) = attach_existing_server(&home) {
+        return Some((port, None));
+    }
+    let port = find_free_port(4173);
     let mut server = Command::new(&node_bin);
     // GUI launches do not inherit a shell's activated Python environment.
     let interpreter = app.path().app_local_data_dir().ok()?.join("python-env")

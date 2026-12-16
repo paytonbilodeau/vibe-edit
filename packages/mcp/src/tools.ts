@@ -1,6 +1,8 @@
 import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
+import { EXTENSION_TOOLS } from "./tools-ext.js";
+import { AS_PLAN_EDIT, opAsPlanEdit } from "./tools-plan.js";
 
 export interface ToolAnnotations {
   title: string;
@@ -77,7 +79,7 @@ function summary(p: ProjectState) {
 
 const PROJECT_PARTS = ["words", "cutRanges", "takeGroups", "notes", "beats", "versions", "rules"] as const;
 
-export const TOOLS: ToolDef[] = [
+const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Core 18 tools (backward-compatible)
   {
     name: "vibe_list_projects",
@@ -259,7 +261,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_promote_rule",
-    description: "Promote a note to a durable dated rule (saved to the project and .vibe-edit/rules.md) so future edits follow it. Optional rule text replaces the note text.",
+    description: "Promote a note to a durable dated rule (saved to the project and to rules.md in the library folder) so future edits follow it. Optional rule text replaces the note text.",
     inputSchema: { projectId: id, noteId: z.string(), rule: z.string().optional() },
     annotations: write("Promote rule", true),
     handler: async (api, a) => {
@@ -372,15 +374,22 @@ export const TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
   {
     name: "vibe_status",
-    description: "Check Vibe Edit server health, version, workspace path, and total project count.",
+    description: "Check the Vibe Edit server: version, the shared library folder (home), the server URL this client is attached to and how it was found, and the project count. Call it first if tools fail.",
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
-      const [health, list] = await Promise.all([
+      const [health, list, conn] = await Promise.all([
         api.request<Record<string, unknown>>("GET", "/api/health"),
         api.request<{ projects: ProjectState[] }>("GET", "/api/projects"),
+        api.connection?.(),
       ]);
-      return { ...health, projectCount: list.projects.length };
+      return {
+        ...health,
+        home: health.workspaceRoot,
+        attachedUrl: conn?.url ?? null,
+        attachedVia: conn?.source ?? null,
+        projectCount: list.projects.length,
+      };
     },
   },
   {
@@ -488,7 +497,7 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions.",
+    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions. Returns how many words changed; read the result with vibe_get_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
@@ -502,7 +511,21 @@ export const TOOLS: ToolDef[] = [
       ).min(1),
     },
     annotations: write("Fix transcript", true),
-    handler: async (api, a) => api.request("PATCH", `/api/projects/${enc(String(a.projectId))}/transcript`, { replacements: a.replacements }),
+    handler: async (api, a) => {
+      const res = await api.request<{ project: ProjectState; changed: number }>(
+        "PATCH",
+        `/api/projects/${enc(String(a.projectId))}/transcript`,
+        { replacements: a.replacements },
+      );
+      return {
+        projectId: res.project.id,
+        changed: res.changed,
+        wordCount: res.project.words.length,
+        next: res.changed
+          ? "Check the words with vibe_get_transcript, then burn or export captions."
+          : "No words matched. Use vibe_search_transcript or vibe_get_transcript to find the right index or spelling.",
+      };
+    },
   },
   {
     name: "vibe_get_waveform",
@@ -609,10 +632,12 @@ export const TOOLS: ToolDef[] = [
       minGapSec: z.number().min(0.2).max(15).default(2.0),
       musicGainDb: z.number().min(-40).max(6).default(-14),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Duck music under dialogue"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "duck", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/audio/duck`, compact(rest)));
     },
   },
@@ -809,10 +834,12 @@ export const TOOLS: ToolDef[] = [
       anchorY: z.number().min(0).max(1).optional(),
       autoFace: z.boolean().default(true),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Reframe or punch-in"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "punch_in", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/punch-in`, compact(rest)));
     },
   },
@@ -829,10 +856,12 @@ export const TOOLS: ToolDef[] = [
       endSec: z.number().min(0).optional(),
       audio: z.enum(["main", "overlay", "both"]).default("main"),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Compose PiP or split-screen"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "pip", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/pip`, compact(rest)));
     },
   },
@@ -863,10 +892,12 @@ export const TOOLS: ToolDef[] = [
       speed: z.number().min(0.25).max(16).default(4.0),
       keepAudio: z.boolean().default(false),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Apply speed ramp"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "speed_ramp", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/speed-ramp`, compact(rest)));
     },
   },
@@ -914,10 +945,12 @@ export const TOOLS: ToolDef[] = [
       primaryColor: z.string().default("#FFFFFF"),
       accentColor: z.string().default("#72DFA5"),
       versionId: z.string().optional(),
+      asPlanEdit: z.boolean().optional().describe(AS_PLAN_EDIT),
     },
     annotations: write("Burn styled captions"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      if (a.asPlanEdit) return opAsPlanEdit(api, "captions", a);
+      const { projectId, asPlanEdit: _plan, ...rest } = a;
       return jobReply(await api.request("POST", `/api/projects/${enc(String(projectId))}/ops/captions`, compact(rest)));
     },
   },
@@ -980,32 +1013,8 @@ export const TOOLS: ToolDef[] = [
 
   // ------------------------------------------------------------------ Creative Stack Setup, Skills & Agent Wiring
   {
-    name: "vibe_setup_check",
-    description: "Check all 18 local Creative Stack tools (FFmpeg, Python, Node, Whisper, Silero VAD, DeepFilterNet3, Earshot, HyperFrames, Remotion, Three.js, Blender, Playwright, Chromium, OpenCV, Pillow, yt-dlp, DaVinci Resolve) and return grouped categories + AI setup prompts.",
-    inputSchema: {},
-    annotations: read("Check creative stack tools"),
-    handler: async (api) => api.request("GET", "/api/setup/tools"),
-  },
-  {
-    name: "vibe_setup_install",
-    description: "Install a Creative Stack tool safely without sudo (whisper, silero-vad, deep-filter, earshot, hyperframes, remotion, threejs, playwright, chromium, opencv, pillow, yt-dlp, ffmpeg, blender).",
-    inputSchema: { toolId: z.string().min(1) },
-    annotations: write("Install creative stack tool", false, true),
-    handler: async (api, a) => jobReply(await api.request("POST", `/api/setup/tools/${enc(String(a.toolId))}/install`, {})),
-  },
-  {
-    name: "vibe_scaffold_starter",
-    description: "Generate a ready-to-render starter project for HTML motion graphics, Three.js 3D WebGL, Blender Python 3D, HyperFrames, or Remotion.",
-    inputSchema: {
-      template: z.enum(["html", "threejs", "blender", "hyperframes", "remotion"]),
-      outDir: z.string().optional(),
-    },
-    annotations: write("Scaffold creative starter"),
-    handler: async (api, a) => api.request("POST", "/api/setup/scaffold", compact({ template: a.template, outDir: a.outDir })),
-  },
-  {
     name: "vibe_list_skills",
-    description: "List all 28 portable Vibe Edit workflow skills bundled with this installation.",
+    description: "List every portable Vibe Edit workflow skill bundled with this installation.",
     inputSchema: {},
     annotations: read("List Vibe Edit skills"),
     handler: async (api) => api.request("GET", "/api/skills"),
@@ -1017,20 +1026,8 @@ export const TOOLS: ToolDef[] = [
     annotations: read("Read Vibe Edit skill"),
     handler: async (api, a) => api.request("GET", `/api/skills/${enc(String(a.name))}`),
   },
-  {
-    name: "vibe_connect_agent",
-    description: "Write the Vibe Edit MCP server configuration into Claude, Claude Desktop, Codex, Antigravity, Cursor, OpenCode, Grok, or all clients (backs up existing file as .bak).",
-    inputSchema: { target: z.enum(["claude", "claude-desktop", "codex", "antigravity", "cursor", "opencode", "grok", "all"]) },
-    annotations: write("Connect MCP to AI client", true),
-    handler: async (api, a) => api.request("POST", `/api/setup/agents/${enc(String(a.target))}/connect-mcp`, {}),
-  },
-  {
-    name: "vibe_install_skills",
-    description: "Install all bundled Vibe Edit workflow skills into Claude, ~/.agents, Codex, Cursor, OpenCode, Antigravity, or all clients.",
-    inputSchema: { target: z.enum(["claude", "agents", "codex", "cursor", "opencode", "antigravity", "all"]) },
-    annotations: write("Install portable skills", true),
-    handler: async (api, a) => api.request("POST", `/api/setup/skills/${enc(String(a.target))}/install`, {}),
-  },
 ];
+
+export const TOOLS: ToolDef[] = [...CORE_TOOLS, ...EXTENSION_TOOLS];
 
 export const TOOL_NAMES = TOOLS.map((t) => t.name);

@@ -5,17 +5,17 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
-import type { JobStatus, ProjectConfig, ToolCategory, ToolCheckResult } from "@vibe-edit/shared";
+import type { JobStatus, ProjectConfig } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
 import { extractWaveform, safeJoinReal, serveFile } from "./media.js";
 import type { Paths } from "./paths.js";
-import { connectMcp, detectAgents, getSkill, installSkills, listSkills } from "./runners.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import * as W from "./workflows.js";
+import { registerExtensionRoutes } from "./extensions.js";
 
 export const VERSION: string = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
 
@@ -45,13 +45,6 @@ export interface AppContext {
 export function createContext(paths: Paths, port = 4173): AppContext {
   return { paths, store: new ProjectStore(paths), library: new Library(paths), jobs: new JobRunner(), port };
 }
-
-const COMPUTE_TIPS = {
-  local: "Runs on this computer with FFmpeg; Apple Silicon uses VideoToolbox for fast H.264 encodes.",
-  modal: "For long 4K renders, run the same engine commands on a Modal GPU container and copy the result back.",
-  boat: "On a slow connection, upload proxies and keep originals local; the cut map re-applies to the originals.",
-  vps: "On a VPS, run `vibe-edit serve --host 0.0.0.0` behind a VPN or SSH tunnel; never expose it publicly.",
-};
 
 export function createApp(ctx: AppContext): Hono {
   const { paths, store, library, jobs } = ctx;
@@ -761,71 +754,7 @@ export function createApp(ctx: AppContext): Hono {
     });
   });
 
-  // ------------------------------------------------------------------ setup, skills, agents, jobs
-  const CATEGORY_META: Array<{ id: string; title: string; description: string }> = [
-    { id: "core", title: "Core Engine", description: "Required local media and runtime tools (FFmpeg, FFprobe, Python 3, Node.js)." },
-    { id: "audio_speech", title: "Speech & Audio AI", description: "Local transcription, voice activity detection, neural denoising, and SFX." },
-    { id: "motion_3d", title: "Motion Graphics & 3D", description: "Code-driven video and 3D stack: HyperFrames, Remotion, Three.js, Blender, Playwright, and Chromium." },
-    { id: "pro_media", title: "Pro Framing & NLE Handoff", description: "Eye-line face detection, imaging utilities, reference downloads, and DaVinci Resolve." },
-  ];
-
-  app.get("/api/setup/tools", async (c) => {
-    const res = await runEngine<{
-      tools: ToolCheckResult[];
-      categories?: Record<string, string> | ToolCategory[];
-      aiPrompts?: Record<string, string>;
-    }>(paths, "setup_tools", ["check", "--grouped"]);
-    let categories: ToolCategory[] = [];
-    if (Array.isArray(res.categories)) {
-      categories = res.categories;
-    } else {
-      const map = res.categories ?? {};
-      categories = CATEGORY_META.map((m) => ({
-        ...m,
-        tools: res.tools.filter((t) => (map[t.id] ?? "core") === m.id).map((t) => t.id),
-      })).filter((g) => g.tools.length > 0);
-    }
-    return c.json({
-      tools: res.tools,
-      categories,
-      aiPrompts: res.aiPrompts ?? {},
-      computeTips: COMPUTE_TIPS,
-    });
-  });
-
-  app.post("/api/setup/scaffold", async (c) => {
-    const { template, outDir } = S.scaffoldBody.parse(await body(c));
-    return c.json(await W.scaffoldTool(paths, template, outDir), 201);
-  });
-
-  app.get("/api/skills", async (c) => c.json({ skills: await listSkills(paths) }));
-
-  app.get("/api/skills/:name", async (c) => {
-    const skill = await getSkill(paths, c.req.param("name"));
-    if (!skill) throw new HTTPException(404, { message: `skill ${c.req.param("name")} not found` });
-    return c.json({ skill });
-  });
-
-  app.post("/api/setup/skills/:target/install", async (c) => c.json(await installSkills(c.req.param("target"), paths)));
-
-  app.post("/api/setup/tools/:toolId/install", async (c) => {
-    const toolId = c.req.param("toolId");
-    if (!/^[\w-]+$/.test(toolId)) throw new HTTPException(400, { message: "bad tool id" });
-    const job = startJob("setup", "setup_tool", async (j) => {
-      j.progress(10, `Installing ${toolId}`);
-      const res = await runEngine<{ ok: boolean; message: string; commands: string[][] }>(paths, "setup_tools", ["install", toolId], (l) => j.log(l)).catch((e: Error) => ({
-        ok: false, message: e.message, commands: [],
-      }));
-      j.log(res.message);
-      if (!res.ok) throw new Error(res.message);
-    });
-    return c.json({ job }, 202);
-  });
-
-  app.get("/api/setup/agents", async (c) => c.json({ agents: await detectAgents(paths) }));
-
-  app.post("/api/setup/agents/:agentId/connect-mcp", async (c) => c.json(await connectMcp(c.req.param("agentId"), paths)));
-
+  // ------------------------------------------------------------------ jobs (setup routes live in routes-setup.ts)
   app.get("/api/jobs/:jobId", (c) => {
     const job = jobs.get(c.req.param("jobId"));
     if (!job) throw new HTTPException(404, { message: "job not found" });
@@ -839,6 +768,9 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   // ------------------------------------------------------------------ static Studio + library
+  // Feature modules register their routes here (see extensions.ts).
+  registerExtensionRoutes(app, { ctx, wf, project, body, startJob });
+
   app.get("/library/*", async (c) => {
     const rel = c.req.path.slice("/library/".length);
     const builtFile = await safeJoinReal(path.join(paths.webDist, "library"), rel);

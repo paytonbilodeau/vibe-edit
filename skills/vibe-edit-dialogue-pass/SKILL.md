@@ -1,15 +1,24 @@
 ---
 name: vibe-edit-dialogue-pass
-description: Articulation-safe dialogue cleanup in Vibe Edit. Removes abandoned starts, repeated takes (picking the cleanest take), stutters, optional fillers, and dead air while preserving consonant tails and natural rhythm.
+description: Articulation-safe dialogue cleanup in Vibe Edit. Removes abandoned starts, repeated and reworded takes (picking the cleanest one), stutters, optional fillers and dead air while keeping word endings, consonant releases and natural rhythm.
 ---
 
-# Vibe Edit — Dialogue Pass
+# Vibe Edit: Dialogue Pass
 
-Use this workflow to clean raw talking-head or narration recordings without chopping consonant releases or word endings.
+Clean raw talking-head or narration recordings without chopping word endings.
+
+## What the cutter already does
+- Ignores transcript ghosts (a decoder repeating the last line over room tone, or words with no sound under them), so the real final line is never treated as an earlier take.
+- Groups restarts, including reworded ones after a reset pause ("If you're entering the game..." then "If you're trying to get into..."), and keeps the best-scoring take.
+- Grows early-ending words to the end of their sound, then pushes every edge past decays, fricatives and stop releases.
+- Splits only at measured pauses. Soft words in a noisy room stay in.
+- Joins small gaps instead of cutting the picture for a few hundredths of a second.
 
 ## Workflow
-1. **Run first cut** with `vibe_run_first_cut` (`tight` for Shorts/Reels, `balanced` for YouTube long-form, `conservative` for mistakes/markers only).
-2. **Inspect multi-take groups**: call `vibe_get_project` with `include: ["cutRanges"]`. Review every `takeGroupId` and swap takes with `vibe_select_take` whenever an earlier delivery has stronger energy or authenticity.
-3. **Audit cut edges**: call `vibe_audit_joins` to inspect RMS dBFS level strips (`-52 -48 | -54 -36`) around every join. Any join touching speech or clipping a `/t/`, `/k/`, `/p/`, or `/s/` release must be nudged outward via `vibe_toggle_cut_range` (`srcStart`/`srcEnd`).
-4. **Check for leftovers**: call `vibe_check_repeats` to catch any remaining repeated phrases, stray sub-0.45s clips, or awkward pauses.
-5. **Confirm by ear & eye**: pull a quick audition clip (`vibe_extract_audio_clip`) or paired `vibe_sound_picture` at disputed joins before calling `vibe_lock_cut_and_master`.
+1. **First cut** with `vibe_run_first_cut`: `tight` for Shorts and Reels, `balanced` for long-form, `conservative` for markers and mistakes only.
+2. **Takes**: `vibe_get_project` with `include: ["cutRanges"]`. For each `takeGroupId`, swap with `vibe_select_take` when an earlier delivery has better energy.
+3. **Review**: `vibe_review_cut` lists every problem a person would hear: joins inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny pieces. Fix every `fix` item; play every `check` item.
+4. **Pacing by section**: when one stretch drags, `vibe_tighten_range` with `startSec`/`endSec` (source time) shortens only the pauses there. Preview first with `apply: false`.
+5. **Edges by hand**: `vibe_audit_joins` shows levels around each join. Nudge a range outward with `vibe_toggle_cut_range` (`srcStart`/`srcEnd`) when a release is touched.
+6. **Leftovers**: `vibe_check_repeats` catches repeated phrases and stray short clips.
+7. **Listen**: pull `vibe_extract_audio_clip` or `vibe_sound_picture` at any disputed join, then run `vibe_review_cut` again before `vibe_lock_cut_and_master`.

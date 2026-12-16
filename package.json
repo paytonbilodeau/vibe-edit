@@ -1,6 +1,6 @@
 {
   "name": "vibe-edit",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Vibe Edit: Free, open-source AI video editor for any AI subscription. Articulation-safe dialogue cutting, automatic best-take selection, 15 camera Log curves & scopes, 6-profile audio mastering, 65 MCP tools, full CLI, Creative Stack setup (Remotion, HyperFrames, Three.js, Blender), and 28 portable skills.",
   "license": "MIT",
   "type": "module",
@@ -22,6 +22,7 @@
     "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp",
     "test:python": "python3 -m unittest discover -s engine/tests -v",
     "test:e2e": "python3 scripts/smoke_e2e.py",
+    "test:tools": "node scripts/smoke_all_tools.mjs",
     "start": "node packages/server/dist/cli.js"
   },
   "engines": {

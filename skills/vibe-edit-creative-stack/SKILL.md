@@ -1,12 +1,33 @@
 ---
 name: vibe-edit-creative-stack
-description: Set up and verify a complete local AI video editing stack for Vibe Edit (FFmpeg, Python, Whisper, DeepFilterNet3, Remotion, HyperFrames, Three.js, Blender, Playwright, OpenCV, yt-dlp, DaVinci Resolve, and MCP/skills).
+description: Check, install and verify the local editing stack for Vibe Edit (FFmpeg, the managed Python environment, Whisper variants, Silero VAD, DeepFilterNet, Demucs, HyperFrames, Remotion, Three.js, Playwright, Blender, OpenCV, MediaPipe, yt-dlp, DaVinci Resolve, hardware encoders) and connect Vibe Edit's MCP server and skills to an AI client.
 ---
 
-# Vibe Edit — Creative Stack Setup
+# Vibe Edit: Creative Stack Setup
 
-Give your AI every local superpower needed for studio-grade editing:
-1. **Run diagnostics**: call `vibe_setup_check` (or `vibe-edit doctor --json`) to see installed vs missing tools across Core, Speech/Audio, Motion/3D, and Pro Media.
-2. **Install missing free tools**: call `vibe_setup_install` (safe fixed non-sudo installers) for `ffmpeg`, `whisper`, `silero-vad`, `hyperframes`, `remotion`, `threejs`, `playwright`, `chromium`, `blender`, `opencv`, `pillow`, or `yt-dlp`. Always ask the user before installing large desktop apps like Blender.
-3. **Scaffold ready-to-render starters**: run `python3 -m engine.setup_tools scaffold <html|threejs|blender|hyperframes|remotion> --out <dir>`.
-4. **Connect MCP & skills**: run `vibe-edit connect-mcp <agent>` and `vibe-edit install-skills <agent>`, then verify with `vibe_status`.
+Use this when a tool is missing, a render or transcription fails for lack of a dependency, or the user asks to set up or connect Vibe Edit.
+
+## 1. Check
+
+Call `vibe_setup_check` (or run `vibe-edit doctor`). Each row has a status (`ok`, `missing`, `outdated`, `broken`, `inactive`, `not_applicable`), the version, what the tool unlocks and the fix command. Pass `toolId` to re-check one tool and `detail: true` for install plans, folders and the setup prompt.
+
+## 2. Install, with the user's approval
+
+1. Preview: `vibe_setup_install { toolId }` with no `confirm`. This is a dry run and changes nothing. Show the user the commands.
+2. After the user agrees: `vibe_setup_install { toolId, confirm: true }`. It returns a job id. Follow it with `vibe_setup_check { jobId }` until it finishes.
+3. If the result has `needsUser: true`, give the user `userCommand` to run in their own terminal. Never retry with sudo and never ask for a password.
+4. Blender, DaVinci Resolve and CUDA return the official download link and a verify step. Only pass `method: "package_manager"` if the user asks for a package-manager install.
+
+Use `toolId: "recommended"` for the core set (FFmpeg, Node.js, the managed Python environment). Python packages go into the managed environment, not the system Python.
+
+## 3. Prove a renderer works
+
+`vibe_scaffold_starter { template }` (`html`, `threejs`, `blender`, `hyperframes`, `remotion`), then `vibe_render_starter { dir, projectId? }`. The job renders a 3 second ProRes 4444 alpha plate and checks it with ffprobe. With `projectId` the plate is copied into that project's exports.
+
+## 4. Connect an AI client
+
+`vibe_connect_agent { target, dryRun: true }` shows the entry and file first. Then run it without `dryRun`. Targets: `claude`, `claude-desktop`, `codex`, `antigravity`, `gemini`, `cursor`, `opencode`, `grok`, `vscode`, `windsurf`, `zed`, `detected`, `all`. It only adds or updates the `vibe-edit` entry, backs up the file first and copies the skills. Tell the user how to restart the client (the result's `restart` field).
+
+From a terminal: `vibe-edit connect <client> --dry-run`, `vibe-edit connect <client>`, `vibe-edit clients`, `vibe-edit setup-prompt`.
+
+Reference: `docs/SETUP.md` in the Vibe Edit repo.

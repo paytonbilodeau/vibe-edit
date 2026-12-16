@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **65-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **106-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -28,6 +28,11 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/reset-cuts` -> Discards unrendered range/take edits -> `{ project }`
 - `POST /api/projects/:id/audit-joins` -> Real source RMS audit across every cut join
 - `POST /api/projects/:id/check-repeats` -> `{ minSilence?, minClip? }` -> Flags remaining duplicate phrases, long pauses, or short kept slivers
+- `POST /api/projects/:id/cuts/review` -> `{}` -> `{ items: [{ atSec, kind, severity, message }], counts, joins }` (pre-export review of the current cut, hand edits included: joins inside speech, repeats across joins, dropped final line, mid-sentence ending, long kept pauses, tiny pieces)
+- `POST /api/projects/:id/cuts/tighten` -> `{ startSec?, endSec?, maxPauseSec?, apply? }` -> `{ pausesShortened, removedSec, applied, project? }` (shortens pauses in one source range; saved as pending cut edits unless `apply: false`)
+- `POST /api/projects/:id/story/fit` -> `{ targetSec, keepFirst?, keepLast?, apply? }` -> `{ currentSec, predictedSec, drops, applied, project? }` (drops whole low-value sentences; preview unless `apply: true`; dropped ranges carry reason `trim`)
+- `POST /api/projects/:id/story/hooks` -> `{ count? }` -> `{ hooks: [{ start, end, text, score, why, positionPct }] }`
+- `POST /api/projects/:id/story/sponsor` -> `{}` -> `{ segments: [{ start, end, brand, cues, segueInAt, returnAt, lineBefore, lineAfter }] }`
 - `POST /api/projects/:id/apply-cut-feedback` -> `{ noteIds?, prompt? }` -> `202 { job }`
 - `POST /api/projects/:id/lock-cut` -> `{ micProfile?, colorGrade?, colorPreset?, colorLook?, fromLog?, customLutPath?, targetLufs?, declick?, dereverb? }` -> `202 { job }`
 
@@ -43,6 +48,8 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/audio/duck` -> `{ musicPath, depthDb?, fadeDownSec?, fadeUpSec?, minGapSec?, musicGainDb?, versionId? }` -> `202 { job }`
 - `POST /api/projects/:id/audio/beats` -> `{ audioPath?, minBpm?, maxBpm? }` -> BPM, beat times, downbeats, energy curve
 - `POST /api/projects/:id/audio/clip` -> `{ startSec, endSec, versionId? }` -> Extracts 48 kHz mono WAV clip
+- `POST /api/projects/:id/audio/levels` -> `{ versionId? }` -> `{ phrases, stdevDb, rangeP10P90Db, quietest, loudest }` (phrase-level spread; times are in the measured file's timeline)
+- `POST /api/projects/:id/audio/even-levels` -> `{ versionId?, maxBoostDb?, maxCutDb?, strength? }` -> `202 { job }`; result `{ outputPath, phrases, phrasesChanged, referenceDb, before, after, largestMoves, integratedLufs, truePeakDbtp }` (each phrase ridden toward the typical level, gain moves placed in pauses, video stream copied)
 
 ## 5. Visual Inspection (AI Eyes) & QA
 - `POST /api/projects/:id/inspect/sheet` -> `{ startSec?, endSec?, count?, mode?, focusSec?, columns?, versionId?, includeBase64? }`
@@ -77,14 +84,35 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/plan-beats`, `PATCH /api/projects/:id/beats/:beatId`, `POST /api/projects/:id/render-motion`, `POST /api/projects/:id/apply-motion-feedback`
 
 ## 8. Creative Stack Setup, Skills, Agents & Jobs
-- `GET /api/setup/tools` -> `{ tools, categories, aiPrompts, computeTips }`
-- `POST /api/setup/tools/:toolId/install` -> `202 { job }`
-- `POST /api/setup/scaffold` -> `{ template: "html" | "threejs" | "blender" | "hyperframes" | "remotion", outDir? }` -> `201`
+Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `confirm: true`.
+- `GET /api/setup/tools` -> `{ platform, tools, groups, categories, encoders, folders, recommended, summary, clients, setupPrompt, python, computeTips }`. Each tool row has `id`, `name`, `group`, `status` (`ok`, `missing`, `outdated`, `broken`, `inactive`, `not_applicable`), `version`, `path`, `unlocks`, `detail`, `docsUrl`, `install` (the dry-run plan) and `extras` (agent skills, Blender MCP and Resolve scripting notes).
+- `GET /api/setup/tools/:toolId` -> `{ tool }` (`404` for an unknown id)
+- `POST /api/setup/tools/:toolId/install` `{ confirm?, method? }` -> `200` dry-run plan (`dryRun`, `steps`, `commandLines`, `manual`, `downloadUrl`, `needsSudo`, `notes`, `verify`) without confirm, `202 { job }` with confirm (`400` for a malformed id). `toolId` may be `recommended`. `method` is `auto`, `package_manager`, `pip`, `npm`, `node_tools` or `download`. A finished job's `result` has `ok`, `needsUser`, `userCommand`, `steps` and the re-checked `tool`.
+- `POST /api/setup/scaffold` `{ template: "html" | "threejs" | "blender" | "hyperframes" | "remotion", outDir?, render?, projectId? }` -> `201 { ok, template, outDir, entry, files, plate, requires, nextCommand, warnings }`, or the same plus `job` with `202` when `render` is true
+- `POST /api/setup/starters/render` `{ dir, projectId? }` -> `202 { job }` (`400` when `dir` has no `vibe-starter.json`). The job renders the 3 second test plate, checks it with ffprobe and, with `projectId`, copies it into the project's exports (`result.importedPath`).
+- `GET /api/setup/clients` -> `{ clients }`, each with `detected`, `configPath`, `format`, `configured`, `current`, `skillsDir`, `skillsInstalled`, `restart`
+- `POST /api/setup/clients/:clientId/connect` `{ dryRun?, skills? }` -> adds or updates the `vibe-edit` MCP entry (`clientId`: `claude`, `claude-desktop`, `codex`, `antigravity`, `gemini`, `cursor`, `opencode`, `grok`, `vscode`, `windsurf`, `zed`, `all`, `detected`). Returns `action` (`create`, `update`, `unchanged`), `backupPath` when a file changed, and `skills`.
+- `GET /api/setup/prompt` -> `{ prompt }`, a setup prompt any AI with a terminal can follow
 - `GET /api/skills` & `GET /api/skills/:name` -> Lists and reads all 28 bundled portable skills
-- `POST /api/setup/skills/:target/install` -> Installs skills into `claude`, `agents`, `codex`, `cursor`, `opencode`, `antigravity`, or `all`
-- `GET /api/setup/agents` & `POST /api/setup/agents/:agentId/connect-mcp` (`claude`, `claude-desktop`, `codex`, `antigravity`, `cursor`, `opencode`, `grok`, `all`)
+- `POST /api/setup/skills/:target/install` -> Installs skills into `claude`, `agents`, `codex`, `antigravity`, `gemini`, `cursor`, `opencode`, `grok`, `vscode`, `windsurf`, or `all`
+- `GET /api/setup/agents` & `POST /api/setup/agents/:agentId/connect-mcp` -> older names for the client list and connect routes
 - `GET /api/jobs/:jobId` & `POST /api/jobs/:jobId/cancel`
-- `WS /ws` -> Broadcasts `{ type: "job:update", job }` and `{ type: "project:update", project }`.
+- `POST /api/diagnostics` -> `{ outPath? }` (absolute `.zip` path) -> `201 { path, bytes, files, summary }`. Writes a problem report (version, OS, tool versions, setup check, recent job logs and errors) under `<home>/diagnostics/`. No media, transcripts or project names; project ids become `project-1`, `project-2`; the user's home folder is written as `~`, a library outside it as `<library>` and the temp folder as `<tmp>`; settings whose names contain KEY, TOKEN, SECRET or PASSWORD show only `<set>`. Finished jobs are also appended to `<home>/logs/jobs.jsonl` so reports survive a restart.
+- `WS /ws` -> Broadcasts `{ type: "job:update", job }`, `{ type: "project:update", project }` and `{ type: "project:delete", id }`. Project events include changes made by other processes that share the library (the CLI, a second server), picked up within about 1.5 s.
 
-## 9. MCP Tool Index (65 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 65 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 8a. Library & Live Attach
+- **Library (`<home>`):** `VIBE_EDIT_HOME`, otherwise macOS `~/Library/Application Support/Vibe Edit`, Windows `%LOCALAPPDATA%\Vibe Edit`, Linux `${XDG_DATA_HOME:-~/.local/share}/vibe-edit`. The working folder never changes it.
+- **`<home>/server.json`:** `{ port, pid, version, startedAt }`, written by a running server and removed on clean exit. A server re-claims it within 5 s when the announced process is gone.
+- **Attach order (CLI and MCP client):** `VIBE_EDIT_URL`, then `server.json` (live pid and `/api/health` reporting the same `workspaceRoot`), then `127.0.0.1:4173` (or `VIBE_EDIT_PORT`) when it serves the same library. The MCP client auto-starts `vibe-edit serve --no-open` for `<home>` only when nothing healthy answers (`VIBE_EDIT_NO_AUTOSTART=1` turns this off); the CLI runs the API in its own process instead and waits for any job it starts.
+- **CLI:** `vibe-edit migrate --from <dir> [--copy] [--dry-run] [--if-empty] [--json]` moves (or copies) projects from an older library, rewrites stored paths, brings referenced uploads, style packs and rules, and skips ids that already exist. `vibe-edit diagnose [--out file.zip] [--json]` writes the problem report.
+- **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
+- **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
+
+## 9. MCP Tool Index (106 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 106 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+
+## 10. Sources and Deliverables
+Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).
+
+## 11. Edit Plan and Mixes
+Plan, edits, review, undo and redo, before and after previews, one-pass renders and mixes: see [EDIT-PLAN.md](EDIT-PLAN.md).

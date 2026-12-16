@@ -1,0 +1,17 @@
+import { OPS_TOOLS } from "./tools-ops.js";
+import { PLAN_TOOLS } from "./tools-plan.js";
+import type { ToolDef } from "./tools.js";
+import { DIALOGUE_TOOLS } from "./tools-dialogue.js";
+import { AUDIO_TOOLS } from "./tools-audio.js";
+import { SOURCES_TOOLS } from "./tools-sources.js";
+import { SETUP_TOOLS } from "./tools-setup.js";
+
+/** Feature modules append their MCP tools here (one import and one spread per module). */
+export const EXTENSION_TOOLS: ToolDef[] = [
+  ...DIALOGUE_TOOLS,
+  ...OPS_TOOLS,
+  ...AUDIO_TOOLS,
+  ...SOURCES_TOOLS,
+  ...PLAN_TOOLS,
+  ...SETUP_TOOLS,
+];

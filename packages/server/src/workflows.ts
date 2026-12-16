@@ -49,7 +49,7 @@ const lastQA = new WeakMap<ProjectStore, {
 
 type Stems = Record<string, string>;
 
-function stamp(): string {
+export function stamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
@@ -73,20 +73,20 @@ export async function ensureDiskSpace(dir: string, minBytes = MIN_RENDER_FREE_BY
   }
 }
 
-async function workDir(ctx: Ctx, id: string, label: string): Promise<string> {
+export async function workDir(ctx: Ctx, id: string, label: string): Promise<string> {
   const dir = path.join(ctx.store.dir(id), "work");
   await fs.mkdir(dir, { recursive: true });
   return fs.mkdtemp(path.join(dir, `${label}-${stamp()}-`));
 }
 
-function engineLogger(job: JobContext, from = 0, to = 100) {
+export function engineLogger(job: JobContext, from = 0, to = 100) {
   return (line: string, p?: { pct: number; label: string }) => {
     if (p) job.progress(from + ((to - from) * p.pct) / 100, p.label);
     else job.log(line);
   };
 }
 
-async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
+export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
   const p = await ctx.store.get(id);
   if (!p) throw new Error(`project ${id} not found`);
   return p;
@@ -611,7 +611,7 @@ export async function createSampleProject(ctx: Ctx): Promise<ProjectState> {
 
 /** Single allowlist for staging, the export browser and direct attachment links. */
 export async function inspectDeliverable(file: string) {
-  if (!/^[^.].*\.(mp4|mov|wav|otio|fcpxml|edl|srt|vtt|cube)$/i.test(path.basename(file))) return null;
+  if (!/^[^.].*(\.(mp4|mov|wav|otio|fcpxml|xml|edl|srt|vtt|cube)|-(chapters|description)\.txt)$/i.test(path.basename(file))) return null;
   const stat = await fs.lstat(file).catch(() => null);
   if (!stat?.isFile() || !stat.size) return null;
   if (/\.(srt|vtt)$/i.test(file)) {
@@ -627,6 +627,12 @@ export async function inspectDeliverable(file: string) {
   }
   return stat;
 }
+
+/** Feature modules may produce an export themselves (the edit plan does). Return null to pass. */
+export type ExportHook = (
+  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext,
+) => Promise<{ label: string; warning?: string } | null>;
+export const EXPORT_HOOKS: ExportHook[] = [];
 
 export async function exportDeliverable(
   ctx: Ctx,
@@ -653,7 +659,12 @@ export async function exportDeliverable(
     cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
   try {
-    if (format === "mp4") {
+    let hooked: Awaited<ReturnType<ExportHook>> = null;
+    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job))) break;
+    if (hooked) {
+      label = hooked.label;
+      if (hooked.warning) job.job.exportWarning = hooked.warning;
+    } else if (format === "mp4") {
       if (!active) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
       await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
@@ -727,7 +738,7 @@ export async function exportDeliverable(
 
 // ---------------------------------------------------------------------------- v2 Pro Editing Suite workflows
 
-function targetVideoPath(p: ProjectState, versionId?: string): string {
+export function targetVideoPath(p: ProjectState, versionId?: string): string {
   if (versionId === "source") return p.sourceVideoPath;
   if (versionId) {
     const v = p.versions.find((x) => x.id === versionId);
@@ -738,7 +749,7 @@ function targetVideoPath(p: ProjectState, versionId?: string): string {
   return active?.videoPath ?? p.sourceVideoPath;
 }
 
-async function exportPath(ctx: Ctx, id: string, filename: string): Promise<string> {
+export async function exportPath(ctx: Ctx, id: string, filename: string): Promise<string> {
   const dir = path.join(ctx.store.dir(id), "exports");
   await fs.mkdir(dir, { recursive: true });
   return path.join(dir, filename);
