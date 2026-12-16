@@ -44,7 +44,7 @@ interface CutResult {
 
 // One result per open store. Never trust a report loaded from a project file.
 const lastQA = new WeakMap<ProjectStore, {
-  sha256: string; profile?: string; report: QAReport; filename: string;
+  sha256: string; settings: string; report: QAReport; filename: string;
 }>();
 
 type Stems = Record<string, string>;
@@ -361,7 +361,7 @@ export async function lockCut(
     move: true,
   });
   lastQA.set(ctx.store, {
-    sha256: version.sha256, profile: p.config.micProfile, report: qa, filename: path.basename(final),
+    sha256: version.sha256, settings: JSON.stringify([p.config.micProfile, audio.denoiser, ...qaTarget(p)]), report: qa, filename: path.basename(final),
   });
   job.log(`Master ${audio.integratedLufs} LUFS / ${audio.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
   job.progress(100, "Cut locked and mastered");
@@ -706,8 +706,11 @@ export async function inspectDeliverable(file: string) {
 
 /** Feature modules may produce an export themselves (the edit plan does). Return null to pass. */
 export type ExportHook = (
-  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext,
-) => Promise<{ label: string; warning?: string } | null>;
+  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo",
+) => Promise<{
+  label: string; warning?: string; qa?: QAReport; loudness?: unknown;
+  assertCurrent?: (current: ProjectState) => void;
+} | null>;
 export const EXPORT_HOOKS: ExportHook[] = [];
 
 export async function exportDeliverable(
@@ -733,39 +736,43 @@ export async function exportDeliverable(
   const output = path.join(stage, base + suffix);
   let label = EXPORT_LABELS[format];
   let qaReport: QAReport | undefined;
+  let loudness: unknown;
+  let channelCount: number | undefined;
   const runExport = (...args: string[]) => runEngine<{
-    cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
+    channels?: number; cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
   try {
     let hooked: Awaited<ReturnType<ExportHook>> = null;
-    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job))) break;
+    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels))) break;
     if (hooked) {
       label = hooked.label;
+      qaReport = hooked.qa;
+      loudness = hooked.loudness;
       if (hooked.warning) job.job.exportWarning = hooked.warning;
     } else if (format === "mp4") {
       if (!active) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
-      const remix = Boolean(opts.channels);
-      if (remix) {
-        // Picture copied as is; only the audio is re-encoded to the asked channel count.
-        await runEngine(ctx.paths, "video_ops", ["channels", active.videoPath, "--out", output, "--channels", opts.channels!],
+      const staged = opts.channels ? path.join(stage, "input.mp4") : output;
+      await pipeline(createReadStream(active.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
+      if (await sha256File(staged) !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
+      if (opts.channels) {
+        await runEngine(ctx.paths, "video_ops", ["channels", staged, "--out", output, "--channels", opts.channels],
           undefined, {}, signal);
-      } else {
-        await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
       }
-      const sha256 = await sha256File(output);
+      const sha256 = opts.channels ? await sha256File(output) : active.sha256;
       signal.throwIfAborted();
-      if (!remix && sha256 !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
       const profile = p.audioMetrics?.profile;
+      const denoiser = p.audioMetrics?.denoiser ?? "bypass";
+      const settings = JSON.stringify([profile, denoiser, ...qaTarget(p)]);
       let checked = lastQA.get(ctx.store);
-      if (checked?.sha256 === sha256 && checked.profile === profile) {
+      if (checked?.sha256 === sha256 && checked.settings === settings) {
         job.log("Reused QA for identical MP4 and audio settings");
       } else {
         job.progress(60, "Checking picture and sound");
         const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [
-          output, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"]),
+          output, ...(profile ? ["--mic", profile, "--denoiser", denoiser, ...qaTarget(p)] : ["--skip-loudness"]),
         ], undefined, {}, signal);
-        checked = { sha256, profile, report, filename: path.basename(output) };
+        checked = { sha256, settings, report, filename: path.basename(output) };
         lastQA.set(ctx.store, checked);
       }
       const { report: qa, filename } = checked;
@@ -779,7 +786,8 @@ export async function exportDeliverable(
       }
       job.log(`QA ${qa.passed ? "passed" : "flagged"}: ${issues.join("; ") || "no notes"}`);
     } else if (format === "wav_stem") {
-      await runExport("--source", active?.videoPath ?? p.sourceVideoPath, ...(opts.channels ? ["--channels", opts.channels] : []));
+      const stem = await runExport("--source", active?.videoPath ?? p.sourceVideoPath, ...(opts.channels ? ["--channels", opts.channels] : []));
+      channelCount = stem.channels;
     } else if (format === "prores_alpha_plates") {
       const scenes = p.beats.filter((b) => b.templateSlug && b.shotType !== "a_roll")
         .map((b) => ({ id: b.id, start: b.startSec, end: b.endSec, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "" }));
@@ -806,10 +814,13 @@ export async function exportDeliverable(
       if ((format === "otio" || format === "edl") && !result.clips) throw new Error("The timeline has no clips.");
     }
     if (format !== "prores_alpha_plates" && !await inspectDeliverable(output)) throw new Error("The export was empty.");
-    assertEditCurrent(await mustGet(ctx, id), p);
-    signal.throwIfAborted();
-    // One rename publishes the complete file or the entire set of plates at once.
-    await fs.rename(output, dest);
+    channelCount ??= qaReport?.audioMetrics?.channels;
+    await ctx.store.withProjectLock(id, async (current) => {
+      assertEditCurrent(current, p);
+      hooked?.assertCurrent?.(current);
+      signal.throwIfAborted();
+      await fs.rename(output, dest);
+    });
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
   }
@@ -820,7 +831,10 @@ export async function exportDeliverable(
   const size = await fs.stat(dest).then((st) => (st.isFile() ? st.size : null)).catch(() => null);
   job.job.result = {
     outputPath: dest, filename: path.basename(dest), format, label, sizeBytes: size,
-    ...(opts.channels ? { channels: opts.channels } : {}),
+    ...(channelCount !== undefined ? { channelCount } : {}),
+    ...(channelCount === 1 || channelCount === 2 ? { channels: channelCount === 1 ? "mono" : "stereo" }
+      : opts.channels && channelCount === undefined ? { channels: opts.channels } : {}),
+    ...(loudness ? { loudness } : {}),
     ...(qaReport ? { qa: qaReport, needsFix: qaReport.passed ? null : (qaReport.failures ?? qaReport.notes) } : {}),
   };
   job.log(`OUTPUT ${dest}`);
@@ -1113,26 +1127,33 @@ export async function reframePunchIn(
   if (opts.anchorY !== undefined) args.push("--anchor-y", String(opts.anchorY));
   if (!opts.autoFace) args.push("--no-face");
   const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
-  const versionId = await chainVersion(ctx, id, p, res.outputPath, "Reframe", `Punch-in ${opts.zoom}x${opts.aspect ? `, ${opts.aspect}` : ""}`, job);
-  job.job.result = { ...res, versionId };
+  const saved = await chainVersion(ctx, id, p, res.outputPath, "Reframe", `Punch-in ${opts.zoom}x${opts.aspect ? `, ${opts.aspect}` : ""}`, job, opts.versionId);
+  const { versionId } = saved;
+  job.job.result = { ...res, ...saved };
   job.log(`OUTPUT ${res.outputPath}`);
   job.progress(100, versionId ? `Reframe ready as ${versionId}` : "Reframe ready");
 }
 
-/**
- * Save a one-shot effect render as the next version when the cut is locked, so the next
- * one-shot tool (captions after a reframe) starts from it. The export file stays as well.
- * Returns null when there is no locked cut to build on.
- */
-async function chainVersion(ctx: Ctx, id: string, p: ProjectState, file: string, title: string, prompt: string, job: JobContext): Promise<string | null> {
-  try {
-    lockedMaster(p);
-  } catch {
-    return null;
-  }
+/** Measure the encoded file, even when the master already has a report. */
+export async function checkFinal(ctx: Ctx, p: ProjectState, file: string, job: JobContext, source: string, layout?: string) {
+  job.progress(90, "Checking picture and sound");
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [
+    file, "--source", source, "--target", String(p.config.targetLufs ?? -16),
+    "--mic", p.audioMetrics?.profile ?? p.config.micProfile, "--denoiser", p.audioMetrics?.denoiser ?? "bypass",
+    ...(layout ? ["--layout", layout] : []),
+  ], undefined, {}, job.signal);
+  job.signal.throwIfAborted();
+  return qa;
+}
+
+/** Only a render of the active cut can become its next version. */
+export async function chainVersion(ctx: Ctx, id: string, p: ProjectState, file: string, title: string, prompt: string,
+                                   job: JobContext, inputVersion?: string) {
+  if (!p.cutLocked || p.cutsPending || (inputVersion && inputVersion !== p.activeVersionId)) return { versionId: null };
+  const qa = await checkFinal(ctx, p, file, job, targetVideoPath(p));
   job.progress(95, "Saving version");
-  const { version } = await ctx.store.addVersion(id, { filePath: file, stage: "final", title, prompt, source: p });
-  return version.id;
+  const { version } = await ctx.store.addVersion(id, { filePath: file, stage: "final", title, prompt, source: p, qa });
+  return { versionId: version.id, qa, needsFix: version.needsFix ?? null };
 }
 
 export async function composePip(
@@ -1245,10 +1266,15 @@ export async function burnCaptions(
     const dir = await workDir(ctx, id, "captions");
     const cutFile = path.join(dir, "cut.json");
     srt = path.join(dir, "captions.srt");
-    const ranges = p.cutRanges.length ? p.cutRanges : [{ srcStart: 0, srcEnd: p.sourceDurationSec, recStart: 0, duration: p.sourceDurationSec, kept: true }];
-    await fs.writeFile(cutFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
-    // Vertical video gets one line of 1 to 4 words; wide video keeps the longer lines.
     const target = targetVersion(p, opts.versionId);
+    if (opts.versionId && opts.versionId !== "source" && !target) throw new Error("Choose an existing version.");
+    const timeline = target && (target.id !== p.activeVersionId || p.cutsPending)
+      ? await ctx.store.readSide<Pick<ProjectState, "words" | "cutRanges"> | null>(id, `versions/${target.id}.cuts.json`, null)
+      : p;
+    if (!timeline) throw new Error("This version has no saved transcript. Supply an SRT file.");
+    const ranges = opts.versionId !== "source" && timeline.cutRanges.length ? timeline.cutRanges
+      : [{ srcStart: 0, srcEnd: p.sourceDurationSec, recStart: 0, duration: p.sourceDurationSec, kept: true }];
+    await fs.writeFile(cutFile, JSON.stringify({ cutRanges: ranges, words: timeline.words }));
     const portrait = target ? target.height > target.width : p.sourceHeight > p.sourceWidth;
     await runEngine(ctx.paths, "deliver", ["captions", "--doc", cutFile, "--format", "srt", "--out", srt, ...(portrait ? ["--short-lines"] : [])]);
   }
@@ -1260,8 +1286,9 @@ export async function burnCaptions(
   if (!opts.safeZone) args.push("--no-safe-zone");
   if (opts.fontSize !== undefined) args.push("--font-size", String(opts.fontSize));
   const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
-  const versionId = await chainVersion(ctx, id, p, res.outputPath, "Captions", `Burned captions (${opts.style})`, job);
-  job.job.result = { ...res, versionId };
+  const saved = await chainVersion(ctx, id, p, res.outputPath, "Captions", `Burned captions (${opts.style})`, job, opts.versionId);
+  const { versionId } = saved;
+  job.job.result = { ...res, ...saved };
   job.log(`OUTPUT ${res.outputPath}`);
   job.progress(100, versionId ? `Captioned video ready as ${versionId}` : "Captioned video ready");
 }

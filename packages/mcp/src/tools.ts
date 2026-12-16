@@ -365,7 +365,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_deliverable",
-    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. Speech stays mono unless channels is stereo.",
+    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. MP4 and WAV keep the input channel layout unless you choose mono or stereo.",
     inputSchema: {
       projectId: id,
       format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),

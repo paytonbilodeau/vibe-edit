@@ -82,6 +82,7 @@ export function lockedMaster(p: ProjectState): VersionRecord {
 export function assertEditCurrent(current: ProjectState, source: ProjectState): void {
   if (current.activeVersionId !== source.activeVersionId || !!current.cutsPending !== !!source.cutsPending ||
       current.config.activeStyleId !== source.config.activeStyleId ||
+      current.config.targetLufs !== source.config.targetLufs || !isDeepStrictEqual(current.words, source.words) ||
       !isDeepStrictEqual(current.cutRanges, source.cutRanges) || !isDeepStrictEqual(current.beats, source.beats)) {
     throw new Error("The edit changed while this job was running. Review the current version and try again.");
   }
@@ -178,12 +179,20 @@ export class ProjectStore extends EventEmitter {
     }
   }
 
-  /** Serialize writes per project: read-modify-write without lost updates. */
-  async update(id: string, fn: (p: ProjectState) => void | Promise<void>): Promise<ProjectState> {
+  /** Keep the last input check and publication together, including exports with no project changes. */
+  async withProjectLock<T>(id: string, fn: (p: ProjectState) => Promise<T>): Promise<T> {
     const prev = this.locks.get(id) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () => {
       const p = structuredClone(await this.get(id));
       if (!p) throw new Error(`project ${id} not found`);
+      return fn(p);
+    });
+    this.locks.set(id, next);
+    return next;
+  }
+
+  async update(id: string, fn: (p: ProjectState) => void | Promise<void>): Promise<ProjectState> {
+    return this.withProjectLock(id, async (p) => {
       const words = p.words;
       const active = p.activeVersionId;
       await fn(p);
@@ -198,8 +207,6 @@ export class ProjectStore extends EventEmitter {
       this.emit("project", p);
       return p;
     });
-    this.locks.set(id, next);
-    return next;
   }
 
   async create(input: { name: string; sourceVideoPath: string; config?: Partial<ProjectConfig> }): Promise<ProjectState> {
@@ -273,20 +280,19 @@ export class ProjectStore extends EventEmitter {
       };
       beats?: ProjectState["beats"];
       source?: ProjectState;
+      assertCurrent?: (project: ProjectState) => void;
+      onCommit?: (project: ProjectState, version: VersionRecord) => Promise<void>;
     },
   ): Promise<{ project: ProjectState; version: VersionRecord }> {
     const sha = await sha256File(input.filePath);
     const objDir = path.join(this.dir(id), "versions", "objects");
     await fs.mkdir(objDir, { recursive: true });
     const objPath = path.join(objDir, `${sha}${path.extname(input.filePath) || ".mp4"}`);
-    if (!existsSync(objPath)) {
-      if (input.move) await fs.rename(input.filePath, objPath).catch(() => fs.copyFile(input.filePath, objPath));
-      else await fs.copyFile(input.filePath, objPath);
-    }
-    const info = await probeMedia(objPath);
+    const info = await probeMedia(input.filePath);
     let version!: VersionRecord;
     const project = await this.update(id, async (p) => {
       if (input.source) assertEditCurrent(p, input.source);
+      input.assertCurrent?.(p);
       const versionId = `v${p.versions.length + 1}`;
       const isCut = input.stage === "first_cut" || input.stage === "raw";
       const isMaster = input.stage === "locked_master";
@@ -311,6 +317,12 @@ export class ProjectStore extends EventEmitter {
         ...(input.qa && !input.qa.passed ? { needsFix: input.qa.failures?.length ? input.qa.failures : ["QA check failed"] } : {}),
         createdAt: new Date().toISOString(),
       };
+      // Check the snapshot before a stale render can leave an unreferenced video in history.
+      if (!existsSync(objPath)) {
+        if (input.move) await fs.rename(input.filePath, objPath).catch(() => fs.copyFile(input.filePath, objPath));
+        else await fs.copyFile(input.filePath, objPath, fs.constants.COPYFILE_FICLONE);
+      }
+      await input.onCommit?.(p, version);
       if (isCut) {
         p.words = input.cut?.words ?? [];
         p.cutRanges = input.cut?.cutRanges ?? [];

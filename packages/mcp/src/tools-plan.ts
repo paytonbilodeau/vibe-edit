@@ -147,6 +147,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       includeProposed: z.boolean().optional().describe("Also render proposed edits (default: kept only)"),
       previewHeight: z.union([z.literal(360), z.literal(540), z.literal(720)]).optional(),
       saveVersion: z.boolean().optional(),
+      channels: z.enum(["mono", "stereo"]).optional().describe("Leave out to keep the input channel layout."),
     },
     annotations: write("Render the edit plan"),
     handler: async (api, a) => {

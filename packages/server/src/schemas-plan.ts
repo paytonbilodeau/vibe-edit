@@ -258,6 +258,7 @@ export const renderPlanBody = z.object({
   includeProposed: z.boolean().optional(),
   previewHeight: z.union([z.literal(360), z.literal(540), z.literal(720)]).default(540),
   saveVersion: z.boolean().optional(),
+  channels: z.enum(["mono", "stereo"]).optional(),
 }).strict();
 
 export const previewEditBody = z.object({

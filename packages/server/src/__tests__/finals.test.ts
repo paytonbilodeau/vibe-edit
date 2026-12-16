@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import type { JobStatus, QAReport } from "@vibe-edit/shared";
+import { createApp, createContext } from "../app.js";
+import { resolvePaths } from "../paths.js";
+import { mixesOf, planDoc } from "../wf-plan.js";
+
+const home = mkdtempSync(path.join(os.tmpdir(), "vibe-finals-"));
+const ctx = createContext(resolvePaths({ home, userHome: home }), 4321);
+const { store, jobs } = ctx;
+const app = createApp(ctx);
+const file = path.join(home, "input.mp4");
+before(() => {
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=2",
+    "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2", "-c:v", "libx264", "-c:a", "aac", file]);
+});
+after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
+
+async function project(locked = true) {
+  const { id } = await store.create({ name: "Final", sourceVideoPath: file, config: { targetLufs: -22 } });
+  await store.addVersion(id, { filePath: file, stage: "first_cut", title: "Cut",
+    cut: { words: [{ word: "Hello.", start: 0.2, end: 1.1 }],
+      cutRanges: [{ id: "r", srcStart: 0, srcEnd: 2, recStart: 0, duration: 2, kept: true }] } });
+  if (locked) await store.addVersion(id, { filePath: file, stage: "locked_master", title: "Master",
+    master: { audioMetrics: { integratedLufs: -21.8, truePeakDbtp: -18, channels: 1, sampleRate: 48000,
+      profile: "off", denoiser: "bypass" } } });
+  return id;
+}
+
+async function post(id: string, route: string, input: unknown, status = 202) {
+  const response = await app.request(`/api/projects/${id}/${route}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+  });
+  const body = await response.json() as { job: JobStatus };
+  assert.equal(response.status, status, JSON.stringify(body));
+  return body;
+}
+
+async function run(id: string, route: string, input: unknown) {
+  return jobs.wait((await post(id, route, input)).job.id);
+}
+
+async function finish(id: string, route: string, input: unknown) {
+  const done = await run(id, route, input);
+  assert.equal(done.status, "succeeded", done.error);
+  return done.result as { qa: QAReport; needsFix: string[] | null; outputPath: string; exportPath: string;
+    versionId: string | null; channelCount: number; loudness: { targetLufs: number } };
+}
+
+test("editing a download leaves the saved version restorable", async () => {
+  const id = await project();
+  const result = await finish(id, "plan/render", { mode: "final" });
+  appendFileSync(result.exportPath, "metadata");
+  const restored = await store.restore(id, result.versionId!);
+  assert.equal(restored.versions.at(-1)?.sha256, restored.versions.at(-2)?.sha256);
+});
+
+test("even levels refuses pending cuts", async () => {
+  const id = await project(false);
+  const pending = await store.update(id, p => { p.cutsPending = true; p.cutRanges[0].srcEnd = 1; });
+  const done = await run(id, "audio/even-levels", {});
+  assert.match(done.error ?? "", /render.*pending cut/i);
+  assert.deepEqual(await store.get(id), pending);
+});
+
+for (const route of ["ops/punch-in", "ops/captions", "audio/even-levels"]) {
+  test(`${route} saves final QA on the job and version`, async () => {
+    const id = await project();
+    const result = await finish(id, route, route === "ops/punch-in" ? { autoFace: false } : {});
+    const version = (await store.get(id))!.versions.at(-1)!;
+    assert.equal(version.stage, "final");
+    assert.ok(result.qa?.audioMetrics?.channels);
+    assert.deepEqual(result.qa, version.qa);
+    assert.deepEqual(result.needsFix, version.needsFix ?? null);
+  });
+}
+
+test("a source punch-in leaves the locked cut active", async () => {
+  const id = await project();
+  const result = await finish(id, "ops/punch-in", { versionId: "source", autoFace: false });
+  assert.equal(result.versionId, null);
+  assert.ok(existsSync(result.outputPath));
+  assert.equal((await store.get(id))!.activeVersionId, "v2");
+});
+
+test("channel conversion rejects a changed version", async () => {
+  const id = await project();
+  appendFileSync((await store.get(id))!.versions.at(-1)!.videoPath, "changed");
+  const done = await run(id, "export", { format: "mp4", channels: "mono" });
+  assert.match(done.error ?? "", /checksum mismatch/);
+  assert.deepEqual(readdirSync(path.join(store.dir(id), "exports")), []);
+});
+
+test("a target change invalidates cached QA", async () => {
+  const id = await project();
+  const first = await finish(id, "export", { format: "mp4" });
+  assert.equal(first.qa.passed, true);
+  await store.update(id, p => { p.config.targetLufs = -10; });
+  const second = await finish(id, "export", { format: "mp4" });
+  assert.equal(second.qa.passed, false);
+  assert.match(second.needsFix!.join(" "), /-10 LUFS/);
+});
+
+test("a changed plan cannot publish a stale final", async () => {
+  const id = await project();
+  await post(id, "plan/edits", { kind: "speed", srcStart: 0, srcEnd: 2, status: "kept", params: { speed: 0.5 } }, 201);
+  const objects = path.join(store.dir(id), "versions", "objects");
+  const saved = readdirSync(objects);
+  let change;
+  const duringRender = (job: JobStatus) => {
+    if (job.projectId !== id || !job.stageLabel.startsWith("Rendering")) return;
+    jobs.off("job", duringRender);
+    change = store.update(id, p => { p.mixes![0].plan.edits[0].params.speed = 1; });
+  };
+  jobs.on("job", duringRender);
+  const done = await run(id, "plan/render", { mode: "final" });
+  assert.ok(change);
+  await change;
+  assert.match(done.error ?? "", /stale|changed/i);
+  const current = (await store.get(id))!;
+  assert.equal(current.activeVersionId, "v2");
+  assert.equal(current.mixes![0].lastRender, undefined);
+  assert.deepEqual(readdirSync(objects), saved);
+  const downloads = path.join(store.dir(id), "exports");
+  assert.deepEqual(existsSync(downloads) ? readdirSync(downloads) : [], []);
+});
+
+test("plan MP4 export measures the requested channels and target", async () => {
+  const id = await project();
+  await post(id, "plan/edits", { kind: "zoom", srcStart: 0, srcEnd: 1, status: "kept", params: { scale: 1.1 } }, 201);
+  const result = await finish(id, "export", { format: "mp4", channels: "stereo" });
+  const channels = execFileSync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels",
+    "-of", "csv=p=0", result.outputPath], { encoding: "utf8" });
+  assert.equal(Number(channels), 2);
+  assert.equal(result.channelCount, 2);
+  assert.equal(result.qa.audioMetrics?.channels, 2);
+  assert.equal(result.qa.safeZonesChecked, true);
+  assert.equal(result.loudness.targetLufs, -22);
+  assert.ok(Math.abs(result.qa.audioMetrics!.integratedLufs + 22) <= 1);
+  assert.deepEqual(result.needsFix, result.qa.passed ? null : result.qa.failures);
+});
+
+test("skipped kept edits flag both the version and job", async () => {
+  const id = await project();
+  await post(id, "plan/edits", { kind: "overlay", id: "missing", srcStart: 0, srcEnd: 1, status: "kept",
+    params: { path: path.join(home, "missing.png") } }, 201);
+  const result = await finish(id, "plan/render", { mode: "final" });
+  const version = (await store.get(id))!.versions.at(-1)!;
+  assert.equal(result.qa.passed, false);
+  assert.match(result.needsFix!.join(" "), /missing/);
+  assert.deepEqual(version.needsFix, result.needsFix);
+  assert.deepEqual(version.qa, result.qa);
+});
+
+test("a locked plan carries measured voice and target loudness", async () => {
+  const p = (await store.get(await project()))!;
+  const { doc } = planDoc(p, mixesOf(p)[0]);
+  assert.deepEqual(doc.audio, { voiceLufs: -21.8, targetLufs: -22 });
+});
+
+test("a required caption check flags the saved final", async () => {
+  const id = await project();
+  await store.update(id, p => { p.words[0].word = "two words"; });
+  await post(id, "plan/edits", { kind: "captions", srcStart: 0, status: "kept", params: {} }, 201);
+  const result = await finish(id, "plan/render", { mode: "final" });
+  assert.match(result.needsFix!.join(" "), /transcript.*caption/);
+  assert.deepEqual((await store.get(id))!.versions.at(-1)!.needsFix, result.needsFix);
+});
+
+test("silent and short plan finals return JSON with a measurement reason", async () => {
+  for (const sound of [false, true]) {
+    const sourceVideoPath = path.join(home, sound ? "short.mp4" : "silent.mp4");
+    execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=0.2",
+      ...(sound ? ["-f", "lavfi", "-i", "sine=d=0.2", "-c:a", "aac"] : []), "-c:v", "libx264", sourceVideoPath]);
+    const { id } = await store.create({ name: "Clip", sourceVideoPath });
+    const result = await finish(id, "plan/render", { mode: "final" });
+    assert.equal(result.qa.audioMetrics!.integratedLufs, null);
+    assert.match(Reflect.get(result.qa.audioMetrics!, "unavailableReason"), sound ? /short/ : /silent/);
+  }
+});

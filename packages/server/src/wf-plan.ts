@@ -1,14 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { Mix, MixAspect, PlanEdit, PlanEditKind, ProjectState, QAReport } from "@vibe-edit/shared";
+import type { Mix, MixAspect, PlanEdit, PlanEditKind, ProjectState, QAReport, VersionRecord } from "@vibe-edit/shared";
 import type { z } from "zod";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
-import { lockedMaster } from "./store.js";
-import { EXPORT_HOOKS, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, qaTarget, stamp, workDir, type Ctx } from "./workflows.js";
+import { assertEditCurrent, lockedMaster, sha256File } from "./store.js";
+import { EXPORT_HOOKS, checkFinal, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
 
 export const MAIN_MIX_ID = "main";
 const HISTORY_FILE = "plan-history.json";
@@ -39,7 +39,7 @@ interface ComposeResult {
   timeline: { durationSec: number; frames: number };
   layoutPath?: string | null;
   captionTiming?: Record<string, unknown> | null;
-  loudness?: { targetLufs: number; integratedLufs: number; truePeakDbtp: number; passed: boolean } | null;
+  loudness?: { targetLufs: number; integratedLufs: number | null; truePeakDbtp: number | null; passed: boolean } | null;
 }
 
 // ---------------------------------------------------------------------------- mixes
@@ -419,17 +419,23 @@ export async function stepHistory(ctx: Ctx, id: string, direction: "undo" | "red
 // ---------------------------------------------------------------------------- engine documents and validation
 
 /** The plan document compose reads. Renders from the locked master when the cut is locked. */
-export function planDoc(p: ProjectState, mix: Mix, opts: { media?: "auto" | "source" } = {}) {
-  let master: string | null = null;
+export function planDoc(p: ProjectState, mix: Mix, opts: { media?: "auto" | "source"; channels?: "mono" | "stereo" } = {}) {
+  let master: VersionRecord | null = null;
   if (opts.media !== "source" && p.cutLocked && !p.cutsPending) {
     try {
-      master = lockedMaster(p).videoPath;
+      master = lockedMaster(p);
     } catch {
       master = null;
     }
   }
+  const voiceLufs = master?.qa?.audioMetrics?.integratedLufs ?? p.audioMetrics?.integratedLufs;
   const doc = {
-    source: master ?? p.sourceVideoPath,
+    source: master?.videoPath ?? p.sourceVideoPath,
+    audio: {
+      targetLufs: p.config.targetLufs ?? -16,
+      ...(master && Number.isFinite(voiceLufs) ? { voiceLufs } : {}),
+      ...(opts.channels ? { channels: opts.channels } : {}),
+    },
     media: master ? "master" : "source",
     sourceDurationSec: p.sourceDurationSec,
     cutRanges: p.cutRanges,
@@ -588,6 +594,7 @@ export interface RenderPlanOptions {
   includeProposed?: boolean;
   previewHeight: number;
   saveVersion?: boolean;
+  channels?: "mono" | "stereo";
 }
 
 function recordRenderIssues(m: Mix, res: Pick<ComposeResult, "skipped">): void {
@@ -609,86 +616,132 @@ function editStarts(res: Pick<ComposeResult, "edits" | "range" | "videoDurationS
   return out;
 }
 
-export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
+function renderInputs(p: ProjectState, mix: Mix, channels?: RenderPlanOptions["channels"]) {
+  const { doc, media } = planDoc(p, mix, { channels });
+  const digest = createHash("sha256").update(JSON.stringify({
+    doc, mixId: mix.id, name: mix.name, aspect: mix.aspect, active: p.activeVersionId,
+    profile: p.audioMetrics?.profile ?? p.config.micProfile, denoiser: p.audioMetrics?.denoiser,
+  })).digest("hex");
+  return { doc, media, digest };
+}
+
+async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext, opts: RenderPlanOptions,
+                           work: string, out: string, wav: string | null) {
   const { signal } = job;
+  const { doc, media, digest } = renderInputs(p, mix, opts.channels);
+  const layout = layoutPathFor(out);
+  const range = rangeArg(opts.range);
+  const final = opts.mode === "final";
+  if (final && media === "master" && await sha256File(doc.source) !== lockedMaster(p).sha256) {
+    throw new Error("Master checksum mismatch. Restore or render the master again.");
+  }
+  const args = ["render", await writeDoc(work, doc), "--out", out, "--cache", path.join(rendersDir(ctx, p.id), "cache"), "--layout", layout];
+  if (wav) args.push("--wav", wav);
+  if (range) args.push("--range", range);
+  if (!final) args.push("--preview", String(opts.previewHeight));
+  if (opts.includeProposed) args.push("--include-proposed");
+  if (final) args.push("--target-lufs", String(doc.audio.targetLufs));
+  const problems: string[] = [];
+  const required = mix.plan.edits.filter((edit) => edit.status === "kept");
+  if (final && required.some((edit) => edit.kind === "captions")) {
+    const check = await checkTranscript(ctx, p.id).catch(() => null);
+    if (!check) problems.push("The caption transcript check could not run. Check the transcript and render again.");
+    else if (check.count) problems.push(`Check the transcript for ${check.count} caption problem(s) before delivery.`);
+  }
+  job.progress(2, `Rendering ${mix.name} (${opts.mode})`);
+  const res = await runEngine<ComposeResult>(ctx.paths, "compose", args, engineLogger(job, 0, 88), {}, signal);
+  signal.throwIfAborted();
+  let qa: QAReport | undefined;
+  if (final) {
+    qa = await checkFinal(ctx, p, out, job, doc.source, layout);
+    for (const skip of res.skipped) {
+      if (required.some((edit) => edit.id === skip.id)) problems.push(`Skipped ${skip.kind} ${skip.id}: ${skip.reason}`);
+    }
+    if (res.captionTiming?.passed === false) problems.push("Caption timing failed. Align the words with the voice and render again.");
+    if (problems.length) {
+      qa.passed = false;
+      qa.failures = [...new Set([...(qa.failures ?? []), ...problems])];
+      qa.notes.push(...problems);
+    }
+    job.log(qa.passed ? "QA passed" : `QA needs a fix: ${(qa.failures ?? []).join("; ") || "see the report"}`);
+  }
+  function assertCurrent(current: ProjectState) {
+    signal.throwIfAborted();
+    assertEditCurrent(current, p);
+    const live = mixesOf(current).find((m) => m.id === mix.id);
+    if (!live || renderInputs(current, live, opts.channels).digest !== digest) {
+      throw new Error("The plan changed during rendering. This render is stale. Render the current plan again.");
+    }
+  }
+  return { res, qa, media, assertCurrent };
+}
+
+export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
   const p = await mustGet(ctx, id);
   const mix = findMix(mixesOf(p), opts.mixId);
   const dir = rendersDir(ctx, id);
   await ensureDiskSpace(dir);
   const range = rangeArg(opts.range);
-  const { doc, media } = planDoc(p, mix);
-  const saveVersion = opts.saveVersion ?? (opts.mode === "final" && mix.id === MAIN_MIX_ID && !range && media === "master");
-  if (saveVersion && (media !== "master" || range)) throw new Error("Only a full render over a locked cut can be saved as a version.");
-  const work = await workDir(ctx, id, "plan");
-  const name = `${mix.id}-${opts.mode}-${stamp()}`;
-  const out = path.join(dir, `${name}.mp4`);
-  const wav = opts.mode === "final" ? path.join(dir, `${name}.wav`) : null;
-  const layout = layoutPathFor(out);
   const final = opts.mode === "final";
-  const target = p.config.targetLufs ?? -16;
+  const locked = p.cutLocked && !p.cutsPending;
+  const saveVersion = opts.saveVersion ?? (final && mix.id === MAIN_MIX_ID && !range && locked);
+  if (saveVersion && (!locked || range)) throw new Error("Only a full render over a locked cut can be saved as a version.");
+  const work = await workDir(ctx, id, "plan");
+  const name = `${mix.id}-${opts.mode}-${stamp()}-${randomUUID().slice(0, 8)}`;
+  const out = path.join(dir, `${name}.mp4`);
+  const wav = final ? path.join(dir, `${name}.wav`) : null;
+  const layout = layoutPathFor(out);
+  let exportFile: string | undefined;
   try {
-    const args = ["render", await writeDoc(work, doc), "--out", out, "--cache", path.join(dir, "cache"), "--layout", layout];
-    if (wav) args.push("--wav", wav);
-    if (range) args.push("--range", range);
-    if (opts.mode === "preview") args.push("--preview", String(opts.previewHeight));
-    if (opts.includeProposed) args.push("--include-proposed");
-    // Finals are measured after the mix and corrected to the project loudness target.
-    if (final) args.push("--target-lufs", String(target));
-    if (final && hasCaptions(mix)) {
-      const check = await checkTranscript(ctx, id).catch(() => null);
-      if (check?.count) job.log(`Transcript: ${check.count} caption problem(s) to review with vibe_check_transcript.`);
-    }
-    job.progress(2, `Rendering ${mix.name} (${opts.mode})`);
-    const res = await runEngine<ComposeResult>(ctx.paths, "compose", args, engineLogger(job, 0, 88), {}, signal);
-    signal.throwIfAborted();
-    let qa: QAReport | undefined;
-    if (final) {
-      job.progress(90, "Checking the final against the project targets");
-      qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [
-        out, "--layout", layout, "--target", String(target), "--source", doc.source,
-        ...(p.audioMetrics?.profile ? ["--mic", p.audioMetrics.profile] : []),
-      ], undefined, {}, signal);
-      job.log(qa.passed ? "QA passed" : `QA needs a fix: ${(qa.failures ?? []).join("; ") || "see the report"}`);
-    }
+    const { res, qa, media, assertCurrent } = await composePlan(ctx, p, mix, job, opts, work, out, wav);
     let filePath = out;
     let url = renderUrl(ctx, id, out);
     let versionId: string | undefined;
-    let exportFile: string | undefined;
-    if (saveVersion) {
-      job.progress(94, "Saving version");
-      const { version } = await ctx.store.addVersion(id, {
-        filePath: out, stage: "final", title: `Plan render: ${mix.name}`,
-        prompt: `${res.rendered.length} edits rendered in one pass`, source: p, move: true, qa,
-      });
-      filePath = version.videoPath;
-      url = version.videoUrl;
-      versionId = version.id;
-      await fs.rename(layout, layoutPathFor(filePath)).catch(() => undefined);
-    }
-    if (final && !range) {
-      // The final also appears with the downloads; a hard link costs no extra space.
-      exportFile = await exportPath(ctx, id, `${safeName(p.name)}-${mix.id}-final-${stamp()}.mp4`);
-      await fs.link(filePath, exportFile).catch(() => fs.copyFile(filePath, exportFile!));
-    }
-    const previous = mix.lastRender;
-    await mutatePlan(ctx, id, (mixes) => {
-      const m = mixes.find((x) => x.id === mix.id);
-      if (!m) return;
+    // Prepare independent bytes outside the downloads folder. Publish only under the project lock.
+    const download = path.join(work, "download.mp4");
+    if (final && !range) await fs.copyFile(out, download, fs.constants.COPYFILE_FICLONE);
+    const publish = async (current: ProjectState, version?: VersionRecord) => {
+      if (version) {
+        filePath = version.videoPath;
+        url = version.videoUrl;
+        versionId = version.id;
+        await fs.rename(layout, layoutPathFor(filePath)).catch(() => undefined);
+      }
+      if (final && !range) {
+        const dest = await exportPath(ctx, id, `${safeName(p.name)}-${name}.mp4`);
+        await fs.rename(download, dest);
+        exportFile = dest;
+      }
+      const m = findMix(ensureMixes(current), mix.id);
       m.lastRender = {
         url, path: filePath, mode: opts.mode, renderedAt: new Date().toISOString(), edits: res.rendered.length,
         editsAt: editStarts(res), ...(qa ? { qa } : {}),
       };
       recordRenderIssues(m, res);
-    }, false);
+    };
+    if (saveVersion) {
+      job.progress(94, "Saving version");
+      await ctx.store.addVersion(id, {
+        filePath: out, stage: "final", title: `Plan render: ${mix.name}`,
+        prompt: `${res.rendered.length} edits rendered in one pass`, move: true, qa, assertCurrent, onCommit: publish,
+      });
+    } else {
+      await ctx.store.update(id, async current => {
+        assertCurrent(current);
+        await publish(current);
+      });
+    }
+    const previous = mix.lastRender;
     if (previous?.mode === "preview" && previous.path !== filePath) {
       const old = renderFileFromUrl(ctx, id, previous.url);
-      if (old) await fs.rm(old, { force: true });
+      if (old) await fs.rm(old, { force: true }).catch(() => undefined);
     }
     const result = {
       mixId: mix.id, mode: opts.mode, media, url, path: filePath, versionId: versionId ?? null,
       wavPath: wav, wavUrl: wav ? renderUrl(ctx, id, wav) : null,
       width: res.width, height: res.height, fps: res.fps, frames: res.frames, durationSec: res.videoDurationSec,
       avDeltaSec: res.avDeltaSec, range: res.range, rendered: res.rendered, skipped: res.skipped, notes: res.notes,
+      channelCount: qa?.audioMetrics?.channels ?? null,
       exportPath: exportFile ?? null, loudness: res.loudness ?? null, captionTiming: res.captionTiming ?? null,
       qa: qa ?? null, needsFix: qa && !qa.passed ? (qa.failures?.length ? qa.failures : ["QA check failed"]) : null,
     };
@@ -697,6 +750,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
     job.progress(100, `${mix.name} ${opts.mode} ready`);
     return result;
   } catch (err) {
+    if (exportFile) await fs.rm(exportFile, { force: true });
     await fs.rm(out, { force: true });
     await fs.rm(layout, { force: true });
     if (wav) await fs.rm(wav, { force: true });
@@ -709,10 +763,6 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
 /** The caption and title boxes a render drew sit next to it, for QA. */
 export function layoutPathFor(video: string): string {
   return video.replace(/\.[^./\\]+$/, "") + ".layout.json";
-}
-
-function hasCaptions(mix: Mix): boolean {
-  return mix.plan.edits.some((e) => e.kind === "captions" && e.status !== "rejected");
 }
 
 function safeName(name: string): string {
@@ -770,29 +820,22 @@ export async function previewEdit(
 
 const PLAN_EXPORTS = new Set(["mp4", "fcpxml", "otio", "srt", "vtt"]);
 
-EXPORT_HOOKS.push(async (ctx, p, format, output, job) => {
+EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels) => {
   if (!PLAN_EXPORTS.has(format)) return null;
   const mix = mixesOf(p).find((m) => m.id === MAIN_MIX_ID);
   const kept = mix?.plan.edits.filter((e) => e.status === "kept").length ?? 0;
   if (!mix || !kept) return null;
   const work = await workDir(ctx, p.id, "plan-export");
-  const cache = path.join(rendersDir(ctx, p.id), "cache");
   const log = engineLogger(job, 0, 90);
   try {
     if (format === "mp4") {
-      const { doc } = planDoc(p, mix);
-      job.progress(2, `Rendering the edit plan (${kept} edits)`);
-      const res = await runEngine<ComposeResult>(ctx.paths, "compose", ["render", await writeDoc(work, doc), "--out", output, "--cache", cache],
-        log, {}, job.signal);
-      if (res.skipped.length) job.log(`Skipped: ${res.skipped.map((s) => `${s.id} (${s.reason})`).join("; ")}`);
-      job.progress(92, "Checking picture and sound");
-      const profile = p.audioMetrics?.profile;
-      const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [output, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"])],
-        undefined, {}, job.signal);
-      const issues = [...qa.notes, ...qa.safeZoneViolations, ...(res.skipped.length ? [`${res.skipped.length} plan edits skipped`] : [])];
-      return qa.passed && !res.skipped.length
-        ? { label: `Exported MP4 from the edit plan (${res.rendered.length} edits)` }
-        : { label: "MP4 saved · Review QA flags", warning: issues.join("; ") || "Review the picture and sound." };
+      const { res, qa, assertCurrent } = await composePlan(ctx, p, mix, job,
+        { mode: "final", previewHeight: 540, channels }, work, output, null);
+      return {
+        label: qa?.passed ? `Exported MP4 from the edit plan (${res.rendered.length} edits)` : "MP4 saved · Review QA flags",
+        warning: qa?.passed ? undefined : qa?.failures?.join("; ") || "Review the picture and sound.",
+        qa, loudness: res.loudness, assertCurrent,
+      };
     }
     if (format === "srt" || format === "vtt") {
       const { doc } = planDoc(p, mix);
