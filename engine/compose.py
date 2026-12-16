@@ -54,6 +54,7 @@ KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed
          "grade", "audio_fx")
 STRUCTURAL = ("move", "speed", "transition")
 EPS = 1e-6
+MIN_WORD_OVERLAP = 0.08  # seconds of a word that must stay in a piece when its midpoint was cut
 
 # Caption and title safe zones as fractions of the frame: top, bottom, left, right.
 SAFE_ZONES: dict[str, tuple[float, float, float, float]] = {
@@ -228,15 +229,24 @@ class Timeline:
                 ws, we = float(w["start"]), float(w["end"])
             except (KeyError, TypeError, ValueError):
                 continue
-            text = str(w.get("word", "")).strip()
+            text = str(w.get("word", "")).replace("\u200b", "").strip()
             mid = (ws + we) / 2.0
             if not text or not (s - EPS <= mid <= e + EPS):
                 continue
-            for p in self.pieces:
-                if p.src0 - EPS <= mid < p.src1:
-                    a = self.sec(self.out_frames(p, max(ws, p.src0)))
-                    b = self.sec(self.out_frames(p, min(we, p.src1)))
-                    out.append({"word": text, "start": a, "end": max(a + 0.04, b)})
+            hits = [p for p in self.pieces if p.src0 - EPS <= mid < p.src1]
+            if not hits:
+                # Whisper starts absorb leading silence: keep a word whose midpoint sits just
+                # outside a trimmed piece if enough of it is still kept (largest overlap wins).
+                best, best_ov = None, MIN_WORD_OVERLAP
+                for p in self.pieces:
+                    ov = min(we, p.src1) - max(ws, p.src0)
+                    if ov >= best_ov:
+                        best, best_ov = p, ov
+                hits = [best] if best else []
+            for p in hits:
+                a = self.sec(self.out_frames(p, max(ws, p.src0)))
+                b = self.sec(self.out_frames(p, min(we, p.src1)))
+                out.append({"word": text, "start": a, "end": max(a + 0.04, b)})
         out.sort(key=lambda w: w["start"])
         return out
 
@@ -423,6 +433,7 @@ class Ctx:
     kept: list[tuple[float, float]]
     master_map: list[tuple[float, float, float]] | None
     words: list[dict[str, Any]]
+    px: float = 1.0  # output pixels per plan pixel (below 1 for preview renders)
 
     @property
     def fps(self) -> float:
@@ -456,7 +467,9 @@ def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: 
     mix = doc.get("mix") or {}
     width = int(_num(mix.get("width"), sw)) or sw
     height = int(_num(mix.get("height"), sh)) or sh
+    px = 1.0
     if preview_height and preview_height < height:
+        px = preview_height / height
         width, height = _even(width * preview_height / height), _even(preview_height)
     width, height = _even(width), _even(height)
     if doc.get("fps"):
@@ -481,7 +494,7 @@ def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: 
     cache_dir.mkdir(parents=True, exist_ok=True)
     return Ctx(doc, media, info, rate, width, height, str(mix.get("reframe") or "face"),
                _platform(mix, width, height), cache_dir, tmp, kept, master_map,
-               [w for w in doc.get("words") or [] if isinstance(w, dict)])
+               [w for w in doc.get("words") or [] if isinstance(w, dict)], px)
 
 
 # --------------------------------------------------------------------------- expressions
@@ -677,7 +690,13 @@ def _window(ctx: Ctx, tl: Timeline, edit: dict[str, Any], default_len: float | N
     if e != math.inf:
         kept_src = sum(max(0.0, min(e, p.src1) - max(s, p.src0)) for p in tl.pieces if not p.copy)
         if kept_src < (e - s) - 0.05:
-            note = "Part of its range was removed by the cut."
+            # An edit placed on the output timeline spans joins on purpose: both ends land on kept
+            # material (or exactly on a join). Only warn when an end itself was cut away.
+            src = [p for p in tl.pieces if not p.copy]
+            start_kept = any(p.src0 - EPS <= s <= p.src1 + EPS for p in src)
+            end_kept = any(p.src0 - EPS <= e <= p.src1 + EPS for p in src)
+            if not (start_kept and end_kept):
+                note = "Part of its range was removed by the cut."
     return wins, None, note
 
 
@@ -944,13 +963,15 @@ def _caption_style(ctx: Ctx, params: dict[str, Any]) -> dict[str, Any]:
     portrait = ctx.height > ctx.width
     return {
         "font": str(style.get("font") or "Arial"),
-        "size": int(_num(style.get("size"), ctx.height * (0.042 if portrait else 0.055))),
+        # Explicit sizes are in plan pixels: scale them so previews match the final framing.
+        "size": int(_num(style.get("size"), 0) * ctx.px) or int(ctx.height * (0.042 if portrait else 0.055)),
         "bold": str(style.get("weight") or ("bold" if portrait else "regular")) == "bold",
         "color": _hex(style.get("color"), "#FFFFFF"),
         "highlight": _hex(style.get("highlightColor"), "#72DFA5"),
         "outlineColor": _hex(style.get("outlineColor"), "#000000"),
-        "outline": max(0.0, _num(style.get("outline"), 3.0 if portrait else 2.0)),
-        "shadow": max(0.0, _num(style.get("shadow"), 1.0)),
+        "outline": max(0.0, _num(style.get("outline"), 0.0) * ctx.px if style.get("outline") is not None
+                       else (3.0 if portrait else 2.0)),
+        "shadow": max(0.0, _num(style.get("shadow"), 0.0) * ctx.px if style.get("shadow") is not None else 1.0),
         "box": bool(style.get("box", False)),
         "boxColor": _hex(style.get("boxColor"), "#000000"),
         "position": str(style.get("position") or "bottom"),
@@ -959,7 +980,21 @@ def _caption_style(ctx: Ctx, params: dict[str, Any]) -> dict[str, Any]:
         "wordHighlight": bool(style.get("highlightWords", style.get("wordHighlight", False))),
         "uppercase": bool(style.get("uppercase", False)),
         "platform": str(style.get("platform") or style.get("safeZone") or ctx.platform),
+        # Whisper word starts run early; a positive offset delays each word highlight (seconds).
+        "offsetSec": max(-0.5, min(0.5, _num(style.get("offsetSec"), 0.0))),
     }
+
+
+def offset_words(words: list[dict[str, Any]], offset: float) -> list[dict[str, Any]]:
+    """Shift word starts by offset seconds, never past the word end or the next word start."""
+    if not offset:
+        return words
+    out = []
+    for i, w in enumerate(words):
+        nxt = words[i + 1]["start"] if i + 1 < len(words) else math.inf
+        start = min(w["start"] + offset, w["end"] - 0.04, nxt - 0.02) if offset > 0 else max(0.0, w["start"] + offset)
+        out.append({**w, "start": max(start, out[-1]["start"] + 0.02 if out else 0.0)})
+    return out
 
 
 def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int = 2,
@@ -968,27 +1003,32 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
     cues: list[dict[str, Any]] = []
     cur: list[dict[str, Any]] = []
     lines: list[str] = []
+    counts: list[int] = []  # words per line; a word may contain spaces ("Wispr Flow")
 
     def flush() -> None:
-        nonlocal cur, lines
+        nonlocal cur, lines, counts
         if cur:
-            cues.append({"start": cur[0]["start"], "end": cur[-1]["end"], "words": cur, "lines": lines})
-        cur, lines = [], []
+            cues.append({"start": cur[0]["start"], "end": cur[-1]["end"], "words": cur, "lines": lines,
+                         "counts": counts})
+        cur, lines, counts = [], [], []
 
     for w in words:
         text = w["word"]
+        last = cur[-1]["word"].rstrip()[-1:] if cur else ""
         if cur and (w["start"] - cur[-1]["end"] > pause or w["end"] - cur[0]["start"] > max_sec
-                    or cur[-1]["word"].rstrip()[-1:] in ".?!"):
+                    or (last and last in ".?!")):
             flush()
         if not lines:
-            lines = [text]
+            lines, counts = [text], [1]
         elif len(lines[-1]) + 1 + len(text) <= max_chars:
             lines[-1] += " " + text
+            counts[-1] += 1
         elif len(lines) < max_lines:
             lines.append(text)
+            counts.append(1)
         else:
             flush()
-            lines = [text]
+            lines, counts = [text], [1]
         cur.append(w)
     flush()
     for i, c in enumerate(cues):
@@ -1045,8 +1085,9 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
         words = cue["words"]
         per_line: list[list[int]] = []
         idx = 0
-        for line in cue["lines"]:
-            count = len(line.split(" "))
+        for li, line in enumerate(cue["lines"]):
+            counts = cue.get("counts")
+            count = counts[li] if counts and li < len(counts) else len(line.split(" "))
             per_line.append(list(range(idx, idx + count)))
             idx += count
         for k, w in enumerate(words):
@@ -1407,7 +1448,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             if not words:
                 raise EngineError("No timed words to caption. Transcribe the recording first.")
             style = _caption_style(ctx, params)
-            cues = build_cues(words, style["maxChars"], style["maxLines"])
+            cues = build_cues(offset_words(words, style["offsetSec"]), style["maxChars"], style["maxLines"])
             ass = ctx.tmp / "captions.ass"
             cue_count = write_ass(ctx, cues, style, ass, shift=shift, limit=end_frame / fps)
             if cue_count:
@@ -1737,7 +1778,7 @@ def caption_file(doc: dict[str, Any], out: Path, fmt: str, *, source: Path | Non
         if not words:
             raise EngineError("No timed words to caption. Transcribe the recording first.")
         style = _caption_style(ctx, params)
-        cues = build_cues(words, style["maxChars"], style["maxLines"])
+        cues = build_cues(offset_words(words, style["offsetSec"]), style["maxChars"], style["maxLines"])
     fps = plan.tl.fps
     lines = ["WEBVTT\n"] if fmt == "vtt" else []
     prev = 0

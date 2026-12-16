@@ -448,7 +448,7 @@ class InstallFlowTest(unittest.TestCase):
         self.assertTrue(res["dryRun"])
         ids = [t["toolId"] for t in res["tools"]]
         self.assertEqual(ids, ["ffmpeg", "node", "python-env"])
-        self.assertIn("/opt/homebrew/bin/brew install ffmpeg", res["commandLines"])
+        self.assertIn("/opt/homebrew/bin/brew install ffmpeg-full", res["commandLines"])
 
     def test_linked_env_is_never_cleared(self) -> None:
         sx = mac_system()
@@ -594,3 +594,27 @@ class LiveMachineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FfmpegFilterCheckTest(unittest.TestCase):
+    """Homebrew's slim ffmpeg has no libass/freetype: Setup must say so instead of reporting ready."""
+
+    def test_missing_caption_filters_is_outdated(self) -> None:
+        class Sx:
+            os = "macos"
+            env: dict = {}
+
+            def which(self, name):
+                return "/opt/homebrew/bin/" + name
+
+            def join(self, *parts):
+                return "/".join(parts)
+
+            def run(self, cmd, timeout=20.0, env=None, cwd=None):
+                if cmd[-1] == "-version":
+                    return 0, "ffmpeg version 8.0 Copyright"
+                return 0, " ... scale             V->V       Scale the input video size.\n ... crop V->V Crop."
+
+        res = st._detect_ffmpeg(Sx())
+        self.assertEqual(res["status"], "outdated")
+        self.assertIn("ffmpeg-full", res["detail"])

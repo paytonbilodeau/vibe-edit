@@ -341,12 +341,12 @@ TOOLS: list[dict[str, Any]] = [
     T("ffmpeg", "FFmpeg", "core", required=True, recommended=True, kind="binary", bins=["ffmpeg"],
       unlocks="Every cut, master, grade and export runs on FFmpeg.",
       docs="https://ffmpeg.org/download.html", license="LGPL-2.1+ or GPL, depending on the build",
-      pm={"macos": ("brew", "ffmpeg"), "windows": ("winget", "Gyan.FFmpeg"), "linux": ("apt", "ffmpeg")},
+      pm={"macos": ("brew", "ffmpeg-full"), "windows": ("winget", "Gyan.FFmpeg"), "linux": ("apt", "ffmpeg")},
       verify="ffmpeg -version"),
     T("ffprobe", "FFprobe", "core", required=True, kind="binary", bins=["ffprobe"], install_as="ffmpeg",
       unlocks="Reads durations, frame rates and streams so cuts land on exact frames.",
       docs="https://ffmpeg.org/ffprobe.html", license="Ships with FFmpeg",
-      pm={"macos": ("brew", "ffmpeg"), "windows": ("winget", "Gyan.FFmpeg"), "linux": ("apt", "ffmpeg")},
+      pm={"macos": ("brew", "ffmpeg-full"), "windows": ("winget", "Gyan.FFmpeg"), "linux": ("apt", "ffmpeg")},
       verify="ffprobe -version"),
     T("python3", "Python 3", "core", required=True, kind="python-runtime", min_version="3.9",
       unlocks="Runs the Vibe Edit engine: cutting, audio, color, inspection and QA.",
@@ -905,11 +905,54 @@ def _detect_ytdlp(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict
     return res
 
 
+CAPTION_FILTERS = ("ass", "subtitles", "drawtext")
+
+
+def _full_ffmpeg(sx: System, name: str) -> str | None:
+    """An explicit VIBE_FFMPEG/VIBE_FFPROBE, or Homebrew's keg-only ffmpeg-full."""
+    explicit = sx.env.get("VIBE_" + name.upper())
+    if explicit:
+        return explicit
+    if sx.os == "macos":
+        for d in ("/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin"):
+            p = sx.join(d, name)
+            if os.access(p, os.X_OK):
+                return p
+    return None
+
+
+def _detect_ffmpeg(sx: System) -> dict[str, Any]:
+    """FFmpeg must also have the caption and title filters, or plan renders fail at the last step."""
+    full = _full_ffmpeg(sx, "ffmpeg")
+    if full:
+        code, out = sx.run([full, "-version"], timeout=20)
+        res = found("ok", full, ffmpeg_version(out) or "installed") if code == 0 else \
+            found("broken", full, None, f"{full} failed to run.")
+    else:
+        res = _bin(sx, "ffmpeg", ["-version"], ffmpeg_version)
+    if res["status"] != "ok":
+        return res
+    code, out = sx.run([res["path"], "-hide_banner", "-filters"], timeout=20)
+    have = {ln.split()[1] for ln in out.splitlines() if len(ln.split()) > 2 and "->" in ln} if code == 0 else set()
+    missing = [f for f in CAPTION_FILTERS if f not in have]
+    if have and missing:  # only judge a filter list that was actually read
+        res["status"] = "outdated"
+        res["detail"] = (f"This FFmpeg has no {', '.join(missing)} filter, so captions and titles cannot render. "
+                         + ("Install ffmpeg-full (brew install ffmpeg-full); Vibe Edit finds it automatically."
+                            if sx.os == "macos" else "Install an FFmpeg build with libass and freetype."))
+    return res
+
+
 def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     tid = tool["id"]
     if tid == "ffmpeg":
-        return _bin(sx, "ffmpeg", ["-version"], ffmpeg_version)
+        return _detect_ffmpeg(sx)
     if tid == "ffprobe":
+        full = _full_ffmpeg(sx, "ffprobe")
+        if full:
+            code, out = sx.run([full, "-version"], timeout=20)
+            if code == 0:
+                return found("ok", full, ffmpeg_version(out) or "installed")
         return _bin(sx, "ffprobe", ["-version"], ffmpeg_version)
     if tid == "node":
         res = _bin(sx, "node", ["--version"])

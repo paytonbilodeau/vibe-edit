@@ -86,6 +86,8 @@ export const captionsParams = z.object({
   highlightWords: z.boolean(),
   uppercase: z.boolean(),
   platform: z.enum(platforms),
+  /** Delay every word highlight by this many seconds (Whisper starts run early; 0.08 to 0.12 suits most speech). */
+  offsetSec: z.number().min(-0.5).max(0.5),
 }).partial().strict();
 
 export const titleParams = z.object({

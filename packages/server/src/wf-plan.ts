@@ -8,7 +8,7 @@ import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
 import { lockedMaster } from "./store.js";
-import { EXPORT_HOOKS, engineLogger, ensureDiskSpace, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
+import { EXPORT_HOOKS, engineLogger, ensureDiskSpace, mustGet, qaTarget, stamp, workDir, type Ctx } from "./workflows.js";
 
 export const MAIN_MIX_ID = "main";
 const HISTORY_FILE = "plan-history.json";
@@ -743,7 +743,7 @@ EXPORT_HOOKS.push(async (ctx, p, format, output, job) => {
       if (res.skipped.length) job.log(`Skipped: ${res.skipped.map((s) => `${s.id} (${s.reason})`).join("; ")}`);
       job.progress(92, "Checking picture and sound");
       const profile = p.audioMetrics?.profile;
-      const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [output, ...(profile ? ["--mic", profile] : ["--skip-loudness"])],
+      const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [output, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"])],
         undefined, {}, job.signal);
       const issues = [...qa.notes, ...qa.safeZoneViolations, ...(res.skipped.length ? [`${res.skipped.length} plan edits skipped`] : [])];
       return qa.passed && !res.skipped.length

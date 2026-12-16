@@ -107,10 +107,13 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
         audio = {"integratedLufs": round(m["integratedLufs"], 2), "truePeakDbtp": round(m["truePeakDbtp"], 2),
                  "sampleRate": info.get("sampleRate", 0), "channels": info.get("channels", 0),
                  "profile": mic, "denoiser": denoiser}
-        loud_ok = abs(m["integratedLufs"] - target) <= 1.0 and m["truePeakDbtp"] <= -1.0
-        if not loud_ok:
-            notes.append(f"loudness {m['integratedLufs']:.1f} LUFS / {m['truePeakDbtp']:.1f} dBTP misses "
-                         f"{target:.0f} LUFS +/-1 LU and -1 dBTP")
+        lufs_ok = abs(m["integratedLufs"] - target) <= 1.0
+        peak_ok = m["truePeakDbtp"] <= -1.0
+        loud_ok = lufs_ok and peak_ok
+        if not lufs_ok:
+            notes.append(f"loudness {m['integratedLufs']:.1f} LUFS misses the {target:.0f} LUFS target (+/-1 LU)")
+        if not peak_ok:
+            notes.append(f"true peak {m['truePeakDbtp']:.1f} dBTP is above -1 dBTP")
     safe = safe_zone_violations((layout or {}).get("boxes", []), info.get("width", 0), info.get("height", 0))
     if info.get("height") and info.get("width") and info["height"] > info["width"] and not layout:
         notes.append("9:16 safe-zone check needs a layout file with text boxes")

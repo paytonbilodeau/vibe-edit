@@ -13,8 +13,24 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-FFMPEG = os.environ.get("VIBE_FFMPEG", "ffmpeg")
-FFPROBE = os.environ.get("VIBE_FFPROBE", "ffprobe")
+# Homebrew's plain "ffmpeg" formula has no libass/freetype (no captions or titles); the keg-only
+# "ffmpeg-full" formula has them. Prefer an explicit VIBE_* path, then ffmpeg-full, then PATH.
+FULL_FFMPEG_DIRS = ("/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin")
+
+
+def _media_bin(name: str) -> str:
+    explicit = os.environ.get("VIBE_" + name.upper())
+    if explicit:
+        return explicit
+    for d in FULL_FFMPEG_DIRS:
+        p = os.path.join(d, name)
+        if os.access(p, os.X_OK):
+            return p
+    return name
+
+
+FFMPEG = _media_bin("ffmpeg")
+FFPROBE = _media_bin("ffprobe")
 
 
 class EngineError(RuntimeError):

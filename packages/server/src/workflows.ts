@@ -322,7 +322,7 @@ export async function lockCut(
     ctx.paths, "audio_master", audioArgs, engineLogger(job, 40, 85), {}, job.signal,
   );
   job.progress(88, "Delivery QA");
-  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser], undefined, {}, job.signal);
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser, ...qaTarget(p)], undefined, {}, job.signal);
   const audioMetrics: AudioMetrics = {
     integratedLufs: audio.integratedLufs,
     truePeakDbtp: audio.truePeakDbtp,
@@ -370,13 +370,37 @@ export async function lockCut(
 // ---------------------------------------------------------------------------- Tab 3: motion
 
 /** Map source words to the output timeline of the current cut. */
+/**
+ * The kept range a source word belongs to. Whisper word starts often absorb the silence before a
+ * word, so a word whose midpoint falls just before a trimmed range start is still heard in that
+ * range. Use the midpoint first; otherwise take the range with the largest overlap, if at least
+ * MIN_WORD_OVERLAP_SEC of the word is kept.
+ */
+export const MIN_WORD_OVERLAP_SEC = 0.08;
+export function rangeForWord<T extends { srcStart: number; srcEnd: number }>(kept: T[], w: { start: number; end: number }): T | undefined {
+  const mid = (w.start + w.end) / 2;
+  const hit = kept.find((x) => x.srcStart <= mid && mid < x.srcEnd);
+  if (hit) return hit;
+  let best: T | undefined;
+  let bestOverlap = MIN_WORD_OVERLAP_SEC;
+  for (const x of kept) {
+    const overlap = Math.min(w.end, x.srcEnd) - Math.max(w.start, x.srcStart);
+    if (overlap >= bestOverlap) { best = x; bestOverlap = overlap; }
+  }
+  return best;
+}
+
+/** QA judges loudness against the project's own target (lock_cut_and_master targetLufs), not a fixed -16. */
+export function qaTarget(p: ProjectState): string[] {
+  return p.config.targetLufs !== undefined ? ["--target", String(p.config.targetLufs)] : [];
+}
+
 export function outputWords(p: ProjectState): WordTiming[] {
   const kept = p.cutRanges.filter((r) => r.kept);
   if (!kept.length) return p.cutRanges.length ? [] : p.words;
   const out: WordTiming[] = [];
   for (const w of p.words) {
-    const mid = (w.start + w.end) / 2;
-    const r = kept.find((x) => x.srcStart <= mid && mid < x.srcEnd);
+    const r = rangeForWord(kept, w);
     if (!r) continue;
     const shift = r.recStart - r.srcStart;
     out.push({ ...w, start: Math.max(r.recStart, w.start + shift), end: Math.min(r.recStart + r.duration, w.end + shift) });
@@ -678,7 +702,7 @@ export async function exportDeliverable(
       } else {
         job.progress(60, "Checking picture and sound");
         const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [
-          output, ...(profile ? ["--mic", profile] : ["--skip-loudness"]),
+          output, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"]),
         ], undefined, {}, signal);
         checked = { sha256, profile, report, filename: path.basename(output) };
         lastQA.set(ctx.store, checked);
@@ -971,7 +995,7 @@ export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<Q
   const p = await mustGet(ctx, id);
   const media = targetVideoPath(p, versionId);
   const profile = p.audioMetrics?.profile;
-  return runEngine<QAReport>(ctx.paths, "qa_checks", [media, ...(profile ? ["--mic", profile] : ["--skip-loudness"])]);
+  return runEngine<QAReport>(ctx.paths, "qa_checks", [media, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"])]);
 }
 
 export async function reframePunchIn(

@@ -29,7 +29,7 @@ const PARAMS_HELP = [
   "zoom: scale, or from and to, rampSec, anchor {x,y} 0-1, panTo {x,y}, face true to aim at the detected face, easing, keyframes [{at, scale, x, y, ease}] (at = seconds from the edit start).",
   "overlay (B-roll): path, mode full|pip, position corner_br|corner_bl|corner_tr|corner_tl|center|left|right|custom, x, y, scale, margin, radius, fit cover|contain, inSec, audio mute|mix|replace, gainDb, fadeSec, durationSec.",
   "graphic (alpha plate): path of a plate from vibe_render_html_graphic, vibe_render_blender_scene or vibe_render_motion, or htmlPath, or text with subtext; placement as overlay.",
-  "captions: font, size, weight regular|bold, color, highlightColor, outlineColor, outline, box, boxColor, position bottom|middle|top, maxChars, maxLines, highlightWords, uppercase, platform youtube|shorts|tiktok|reels|generic.",
+  "captions: font, size, weight regular|bold, color, highlightColor, outlineColor, outline, box, boxColor, position bottom|middle|top, maxChars, maxLines, highlightWords, uppercase, offsetSec (delay highlights; 0.1 suits Whisper timings), platform youtube|shorts|tiktok|reels|generic.",
   "title: text, subtext, style lower_third|card, position left|center|right, color, accent, bg, fontSize, durationSec.",
   "transition (at a cut join near srcStart): type dissolve|dip_black|dip_white|push|slide|wipe|zoom|whip, durationSec, direction left|right|up|down.",
   "speed (needs srcEnd): speed 0.1-16, audio pitch|mute.",
