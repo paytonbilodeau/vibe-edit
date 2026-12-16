@@ -45,6 +45,7 @@ The schema is [`vibe-note.schema.json`](vibe-note.schema.json). This file and th
 | `version` | yes | `1`. A reader refuses a higher major version and says so. |
 | `source` | no | `app`, `appVersion`, `exportedAt` (ISO 8601). |
 | `media` | yes | What the notes are about. |
+| `compare` | no | A second file the reviewer compared against, such as v2. Same fields as `media`. |
 | `goal` | no | One line on what the cut or thumbnail must do. |
 | `notes` | yes | The notes, in time order for video. |
 
@@ -65,8 +66,10 @@ The schema is [`vibe-note.schema.json`](vibe-note.schema.json). This file and th
 | `id` | yes | Stable within the file. |
 | `atSec` | video | Time of the note in seconds on the reviewed file. |
 | `endSec` | no | End of a range note. |
-| `frame` | no | Frame number at `atSec`, when the tool knows it. |
+| `markedAtSec` | no | Time of the frame the marks were drawn on, when it differs from `atSec` (inside a range, for example). |
+| `frame` | no | Frame on screen when the note was marked: `floor((markedAtSec or atSec) * fps)`. |
 | `variant` | image | Which image the note is about, when a file holds several. |
+| `sourceCut` | no | The `compare.name` file, when the note's time and marks refer to it instead of `media`. |
 | `category` | yes | See below. Unknown values read as `other`. |
 | `text` | yes | The note, in plain words. |
 | `quote` | no | The words spoken under the note, so an AI can find the spot after a recut. |
@@ -74,6 +77,7 @@ The schema is [`vibe-note.schema.json`](vibe-note.schema.json). This file and th
 | `marks` | no | Drawings on the frame. |
 | `frameImage` | no | A JPEG or WebP data URL of the marked frame, or a path relative to the JSON file. |
 | `author` | no | Who wrote it. |
+| `rule` | no | A proposed reusable editing rule drawn from the note. Readers may ignore it. |
 
 **Categories**
 
@@ -96,6 +100,9 @@ Every mark is `{ "kind", "points", "color"? }`. Points are `{ "x", "y" }` from 0
 
 - Accept `pin` as `point`, and `tool` as `kind`.
 - Accept the older Vibe Feedback fields `timestampSec` and `endTimestampSec` as `atSec` and `endSec`.
+- Ignore fields you do not know.
+- A note whose `sourceCut` names `compare.name` belongs to the second file: use its times, size and duration.
+- Draw marks on the frame at `markedAtSec` when present, otherwise at `atSec`.
 - Clamp coordinates to 0 to 1. Drop a mark with too few points and keep the note.
 - When `media.name` or the duration does not match the open file, import anyway and say so once.
 - After a recut, place a note by `quote` first, then by `atSec`.
