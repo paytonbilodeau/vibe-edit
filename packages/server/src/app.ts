@@ -74,7 +74,7 @@ export function createApp(ctx: AppContext): Hono {
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
-    if (err instanceof ZodError) return c.json({ error: "invalid request", issues: err.issues }, 400);
+    if (err instanceof ZodError) return c.json({ error: S.invalidRequestMessage(err.issues), issues: err.issues }, 400);
     const msg = err instanceof Error ? err.message : String(err);
     return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
   });

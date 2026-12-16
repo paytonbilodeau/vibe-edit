@@ -227,12 +227,47 @@ try {
         const scrollHeight = Math.max(docEl?.scrollHeight || 0, body?.scrollHeight || 0);
         const clipped = [];
         let visibleArea = 0;
+        // Hidden when the element or any parent is invisible (opacity is not inherited, so walk up).
+        const hidden = (el) => {
+          if (typeof el.checkVisibility === 'function') {
+            try {
+              if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
+            } catch (e) { /* older browser: walk up below */ }
+          }
+          for (let n = el; n && n !== docEl; n = n.parentElement) {
+            const s = getComputedStyle(n);
+            if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') <= 0.01) return true;
+          }
+          return false;
+        };
+        // The part that parents with overflow hidden, clip, auto or scroll still show. A positioned
+        // element is only clipped by parents at or above its containing block.
+        const holds = (s, fixed) => s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' ||
+          /paint|layout|strict|content/.test(s.contain || '') || (!fixed && s.position !== 'static');
+        const shown = (el, r) => {
+          let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+          let mode = getComputedStyle(el).position;
+          for (let n = el.parentElement; n && n !== body && n !== docEl; n = n.parentElement) {
+            const s = getComputedStyle(n);
+            const escapes = (mode === 'absolute' && !holds(s, false)) || (mode === 'fixed' && !holds(s, true));
+            if (escapes) continue;
+            mode = s.position;
+            const cx = s.overflowX !== 'visible', cy = s.overflowY !== 'visible';
+            if (!cx && !cy) continue;
+            const p = n.getBoundingClientRect();
+            if (cx) { left = Math.max(left, p.left); right = Math.min(right, p.right); }
+            if (cy) { top = Math.max(top, p.top); bottom = Math.min(bottom, p.bottom); }
+          }
+          return { left, top, right, bottom, width: right - left, height: bottom - top };
+        };
+        let outX = false, outY = false;
         const nodes = document.querySelectorAll('body *');
         for (const el of nodes) {
-          const st = getComputedStyle(el);
-          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.01) continue;
-          const r = el.getBoundingClientRect();
+          if (hidden(el)) continue;
+          const r = shown(el, el.getBoundingClientRect());
           if (r.width <= 0.5 || r.height <= 0.5) continue;
+          if (r.left < -2 || r.right > vw + 2) outX = true;
+          if (r.top < -2 || r.bottom > vh + 2) outY = true;
           const isLeafOrVisual = el.children.length === 0 || el.tagName === 'CANVAS' || el.tagName === 'SVG' || el.tagName === 'IMG' || el.tagName === 'VIDEO';
           if (isLeafOrVisual) {
             const ix = Math.max(0, Math.min(vw, r.right) - Math.max(0, r.left));
@@ -266,8 +301,9 @@ try {
           rootWidth: docEl?.offsetWidth || vw,
           rootHeight: docEl?.offsetHeight || vh,
           scrollWidth, scrollHeight,
-          overflowX: scrollWidth > vw + 2,
-          overflowY: scrollHeight > vh + 2,
+          // Only visible content counts: hidden or masked layers waiting off frame are fine.
+          overflowX: scrollWidth > vw + 2 && outX,
+          overflowY: scrollHeight > vh + 2 && outY,
           clippedElements: clipped,
           brokenImages: brokenImages.slice(0, 8),
           loadedFonts: [...new Set(loadedFonts)].slice(0, 12),

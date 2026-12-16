@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+/** "invalid request: checkTimes: use at most 8 check times", naming each field that failed (first three). */
+export function invalidRequestMessage(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; message: string }>): string {
+  const parts = issues.slice(0, 3).map((i) => (i.path.length ? `${i.path.map(String).join(".")}: ${i.message}` : i.message));
+  const more = issues.length > 3 ? ` (and ${issues.length - 3} more)` : "";
+  return parts.length ? `invalid request: ${parts.join("; ")}${more}` : "invalid request";
+}
+
 export const micProfile = z.enum(["no_mic", "wireless", "dynamic", "shotgun", "podcast", "broadcast", "off"]);
 export const cutLevel = z.enum(["conservative", "balanced", "tight"]);
 export const colorGradeLevel = z.enum(["off", "light", "normal", "heavy", "custom"]);
@@ -354,7 +361,7 @@ export const renderHtmlGraphicBody = z.object({
   durationSec: z.number().min(0.2).max(120).default(3.0),
   alpha: z.boolean().default(true),
   previewOnly: z.boolean().default(false),
-  checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8).optional(),
+  checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8, "use at most 8 check times").optional(),
   overSec: z.number().min(0).optional(),
   versionId: z.string().optional(),
 });

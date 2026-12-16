@@ -116,6 +116,14 @@ describe("Security and performance hardening", () => {
     assert.equal(parsed.versionId, "v1");
   });
 
+  test("a refused request names the field and its limit", () => {
+    const res = S.renderHtmlGraphicBody.safeParse({ htmlPath: "/tmp/card.html", previewOnly: true, checkTimes: Array.from({ length: 10 }, (_, i) => i) });
+    assert.equal(res.success, false);
+    const msg = S.invalidRequestMessage(res.error!.issues);
+    assert.match(msg, /^invalid request: checkTimes: use at most 8 check times$/);
+    assert.equal(S.invalidRequestMessage([]), "invalid request");
+  });
+
   test("runEngine aborts cleanly when cancelled mid-run", async () => {
     const ctrl = new AbortController();
     const promise = runEngine(paths, "common", ["--version"], undefined, {}, ctrl.signal);

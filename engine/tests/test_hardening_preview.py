@@ -197,6 +197,39 @@ class HtmlPreviewTests(unittest.TestCase):
             self.assertFalse(bad["ok"])
             self.assertTrue(any("clipped" in x or "overflows" in x for x in bad["issues"]))
 
+    @unittest.skipUnless(HAVE_FFMPEG and HAVE_PLAYWRIGHT, "requires ffmpeg and Playwright")
+    def test_live_preview_ignores_hidden_and_container_clipped_elements(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp = Path(tmpd)
+            html = tmp / "hidden.html"
+            html.write_text(
+                "<!doctype html><html><body style='margin:0;width:640px;height:360px;overflow:hidden'>"
+                "<div id='card' style='position:absolute;left:40px;top:40px;width:300px;height:120px;background:#0f172a'>"
+                # waiting to slide in: inside a parent at opacity 0 that also hides its overflow
+                "<div style='opacity:0;overflow:hidden;width:300px;height:60px'>"
+                "<span id='later' style='position:absolute;left:700px;top:0;width:200px'>Later line</span></div>"
+                # masked by its parent: the part outside the card is never painted
+                "<div style='position:absolute;left:0;top:60px;width:300px;height:60px;overflow:hidden'>"
+                "<span id='masked' style='position:absolute;left:250px;width:600px;color:#fff'>Masked ticker text</span></div>"
+                "</div></body></html>"
+            )
+            res = motion_render.preview_html_graphic(html, tmp / "out", width=640, height=360, fps=30.0,
+                                                     duration_sec=1.0, check_times=[0.2])
+            self.assertTrue(res["ok"], res["issues"])
+
+            # A positioned child escapes an overflow parent that is not its containing block: still clipped.
+            escaped = tmp / "escaped.html"
+            escaped.write_text(
+                "<!doctype html><html><body style='margin:0'>"
+                "<div style='position:absolute;left:40px;top:40px;width:300px;height:80px'>"
+                "<div style='overflow:hidden;width:100px;height:40px'>"
+                "<span id='escapes' style='position:absolute;left:500px;width:300px;color:#fff'>Off the edge</span>"
+                "</div></div></body></html>"
+            )
+            bad = motion_render.preview_html_graphic(escaped, tmp / "out2", width=640, height=360, fps=30.0,
+                                                     duration_sec=1.0, check_times=[0.2])
+            self.assertTrue(any("clipped" in x and "#escapes" in x for x in bad["issues"]), bad["issues"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1016,7 +1016,7 @@ const CORE_TOOLS: ToolDef[] = [
       durationSec: z.number().min(0.2).max(120).default(3.0),
       alpha: z.boolean().default(true),
       previewOnly: z.boolean().default(false).describe("Capture sample timestamps + DOM layout/overflow/clipping audit + contact strip JPEG without encoding the full video."),
-      checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8).optional().describe("Sample timestamps in seconds when previewOnly is true (defaults to 15%, 50%, 85%)."),
+      checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8, "use at most 8 check times").optional().describe("Up to 8 sample timestamps in seconds when previewOnly is true (defaults to 15%, 50%, 85%)."),
       overSec: z.number().min(0).optional().describe("Project timeline second to composite preview samples over the active video when previewOnly is true."),
       versionId: z.string().optional().describe("Optional project version to composite against when overSec is set."),
     },
