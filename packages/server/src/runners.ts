@@ -317,13 +317,19 @@ function stopTree(child: ChildProcess) {
 
 /** Running passes in this process, each with the function that stops its worker group. */
 const passes = new Map<ChildProcess, (err: Error) => void>();
+let workersFile: string | undefined;
 
 /**
- * A host that starts the server (the desktop app) can set VIBE_EDIT_WORKERS_FILE. The file lists
- * the worker groups still running, so the host can end them if the server stops responding.
+ * List the worker groups still running in `file` (the server sets it from VIBE_EDIT_WORKERS_FILE),
+ * so the desktop app can end them if the server stops responding. Undefined stops listing.
  */
+export function listWorkersIn(file: string | undefined) {
+  workersFile = file;
+  recordWorkers();
+}
+
 function recordWorkers() {
-  const file = process.env.VIBE_EDIT_WORKERS_FILE;
+  const file = workersFile;
   if (!file) return;
   try {
     const tmp = `${file}.${process.pid}.tmp`;

@@ -6,7 +6,7 @@ import { createApp, createContext, isLoopbackHost, isAllowedLoopbackOrigin, VERS
 import { runServerStartHooks } from "./extensions.js";
 import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
-import { stopAllPasses } from "./runners.js";
+import { listWorkersIn, stopAllPasses } from "./runners.js";
 
 export interface RunningServer {
   ctx: AppContext;
@@ -21,10 +21,17 @@ export interface RunningServer {
  * and watches the library so changes made by other processes reach open Studios.
  */
 export async function startServer(opts: { port?: number; host?: string; paths?: Paths; announce?: boolean; watchMs?: number } = {}): Promise<RunningServer> {
+  // Settings from the desktop app for this server only. Its children (agents, an MCP server they
+  // start, a background serve) must not inherit them.
+  const exitWithStdin = process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE === "1";
+  const workersFile = process.env.VIBE_EDIT_WORKERS_FILE;
+  delete process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE;
+  delete process.env.VIBE_EDIT_WORKERS_FILE;
   const paths = opts.paths ?? resolvePaths();
   const host = opts.host ?? "127.0.0.1";
   const ctx = createContext(paths, opts.port ?? 4173);
   const app = createApp(ctx);
+  if (workersFile) listWorkersIn(workersFile);
   const server = await new Promise<Server>((resolve, reject) => {
     const s = serve({ fetch: app.fetch, port: opts.port ?? 4173, hostname: host }, () => resolve(s as Server)) as Server;
     s.once("error", reject);
@@ -89,6 +96,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
     }));
     // Then end any AI pass still running, including one that outlived its job.
     await stopAllPasses();
+    if (workersFile) listWorkersIn(undefined);
     await stopHooks();
     ctx.jobs.off("job", onJob);
     ctx.store.off("project", onProject);
@@ -104,7 +112,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
 
   // The desktop app holds this server's stdin open. When the app quits, restarts for an update or
   // crashes, the pipe closes: shut down like Ctrl-C so jobs and their workers stop first.
-  if (process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE === "1") {
+  if (exitWithStdin) {
     const exit = () => void close().finally(() => process.exit(0));
     process.stdin.once("end", exit).once("close", exit).once("error", exit).resume();
   }

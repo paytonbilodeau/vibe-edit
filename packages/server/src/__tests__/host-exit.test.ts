@@ -21,6 +21,7 @@ writeFileSync(path.join(root, ".claude.json"), "{}");
 // Start a worker that outlives the shell unless its whole group is stopped, then report both pids.
 writeFileSync(path.join(bin, "claude"), `#!/bin/sh
 /bin/sleep 60 </dev/null >/dev/null 2>&1 &
+echo "\${VIBE_EDIT_EXIT_ON_STDIN_CLOSE:-unset} \${VIBE_EDIT_WORKERS_FILE:-unset}" > "$VIBE_TEST_PIDS.env"
 echo "$$ $!" > "$VIBE_TEST_PIDS.tmp" && mv "$VIBE_TEST_PIDS.tmp" "$VIBE_TEST_PIDS"
 if [ "$VIBE_TEST_MODE" = quick ]; then echo '{"type":"result","result":"done"}'; exit 0; fi
 wait
@@ -94,6 +95,7 @@ test("closing the server ends passes that outlived their job and clears the work
 test("when the desktop host exits during a pass, the server shuts down and every descendant exits", posix, async () => {
   const home = mkdtempSync(path.join(root, "host-"));
   const pidFile = path.join(home, "pids");
+  const workersFile = path.join(home, "workers.json");
   const paths = resolvePaths({ home, userHome: root });
   const store = createContext(paths, 0).store;
   const filePath = path.join(paths.repoRoot, "assets/field-notes.mp4");
@@ -114,7 +116,7 @@ test("when the desktop host exits during a pass, the server shuts down and every
     stdio: ["ignore", "pipe", "inherit"],
     env: {
       ...process.env, PATH: envPath, VIBE_EDIT_HOME: home, VIBE_EDIT_USER_HOME: root,
-      VIBE_EDIT_EXIT_ON_STDIN_CLOSE: "1", VIBE_TEST_PIDS: pidFile,
+      VIBE_EDIT_EXIT_ON_STDIN_CLOSE: "1", VIBE_EDIT_WORKERS_FILE: workersFile, VIBE_TEST_PIDS: pidFile,
     },
   });
   let serverPid = 0;
@@ -132,10 +134,14 @@ test("when the desktop host exits during a pass, the server shuts down and every
     });
     assert.equal(res.status, 202);
     pids = await readPids(pidFile);
+    // The server lists the worker for the app, and its children do not inherit the app's settings.
+    assert.deepEqual((JSON.parse(readFileSync(workersFile, "utf8")) as { groups: number[] }).groups, [pids[0]]);
+    assert.equal(readFileSync(`${pidFile}.env`, "utf8").trim(), "unset unset");
 
     host.kill("SIGKILL");
     const alive = await waitForExit([serverPid, ...pids], 15_000);
     assert.deepEqual(alive, [], `still running after the host exited: ${alive.join(", ")}`);
+    assert.deepEqual((JSON.parse(readFileSync(workersFile, "utf8")) as { groups: number[] }).groups, []);
   } finally {
     host.kill("SIGKILL");
     stopGroups(pids);
