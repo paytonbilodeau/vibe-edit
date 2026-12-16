@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import audio_tools, inspect_media, motion_render, sounddet
-from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filters, log, probe,
+from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log, probe,
                            progress, video_encoder_args)
 
 ASPECT_DIMS: dict[str, tuple[int, int]] = {
@@ -467,13 +467,15 @@ def _srt_to_ass(srt_path: Path, ass_path: Path, width: int, height: int, *,
                 primary_color: str = "#FFFFFF", accent_color: str = "#72DFA5") -> int:
     """Convert SubRip (.srt) to a styled ASS file respecting 9:16 and 16:9 safe zones."""
     portrait = height > width
-    fs = font_size or (int(round(height * 0.042)) if portrait else int(round(height * 0.052)))
-    margin_v = int(round(height * (0.23 if safe_zone and portrait else 0.09)))
-    margin_l = int(round(width * (0.08 if safe_zone and portrait else 0.06)))
-    margin_r = int(round(width * (0.15 if safe_zone and portrait else 0.06)))
-    bold = -1 if style in ("bold_pop", "highlight") else 0
-    outline = 4 if style == "bold_pop" else (2 if style == "clean" else 1)
-    shadow = 2 if style in ("clean", "bold_pop") else 0
+    # Portrait: about 54 px on a 1080-wide frame, centered in the all-apps safe zone (bottom 26.4%,
+    # 19.8% each side), so the text stays centered and clear of every app's controls.
+    fs = font_size or (int(round(width * 0.05)) if portrait else int(round(height * 0.052)))
+    margin_v = int(round(height * (0.264 if safe_zone and portrait else 0.09)))
+    margin_l = margin_r = int(round(width * (0.198 if safe_zone and portrait else 0.06)))
+    bold = -1 if style in ("bold_pop", "highlight") or (portrait and style == "clean") else 0
+    outline = 4 if style == "bold_pop" else (max(2, round(fs * 0.045)) if style == "clean" else 1)
+    shadow = max(1, round(fs * 0.04)) if style in ("clean", "bold_pop") else 0
+    soft = "{\\blur2}" if style == "clean" else ""
     prim = _hex_to_ass_bgr(accent_color if style == "highlight" else primary_color)
 
     header = (
@@ -502,7 +504,7 @@ def _srt_to_ass(srt_path: Path, ass_path: Path, width: int, height: int, *,
             continue
         t0, t1 = lines[time_idx].split("-->")
         text = "\\N".join(lines[time_idx + 1:]).replace("{", "(").replace("}", ")")
-        events.append(f"Dialogue: 0,{to_ass_time(t0)},{to_ass_time(t1)},Default,,0,0,0,,{text}")
+        events.append(f"Dialogue: 0,{to_ass_time(t0)},{to_ass_time(t1)},Default,,0,0,0,,{soft}{text}")
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
     return len(events)
@@ -518,8 +520,8 @@ def burn_captions(src: Path, srt_path: Path, out: Path, *, style: str = "clean",
     if not srt_path.is_file():
         raise EngineError(f"SRT file not found: {srt_path}")
     avail = filters()
-    if "ass" not in avail and "subtitles" not in avail:
-        raise EngineError("this FFmpeg build lacks libass (ass/subtitles filter); install FFmpeg with libass for burned captions")
+    if avail and "ass" not in avail and "subtitles" not in avail:
+        raise EngineError(filter_message("ass", "Burned captions"))
     W, H = int(info["width"]), int(info["height"])
     fps = float(info.get("fps") or 30.0)
     out.parent.mkdir(parents=True, exist_ok=True)

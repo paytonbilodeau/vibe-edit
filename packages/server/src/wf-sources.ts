@@ -513,7 +513,7 @@ export async function importCaptions(
 
 export async function exportCaptionsRange(
   ctx: Ctx, id: string,
-  opts: { format: "srt" | "vtt"; startSec?: number; endSec?: number; trackId?: string; rebase: boolean },
+  opts: { format: "srt" | "vtt"; startSec?: number; endSec?: number; trackId?: string; rebase: boolean; lineStyle?: "standard" | "shorts" },
 ): Promise<unknown> {
   const p = await mustGet(ctx, id);
   if (p.cutsPending) throw new Error("Render or reset the pending cut changes before exporting captions.");
@@ -542,9 +542,11 @@ export async function exportCaptionsRange(
   if (opts.startSec !== undefined) args.push("--start", String(opts.startSec));
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
   if (!opts.rebase) args.push("--no-rebase");
+  const lineStyle = opts.lineStyle ?? (p.config.aspectRatio === "9:16" ? "shorts" : "standard");
+  if (lineStyle === "shorts") args.push("--short-lines");
   try {
     const res = await runEngine<Record<string, unknown>>(ctx.paths, "deliver", args);
-    return { ...res, captionSource: source };
+    return { ...res, captionSource: source, lineStyle };
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

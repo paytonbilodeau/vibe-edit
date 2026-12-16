@@ -140,6 +140,18 @@ def cues_to_output(cues: list[dict[str, Any]], cut: dict[str, Any]) -> list[dict
         for a, b in merged:
             out.append({"start": round(a, 3), "end": round(b, 3), "text": c["text"]})
     out.sort(key=lambda c: (c["start"], c["end"]))
+    return merge_split_cues(out)
+
+
+def merge_split_cues(cues: list[dict[str, Any]], gap: float = 0.05) -> list[dict[str, Any]]:
+    """Join back-to-back cues with the same text: the halves of one cue that an import split at a join."""
+    out: list[dict[str, Any]] = []
+    for c in cues:
+        prev = out[-1] if out else None
+        if prev and prev["text"] == c["text"] and -1e-3 <= c["start"] - prev["end"] <= gap:
+            prev["end"] = max(prev["end"], c["end"])
+        else:
+            out.append(dict(c))
     return out
 
 
@@ -191,15 +203,27 @@ def write_captions(cues: list[dict[str, Any]], out: Path, fmt: str) -> None:
     out.write_text("\n".join(parts))
 
 
+def short_cues(words: list[dict[str, Any]], max_words: int = 4, max_chars: int = 18) -> list[dict[str, Any]]:
+    """Vertical-video captions: one line of 1 to 4 words, no word left alone after a forced break."""
+    from engine.compose import build_cues  # local import: compose is heavy and only needed here
+
+    spoken = [w for w in words if str(w.get("word", "")).strip()]
+    return [{"start": c["start"], "end": c["end"], "text": " ".join(c["lines"])}
+            for c in build_cues(spoken, max_chars, 1, max_words=max_words, hold=0.0)]
+
+
 def export_captions(doc: dict[str, Any], out: Path, fmt: str, start: float | None = None,
-                    end: float | None = None, rebase: bool = True) -> dict[str, Any]:
-    """Caption file for the cut (output time), optionally only [start, end] and shifted to start at zero."""
+                    end: float | None = None, rebase: bool = True, short_lines: bool = False) -> dict[str, Any]:
+    """Caption file for the cut (output time), optionally only [start, end] and shifted to start at zero.
+
+    short_lines uses the vertical-video line rules (one line, 1 to 4 words, about 18 characters).
+    """
     if doc.get("cues") is not None:
         cues = cues_to_output(doc["cues"], doc)
         origin = "track"
     else:
         words = output_words(doc) if doc.get("cutRanges") else list(doc.get("words") or [])
-        cues = word_cues(words)
+        cues = short_cues(words) if short_lines else word_cues(words)
         origin = "transcript"
     lo = 0.0 if start is None else max(0.0, float(start))
     hi = math.inf if end is None else float(end)
@@ -769,6 +793,7 @@ def main() -> None:
     c.add_argument("--start", type=float)
     c.add_argument("--end", type=float)
     c.add_argument("--no-rebase", action="store_true")
+    c.add_argument("--short-lines", action="store_true", help="vertical-video lines: one line of 1 to 4 words")
     x = sub.add_parser("premiere-xml")
     x.add_argument("--cut", required=True)
     x.add_argument("--source", required=True)
@@ -813,7 +838,8 @@ def main() -> None:
             res["cueCount"] = len(cues)
             emit(res)
         elif args.cmd == "captions":
-            emit(export_captions(_load(args.doc), Path(args.out), args.format, args.start, args.end, not args.no_rebase))
+            emit(export_captions(_load(args.doc), Path(args.out), args.format, args.start, args.end, not args.no_rebase,
+                                 args.short_lines))
         elif args.cmd == "premiere-xml":
             emit(export_premiere_xml(_load(args.cut), Path(args.source), Path(args.out), args.name))
         elif args.cmd == "chapters":

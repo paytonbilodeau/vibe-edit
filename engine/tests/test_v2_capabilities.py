@@ -201,6 +201,18 @@ class V2CapabilitiesTests(unittest.TestCase):
         faces = inspect_media.detect_faces(self.clip_a, 1.0)
         self.assertIn("recommendedAnchor", faces)
 
+        # A time past the end gives the last frame and says so, instead of failing on a missing file.
+        late = inspect_media.extract_frame(self.clip_a, 999.0, self.tmp / "late.jpg")
+        self.assertTrue(Path(late["outputPath"]).exists())
+        self.assertIn("past the end", late["note"])
+        self.assertIn("past the end", inspect_media.detect_faces(self.clip_a, 999.0)["note"])
+
+        # A wide frame reports where a 9:16 crop sits; a tall frame does not need one.
+        win = inspect_media.vertical_window(1920, 1080, 0.9)
+        self.assertAlmostEqual(win["w"], 0.3164, places=3)
+        self.assertAlmostEqual(win["x"] + win["w"], 1.0, places=3)
+        self.assertIsNone(inspect_media.vertical_window(1080, 1920, 0.5))
+
         sync_chk = inspect_media.check_lip_sync(self.clip_a)
         self.assertTrue(sync_chk["inSync"])
 

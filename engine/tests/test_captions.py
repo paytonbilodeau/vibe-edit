@@ -157,3 +157,104 @@ class CueTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _gray_frame(path: Path, t: float, w: int, h: int) -> bytes:
+    import subprocess
+    return subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path), "-frames:v", "1",
+                           "-f", "rawvideo", "-pix_fmt", "gray", "-"], capture_output=True, check=True).stdout[: w * h]
+
+
+def _bright(frame: bytes, w: int, h: int, level: int = 200) -> list[tuple[int, int]]:
+    return [(i % w, i // w) for i, v in enumerate(frame) if v >= level]
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "FFmpeg not installed")
+class BurnedCaptionRenderTests(unittest.TestCase):
+    """One plan render of a synthetic 9:16 clip with burned captions, checked on extracted frames."""
+
+    W, H = 360, 640
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        from engine.common import filters
+        if filters() and "ass" not in filters():
+            raise unittest.SkipTest("this FFmpeg has no libass")
+        cls.tmp = Path(tempfile.mkdtemp(prefix="vibe-burn-test-"))
+        wav = make_bursts(cls.tmp / "bursts.wav")
+        cls.src = cls.tmp / "talk.mp4"
+        ffmpeg(["-f", "lavfi", "-i", f"color=c=0x303030:s={cls.W}x{cls.H}:r=30:d=9.5", "-i", str(wav),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(cls.src)])
+        cls.words = padded_words(7)
+        cls.out = cls.tmp / "short.mp4"
+        cls.layout = cls.tmp / "short.layout.json"
+        doc = {"source": str(cls.src), "words": cls.words, "mix": {"width": cls.W, "height": cls.H},
+               "edits": [{"id": "c", "kind": "captions", "status": "kept", "srcStart": 0.0, "params": {}}]}
+        cls.res = compose.render_plan(doc, cls.out, cache=cls.tmp / "cache", quiet=True, layout_out=cls.layout)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_caption_waits_for_the_spoken_onset(self) -> None:
+        first = self.words[0]
+        self.assertGreater(ONSETS[0] - first["start"], 0.12, "fixture: the first word must start early")
+        early = _bright(_gray_frame(self.out, (first["start"] + ONSETS[0]) / 2 - 0.02, self.W, self.H), self.W, self.H)
+        spoken = _bright(_gray_frame(self.out, ONSETS[0] + 0.15, self.W, self.H), self.W, self.H)
+        self.assertEqual(early, [], "no caption before the word is heard")
+        self.assertGreater(len(spoken), 20, "the caption shows once the word is heard")
+        self.assertTrue(self.res["captionTiming"]["passed"], self.res["captionTiming"])
+
+    def test_caption_is_centered_inside_the_safe_zone(self) -> None:
+        pts = _bright(_gray_frame(self.out, ONSETS[1] + 0.1, self.W, self.H), self.W, self.H)
+        self.assertGreater(len(pts), 20)
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        mid = (min(xs) + max(xs)) / 2
+        self.assertAlmostEqual(mid / self.W, 0.5, delta=0.04)
+        self.assertGreaterEqual(min(xs), self.W * 0.198 - 40 * self.W / 1080)
+        self.assertLessEqual(max(xs), self.W * (1 - 0.198))
+        self.assertLessEqual(max(ys), self.H * (1 - 0.264))
+        self.assertGreaterEqual(min(ys), self.H * 0.4313)
+
+    def test_layout_file_feeds_qa(self) -> None:
+        import json
+        from engine import qa_checks
+        data = json.loads(self.layout.read_text())
+        self.assertEqual(data["platform"], "all")
+        self.assertTrue(data["boxes"])
+        self.assertEqual(qa_checks.safe_zone_violations(data["boxes"], self.W, self.H, "all"), [])
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "FFmpeg not installed")
+class StandaloneBurnTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="vibe-srt-test-"))
+        self.srt = self.tmp / "c.srt"
+        self.srt.write_text("1\n00:00:00,500 --> 00:00:01,200\nhello there\n")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_portrait_captions_sit_centered_in_the_zone(self) -> None:
+        from engine import video_ops
+        ass = self.tmp / "c.ass"
+        self.assertEqual(video_ops._srt_to_ass(self.srt, ass, 1080, 1920), 1)
+        style = next(line for line in ass.read_text().splitlines() if line.startswith("Style:")).split(",")
+        size, align, ml, mr, mv = int(style[2]), int(style[18]), int(style[19]), int(style[20]), int(style[21])
+        self.assertEqual((size, align), (54, 2))
+        self.assertEqual(ml, mr)
+        self.assertEqual(ml, round(1080 * 0.198))
+        self.assertEqual(mv, round(1920 * 0.264))
+
+    def test_missing_libass_says_so_in_one_sentence(self) -> None:
+        from unittest import mock
+        from engine import video_ops
+        from engine.common import EngineError
+        src = self.tmp / "v.mp4"
+        ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)])
+        with mock.patch.object(video_ops, "filters", return_value={"drawtext", "scale"}):
+            with self.assertRaises(EngineError) as cm:
+                video_ops.burn_captions(src, self.srt, self.tmp / "o.mp4")
+        msg = str(cm.exception)
+        self.assertIn("vibe-edit setup", msg)
+        self.assertEqual(msg.count(". "), 0, msg)

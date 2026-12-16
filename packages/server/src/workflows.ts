@@ -1037,10 +1037,27 @@ export async function reframePunchIn(
   if (opts.anchorX !== undefined) args.push("--anchor-x", String(opts.anchorX));
   if (opts.anchorY !== undefined) args.push("--anchor-y", String(opts.anchorY));
   if (!opts.autoFace) args.push("--no-face");
-  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
-  job.job.result = res;
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
+  const versionId = await chainVersion(ctx, id, p, res.outputPath, "Reframe", `Punch-in ${opts.zoom}x${opts.aspect ? `, ${opts.aspect}` : ""}`, job);
+  job.job.result = { ...res, versionId };
   job.log(`OUTPUT ${res.outputPath}`);
-  job.progress(100, "Reframe ready");
+  job.progress(100, versionId ? `Reframe ready as ${versionId}` : "Reframe ready");
+}
+
+/**
+ * Save a one-shot effect render as the next version when the cut is locked, so the next
+ * one-shot tool (captions after a reframe) starts from it. The export file stays as well.
+ * Returns null when there is no locked cut to build on.
+ */
+async function chainVersion(ctx: Ctx, id: string, p: ProjectState, file: string, title: string, prompt: string, job: JobContext): Promise<string | null> {
+  try {
+    lockedMaster(p);
+  } catch {
+    return null;
+  }
+  job.progress(95, "Saving version");
+  const { version } = await ctx.store.addVersion(id, { filePath: file, stage: "final", title, prompt, source: p });
+  return version.id;
 }
 
 export async function composePip(
@@ -1155,7 +1172,10 @@ export async function burnCaptions(
     srt = path.join(dir, "captions.srt");
     const ranges = p.cutRanges.length ? p.cutRanges : [{ srcStart: 0, srcEnd: p.sourceDurationSec, recStart: 0, duration: p.sourceDurationSec, kept: true }];
     await fs.writeFile(cutFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
-    await runEngine(ctx.paths, "motion_render", ["export", "--format", "srt", "--cut", cutFile, "--fps", String(p.sourceFps || 30), "--out", srt]);
+    // Vertical video gets one line of 1 to 4 words; wide video keeps the longer lines.
+    const target = targetVersion(p, opts.versionId);
+    const portrait = target ? target.height > target.width : p.sourceHeight > p.sourceWidth;
+    await runEngine(ctx.paths, "deliver", ["captions", "--doc", cutFile, "--format", "srt", "--out", srt, ...(portrait ? ["--short-lines"] : [])]);
   }
   const out = await exportPath(ctx, id, `${p.id}-captioned-${stamp()}.mp4`);
   const args = [
@@ -1164,10 +1184,16 @@ export async function burnCaptions(
   ];
   if (!opts.safeZone) args.push("--no-safe-zone");
   if (opts.fontSize !== undefined) args.push("--font-size", String(opts.fontSize));
-  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
-  job.job.result = res;
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
+  const versionId = await chainVersion(ctx, id, p, res.outputPath, "Captions", `Burned captions (${opts.style})`, job);
+  job.job.result = { ...res, versionId };
   job.log(`OUTPUT ${res.outputPath}`);
-  job.progress(100, "Captioned video ready");
+  job.progress(100, versionId ? `Captioned video ready as ${versionId}` : "Captioned video ready");
+}
+
+function targetVersion(p: ProjectState, versionId?: string) {
+  if (versionId === "source") return undefined;
+  return p.versions.find((v) => v.id === (versionId ?? p.activeVersionId));
 }
 
 export async function extractClips(

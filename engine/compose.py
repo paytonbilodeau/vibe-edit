@@ -1259,7 +1259,8 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
     """Write the caption track. ``boxes`` collects each cue's text box (normalized) for the QA layout file."""
     W, H = ctx.width, ctx.height
     top, bottom, _, _ = SAFE_ZONES.get(style["platform"], SAFE_ZONES[ctx.platform])
-    align, margin_v = {"top": (8, int(H * top)), "middle": (5, 0)}.get(style["position"], (2, int(H * bottom)))
+    # Round margins up so the text never sits a pixel past the zone the QA check measures.
+    align, margin_v = {"top": (8, math.ceil(H * top)), "middle": (5, 0)}.get(style["position"], (2, math.ceil(H * bottom)))
     ml, mr, _ = caption_lane(ctx, style)
     fps = ctx.fps
 

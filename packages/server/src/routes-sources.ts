@@ -87,6 +87,8 @@ export const sourcesSchemas = {
     endSec: z.number().positive().optional(),
     trackId: z.string().optional(),
     rebase: z.boolean().default(true),
+    /** "shorts": one line of 1 to 4 words. Defaults to shorts for a 9:16 project. */
+    lineStyle: z.enum(["standard", "shorts"]).optional(),
   }).refine((b) => b.startSec === undefined || b.endSec === undefined || b.endSec > b.startSec, "endSec must be after startSec"),
   premiere: z.object({ sequenceName: z.string().max(160).optional() }),
   chapters: z.object({

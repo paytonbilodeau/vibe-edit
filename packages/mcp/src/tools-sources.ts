@@ -237,6 +237,8 @@ export const SOURCES_TOOLS: ToolDef[] = [
       endSec: z.number().positive().optional(),
       trackId: z.string().optional().describe("Caption track id from vibe_assets_list; omit to use the transcript"),
       rebase: z.boolean().default(true).describe("Start the range at 00:00"),
+      lineStyle: z.enum(["standard", "shorts"]).optional()
+        .describe("shorts: one line of 1 to 4 words for vertical video (default for a 9:16 project)"),
     },
     annotations: ann("Export captions", { idempotentHint: true }),
     handler: async (api, a) => {

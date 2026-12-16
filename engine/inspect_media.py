@@ -153,8 +153,14 @@ def extract_frame(src: Path, at_sec: float, out: Path, *, crop: tuple[float, flo
     if not info["hasVideo"]:
         raise EngineError("source has no video stream")
     dur = float(info["durationSec"])
-    ts = max(0.0, min(at_sec, max(0.0, dur - 0.02)))
+    fps = float(info.get("fps") or 30.0)
+    last = max(0.0, dur - 2.0 / max(1.0, fps))
+    ts = max(0.0, min(at_sec, last))
+    note = None
+    if at_sec > dur + 1e-3:
+        note = f"{at_sec:.2f} s is past the end of this {dur:.2f} s video, so this is its last frame."
     out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="vibe-frame-") as tmpd:
         vf = _preview_color_filters(info, Path(tmpd))
         if crop is not None:
@@ -165,6 +171,13 @@ def extract_frame(src: Path, at_sec: float, out: Path, *, crop: tuple[float, flo
         vf.append(f"scale='min({max_width},iw)':-2,format=yuvj420p")
         ffmpeg(["-ss", f"{ts:.3f}", "-i", str(src), "-an", "-vf", ",".join(vf),
                 "-frames:v", "1", "-strict", "unofficial", "-q:v", "2", str(out)])
+        if not out.is_file() or not out.stat().st_size:
+            # Seeking near the end can decode nothing: take the last frame the file has.
+            ffmpeg(["-sseof", "-1", "-i", str(src), "-an", "-vf", ",".join(vf), "-update", "1",
+                    "-strict", "unofficial", "-q:v", "2", str(out)])
+            ts = last
+        if not out.is_file() or not out.stat().st_size:
+            raise EngineError(f"no frame could be read at {at_sec:.2f} s; this video is {dur:.2f} s long")
     finfo = probe(out)
     res: dict[str, Any] = {
         "outputPath": str(out),
@@ -173,6 +186,9 @@ def extract_frame(src: Path, at_sec: float, out: Path, *, crop: tuple[float, flo
         "height": finfo.get("height"),
         "crop": list(crop) if crop else None,
     }
+    if note:
+        res["note"] = note
+        res["requestedSec"] = round(at_sec, 3)
     if include_base64 and out.exists():
         res["base64"] = base64.b64encode(out.read_bytes()).decode("ascii")
     return res
@@ -226,9 +242,12 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     ts = at_sec if at_sec is not None else min(1.0, info["durationSec"] * 0.25)
     faces: list[dict[str, float]] = []
     method = "fallback"
+    note = None
     with tempfile.TemporaryDirectory(prefix="vibe-face-") as tmpd:
         frame_path = Path(tmpd) / "frame.jpg"
-        extract_frame(src, ts, frame_path, max_width=640)
+        shot = extract_frame(src, ts, frame_path, max_width=640)
+        note = shot.get("note")
+        ts = float(shot["timestampSec"])
         try:
             import cv2  # type: ignore
             img = cv2.imread(str(frame_path))
@@ -253,13 +272,28 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
             pass
 
     primary = faces[0] if faces else {"x": 0.35, "y": 0.16, "w": 0.30, "h": 0.38, "centerX": 0.5, "eyeLineY": 0.32}
-    return {
+    res: dict[str, Any] = {
         "timestampSec": round(ts, 3),
         "method": method,
         "facesDetected": len(faces),
         "faces": faces,
         "recommendedAnchor": {"x": primary["centerX"], "eyeLineY": primary["eyeLineY"]},
     }
+    window = vertical_window(int(info.get("width") or 0), int(info.get("height") or 0), primary["centerX"])
+    if window:
+        res["crop916"] = window
+    if note:
+        res["note"] = note
+    return res
+
+
+def vertical_window(width: int, height: int, center_x: float) -> dict[str, float] | None:
+    """Where a full-height 9:16 crop of a wide frame sits, centered on the face (normalized 0..1)."""
+    if not width or not height or width / height <= 9 / 16 + 0.01:
+        return None
+    w = (height * 9 / 16) / width
+    x = min(max(center_x - w / 2, 0.0), 1.0 - w)
+    return {"x": round(x, 4), "y": 0.0, "w": round(w, 4), "h": 1.0}
 
 
 def detect_screen_activity(src: Path, start: float = 0.0, end: float | None = None,

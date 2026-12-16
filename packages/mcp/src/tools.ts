@@ -848,7 +848,7 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Video Ops, Captions & Repurposing
   {
     name: "vibe_reframe_punch_in",
-    description: "Apply an eye-line-anchored punch-in zoom (e.g. 1.12x to hide a jump cut) or reframe to 16:9, 9:16, 1:1, 4:5, or WxH.",
+    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes (about 1.05x on a tight 9:16 frame, 1.10x to 1.14x on a wide one), and 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
     inputSchema: {
       projectId: id,
       aspect: z.string().optional().describe("Target aspect like 9:16, 1:1, 4:5, 16:9, or WxH"),
@@ -960,7 +960,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_burn_captions",
-    description: "Burn safe-zone-verified styled captions (clean, bold_pop, minimal, highlight) onto the video from the project transcript or a supplied .srt file.",
+    description: "One-shot burn of styled captions (clean, bold_pop, minimal, highlight) onto a rendered version from the transcript or a supplied .srt file. Vertical video gets one centered line of 1 to 4 words inside the all-apps safe zone. On a locked cut the result is saved as the next version. For captions timed to the spoken sound with music and graphics, use a captions edit on a mix and vibe_render_plan.",
     inputSchema: {
       projectId: id,
       srtPath: z.string().optional(),

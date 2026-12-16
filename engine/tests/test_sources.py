@@ -762,6 +762,32 @@ class CaptionTests(unittest.TestCase):
         back = deliver.cues_to_source([{"start": 1.5, "end": 2.5, "text": "across the join"}], CUT)
         self.assertEqual([(c["start"], c["end"]) for c in back], [(1.5, 2.0), (4.0, 4.5)])
 
+    def test_export_then_import_keeps_one_cue_at_a_join(self) -> None:
+        # A cue across the join is split in two on import; the next export joins the halves again.
+        exported = [{"start": 1.5, "end": 2.5, "text": "across the join"}, {"start": 3.0, "end": 3.5, "text": "next"}]
+        imported = deliver.cues_to_source(exported, CUT)
+        self.assertEqual(len(imported), 3)
+        again = deliver.cues_to_output(imported, CUT)
+        self.assertEqual([(c["start"], c["end"], c["text"]) for c in again],
+                         [(1.5, 2.5, "across the join"), (3.0, 3.5, "next")])
+        # The same text said twice with a real gap stays two cues.
+        twice = deliver.merge_split_cues([{"start": 0.0, "end": 0.5, "text": "go"}, {"start": 1.0, "end": 1.4, "text": "go"}])
+        self.assertEqual(len(twice), 2)
+
+    def test_short_lines_export(self) -> None:
+        words = [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.25} for i, w in
+                 enumerate("this is a much longer sentence that would never fit on one short line.".split())]
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "s.srt"
+            res = deliver.export_captions({"words": words}, out, "srt", short_lines=True)
+            cues = deliver.parse_captions(out.read_text())["cues"]
+            self.assertEqual(res["cues"], len(cues))
+            for c in cues:
+                self.assertNotIn("\n", c["text"])
+                self.assertLessEqual(len(c["text"].split()), 4)
+                self.assertGreaterEqual(len(c["text"].split()), 2, c["text"])
+            self.assertEqual(sum(len(c["text"].split()) for c in cues), len(words))
+
     def test_range_export(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "r.srt"
