@@ -31,7 +31,7 @@ const flags: Record<string, string> = {
   compose: "source out wav range preview / include-proposed",
   mix: "name aspect width height from reframe platform",
   doctor: "/ all", setup: "method / confirm dry-run yes skip-installs skip-clients no-skills all-skills skip-sample rebuild",
-  "setup-mcp": "client / dry-run repair no-skills all-skills", "repair-mcp": "/ dry-run",
+  "setup-mcp": "client / dry-run repair no-skills all-skills", "repair-mcp": "client / dry-run",
   launcher: "/ dry-run", scaffold: "out project / render", "render-starter": "project",
   connect: "/ dry-run no-skills all-skills", "install-skills": "target / dry-run all",
   assets: "project kind", "asset-add": "project name kind license attribution source-url / reference",

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import path from "node:path";
 import { createApp, createContext, VERSION } from "./app.js";
 import { checkTimes } from "./time-input.js";
@@ -7,10 +6,8 @@ import { probeMedia } from "./media.js";
 import { validateFlags } from "./cli-flags.js";
 import { runEngine } from "./engine.js";
 import { resolvePaths } from "./paths.js";
-import { startServer } from "./server.js";
 import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
 import { createCliApi } from "./connect.js";
-import { legacyHomeHint } from "./migrate.js";
 import { statSync } from "node:fs";
 
 const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + MCP tools)
@@ -76,12 +73,6 @@ function positionals(args: string[], valueFlags: string[]): string[] {
   return out;
 }
 
-function openBrowser(url: string): void {
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-  spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => undefined).unref();
-}
-
 const progressLine = (line: string, p?: { pct: number; label: string }) =>
   process.stderr.write(p ? `  ${String(p.pct).padStart(3)}%  ${p.label}\n` : `  ${line}\n`);
 
@@ -90,9 +81,10 @@ function outJson(data: unknown): void {
 }
 
 async function main(argv: string[]): Promise<void> {
+  // Flags alone (`vibe-edit --port 4300`) mean serve: one command, which also attaches to a running Studio.
+  if (argv[0]?.startsWith("--") && !["--version", "--help"].includes(argv[0])) argv = ["serve", ...argv];
   const [cmd = "serve", ...rest] = argv;
-  if (cmd.startsWith("--") && !["--version", "--help"].includes(cmd)) await validateFlags("serve", argv);
-  else await validateFlags(cmd, rest);
+  await validateFlags(cmd, rest);
   const asJson = rest.includes("--json");
   const paths = resolvePaths();
   const logger = asJson ? undefined : progressLine;
@@ -457,21 +449,8 @@ async function main(argv: string[]): Promise<void> {
         await ext.run(rest, { paths, logger, asJson, api: () => createCliApi(paths) });
         return;
       }
-      const args = cmd === "serve" ? rest : argv;
-      if (cmd !== "serve" && !cmd.startsWith("--")) {
-        console.error(`Unknown command: ${cmd}\n\n${HELP}`);
-        process.exitCode = 2;
-        return;
-      }
-      const server = await startServer({ port: Number(flag(args, "port", process.env.PORT ?? "4173")), host: flag(args, "host", "127.0.0.1"), paths });
-      console.log(`Vibe Edit Studio: ${server.url}`);
-      console.log(`Library:          ${paths.home}`);
-      const hint = await legacyHomeHint(paths.home);
-      if (hint) console.log(hint);
-      if (!args.includes("--no-open")) openBrowser(server.url);
-      const stop = () => server.close().then(() => process.exit(0));
-      process.on("SIGINT", stop);
-      process.on("SIGTERM", stop);
+      console.error(`Unknown command: ${cmd}\n\n${HELP}`);
+      process.exitCode = 2;
     }
   }
 }

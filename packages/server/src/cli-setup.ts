@@ -152,7 +152,7 @@ function progressPrinter(): { progress: (pct: number, label: string) => void; lo
 
 async function confirmed(rest: string[]): Promise<boolean> {
   if (rest.includes("--dry-run")) return false;
-  if (rest.includes("--confirm") || rest.includes("--yes") || rest.includes("-y")) return true;
+  if (rest.includes("--confirm") || rest.includes("--yes")) return true;
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -273,13 +273,15 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
   setup: {
     usage: "setup [--confirm] [--skip-sample] [--all-skills] [--rebuild]   install the free core, connect AI apps, add skills, test on the sample\n"
       + "  vibe-edit setup <tool|recommended> [--confirm] [--rebuild] [--method auto|package_manager|pip|npm|node_tools|download]   one tool; dry run unless --confirm",
-    run: async (rest, ctx) => {
+    run: async (args, ctx) => {
+      // -y is short for --yes; normalize it before positionals so it never becomes a tool id.
+      const rest = args.map((a) => (a === "-y" ? "--yes" : a));
       const [toolId] = positionals(rest, ["method"]);
       if (!toolId) return runSetup(rest, ctx);
       const method = flag(rest, "method", "auto")!;
-      const confirm = rest.includes("--confirm") && !rest.includes("--dry-run");
-      const args = ["install", toolId, "--method", method, ...(confirm ? ["--confirm"] : []), ...(rest.includes("--rebuild") ? ["--rebuild"] : [])];
-      const res = await runEngine<SW.InstallResult>(SW.enginePaths(ctx.paths).paths, "setup_tools", args, ctx.logger);
+      const confirm = (rest.includes("--confirm") || rest.includes("--yes")) && !rest.includes("--dry-run");
+      const engineArgs = ["install", toolId, "--method", method, ...(confirm ? ["--confirm"] : []), ...(rest.includes("--rebuild") ? ["--rebuild"] : [])];
+      const res = await runEngine<SW.InstallResult>(SW.enginePaths(ctx.paths).paths, "setup_tools", engineArgs, ctx.logger);
       if (confirm && res.ok) SW.adoptInstalled(ctx.paths, toolId);
       if (ctx.asJson) {
         outJson(res);
@@ -300,9 +302,15 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
     run: async (rest, ctx) => {
       const dryRun = rest.includes("--dry-run");
       if (rest.includes("--repair")) {
-        const res = await repairClients(ctx.paths, { dryRun });
-        if (ctx.asJson) return outJson(res);
+        // --client limits the repair to that one client; without it every client with an entry is repaired.
+        const res = await repairClients(ctx.paths, { dryRun, target: flag(rest, "client") });
+        if (ctx.asJson) {
+          outJson(res);
+          if (!res.ok) process.exitCode = 1;
+          return;
+        }
         for (const [id, problem] of Object.entries(res.found)) console.log(`--  ${id}: ${problem}`);
+        for (const [id, error] of Object.entries(res.errors)) console.log(`!!  ${id}: ${error}`);
         for (const r of Object.values(res.repaired)) {
           console.log(`${r.ok ? "ok" : "!!"}  ${r.message}`);
           if (r.backupPath) console.log(`    backup: ${r.backupPath}`);
@@ -441,6 +449,6 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
 // Older names kept so existing scripts keep working.
 SETUP_COMMANDS["connect-mcp"] = { ...SETUP_COMMANDS.connect, usage: "connect-mcp <client|all> (same as connect)" };
 SETUP_COMMANDS["repair-mcp"] = {
-  usage: "repair-mcp [--dry-run]                       same as setup-mcp --repair",
+  usage: "repair-mcp [--client <id>] [--dry-run]       same as setup-mcp --repair",
   run: (rest, ctx) => SETUP_COMMANDS["setup-mcp"].run([...rest, "--repair"], ctx),
 };
