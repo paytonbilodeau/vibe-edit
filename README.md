@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>The free, open-source AI video editor built for the AI subscription you already pay for.</strong><br />
-  Word-safe cutting that keeps every ending, automatic best-take and redo removal, cut review before export, camera Log color grading &amp; scopes, audio mastering and phrase leveling, a reviewable edit plan, motion graphics, 3D rendering, 106 MCP tools, and full CLI control locally on your machine.
+  Word-safe cutting that keeps every ending, automatic best-take and redo removal, cut review before export, camera Log color grading &amp; scopes, audio mastering and phrase leveling, a reviewable edit plan, motion graphics, 3D rendering, 114 MCP tools, and full CLI control locally on your machine.
 </p>
 
 <p align="center">
@@ -36,10 +36,10 @@
 Paste this prompt into Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok, VS Code, Windsurf, or Zed:
 
 ```text
-Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+, Python 3, FFmpeg and ffprobe, build the app, run `vibe-edit doctor`, preview `vibe-edit setup recommended` and run it with --confirm after I agree, connect Vibe Edit's 106-tool MCP server and 32 skills with `vibe-edit connect <my client>`, start Studio on loopback, verify /api/health, and open Try sample project. Ask before installing optional large tools like Blender or sending media to any external provider.
+Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 22.6+, Python 3, FFmpeg and ffprobe, build the app, run `vibe-edit doctor`, preview `vibe-edit setup recommended` and run it with --confirm after I agree, connect Vibe Edit's MCP server and recommended skills with `vibe-edit connect <my client>`, start Studio on loopback, verify /api/health, and open Try sample project. Ask before installing optional large tools like Blender or sending media to any external provider.
 ```
 
-Once it is built, `vibe-edit setup-prompt` prints a longer step-by-step version. [Download the desktop app](https://github.com/paytonbilodeau/vibe-edit/releases/latest) or [build from source](#install). The desktop installer ships the Studio, media engine, and all 32 portable skills. Node.js 20+, Python 3, FFmpeg, and ffprobe must be on your PATH.
+Once it is built, `vibe-edit setup-prompt` prints a longer step-by-step version. [Download the desktop app](https://github.com/paytonbilodeau/vibe-edit/releases/latest) or [build from source](#install). The desktop installer ships the Studio, media engine, and all 32 portable skills. Node.js 22.6+, Python 3, FFmpeg, and ffprobe must be on your PATH.
 
 ## What you get
 
@@ -51,7 +51,7 @@ Once it is built, `vibe-edit setup-prompt` prints a longer step-by-step version.
 - **Sources, imports & deliverables:** Project assets (copy, link or reference), link import, watch folders, caption import, web page capture, openly licensed image search with attribution, local narration, and clip fetches from public video pages. See [docs/SOURCES.md](docs/SOURCES.md).
 - **Reviewable edit plan & mixes:** Zooms, B-roll, graphics, captions, titles, transitions, speed, music and sound effects live on one timeline of proposed edits pinned to source words. Keep or reject each one, preview before and after, undo and redo, and render the whole plan in one pass. Separate mixes cover 16:9, 9:16 and other cuts. See [docs/EDIT-PLAN.md](docs/EDIT-PLAN.md).
 - **Creative Stack setup (2D + 3D):** Checks and installs FFmpeg, Python with a private Python environment, MLX Whisper, faster-whisper, WhisperX, Silero VAD, DeepFilterNet, Demucs, HyperFrames, Remotion, Three.js, Playwright, Blender, OpenCV, MediaPipe, Pillow, ImageMagick, yt-dlp and DaVinci Resolve, and shows which hardware encoders work. Installs are dry runs until you confirm, and each starter renders a 3 second test plate with one command. See [docs/SETUP.md](docs/SETUP.md).
-- **Works with any AI (106 MCP tools + full CLI + 32 skills):** Connect Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok, VS Code, Windsurf, or Zed in one click, or call every single tool straight from the terminal with `vibe-edit tool <name> '<json>'`.
+- **MCP and CLI control.** Connect your AI client or call any tool from the terminal with `vibe-edit tool <name> '<json>'`.
 
 ## How it works
 
@@ -118,10 +118,12 @@ vibe-edit render-starter ./starter-3d --project <id>
 
 ## MCP & CLI
 
-Vibe Edit is 100% controllable from both **MCP** (106 tools) and the **CLI** (with `--json` output for scripting and agent workflows):
+<!-- vibe-counts:start -->
+Vibe Edit includes 114 MCP tools and 32 portable skills. The default list shows 22 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
+<!-- vibe-counts:end -->
 
 ```bash
-# Connect Vibe Edit MCP and its 32 skills to every AI client found on this computer
+# Connect Vibe Edit MCP and the recommended skills to every AI client found on this computer
 vibe-edit clients
 vibe-edit connect detected --dry-run
 vibe-edit connect detected
@@ -166,7 +168,7 @@ vibe-edit diagnose                      # problem report zip: versions, tools, r
 
 ### Option 1: One-line terminal install
 
-macOS / Linux (requires Git, Node.js 20+, Python 3, and FFmpeg):
+macOS / Linux (requires Git, Node.js 22.6+, Python 3, and FFmpeg):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.sh | sh
@@ -192,7 +194,7 @@ npm start
 
 ## Desktop app
 
-[Download the latest desktop build](https://github.com/paytonbilodeau/vibe-edit/releases/latest). Install Node.js 20+, Python 3, FFmpeg, and ffprobe first. The Mac builds use an ad hoc signature for integrity and have no Apple Developer ID or notarization, so macOS may ask for verification.
+[Download the latest desktop build](https://github.com/paytonbilodeau/vibe-edit/releases/latest). Install Node.js 22.6+, Python 3, FFmpeg, and ffprobe first. The Mac builds use an ad hoc signature for integrity and have no Apple Developer ID or notarization, so macOS may ask for verification.
 
 `apps/desktop/` wraps Vibe Edit Studio in a lightweight **Tauri 2** desktop shell (`Vibe Edit.app`) with native macOS titlebar integration, native shortcuts, zero-copy drag-and-drop, bundled skills, and automatic local server startup:
 

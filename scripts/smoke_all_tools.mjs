@@ -94,7 +94,7 @@ const fileServer = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "video/mp4", "Content-Length": statSync(cam2).size });
   createReadStream(cam2).pipe(res);
 });
-await new Promise((resolve) => fileServer.listen(0, "127.0.0.1", resolve));
+await new Promise((resolve) => fileServer.listen(Number(process.env.VIBE_EDIT_SMOKE_MEDIA_PORT ?? 0), "127.0.0.1", resolve));
 const cam2Url = `http://127.0.0.1:${fileServer.address().port}/cam2.mp4`;
 const html = path.join(media, "graphic.html");
 writeFileSync(html, `<!doctype html><html><body style="margin:0;background:transparent"><div id="t" style="font:80px sans-serif;color:#fff;position:absolute;top:40%;left:10%">Smoke</div>
@@ -116,7 +116,7 @@ writeFileSync(blenderScript, [
 
 // ------------------------------------------------------------------ server + MCP client
 const paths = server.resolvePaths();
-const live = await server.startServer({ port: 0, paths });
+const live = await server.startServer({ port: Number(process.env.VIBE_EDIT_SMOKE_PORT ?? 0), paths });
 const api = new mcp.HttpVibeClient(live.url, false, paths.home);
 const mcpServer = mcp.createMcpServer(api);
 const [a, b] = InMemoryTransport.createLinkedPair();
@@ -186,6 +186,16 @@ const STYLE = {
 };
 
 const CASES = [
+  ["vibe_list_tools", async () => {
+    const r = await call("vibe_list_tools");
+    if (r.count !== mcp.TOOLS.length) throw new Error("Incomplete tool catalog");
+    return `${r.count} tools`;
+  }],
+  ["vibe_call", async () => {
+    const r = await call("vibe_call", { name: "vibe_list_skills", arguments: {} });
+    if (!r.skills.length) throw new Error("Missing skills");
+    return `${r.skills.length} skills`;
+  }],
   ["vibe_status", async () => {
     const r = await call("vibe_status");
     if (!r.home || r.attachedUrl !== live.url) throw new Error(`unexpected status ${JSON.stringify(r)}`);
@@ -242,6 +252,19 @@ const CASES = [
     const r = await call("vibe_get_project", { projectId: M(), include: ["versions", "notes"], jobId: state.firstCutJob });
     if (r.job?.status !== "succeeded" || !r.versions.length) throw new Error("job or versions missing");
     return `job ${r.job.status}, ${r.versions.length} version(s)`;
+  }],
+  ["vibe_check_transcript", async () => JSON.stringify(await call("vibe_check_transcript", { projectId: S() })).slice(0, 90)],
+  ["vibe_cut_words", async () => {
+    const r = await call("vibe_cut_words", { projectId: S(), phrase: "after the rain" });
+    if (!r.project?.cutsPending) throw new Error("No pending word cut");
+    await call("vibe_reset_cuts", { projectId: S() });
+    return "word cut and reset";
+  }],
+  ["vibe_cut_span", async () => {
+    const r = await call("vibe_cut_span", { projectId: S(), srcStart: 0.5, srcEnd: 1, kept: false });
+    if (!r.project?.cutsPending) throw new Error("No pending span cut");
+    await call("vibe_reset_cuts", { projectId: S() });
+    return "span cut and reset";
   }],
   ["vibe_get_transcript", async () => {
     const r = await call("vibe_get_transcript", { projectId: M() });
@@ -332,6 +355,18 @@ const CASES = [
   ["vibe_restore_version", async () => {
     const r = await call("vibe_restore_version", { projectId: M(), versionId: "v1" });
     return `restored v1 as ${r.activeVersionId}`;
+  }],
+  ["vibe_import_feedback", async () => {
+    const document = { format: "vibe-note", version: 1, media: { kind: "video" },
+      notes: [{ id: "n1", atSec: 1, text: "Shorten the hold", category: "cut" }] };
+    const r = await call("vibe_import_feedback", { projectId: S(), document });
+    if (r.added !== 1) throw new Error("Missing note");
+    return r.summary;
+  }],
+  ["vibe_export_notes", async () => {
+    const r = await call("vibe_export_notes", { projectId: S() });
+    if (r.format !== "vibe-note" || !r.notes.length) throw new Error("Missing note export");
+    return `${r.notes.length} notes`;
   }],
   ["vibe_add_note", async () => {
     const r = await call("vibe_add_note", { projectId: M(), timestampSec: 1.5, text: "Smoke note: pause feels long", category: "pacing", whatFailed: "pause", whyItHurts: "drags", invariantRule: "Keep pauses under a second" });
@@ -625,6 +660,11 @@ const CASES = [
     if (!opt("network") || !state.image) skip("needs --network and a search result");
     const r = await call("vibe_asset_download", { projectId: M(), title: state.image, maxWidth: 1280 });
     return `${fileOk(latestJobPath(r) || r.asset?.path)}, ${r.asset?.license ?? "license unknown"}`;
+  }],
+  ["vibe_brand_icon", async () => {
+    if (!opt("network")) skip("needs --network");
+    const r = await call("vibe_brand_icon", { projectId: M(), name: "nodedotjs" });
+    return fileOk(r.asset?.path ?? latestJobPath(r));
   }],
   ["vibe_fetch_video_clip", async () => {
     if (!opt("network")) skip("needs --network (downloads from a public video page)");
