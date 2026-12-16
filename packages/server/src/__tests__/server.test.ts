@@ -60,7 +60,7 @@ before(() => {
   makeClip(other, 330);
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 describe("projects and media", () => {
   test("timeline rates agree across slightly irregular proxies and real fractional sources", () => {

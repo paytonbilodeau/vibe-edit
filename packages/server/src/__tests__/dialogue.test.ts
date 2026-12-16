@@ -59,7 +59,7 @@ before(() => {
   assert.equal(r.status, 0, r.stderr?.toString());
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 describe("dialogue and story routes", () => {
   test("review, tighten, fit, hooks and sponsor on a seeded cut", async () => {

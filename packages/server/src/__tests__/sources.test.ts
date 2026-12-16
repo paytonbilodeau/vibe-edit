@@ -122,7 +122,7 @@ before(async () => {
 after(async () => {
   stopWatchService(ctx.store);
   await new Promise<void>((r) => server.close(() => r()));
-  rmSync(tmp, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("project assets", () => {

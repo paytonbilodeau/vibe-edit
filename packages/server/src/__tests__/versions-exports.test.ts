@@ -38,7 +38,7 @@ before(() => {
       "sine=f=440:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", file]);
   }
 });
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 async function project(filePath = a) {
   const { id } = await store.create({ name: "Example", sourceVideoPath: filePath });

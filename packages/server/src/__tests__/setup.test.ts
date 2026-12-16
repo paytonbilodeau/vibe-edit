@@ -41,7 +41,7 @@ before(() => {
   app = createApp(ctx);
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 describe("JSONC editing", () => {
   test("creates a document from nothing", () => {

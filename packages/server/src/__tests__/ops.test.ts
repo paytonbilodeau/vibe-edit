@@ -31,7 +31,7 @@ before(() => {
   assert.equal(r.status, 0, r.stderr?.toString());
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const homeFor = (name: string) => {
   const home = path.join(tmp, name);

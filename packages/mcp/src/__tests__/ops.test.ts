@@ -103,7 +103,7 @@ describe("HttpVibeClient discovery", () => {
   before(() => {
     tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-mcp-ops-"));
   });
-  after(() => rmSync(tmp, { recursive: true, force: true }));
+  after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
   test("attaches through server.json, reports the connection, and fails clearly with no server", async () => {
     const serverPkg = "@vibe-edit/server";

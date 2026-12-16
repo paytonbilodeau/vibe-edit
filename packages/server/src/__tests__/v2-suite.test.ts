@@ -58,7 +58,7 @@ before(() => {
   ]);
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 describe("v2 pro editing server suite", () => {
   test("create project, take selection, batch cut edit, transcript fix, and join audit", async () => {

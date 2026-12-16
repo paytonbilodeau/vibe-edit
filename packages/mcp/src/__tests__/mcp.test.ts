@@ -199,7 +199,7 @@ describe("live server round trip", () => {
 
   after(async () => {
     await close?.();
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   test("create, inspect color, list skills, setup check, and delete through MCP", async () => {

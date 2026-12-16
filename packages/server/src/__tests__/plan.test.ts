@@ -63,7 +63,7 @@ before(async () => {
   pid = created.project.id;
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 describe("edit plan routes", () => {
   test("a new project has an empty main mix", async () => {
