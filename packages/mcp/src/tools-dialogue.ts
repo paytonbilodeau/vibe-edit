@@ -10,6 +10,40 @@ const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entrie
 
 export const DIALOGUE_TOOLS: ToolDef[] = [
   {
+    name: "vibe_cut_words",
+    description:
+      "Cut (or keep) exact words, even inside one kept range: give the phrase as spoken, or startWord and endWord numbers from vibe_get_transcript (scope all). The cut falls in the quiet between words, so nothing around it is clipped, and the rest of the range keeps its state. A phrase said more than once needs occurrence (1 = first) or nearSec (SOURCE seconds). Saved as a pending cut edit; render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
+    inputSchema: {
+      projectId: id,
+      phrase: z.string().min(1).max(400).optional().describe("The words to cut, as spoken"),
+      occurrence: z.number().int().min(1).optional(),
+      nearSec: z.number().min(0).optional(),
+      startWord: z.number().int().min(0).optional().describe("First word number (source transcript)"),
+      endWord: z.number().int().min(0).optional().describe("Last word number; defaults to startWord"),
+      keep: z.boolean().optional().describe("true puts the words back instead of cutting them"),
+    },
+    annotations: write("Cut words"),
+    handler: async (api, a) =>
+      api.request("POST", post(a.projectId, "cuts/words"), compact({
+        phrase: a.phrase, occurrence: a.occurrence, nearSec: a.nearSec, startWord: a.startWord, endWord: a.endWord, keep: a.keep,
+      })),
+  },
+  {
+    name: "vibe_cut_span",
+    description:
+      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. The same action as marking a span in the Studio. snap:\"words\" moves an edge that lands inside a word to the quiet beside it. Saved as a pending cut edit.",
+    inputSchema: {
+      projectId: id,
+      srcStart: z.number().min(0),
+      srcEnd: z.number().min(0),
+      kept: z.boolean().describe("false cuts the span, true puts it back"),
+      snap: z.enum(["none", "words"]).optional(),
+    },
+    annotations: write("Cut or keep a span"),
+    handler: async (api, a) =>
+      api.request("POST", post(a.projectId, "cuts/span"), compact({ srcStart: a.srcStart, srcEnd: a.srcEnd, kept: a.kept, snap: a.snap })),
+  },
+  {
     name: "vibe_review_cut",
     description:
       "Final review of the current cut (hand edits included) before export: joins that fall inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny kept pieces. Each item has a source time, kind, severity (fix, check, info) and a plain message. Run it before vibe_lock_cut_and_master.",
@@ -20,12 +54,12 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_tighten_range",
     description:
-      "Tighten pauses here: shorten every pause inside kept speech between startSec and endSec (SOURCE seconds) down to maxPauseSec (default 0.15), keeping word decays and onsets intact. Leaves the rest of the cut alone. Applies as pending cut edits (render or reset like hand edits); pass apply:false to preview only.",
+      "Tighten pauses here: cut every pause of 0.15 s or more inside kept speech between startSec and endSec (SOURCE seconds), leaving 10 ms after the last sound and 10 ms before the next (40 ms before a breathy onset). Pass maxPauseSec to shorten longer pauses to that length instead. Edges only move inward and word decays and onsets stay whole. Leaves the rest of the cut alone. Applies as pending cut edits (render or reset like hand edits); pass apply:false to preview only.",
     inputSchema: {
       projectId: id,
       startSec: z.number().min(0).optional().describe("Source start; default 0"),
       endSec: z.number().min(0).optional().describe("Source end; default end of file"),
-      maxPauseSec: z.number().min(0.05).max(2).optional(),
+      maxPauseSec: z.number().min(0.05).max(2).optional().describe("Shorten longer pauses to this many seconds; leave out to cut them to 10 ms margins"),
       apply: z.boolean().optional(),
     },
     annotations: write("Tighten pauses in a range"),

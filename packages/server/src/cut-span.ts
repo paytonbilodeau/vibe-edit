@@ -3,6 +3,134 @@ import type { CutRange, WordTiming } from "@vibe-edit/shared";
 /** The shortest span the Studio can mark: a little under one frame at 60 fps. */
 export const MIN_SPAN_SEC = 0.015;
 
+/** Removed ranges that carry a decision of their own: a take, a marker, a filler or a hand trim. */
+const DECISION_REASONS = new Set(["retake", "mistake", "command", "filler", "trim"]);
+
+/**
+ * Group removed ranges into decisions, as the engine does: a run of removed ranges between two kept
+ * ones is one decision, and a take, marker, filler or trim in the run takes the pauses and breaths
+ * next to it. Two different ones in the same run stay two decisions. Each removed range gets
+ * decisionId and decisionReason; kept ranges carry neither.
+ */
+export function assignDecisions(ranges: CutRange[]): CutRange[] {
+  type Run = { key: string | null; why: string | null; members: CutRange[] };
+  const runs: Run[] = [];
+  let current: Run | null = null;
+  for (const r of ranges) {
+    delete r.decisionId;
+    delete r.decisionReason;
+    if (r.kept) {
+      current = null;
+      continue;
+    }
+    const reason = r.reason ?? "silence";
+    const key = DECISION_REASONS.has(reason) ? `${reason}|${r.takeGroupId ?? ""}|${r.takeIndex ?? ""}` : null;
+    if (!current || (key && current.key && key !== current.key)) {
+      current = { key, why: key ? reason : null, members: [] };
+      runs.push(current);
+    } else if (key && !current.key) {
+      current.key = key;
+      current.why = reason;
+    }
+    current.members.push(r);
+  }
+  for (const run of runs) {
+    let why = run.why;
+    if (!why) {
+      const seconds = new Map<string, number>();
+      for (const r of run.members) {
+        const k = r.reason ?? "silence";
+        seconds.set(k, (seconds.get(k) ?? 0) + (r.srcEnd - r.srcStart));
+      }
+      why = [...seconds.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    }
+    const id = `d-${run.members[0].id}`;
+    for (const r of run.members) {
+      r.decisionId = id;
+      r.decisionReason = why;
+    }
+  }
+  return ranges;
+}
+
+const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, "").replace(/’/g, "'");
+
+/** The quiet between word i-1 and word i: where a cut before word i belongs. */
+export function edgeBefore(words: WordTiming[], i: number): number {
+  const w = words[i];
+  const prev = words[i - 1];
+  if (!prev) return Math.max(0, w.start - 0.1);
+  return prev.end >= w.start ? w.start : (prev.end + w.start) / 2;
+}
+
+/** The quiet between word j and word j+1: where a cut after word j belongs. */
+export function edgeAfter(words: WordTiming[], j: number): number {
+  const w = words[j];
+  const next = words[j + 1];
+  if (!next) return w.end + 0.1;
+  return w.end >= next.start ? w.end : (w.end + next.start) / 2;
+}
+
+/** Move a span edge that falls inside a word to the quiet beside that word, so no word is clipped. */
+export function snapSpanToWords(span: { srcStart: number; srcEnd: number }, words: WordTiming[]): { srcStart: number; srcEnd: number } {
+  const snap = (t: number) => {
+    const i = words.findIndex((w) => w.start + 0.02 < t && t < w.end - 0.02);
+    if (i < 0) return t;
+    const w = words[i];
+    return t - w.start < w.end - t ? edgeBefore(words, i) : edgeAfter(words, i);
+  };
+  return { srcStart: snap(span.srcStart), srcEnd: snap(span.srcEnd) };
+}
+
+/**
+ * Find the words a cut or keep should cover: by word numbers (as vibe_get_transcript lists them) or
+ * by a phrase. A phrase said more than once needs occurrence (1 = first) or nearSec.
+ */
+export function wordSpanFor(
+  words: WordTiming[],
+  q: { phrase?: string; occurrence?: number; nearSec?: number; startWord?: number; endWord?: number },
+): { startWord: number; endWord: number; srcStart: number; srcEnd: number; text: string } {
+  if (!words.length) throw new Error("This project has no transcript yet. Make the first cut first.");
+  let a: number;
+  let b: number;
+  if (q.startWord !== undefined) {
+    a = q.startWord;
+    b = q.endWord ?? q.startWord;
+    if (a > b) [a, b] = [b, a];
+    if (b >= words.length) throw new Error(`The transcript has ${words.length} words, numbered 0 to ${words.length - 1}.`);
+  } else {
+    const want = (q.phrase ?? "").split(/\s+/).map(norm).filter(Boolean);
+    if (!want.length) throw new Error("Give the words to cut.");
+    const toks = words.map((w) => norm(w.word));
+    const hits: number[] = [];
+    for (let i = 0; i + want.length <= toks.length; i++) {
+      if (want.every((t, k) => toks[i + k] === t)) hits.push(i);
+    }
+    if (!hits.length) throw new Error("That phrase is not in the transcript. Check the exact words with vibe_get_transcript.");
+    let pick: number;
+    if (q.occurrence !== undefined) {
+      if (q.occurrence > hits.length) throw new Error(`That phrase is said ${hits.length} time(s). Pick an occurrence from 1 to ${hits.length}.`);
+      pick = hits[q.occurrence - 1];
+    } else if (q.nearSec !== undefined) {
+      pick = hits.reduce((best, i) => (Math.abs(words[i].start - q.nearSec!) < Math.abs(words[best].start - q.nearSec!) ? i : best), hits[0]);
+    } else if (hits.length > 1) {
+      const at = hits.slice(0, 5).map((i) => `${words[i].start.toFixed(1)} s`).join(", ");
+      throw new Error(`That phrase is said ${hits.length} times (at ${at}). Pass occurrence or nearSec to pick one.`);
+    } else {
+      pick = hits[0];
+    }
+    a = pick;
+    b = pick + want.length - 1;
+  }
+  return {
+    startWord: a,
+    endWord: b,
+    srcStart: Number(edgeBefore(words, a).toFixed(6)),
+    srcEnd: Number(edgeAfter(words, b).toFixed(6)),
+    text: words.slice(a, b + 1).map((w) => w.word).join(" ").trim(),
+  };
+}
+
 const mid = (w: WordTiming) => (w.start + w.end) / 2;
 const join = (ws: WordTiming[]) => ws.map((w) => w.word).join(" ").trim();
 /** The words of a piece and a few on each side, as the cut list shows them. */
@@ -60,7 +188,11 @@ export function applySpan(
       };
       if (piece.inside) {
         next.kept = span.kept;
-        if (changes) {
+        if (changes && r.proposed && !span.kept) {
+          // cutting a suggested filler or take: it keeps its reason and take, and stops being a suggestion
+          delete next.proposed;
+          delete next.proposal;
+        } else if (changes) {
           next.reason = span.kept ? "speech" : "trim";
           delete next.takeGroupId;
           delete next.takeIndex;
@@ -68,6 +200,9 @@ export function applySpan(
           delete next.takeScore;
           delete next.takeReason;
           delete next.commandInstruction;
+          delete next.proposed;
+          delete next.proposal;
+          delete next.reviewNote;
         }
       }
       if (split && words.length) Object.assign(next, textsFor(words, piece.a, piece.b));
@@ -84,5 +219,31 @@ export function applySpan(
     x.recStart = Number(rec.toFixed(6));
     if (x.kept) rec += x.duration;
   }
-  return cleaned;
+  return assignDecisions(cleaned);
+}
+
+/**
+ * Split ranges at the given source times without changing what is kept, so a span gets ranges of
+ * its own. Pieces keep the labels of the range they came from.
+ */
+export function splitAt(ranges: CutRange[], times: number[], words: WordTiming[] = []): CutRange[] {
+  const used = new Set(ranges.map((r) => r.id));
+  const fresh = (base: string) => {
+    let n = 1;
+    while (used.has(`${base}-${n}`)) n++;
+    used.add(`${base}-${n}`);
+    return `${base}-${n}`;
+  };
+  const out: CutRange[] = [];
+  for (const r of [...ranges].sort((a, b) => a.srcStart - b.srcStart)) {
+    const cuts = times.filter((t) => t > r.srcStart + 1e-4 && t < r.srcEnd - 1e-4).sort((a, b) => a - b);
+    const edges = [r.srcStart, ...cuts, r.srcEnd];
+    edges.slice(0, -1).forEach((a, k) => {
+      const b = edges[k + 1];
+      const piece: CutRange = { ...r, id: k === 0 ? r.id : fresh(r.id), srcStart: a, srcEnd: b, duration: Number((b - a).toFixed(6)) };
+      if (cuts.length && words.length) Object.assign(piece, textsFor(words, a, b));
+      out.push(piece);
+    });
+  }
+  return out;
 }

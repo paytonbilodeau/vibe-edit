@@ -23,11 +23,39 @@ export const DIALOGUE_COMMANDS: Record<string, CliCommand> = {
       outJson(await (await ctx.api()).request("POST", `/api/projects/${enc(target)}/cuts/review`, {}));
     },
   },
+  "cut-words": {
+    usage: "cut-words <projectId> (\"phrase\" [--occurrence N | --near S] | --words A[-B]) [--keep]   cut exact words, even inside one range",
+    run: async (rest, ctx) => {
+      const [target, ...phraseParts] = positionals(rest, ["occurrence", "near", "words"]);
+      const range = flag(rest, "words");
+      if (!target || (!phraseParts.length && !range)) {
+        throw new Error('usage: vibe-edit cut-words <projectId> ("phrase" [--occurrence N | --near S] | --words A[-B]) [--keep]');
+      }
+      const [a, b] = (range ?? "").split("-").map((x) => (x === "" ? undefined : Number(x)));
+      outJson(await (await ctx.api()).request("POST", `/api/projects/${enc(target)}/cuts/words`, {
+        phrase: phraseParts.length ? phraseParts.join(" ") : undefined,
+        occurrence: num(flag(rest, "occurrence")), nearSec: num(flag(rest, "near")),
+        startWord: a, endWord: b ?? a, keep: rest.includes("--keep") ? true : undefined,
+      }));
+    },
+  },
+  "cut-span": {
+    usage: "cut-span <projectId> --from S --to E [--keep] [--snap-words]   cut or keep a source span, even inside one range",
+    run: async (rest, ctx) => {
+      const [target] = positionals(rest, ["from", "to"]);
+      const from = num(flag(rest, "from"));
+      const to = num(flag(rest, "to"));
+      if (!target || from === undefined || to === undefined) throw new Error("usage: vibe-edit cut-span <projectId> --from S --to E [--keep] [--snap-words]");
+      outJson(await (await ctx.api()).request("POST", `/api/projects/${enc(target)}/cuts/span`, {
+        srcStart: from, srcEnd: to, kept: rest.includes("--keep"), ...(rest.includes("--snap-words") ? { snap: "words" } : {}),
+      }));
+    },
+  },
   tighten: {
-    usage: "tighten <projectId> [--from S] [--to E] [--max-pause 0.15] [--preview]   shorten pauses in a source range",
+    usage: "tighten <projectId> [--from S] [--to E] [--max-pause S] [--preview]   cut pauses of 0.15 s or more in a source range (or shorten them to --max-pause)",
     run: async (rest, ctx) => {
       const [target] = positionals(rest, ["from", "to", "max-pause", "ranges"]);
-      if (!target) throw new Error("usage: vibe-edit tighten <projectId> [--from S] [--to E] [--max-pause 0.15] [--preview]");
+      if (!target) throw new Error("usage: vibe-edit tighten <projectId> [--from S] [--to E] [--max-pause S] [--preview]");
       const rf = fileMode(target, rest);
       if (rf) {
         const args = ["tighten", path.resolve(target), "--ranges", rf];

@@ -25,7 +25,16 @@ export interface TakeCandidate {
 
 export interface TakeGroup {
   id: string;
-  selectedIndex: number;
+  /** The take in the cut. Missing while the group is only proposed for review. */
+  selectedIndex?: number;
+  /** Same as selectedIndex; the engine writes both. */
+  selectedTake?: number;
+  /** The take the engine would pick. */
+  recommendedTake?: number;
+  /** True while every take is still in the cut, waiting for a person to pick one. */
+  proposed?: boolean;
+  /** The opening words of the line, for titles. */
+  phrase?: string;
   takes: TakeCandidate[];
 }
 
@@ -46,6 +55,16 @@ export interface CutRange {
   takeCount?: number;
   takeScore?: number;
   takeReason?: string;
+  /** Removed ranges that belong to one edit decision share this id (pauses and breaths next to a take). */
+  decisionId?: string;
+  /** Why that decision was made: the main reason of its ranges. */
+  decisionReason?: string;
+  /** A kept range the engine suggests cutting (a filler or a repeated take); one click cuts it. */
+  proposed?: boolean;
+  /** Plain words for that suggestion. */
+  proposal?: string;
+  /** A removed range a person should check before export. */
+  reviewNote?: string;
 }
 
 export interface JoinMetrics {
@@ -247,6 +266,8 @@ export interface ProjectConfig {
   targetLufs?: number;
   autoRetakes?: boolean;
   removeFillers?: boolean;
+  /** Never treat a repeated word or phrase as a stutter ("yes, yes, yes"). */
+  keepRepeats?: boolean;
   joinFadeMs?: number;
   useAuphonicIfConfigured: boolean;
   preferredEngine: RenderEngine;

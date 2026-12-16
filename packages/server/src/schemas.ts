@@ -44,6 +44,7 @@ export const projectConfigPatch = z
     targetLufs: z.number().min(-30).max(-6),
     autoRetakes: z.boolean(),
     removeFillers: z.boolean(),
+    keepRepeats: z.boolean(),
     joinFadeMs: z.number().min(1).max(25),
     useAuphonicIfConfigured: z.boolean(),
     preferredEngine: renderEngine,
@@ -158,8 +159,29 @@ export const exportBody = z.object({
 });
 
 export const cutSpan = z
-  .object({ srcStart: z.number().min(0), srcEnd: z.number().min(0), kept: z.boolean() })
+  .object({
+    srcStart: z.number().min(0),
+    srcEnd: z.number().min(0),
+    kept: z.boolean(),
+    /** "words" moves an edge that falls inside a word to the quiet next to it. */
+    snap: z.enum(["none", "words"]).optional(),
+  })
   .strict();
+
+/** Cut or keep a phrase inside a range, by its words. Word numbers are those of vibe_get_transcript. */
+export const cutWords = z
+  .object({
+    phrase: z.string().min(1).max(400).optional(),
+    occurrence: z.number().int().min(1).optional(),
+    nearSec: z.number().min(0).optional(),
+    startWord: z.number().int().min(0).optional(),
+    endWord: z.number().int().min(0).optional(),
+    keep: z.boolean().optional(),
+  })
+  .strict()
+  .refine((b) => b.phrase !== undefined || b.startWord !== undefined, {
+    message: "Give the phrase to cut, or startWord (and endWord) from the transcript.",
+  });
 
 export const batchCutEdits = z.object({
   edits: z.array(
@@ -287,7 +309,8 @@ export const inspectSoundPictureBody = z.object({
 
 export const punchInBody = z.object({
   aspect: z.string().optional(),
-  zoom: z.number().min(1.0).max(3.5).default(1.12),
+  /** Leave out for 1.05 on a close frame and 1.12 on a wider one. */
+  zoom: z.number().min(1.0).max(3.5).optional(),
   startSec: z.number().min(0).optional(),
   endSec: z.number().min(0).optional(),
   anchorX: z.number().min(0).max(1).optional(),

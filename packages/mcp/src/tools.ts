@@ -94,11 +94,12 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       name: z.string().min(1).max(120),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("tight for short-form, balanced for long-form"),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
       micProfile: micProfile.optional(),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
-      autoRetakes: z.boolean().optional().describe("Auto-detect repeated takes and pick the best take (default true)"),
-      removeFillers: z.boolean().optional().describe("Trim isolated verbal fillers like um/uh when surrounded by pauses"),
+      autoRetakes: z.boolean().optional().describe("Find repeated takes (default true). False starts are removed; a complete line said twice is listed for you to pick"),
+      removeFillers: z.boolean().optional().describe("Remove every isolated um or uh. Left out, fillers are listed for review and stay in the cut"),
+      keepRepeats: z.boolean().optional().describe("Never treat a repeated word or phrase as a stutter (\"yes, yes, yes\")"),
     },
     annotations: write("Create project"),
     handler: async (api, a) => {
@@ -108,6 +109,7 @@ const CORE_TOOLS: ToolDef[] = [
         aspectRatio: a.aspectRatio,
         autoRetakes: a.autoRetakes,
         removeFillers: a.removeFillers,
+        keepRepeats: a.keepRepeats,
       });
       const r = await api.request<{ project: ProjectState }>("POST", "/api/projects", { name: a.name, sourceVideoPath: a.sourceVideoPath, config });
       return { project: summary(r.project) };
@@ -135,13 +137,14 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_run_first_cut",
-    description: "Start the first cut: transcription (or acoustic fallback), articulation-safe silence/breath/marker removal, automatic retake & best-take selection, stop-consonant boundary checks, and single-pass render.",
+    description: "Start the first cut: transcription (or acoustic fallback), pause and breath removal at the chosen pace without clipping words, spoken markers, false starts removed, repeated takes and fillers listed for review, and a single-pass render.",
     inputSchema: {
       projectId: id,
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional(),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
       spokenMarkers: z.array(z.string()).optional(),
       autoRetakes: z.boolean().optional(),
       removeFillers: z.boolean().optional(),
+      keepRepeats: z.boolean().optional(),
       joinFadeMs: z.number().min(1).max(25).optional(),
     },
     annotations: write("Run first cut"),
@@ -151,6 +154,7 @@ const CORE_TOOLS: ToolDef[] = [
         spokenMarkers: a.spokenMarkers,
         autoRetakes: a.autoRetakes,
         removeFillers: a.removeFillers,
+        keepRepeats: a.keepRepeats,
         joinFadeMs: a.joinFadeMs,
       });
       return jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/first-cut`, { config }));
@@ -416,7 +420,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_update_config",
-    description: "Update project configuration: mic profile, cut level, autoRetakes, removeFillers, joinFadeMs, color grade/preset/look/fromLog, targetLufs, aspect ratio, preferred engine, or spoken markers.",
+    description: "Update project configuration: mic profile, cut level, autoRetakes, removeFillers, keepRepeats, joinFadeMs, color grade/preset/look/fromLog, targetLufs, aspect ratio, preferred engine, or spoken markers.",
     inputSchema: {
       projectId: id,
       micProfile: micProfile.optional(),
@@ -429,6 +433,7 @@ const CORE_TOOLS: ToolDef[] = [
       targetLufs: z.number().min(-30).max(-6).optional(),
       autoRetakes: z.boolean().optional(),
       removeFillers: z.boolean().optional(),
+      keepRepeats: z.boolean().optional(),
       joinFadeMs: z.number().min(1).max(25).optional(),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
       preferredEngine: renderEngine.optional(),
@@ -856,11 +861,11 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Video Ops, Captions & Repurposing
   {
     name: "vibe_reframe_punch_in",
-    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes (about 1.05x on a tight 9:16 frame, 1.10x to 1.14x on a wide one), and 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
+    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes. Leave zoom out for 1.05x on a close frame and 1.12x on a wide one. A timed punch-in on the current cut starts and ends on a cut or a phrase edge, never mid-phrase. 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face, and 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
     inputSchema: {
       projectId: id,
       aspect: z.string().optional().describe("Target aspect like 9:16, 1:1, 4:5, 16:9, or WxH"),
-      zoom: z.number().min(1.0).max(3.5).default(1.12),
+      zoom: z.number().min(1.0).max(3.5).optional().describe("Leave out to match the frame: 1.05 close, 1.12 wide"),
       startSec: z.number().min(0).optional(),
       endSec: z.number().min(0).optional(),
       anchorX: z.number().min(0).max(1).optional(),

@@ -34,7 +34,7 @@ Setup, Creative Stack & AI Wiring
   unless you add --confirm.
 
 Direct Engine Commands (all support --json)
-  vibe-edit cut <file> [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--fade-ms 5]
+  vibe-edit cut <file> [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--keep-repeats] [--fade-ms 5]
   vibe-edit audit <file> --ranges <cut_result.json>
   vibe-edit check-repeats --ranges <cut_result.json>
   vibe-edit master <file> [--mic no_mic|wireless|dynamic|shotgun|podcast|broadcast|off] [--target -16] [--declick] [--dereverb] [--out file]
@@ -48,7 +48,7 @@ Direct Engine Commands (all support --json)
   vibe-edit loudness <file>
   vibe-edit contact-sheet <file> --out <sheet.jpg> [--mode uniform|scene|activity] [--count 9] [--columns 3]
   vibe-edit frame <file> --at <sec> --out <frame.jpg> [--crop l,t,r,b]
-  vibe-edit punch-in <file> --out <file> [--aspect 9:16] [--zoom 1.12] [--start s] [--end s]
+  vibe-edit punch-in <file> --out <file> [--aspect 9:16] [--zoom 1.05|1.12] [--start s] [--end s]
   vibe-edit pip <main> <overlay> --out <file> [--layout corner_br|split_lr|...] [--scale 0.28]
   vibe-edit transition <clipA> <clipB> --out <file> [--kind dissolve|dip|slide|push|wipe|whip|blur|zoom] [--duration 0.45]
   vibe-edit speed-ramp <file> --start <sec> --end <sec> [--speed 4] --out <file>
@@ -153,7 +153,7 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "cut": {
-      const [file] = positionals(rest, ["level", "out", "markers", "fade-ms", "line-offset"]);
+      const [file] = positionals(rest, ["level", "out", "markers", "fade-ms", "line-offset", "retakes", "fillers"]);
       if (!file) throw new Error("usage: vibe-edit cut <file> [--level balanced] [--out dir]");
       const out = flag(rest, "out", path.join(path.dirname(path.resolve(file)), `${path.parse(file).name}-vibe-cut`))!;
       const args = ["cut", path.resolve(file), "--level", flag(rest, "level", "balanced")!, "--out", path.resolve(out)];
@@ -162,6 +162,11 @@ async function main(argv: string[]): Promise<void> {
       if (rest.includes("--no-auto-retakes")) args.push("--no-auto-retakes");
       if (rest.includes("--remove-fillers")) args.push("--remove-fillers");
       if (rest.includes("--keep-fillers")) args.push("--keep-fillers");
+      if (rest.includes("--keep-repeats")) args.push("--keep-repeats");
+      for (const name of ["retakes", "fillers"]) {
+        const v = flag(rest, name);
+        if (v) args.push(`--${name}`, v);
+      }
       if (rest.includes("--no-render")) args.push("--no-render");
       const fadeMs = flag(rest, "fade-ms");
       if (fadeMs) args.push("--fade-ms", fadeMs);

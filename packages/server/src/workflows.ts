@@ -17,6 +17,7 @@ import type {
   TakeGroup,
   WordTiming,
 } from "@vibe-edit/shared";
+import { assignDecisions, edgeAfter, edgeBefore, splitAt } from "./cut-span.js";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import type { Library } from "./library.js";
@@ -116,8 +117,9 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   job.log(`Cut level: ${p.config.cutLevel}`);
   const extraFlags: string[] = [];
   if (p.config.autoRetakes === false) extraFlags.push("--no-auto-retakes");
+  // Fillers are removed only when asked; otherwise the pace decides (listed for review, or kept as said).
   if (p.config.removeFillers === true) extraFlags.push("--remove-fillers");
-  else if (p.config.removeFillers === false) extraFlags.push("--keep-fillers");
+  if (p.config.keepRepeats === true) extraFlags.push("--keep-repeats");
   if (p.config.joinFadeMs !== undefined) extraFlags.push("--fade-ms", String(p.config.joinFadeMs));
   const res = await runEngine<CutResult>(
     ctx.paths,
@@ -143,25 +145,37 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
   if (!chosen) throw new Error(`take ${takeIndex} not found in group ${groupId}`);
 
   group.selectedIndex = takeIndex;
+  group.selectedTake = takeIndex;
+  delete group.proposed;
   for (const t of group.takes) t.selected = t.takeIndex === takeIndex;
 
   let ranges = p.cutRanges.map((r) => ({ ...r }));
+  const words = [...(p.words ?? [])].sort((a, b) => a.start - b.start);
   for (const t of group.takes) {
-    const keepThis = t.takeIndex === takeIndex;
+    if (ranges.some((r) => r.takeGroupId === groupId && r.takeIndex === t.takeIndex)) continue;
+    // No range of its own yet: split one out in the quiet around the take's words.
+    const first = words.findIndex((w) => w.end > t.start + 0.01);
+    let last = -1;
+    words.forEach((w, k) => {
+      if (w.start < t.end - 0.01) last = k;
+    });
+    const a = first >= 0 && words[first].start <= t.start + 0.05 ? edgeBefore(words, first) : t.start;
+    const b = last >= 0 && words[last].end >= t.end - 0.05 ? edgeAfter(words, last) : t.end;
+    ranges = splitAt(ranges, [a, b], words);
     for (const r of ranges) {
-      const overlap = Math.max(0, Math.min(r.srcEnd, t.end) - Math.max(r.srcStart, t.start));
-      if (r.takeGroupId === groupId && r.takeIndex === t.takeIndex) {
-        r.kept = keepThis;
-        r.reason = keepThis ? "speech" : "retake";
-      } else if (overlap > 0.5 * Math.max(0.05, Math.min(r.duration, t.end - t.start))) {
-        r.kept = keepThis;
-        r.takeGroupId = groupId;
-        r.takeIndex = t.takeIndex;
-        r.takeCount = group.takes.length;
-        r.takeScore = t.score;
-        r.reason = keepThis ? "speech" : "retake";
+      if (r.srcStart >= a - 1e-4 && r.srcEnd <= b + 1e-4 && (r.kept || r.reason === "retake" || r.reason === "mistake")) {
+        Object.assign(r, { takeGroupId: groupId, takeIndex: t.takeIndex, takeCount: group.takes.length, takeScore: t.score });
       }
     }
+  }
+  for (const r of ranges) {
+    if (r.takeGroupId !== groupId || r.takeIndex === undefined) continue;
+    const keepThis = r.takeIndex === takeIndex;
+    r.kept = keepThis;
+    r.reason = keepThis ? "speech" : "retake";
+    delete r.proposed;
+    delete r.proposal;
+    delete r.reviewNote;
   }
   let rec = 0;
   for (const r of ranges) {
@@ -170,7 +184,7 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
     if (r.kept) rec += r.duration;
   }
   if (!ranges.some((r) => r.kept)) throw new Error("At least one range must remain kept.");
-  return { cutRanges: ranges, takeGroups: groups };
+  return { cutRanges: assignDecisions(ranges), takeGroups: groups };
 }
 
 /** Apply a handle trim or put-it-back toggle to one range; ranges stay contiguous. */
@@ -184,16 +198,33 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
       (i === list.length - 1 && parsed.srcEnd !== undefined && parsed.srcEnd !== r.srcEnd))
     throw new Error("The outer edges of the source are fixed. Adjust an interior cut instead.");
   if (parsed.kept !== undefined) r.kept = parsed.kept;
+  const used = new Set(list.map((x) => x.id));
+  // Trimming a kept range next to another kept range opens a cut between them: the neighbour never
+  // grows into the trimmed part.
+  const trimmed = (a: number, b: number, side: string): CutRange => {
+    let n = 1;
+    while (used.has(`${r.id}-${side}${n}`)) n++;
+    used.add(`${r.id}-${side}${n}`);
+    return { id: `${r.id}-${side}${n}`, srcStart: a, srcEnd: b, recStart: 0, duration: 0, kept: false, reason: "trim" };
+  };
+  let before: CutRange | null = null;
+  let after: CutRange | null = null;
   if (parsed.srcStart !== undefined) {
     const lo = i > 0 ? list[i - 1].srcStart : 0;
+    const old = r.srcStart;
     r.srcStart = Math.min(Math.max(parsed.srcStart, lo), r.srcEnd);
-    if (i > 0) list[i - 1].srcEnd = r.srcStart;
+    if (i > 0 && r.kept && list[i - 1].kept && r.srcStart > old) before = trimmed(old, r.srcStart, "t");
+    else if (i > 0) list[i - 1].srcEnd = r.srcStart;
   }
   if (parsed.srcEnd !== undefined) {
     const hi = i + 1 < list.length ? list[i + 1].srcEnd : r.srcEnd;
+    const old = r.srcEnd;
     r.srcEnd = Math.max(Math.min(parsed.srcEnd, hi), r.srcStart);
-    if (i + 1 < list.length) list[i + 1].srcStart = r.srcEnd;
+    if (i + 1 < list.length && r.kept && list[i + 1].kept && r.srcEnd < old) after = trimmed(r.srcEnd, old, "u");
+    else if (i + 1 < list.length) list[i + 1].srcStart = r.srcEnd;
   }
+  if (after) list.splice(i + 1, 0, after);
+  if (before) list.splice(i, 0, before);
   const cleaned = list.filter((x) => x.srcEnd - x.srcStart > 1e-4);
   let rec = 0;
   for (const x of cleaned) {
@@ -201,7 +232,7 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
     x.recStart = Number(rec.toFixed(6));
     if (x.kept) rec += x.duration;
   }
-  return cleaned;
+  return assignDecisions(cleaned);
 }
 
 function cutPrompt(p: ProjectState, notes: ProjectState["notes"], extra?: string): string {
@@ -393,6 +424,18 @@ export function rangeForWord<T extends { srcStart: number; srcEnd: number }>(kep
 /** QA judges loudness against the project's own target (lock_cut_and_master targetLufs), not a fixed -16. */
 export function qaTarget(p: ProjectState): string[] {
   return p.config.targetLufs !== undefined ? ["--target", String(p.config.targetLufs)] : [];
+}
+
+/** Cuts and words in output seconds of the current cut, for placing a punch-in. */
+export function punchSnapData(p: ProjectState): { joins: number[]; words: WordTiming[] } {
+  const joins: number[] = [];
+  let lastEnd: number | null = null;
+  for (const r of p.cutRanges) {
+    if (!r.kept) continue;
+    if (lastEnd !== null && Math.abs(r.srcStart - lastEnd) > 1e-4) joins.push(Number(r.recStart.toFixed(3)));
+    lastEnd = r.srcEnd;
+  }
+  return { joins, words: outputWords(p) };
 }
 
 export function outputWords(p: ProjectState): WordTiming[] {
@@ -1114,19 +1157,27 @@ export async function reframePunchIn(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  opts: { aspect?: string; zoom: number; startSec?: number; endSec?: number; anchorX?: number; anchorY?: number; autoFace: boolean; versionId?: string },
+  opts: { aspect?: string; zoom?: number; startSec?: number; endSec?: number; anchorX?: number; anchorY?: number; autoFace: boolean; versionId?: string },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await exportPath(ctx, id, `${p.id}-reframe-${stamp()}.mp4`);
-  const args = ["punch-in", targetVideoPath(p, opts.versionId), "--out", out, "--zoom", String(opts.zoom)];
+  const args = ["punch-in", targetVideoPath(p, opts.versionId), "--out", out];
+  if (opts.zoom !== undefined) args.push("--zoom", String(opts.zoom));
+  // A timed punch-in on the current cut lands on its cuts and phrase edges.
+  if ((opts.startSec !== undefined || opts.endSec !== undefined) && !opts.versionId && p.cutRanges.length) {
+    const snapFile = path.join(await workDir(ctx, id, "punch-in"), "snap.json");
+    await fs.writeFile(snapFile, JSON.stringify(punchSnapData(p)));
+    args.push("--snap-json", snapFile);
+  }
   if (opts.aspect) args.push("--aspect", opts.aspect);
   if (opts.startSec !== undefined) args.push("--start", String(opts.startSec));
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
   if (opts.anchorX !== undefined) args.push("--anchor-x", String(opts.anchorX));
   if (opts.anchorY !== undefined) args.push("--anchor-y", String(opts.anchorY));
   if (!opts.autoFace) args.push("--no-face");
-  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
+  const res = await runEngine<{ outputPath: string; zoom?: number }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
+  if (opts.zoom === undefined) opts.zoom = res.zoom;
   const saved = await chainVersion(ctx, id, p, res.outputPath, "Reframe", `Punch-in ${opts.zoom}x${opts.aspect ? `, ${opts.aspect}` : ""}`, job, opts.versionId);
   const { versionId } = saved;
   job.job.result = { ...res, ...saved };

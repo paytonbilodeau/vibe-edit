@@ -15,7 +15,7 @@ import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
-import { applySpan } from "./cut-span.js";
+import { applySpan, snapSpanToWords, wordSpanFor } from "./cut-span.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -326,7 +326,8 @@ export function createApp(ctx: AppContext): Hono {
       }
       let ranges;
       try {
-        ranges = applySpan(proj.cutRanges, span, proj.words);
+        const edges = span.snap === "words" ? snapSpanToWords(span, proj.words ?? []) : span;
+        ranges = applySpan(proj.cutRanges, { ...edges, kept: span.kept }, proj.words);
       } catch (e) {
         throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
       }
@@ -339,6 +340,33 @@ export function createApp(ctx: AppContext): Hono {
     });
     await store.logDecision(id, `Span ${span.srcStart.toFixed(3)}-${span.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
     return c.json({ project: updated });
+  });
+
+  // Cut or keep a phrase inside a range, by its words; edges fall in the quiet between words.
+  app.post("/api/projects/:id/cuts/words", async (c) => {
+    const id = c.req.param("id");
+    const q = S.cutWords.parse(await body(c));
+    let picked: ReturnType<typeof wordSpanFor> | undefined;
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+        throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
+      }
+      let ranges;
+      try {
+        picked = wordSpanFor(proj.words ?? [], q);
+        ranges = applySpan(proj.cutRanges, { srcStart: picked.srcStart, srcEnd: picked.srcEnd, kept: q.keep ?? false }, proj.words);
+      } catch (e) {
+        throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
+      }
+      if (!proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
+      proj.cutRanges = ranges;
+      proj.cutsPending = true;
+      proj.cutLocked = false;
+    });
+    await store.logDecision(id, `Words ${picked!.startWord}-${picked!.endWord} "${picked!.text.slice(0, 60)}" ${q.keep ? "kept" : "cut"}`);
+    return c.json({ project: updated, span: picked });
   });
 
   app.post("/api/projects/:id/takes/:groupId/select", async (c) => {

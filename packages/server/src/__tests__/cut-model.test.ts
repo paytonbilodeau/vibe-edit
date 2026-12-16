@@ -1,0 +1,207 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import type { CutRange, ProjectState, TakeGroup, WordTiming } from "@vibe-edit/shared";
+import { createApp, createContext, type AppContext } from "../app.js";
+import { assignDecisions, snapSpanToWords, wordSpanFor } from "../cut-span.js";
+import { resolvePaths } from "../paths.js";
+import { applyRangePatch, punchSnapData, selectTakeInState } from "../workflows.js";
+
+process.env.VIBE_EDIT_TRANSCRIBER = "none";
+
+const r = (id: string, s: number, e: number, kept: boolean, extra: Partial<CutRange> = {}): CutRange => ({
+  id, srcStart: s, srcEnd: e, recStart: 0, duration: e - s, kept, reason: kept ? "speech" : "silence", ...extra,
+});
+const spans = (rs: CutRange[]) => rs.map((x) => [x.srcStart, x.srcEnd, x.kept]);
+
+// "So we cut the long pause here and move on." one word every 0.4 s, 0.3 s long
+const WORDS: WordTiming[] = "So we cut the long pause here and move on.".split(" ")
+  .map((w, i) => ({ word: w, start: +(0.5 + i * 0.4).toFixed(3), end: +(0.8 + i * 0.4).toFixed(3) }));
+
+describe("trims never glue kept ranges", () => {
+  const ranges = [r("a", 0, 2, true), r("b", 2, 4, true), r("c", 4, 5, false), r("d", 5, 6, true)];
+
+  test("shrinking a kept range next to a kept one opens a cut instead of growing the neighbour", () => {
+    const out = applyRangePatch(ranges, "b", { srcStart: 2.5 });
+    assert.deepEqual(spans(out), [[0, 2, true], [2, 2.5, false], [2.5, 4, true], [4, 5, false], [5, 6, true]]);
+    assert.equal(out[1].reason, "trim");
+    assert.ok(out[1].decisionId, "the new cut is a decision of its own");
+    const end = applyRangePatch(ranges, "a", { srcEnd: 1.5 });
+    assert.deepEqual(spans(end).slice(0, 3), [[0, 1.5, true], [1.5, 2, false], [2, 4, true]]);
+  });
+
+  test("growing a range or trimming next to a cut still moves the shared edge", () => {
+    assert.deepEqual(spans(applyRangePatch(ranges, "b", { srcEnd: 4.5 })).slice(1, 3), [[2, 4.5, true], [4.5, 5, false]]);
+    assert.deepEqual(spans(applyRangePatch(ranges, "b", { srcEnd: 3.5 })).slice(1, 3), [[2, 3.5, true], [3.5, 5, false]]);
+  });
+});
+
+describe("decisions", () => {
+  test("removed rows between two kept ones are one decision with its main reason", () => {
+    const out = assignDecisions([
+      r("a", 0, 1, true), r("b", 1, 1.1, false), r("c", 1.1, 1.5, false, { reason: "breath" }),
+      r("d", 1.5, 1.6, false), r("e", 1.6, 3, true),
+    ]);
+    assert.deepEqual(new Set(out.filter((x) => !x.kept).map((x) => x.decisionId)), new Set(["d-b"]));
+    assert.equal(out[1].decisionReason, "breath");
+    assert.equal(out[0].decisionId, undefined);
+  });
+
+  test("a take and a filler in one run stay two decisions, each with the pauses beside it", () => {
+    const out = assignDecisions([
+      r("a", 0, 1, true), r("b", 1, 1.2, false),
+      r("c", 1.2, 2, false, { reason: "retake", takeGroupId: "tg001", takeIndex: 1 }),
+      r("d", 2, 2.1, false), r("e", 2.1, 2.4, false, { reason: "filler" }), r("f", 2.4, 3, true),
+    ]);
+    const removed = out.filter((x) => !x.kept);
+    assert.equal(new Set(removed.map((x) => x.decisionId)).size, 2);
+    assert.deepEqual(removed.map((x) => x.decisionReason), ["retake", "retake", "retake", "filler"]);
+  });
+});
+
+describe("take swaps", () => {
+  test("picking a take in a proposed group cuts the other and labels the group in full", () => {
+    const p = {
+      words: [],
+      cutRanges: [
+        r("a", 0, 0.4, false),
+        r("b", 0.4, 2.0, true, { reason: "retake", proposed: true, proposal: "Possible earlier take.", takeGroupId: "tg001", takeIndex: 1 }),
+        r("c", 2.0, 2.4, false),
+        r("d", 2.4, 4.0, true, { takeGroupId: "tg001", takeIndex: 2 }),
+      ],
+      takeGroups: [{
+        id: "tg001", proposed: true, recommendedTake: 2, takes: [
+          { takeIndex: 1, start: 0.5, end: 1.9, wordCount: 4, score: 70, selected: false, text: "a b c d" },
+          { takeIndex: 2, start: 2.5, end: 3.9, wordCount: 4, score: 90, selected: false, text: "a b c d" },
+        ],
+      } as TakeGroup],
+    } as unknown as ProjectState;
+    const out = selectTakeInState(p, "tg001", 2);
+    const b = out.cutRanges.find((x) => x.id === "b")!;
+    assert.equal(b.kept, false);
+    assert.equal(b.reason, "retake");
+    assert.equal(b.proposed, undefined);
+    assert.equal(out.cutRanges.find((x) => x.id === "d")!.kept, true);
+    const g = out.takeGroups[0];
+    assert.equal(g.selectedTake, 2);
+    assert.equal(g.selectedIndex, 2);
+    assert.equal(g.proposed, undefined);
+    assert.deepEqual(g.takes.map((t) => t.selected), [false, true]);
+  });
+
+  test("a take inside a larger range is split out at the quiet around its words", () => {
+    const words: WordTiming[] = [
+      { word: "Take", start: 0.5, end: 0.8 }, { word: "one.", start: 0.9, end: 1.3 },
+      { word: "Take", start: 2.0, end: 2.3 }, { word: "two.", start: 2.4, end: 2.8 },
+    ];
+    const p = {
+      words,
+      cutRanges: [r("a", 0, 3.2, true)],
+      takeGroups: [{
+        id: "tg001", takes: [
+          { takeIndex: 1, start: 0.5, end: 1.3, wordCount: 2, score: 70, selected: false, text: "Take one." },
+          { takeIndex: 2, start: 2.0, end: 2.8, wordCount: 2, score: 90, selected: true, text: "Take two." },
+        ],
+      } as TakeGroup],
+    } as unknown as ProjectState;
+    const out = selectTakeInState(p, "tg001", 2);
+    const cut = out.cutRanges.filter((x) => !x.kept);
+    assert.equal(cut.length, 1);
+    assert.ok(cut[0].srcStart < 0.5 && cut[0].srcEnd > 1.3 && cut[0].srcEnd < 2.0, JSON.stringify(cut[0]));
+    assert.equal(cut[0].takeIndex, 1);
+  });
+});
+
+describe("word cuts", () => {
+  test("a phrase maps to the quiet before its first word and after its last", () => {
+    const span = wordSpanFor(WORDS, { phrase: "the long pause" });
+    assert.equal(span.text, "the long pause");
+    assert.deepEqual([span.startWord, span.endWord], [3, 5]);
+    assert.ok(span.srcStart > WORDS[2].end && span.srcStart < WORDS[3].start);
+    assert.ok(span.srcEnd > WORDS[5].end && span.srcEnd < WORDS[6].start);
+    assert.deepEqual(wordSpanFor(WORDS, { startWord: 6, endWord: 6 }).text, "here");
+  });
+
+  test("a repeated phrase needs an occurrence or a time, and a missing one says how to find it", () => {
+    const twice = [...WORDS, ...WORDS.map((w) => ({ ...w, start: w.start + 10, end: w.end + 10 }))];
+    assert.throws(() => wordSpanFor(twice, { phrase: "move on" }), /said 2 times .*occurrence or nearSec/);
+    assert.ok(wordSpanFor(twice, { phrase: "move on", occurrence: 2 }).srcStart > 10);
+    assert.ok(wordSpanFor(twice, { phrase: "move on", nearSec: 3 }).srcStart < 10);
+    assert.throws(() => wordSpanFor(WORDS, { phrase: "not said" }), /vibe_get_transcript/);
+  });
+
+  test("snapping moves an edge out of a word", () => {
+    const out = snapSpanToWords({ srcStart: 1.75, srcEnd: 2.62 }, WORDS); // inside "the" and late in "long"
+    assert.ok(out.srcStart > WORDS[2].end && out.srcStart <= WORDS[3].start);
+    assert.ok(out.srcEnd >= WORDS[4].end && out.srcEnd < WORDS[5].start);
+  });
+
+  test("punch-in placement data lists cuts in output time", () => {
+    const p = { words: WORDS, cutRanges: [r("a", 0, 2, true), r("b", 2, 2.4, true), r("c", 2.4, 3, false), r("d", 3, 5, true)] } as unknown as ProjectState;
+    let rec = 0;
+    for (const x of p.cutRanges) {
+      x.recStart = rec;
+      if (x.kept) rec += x.duration;
+    }
+    assert.deepEqual(punchSnapData(p).joins, [2.4]);
+  });
+});
+
+describe("routes", () => {
+  let tmp: string;
+  let ctx: AppContext;
+  let app: ReturnType<typeof createApp>;
+  let clip: string;
+  const send = (method: string, p: string, body?: unknown) =>
+    app.request(p, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+  before(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-cut-model-"));
+    const paths = resolvePaths({ home: path.join(tmp, ".vibe-edit"), userHome: path.join(tmp, "home") });
+    mkdirSync(paths.userHome, { recursive: true });
+    ctx = createContext(paths, 0);
+    app = createApp(ctx);
+    clip = path.join(tmp, "talk.mp4");
+    const res = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=5",
+      "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)':s=48000:d=5",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip]);
+    assert.equal(res.status, 0, res.stderr?.toString());
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  test("cut words inside one kept range, then put them back", async () => {
+    const created = await send("POST", "/api/projects", { name: "Words", sourceVideoPath: clip });
+    const { project } = (await created.json()) as { project: ProjectState };
+    await ctx.store.update(project.id, (p) => {
+      p.words = WORDS;
+      p.cutRanges = [r("r0000", 0, 0.45, false), r("r0001", 0.45, 4.9, true), r("r0002", 4.9, 5, false)];
+    });
+    const cut = await send("POST", `/api/projects/${project.id}/cuts/words`, { phrase: "the long pause" });
+    assert.equal(cut.status, 200, await cut.clone().text());
+    const body = (await cut.json()) as { project: ProjectState; span: { text: string } };
+    assert.equal(body.span.text, "the long pause");
+    const kept = body.project.cutRanges.filter((x) => x.kept);
+    assert.equal(kept.length, 2);
+    assert.ok(body.project.cutsPending);
+    const removed = body.project.cutRanges.find((x) => !x.kept && x.reason === "trim")!;
+    assert.match(removed.text ?? "", /the long pause/);
+
+    const back = await send("POST", `/api/projects/${project.id}/cuts/words`, { startWord: 3, endWord: 5, keep: true });
+    const after = (await back.json()) as { project: ProjectState };
+    const total = after.project.cutRanges.filter((x) => x.kept).reduce((s, x) => s + x.duration, 0);
+    assert.ok(Math.abs(total - 4.45) < 1e-6);
+
+    const bad = await send("POST", `/api/projects/${project.id}/cuts/words`, { phrase: "never said" });
+    assert.equal(bad.status, 400);
+    assert.match(await bad.text(), /not in the transcript/);
+
+    const snapped = await send("POST", `/api/projects/${project.id}/cuts/span`, { srcStart: 1.75, srcEnd: 2.62, kept: false, snap: "words" });
+    const s = (await snapped.json()) as { project: ProjectState };
+    const gap = s.project.cutRanges.find((x) => !x.kept && x.srcStart > 1)!;
+    assert.ok(gap.srcStart > WORDS[2].end && gap.srcEnd < WORDS[5].start, JSON.stringify(gap));
+  });
+});
