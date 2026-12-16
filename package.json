@@ -19,7 +19,7 @@
     "build": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run build --workspace=@vibe-edit/mcp && npm run build --workspace=@vibe-edit/web",
     "typecheck": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run typecheck --workspace=@vibe-edit/mcp && npm run typecheck --workspace=@vibe-edit/web",
     "test": "npm run test:node && npm run test:python",
-    "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp",
+    "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp && npm run test --workspace=@vibe-edit/web",
     "test:python": "python3 -m unittest discover -s engine/tests -v",
     "test:e2e": "python3 scripts/smoke_e2e.py",
     "test:tools": "node scripts/smoke_all_tools.mjs",

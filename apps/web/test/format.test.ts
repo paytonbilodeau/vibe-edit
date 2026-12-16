@@ -1,0 +1,79 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { categoryLabel, frameTimecode, guideWindow, installActivity, projectLabels, removedWordIndexes, styleSlug, versionTitle } from "../src/format.ts";
+import { friendlyError } from "../src/friendly.ts";
+
+test("frame timecode shows a one-frame nudge", () => {
+  assert.equal(frameTimecode(2.6, 30), "00:02:18");
+  assert.equal(frameTimecode(2.6 + 1 / 30, 30), "00:02:19");
+  assert.equal(frameTimecode(61.5, 24), "01:01:12");
+});
+
+test("restored versions read plainly", () => {
+  assert.equal(versionTitle({ title: "Restore of v3: Restore of v1: First cut (tight)" }), "First cut (tight) · restored");
+  assert.equal(versionTitle({ title: "First cut (tight)" }), "First cut (tight)");
+});
+
+test("style names become stable skill ids", () => {
+  assert.equal(styleSlug("My Bold Look"), "my-bold-look");
+  assert.equal(styleSlug("  Café Noir!! "), "cafe-noir");
+  assert.equal(styleSlug("***"), "my-style");
+  assert.match(styleSlug("x".repeat(90)), /^x{60}$/);
+});
+
+test("duplicate project names get a date", () => {
+  const labels = projectLabels([
+    { id: "a", name: "Field Notes", createdAt: "2026-12-16T16:00:00Z" },
+    { id: "b", name: "Field Notes", createdAt: "2026-12-16T17:30:00Z" },
+    { id: "c", name: "Solo", createdAt: "2026-12-16T17:30:00Z" },
+  ]);
+  assert.equal(labels.get("c"), "Solo");
+  assert.notEqual(labels.get("a"), labels.get("b"));
+  assert.match(labels.get("a")!, /^Field Notes · /);
+});
+
+test("install progress names the current download", () => {
+  assert.equal(installActivity(["Collecting torch", "  Downloading torch-2.5.1-cp312-none-macosx_11_0_arm64.whl (63.4 MB)", "     ━━━━━━━━ 10.0/63.4 MB 5.1 MB/s"]), "Downloading torch (63.4 MB)");
+  assert.equal(installActivity(["Collecting markupsafe>=2.0"]), "Collecting markupsafe");
+  assert.equal(installActivity([]), "");
+});
+
+test("removed words are the ones inside a cut", () => {
+  const words = [{ word: "a", start: 0, end: 0.4 }, { word: "b", start: 1, end: 1.4 }, { word: "c", start: 2, end: 2.4 }];
+  const ranges = [
+    { id: "r1", srcStart: 0, srcEnd: 0.9, recStart: 0, duration: 0.9, kept: true },
+    { id: "r2", srcStart: 0.9, srcEnd: 1.9, recStart: 0.9, duration: 1, kept: false },
+    { id: "r3", srcStart: 1.9, srcEnd: 3, recStart: 0.9, duration: 1.1, kept: true },
+  ];
+  assert.deepEqual([...removedWordIndexes(words, ranges)], [1]);
+});
+
+test("9:16 guide on 16:9 footage is a centred window", () => {
+  const w = guideWindow(1920, 1080, 9 / 16);
+  assert.equal(w.top, 0);
+  assert.equal(w.height, 100);
+  assert.ok(Math.abs(w.width - 31.640625) < 1e-6);
+  assert.ok(Math.abs(w.left - (100 - 31.640625) / 2) < 1e-6);
+  assert.deepEqual(guideWindow(1080, 1920, 9 / 16), { left: 0, top: 0, width: 100, height: 100 });
+  const wide = guideWindow(1080, 1920, 16 / 9);
+  assert.equal(wide.width, 100);
+  assert.ok(wide.height < 32);
+  assert.equal(categoryLabel("ui"), "UI");
+  assert.equal(categoryLabel("hook"), "Hook");
+});
+
+test("errors read as one plain step", () => {
+  const folder = friendlyError("ffprobe timed out after 30000ms");
+  assert.match(folder.text, /Files and Folders/);
+  const perm = friendlyError("EPERM: operation not permitted, open '/Users/x/Desktop/a.mov'");
+  assert.match(perm.text, /System Settings > Privacy & Security > Files and Folders/);
+  const caps = friendlyError("engine.video_ops exited 1: ERROR this FFmpeg build lacks libass (ass/subtitles filter)");
+  assert.equal(caps.action, "setup");
+  assert.match(caps.text, /captions/);
+  const text = friendlyError("ffmpeg ... No such filter: 'drawtext'");
+  assert.match(text.text, /Titles/);
+  const tool = friendlyError("spawn ffmpeg ENOENT: ffmpeg not found on PATH");
+  assert.equal(tool.action, "setup");
+  assert.match(tool.text, /FFmpeg/);
+  assert.equal(friendlyError("Keep at least one range.").text, "Keep at least one range.");
+});

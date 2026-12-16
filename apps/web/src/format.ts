@@ -1,0 +1,111 @@
+import type { CutRange, ProjectState, VersionRecord, WordTiming } from "@vibe-edit/shared";
+
+/** Frame-accurate time: mm:ss:ff, with the frame count at the end. */
+export function frameTimecode(seconds: number, fps: number): string {
+  const rate = Math.max(1, Math.round(fps || 30));
+  const total = Math.round(Math.max(0, seconds || 0) * rate);
+  const ff = total % rate;
+  const s = Math.floor(total / rate);
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}:${String(ff).padStart(2, "0")}`;
+}
+
+/** Whole frames in a span. */
+export function frames(seconds: number, fps: number): number {
+  return Math.round(Math.max(0, seconds) * Math.max(1, Math.round(fps || 30)));
+}
+
+/** "Restore of v3: Restore of v1: First cut (tight)" reads as "First cut (tight) · restored". */
+export function versionTitle(v: Pick<VersionRecord, "title">): string {
+  const t = v.title || "";
+  const stripped = t.replace(/^(?:Restore of v\d+:\s*)+/i, "");
+  return stripped === t ? t : `${stripped || "Earlier version"} · restored`;
+}
+
+/** A skill-safe id from a style name: "My Bold Look" becomes "my-bold-look". */
+export function styleSlug(name: string): string {
+  const slug = name
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/, "");
+  return slug || "my-style";
+}
+
+/** Project names for the selector. Duplicate names get their creation date and time. */
+export function projectLabels(projects: Pick<ProjectState, "id" | "name" | "createdAt">[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  for (const p of projects) counts.set(p.name, (counts.get(p.name) ?? 0) + 1);
+  const labels = new Map<string, string>();
+  for (const p of projects) {
+    if ((counts.get(p.name) ?? 0) < 2) {
+      labels.set(p.id, p.name);
+      continue;
+    }
+    const d = new Date(p.createdAt);
+    const when = Number.isNaN(d.getTime())
+      ? p.id.slice(-6)
+      : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    labels.set(p.id, `${p.name} · ${when}`);
+  }
+  return labels;
+}
+
+/** The newest useful line of an install log, such as "Downloading torch (78.1 MB)". */
+export function installActivity(logs: string[]): string {
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const line = logs[i].trim();
+    const dl = /Downloading\s+(?:https?:\/\/\S+\/)?([A-Za-z0-9_.+-]+?)(?:-\d[\w.+-]*)?(?:\.whl|\.tar\.gz|\.zip)?\s*\(([^)]+)\)/.exec(line);
+    if (dl) return `Downloading ${dl[1]} (${dl[2]})`;
+    const col = /^Collecting\s+([A-Za-z0-9_.+-]+)/.exec(line);
+    if (col) return `Collecting ${col[1]}`;
+    if (/^Installing collected packages/i.test(line)) return "Installing packages";
+    if (/^Successfully installed/i.test(line)) return "Installed";
+    if (/^==> (Downloading|Pouring|Installing)/.test(line)) return line.replace(/^==>\s*/, "");
+    if (line && !/^\s*[\d.]+\s*\/|━|\|/.test(line)) return line.length > 90 ? line.slice(0, 87) + "..." : line;
+  }
+  return "";
+}
+
+/** "1:05" from seconds. */
+export function elapsed(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** Indexes of words the current cut removes (their midpoint falls in a removed range). */
+export function removedWordIndexes(words: WordTiming[], ranges: CutRange[]): Set<number> {
+  const removed = ranges.filter((r) => !r.kept).sort((a, b) => a.srcStart - b.srcStart);
+  const out = new Set<number>();
+  let j = 0;
+  words.forEach((w, i) => {
+    const mid = (w.start + w.end) / 2;
+    while (j < removed.length && removed[j].srcEnd <= mid) j++;
+    const r = removed[j];
+    if (r && r.srcStart <= mid && mid < r.srcEnd) out.add(i);
+  });
+  return out;
+}
+
+/** Plain labels for template categories. */
+export function categoryLabel(c: string): string {
+  if (c.toLowerCase() === "ui") return "UI";
+  return c.charAt(0).toUpperCase() + c.slice(1);
+}
+
+/**
+ * The part of the frame a different output shape keeps, in percent of the source frame.
+ * A 9:16 guide on 16:9 footage is a centred vertical window; a matching shape is the full frame.
+ */
+export function guideWindow(sourceW: number, sourceH: number, target: number): { left: number; top: number; width: number; height: number } {
+  const src = sourceW > 0 && sourceH > 0 ? sourceW / sourceH : 16 / 9;
+  if (Math.abs(src - target) < 0.01) return { left: 0, top: 0, width: 100, height: 100 };
+  if (src > target) {
+    const width = (target / src) * 100;
+    return { left: (100 - width) / 2, top: 0, width, height: 100 };
+  }
+  const height = (src / target) * 100;
+  return { left: 0, top: (100 - height) / 2, width: 100, height };
+}
