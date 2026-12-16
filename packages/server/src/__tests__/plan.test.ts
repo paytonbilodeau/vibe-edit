@@ -205,6 +205,7 @@ describe("edit plan routes", () => {
   });
 
   test("a vertical mix copies edits with face reframing and its own safe zone", async () => {
+    await ctx.store.update(pid, p => { p.words = [{ word: "hello", start: 0.55, end: 0.8 }]; });
     await call("POST", `/api/projects/${pid}/plan/edits`, { id: "caps", kind: "captions", srcStart: 0, params: { maxChars: 40 }, status: "kept" }, 201);
     const created = await call<{ mix: Mix }>("POST", `/api/projects/${pid}/mixes`, { name: "Short", aspect: "9:16" }, 201);
     assert.equal(created.mix.id, "short");
@@ -221,6 +222,9 @@ describe("edit plan routes", () => {
     const result = (await finish(job)).result as { width: number; height: number; frames: number };
     assert.deepEqual([result.width, result.height, result.frames], [180, 320, 30]);
     const short = await call<{ mix: Mix }>("GET", `/api/projects/${pid}/plan?mixId=short`);
+    const timing = short.mix.lastRender?.captionTiming;
+    assert.ok(timing && "medianOffsetSec" in timing && "over010Share" in timing);
+    assert.deepEqual(timing, (result as { captionTiming?: unknown }).captionTiming);
     const starts = Object.values(short.mix.lastRender?.editsAt ?? {});
     assert.ok(starts.every((t) => t >= 0 && t <= 1), "range render times are relative to the range start");
 
@@ -252,7 +256,8 @@ describe("edit plan routes", () => {
     const text = readFileSync(srt.out, "utf8");
     assert.doesNotMatch(text, /removed/);
     // "friend" ends at 3.2 s in the source: 1.9 s after the cut and the 0.3 s dip, plus the 0.25 s hold.
-    assert.match(text, /hello there friend/);
+    // The cut separates the two cues.
+    assert.match(text, /hello\s+2\s+00:00:01,000 --> [\d:,]+\s+there friend/);
     assert.match(text, /--> 00:00:02,1\d\d/);
     const otio = await exportJob("otio");
     assert.match(readFileSync(otio.out, "utf8"), /Marker\.2/);

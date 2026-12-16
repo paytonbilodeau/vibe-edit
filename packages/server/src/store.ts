@@ -7,6 +7,19 @@ import type { FeedbackNote, ProjectConfig, ProjectState, QAReport, VersionRecord
 import { probeMedia } from "./media.js";
 import type { Paths } from "./paths.js";
 
+export function nextStep(qa?: QAReport): string | undefined {
+  if (!qa || qa.passed) return;
+  const first = qa.failures?.[0] ?? qa.notes[0] ?? "";
+  if (/caption timing/i.test(first)) return "Align the captions with the voice and render again.";
+  if (/safe zone/i.test(first)) return "Move the title or caption inside the safe zone in Edits.";
+  if (/true peak|loudness/i.test(first)) return "Adjust the mix to the project loudness target and render again.";
+  if (/no audio|silent/i.test(first)) return "Check for muted clips in Edits and render again.";
+  if (/drift|sync|offset/i.test(first)) return "Check picture and sound against the locked master.";
+  if (/blank|black|transparent|flat colou?r/i.test(first)) return "Check the first frame and any overlays in Edits.";
+  if (/flash|short shot/i.test(first)) return "Lengthen or remove the short shot and render again.";
+  return "Open Edits, check the flagged part and render again.";
+}
+
 export const DEFAULT_CONFIG: ProjectConfig = {
   micProfile: "no_mic",
   cutLevel: "balanced",
@@ -315,7 +328,7 @@ export class ProjectStore extends EventEmitter {
         cutMap: input.cutMap ?? (isCut ? undefined : p.versions.find((v) => v.id === p.activeVersionId)?.cutMap),
         resolvesNoteIds: input.resolvesNoteIds ?? [],
         qa: input.qa,
-        ...(input.qa && !input.qa.passed ? { needsFix: input.qa.failures?.length ? input.qa.failures : ["QA check failed"] } : {}),
+        ...(input.qa && !input.qa.passed ? { nextStep: nextStep(input.qa), needsFix: input.qa.failures?.length ? input.qa.failures : ["QA check failed"] } : {}),
         createdAt: new Date().toISOString(),
       };
       // Check the snapshot before a stale render can leave an unreferenced video in history.

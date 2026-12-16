@@ -236,6 +236,13 @@ export interface QAReport {
   notes: string[];
 }
 
+export interface CaptionTiming {
+  checkedWords: number;
+  medianOffsetSec: number | null;
+  over010Share: number | null;
+  passed: boolean;
+}
+
 export interface VersionRecord {
   id: string; // e.g. "v1", "v2", "v3"
   parentId: string | null;
@@ -258,6 +265,8 @@ export interface VersionRecord {
   qa?: QAReport;
   /** Set when the version failed its QA check: the reasons, in plain words. The version is still saved. */
   needsFix?: string[];
+  nextStep?: string;
+  captionTiming?: CaptionTiming;
   createdAt: string;
 }
 
@@ -582,6 +591,8 @@ export interface Mix {
     editsAt?: Record<string, number>;
     /** QA result for final renders, checked against the project targets. */
     qa?: QAReport;
+    nextStep?: string;
+    captionTiming?: CaptionTiming;
   };
   createdAt: string;
   updatedAt: string;

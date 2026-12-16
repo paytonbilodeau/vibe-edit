@@ -24,7 +24,7 @@ import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
 import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
-import { assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
+import { nextStep, assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
 
 export interface Ctx {
   paths: Paths;
@@ -852,7 +852,7 @@ export async function exportDeliverable(
       await fs.writeFile(cutFile, JSON.stringify({ cutRanges: p.cutRanges, words }));
       const result = await runExport("--cut", cutFile, "--source", p.sourceVideoPath, "--fps", String(p.sourceFps || 30));
       if (captions && !(result.cues && result.cues > 0)) throw new Error(noCaptions);
-      if (format === "fcpxml" && (!result.verification?.ok || !result.verification.clips)) throw new Error("Final Cut timeline verification failed.");
+      if (format === "fcpxml" && (!result.verification?.ok || !result.verification.clips)) throw new Error("FCPXML timeline check failed.");
       if ((format === "otio" || format === "edl") && !result.clips) throw new Error("The timeline has no clips.");
     }
     if (format !== "prores_alpha_plates" && !await inspectDeliverable(output)) throw new Error("The export was empty.");
@@ -877,7 +877,7 @@ export async function exportDeliverable(
     ...(channelCount === 1 || channelCount === 2 ? { channels: channelCount === 1 ? "mono" : "stereo" }
       : opts.channels && channelCount === undefined ? { channels: opts.channels } : {}),
     ...(loudness ? { loudness } : {}),
-    ...(qaReport ? { qa: qaReport, needsFix: qaReport.passed ? null : (qaReport.failures ?? qaReport.notes) } : {}),
+    ...(qaReport ? { qa: qaReport, nextStep: nextStep(qaReport), needsFix: qaReport.passed ? null : (qaReport.failures ?? qaReport.notes) } : {}),
   };
   job.log(`OUTPUT ${dest}`);
   job.progress(100, label);
@@ -1203,7 +1203,7 @@ export async function chainVersion(ctx: Ctx, id: string, p: ProjectState, file: 
   const qa = await checkFinal(ctx, p, file, job, targetVideoPath(p));
   job.progress(95, "Saving version");
   const { version } = await ctx.store.addVersion(id, { filePath: file, stage: "final", title, prompt, source: p, qa });
-  return { versionId: version.id, qa, needsFix: version.needsFix ?? null };
+  return { versionId: version.id, qa, needsFix: version.needsFix ?? null, nextStep: version.nextStep };
 }
 
 export async function composePip(

@@ -597,7 +597,7 @@ export async function exportPremiereXml(ctx: Ctx, id: string, job: JobContext, o
   const dir = path.join(ctx.store.dir(id), "exports");
   await ensureDiskSpace(dir);
   const stage = await fs.mkdtemp(path.join(ctx.paths.home, ".export-"));
-  const base = `${p.id}-${stamp()}-premiere`;
+  const base = `${p.id}-${stamp()}-timeline`;
   const output = path.join(stage, `${base}.xml`);
   const dest = path.join(dir, `${base}.xml`);
   try {
@@ -608,7 +608,7 @@ export async function exportPremiereXml(ctx: Ctx, id: string, job: JobContext, o
       ["premiere-xml", "--cut", cutFile, "--source", p.sourceVideoPath, "--out", output, "--name", opts.sequenceName || p.name],
       engineLogger(job, 0, 95), {}, signal,
     );
-    if (!res.verification.ok) throw new Error(`Premiere XML check failed: ${res.verification.issues.slice(0, 3).join("; ")}`);
+    if (!res.verification.ok) throw new Error(`XML timeline check failed: ${res.verification.issues.slice(0, 3).join("; ")}`);
     assertEditCurrent(await mustGet(ctx, id), p);
     signal.throwIfAborted();
     await fs.rename(output, dest);
@@ -617,7 +617,7 @@ export async function exportPremiereXml(ctx: Ctx, id: string, job: JobContext, o
     await fs.rm(stage, { recursive: true, force: true });
   }
   job.log(`OUTPUT ${dest}`);
-  job.progress(100, "Exported Premiere XML");
+  job.progress(100, "Exported XML timeline");
   return dest;
 }
 

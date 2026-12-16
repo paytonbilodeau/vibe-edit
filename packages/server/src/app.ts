@@ -96,10 +96,11 @@ export function createApp(ctx: AppContext): Hono {
   };
   const body = async (c: { req: { json: () => Promise<unknown>; raw?: Request } }) => {
     try {
-      return (await c.req.json()) as unknown;
+      if (!c.req.raw) return await c.req.json();
+      const text = await c.req.raw.text();
+      return text.trim() ? JSON.parse(text) as unknown : {};
     } catch {
-      if (c.req.raw?.body) throw new HTTPException(400, { message: "Send a valid JSON body." });
-      return {};
+      throw new HTTPException(400, { message: "Send a valid JSON body." });
     }
   };
   const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => jobs.start(id, kind, fn);
@@ -760,7 +761,7 @@ export function createApp(ctx: AppContext): Hono {
     const sounds = await ensureSfx(paths.sfxDir);
     const approvals = await readJson<Record<string, "yes" | "maybe" | "no">>(path.join(paths.sfxDir, "approvals.json"), {});
     return c.json({
-      sounds: sounds.map((s) => ({ id: s.id, name: s.name, category: s.category, durationSec: s.durationSec, url: `/api/library/sfx/${s.id}.wav`, approved: approvals[s.id] })),
+      sounds: sounds.map((s) => ({ id: s.id, name: s.name, category: s.category, durationSec: s.durationSec, path: s.filePath, filePath: s.filePath, url: `/api/library/sfx/${s.id}.wav`, approved: approvals[s.id] })),
     });
   });
 

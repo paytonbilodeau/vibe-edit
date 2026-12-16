@@ -7,7 +7,7 @@ import type { z } from "zod";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
-import { assertEditCurrent, lockedMaster, sha256File } from "./store.js";
+import { assertEditCurrent, lockedMaster, nextStep, sha256File } from "./store.js";
 import { EXPORT_HOOKS, checkFinal, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
 
 export const MAIN_MIX_ID = "main";
@@ -38,7 +38,7 @@ interface ComposeResult {
   notes: { id: string | null; note: string }[];
   timeline: { durationSec: number; frames: number };
   layoutPath?: string | null;
-  captionTiming?: Record<string, unknown> | null;
+  captionTiming?: VersionRecord["captionTiming"] | null;
   loudness?: { targetLufs: number; integratedLufs: number | null; truePeakDbtp: number | null; passed: boolean } | null;
 }
 
@@ -705,6 +705,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
         filePath = version.videoPath;
         url = version.videoUrl;
         versionId = version.id;
+        if (res.captionTiming) version.captionTiming = res.captionTiming;
         await fs.rename(layout, layoutPathFor(filePath)).catch(() => undefined);
       }
       if (final && !range) {
@@ -715,7 +716,8 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
       const m = findMix(ensureMixes(current), mix.id);
       m.lastRender = {
         url, path: filePath, mode: opts.mode, renderedAt: new Date().toISOString(), edits: res.rendered.length,
-        editsAt: editStarts(res), ...(qa ? { qa } : {}),
+        editsAt: editStarts(res), ...(qa ? { qa, nextStep: nextStep(qa) } : {}),
+        ...(res.captionTiming ? { captionTiming: res.captionTiming } : {}),
       };
       recordRenderIssues(m, res);
     };
@@ -743,7 +745,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
       avDeltaSec: res.avDeltaSec, range: res.range, rendered: res.rendered, skipped: res.skipped, notes: res.notes,
       channelCount: qa?.audioMetrics?.channels ?? null,
       exportPath: exportFile ?? null, loudness: res.loudness ?? null, captionTiming: res.captionTiming ?? null,
-      qa: qa ?? null, needsFix: qa && !qa.passed ? (qa.failures?.length ? qa.failures : ["QA check failed"]) : null,
+      qa: qa ?? null, nextStep: nextStep(qa), needsFix: qa && !qa.passed ? (qa.failures?.length ? qa.failures : ["QA check failed"]) : null,
     };
     job.job.result = result;
     job.log(`OUTPUT ${filePath}`);
@@ -847,7 +849,7 @@ EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels) => {
     const { doc } = planDoc(p, mix, { media: "source" });
     const res = await runEngine<{ markers: number; verification?: { ok: boolean; clips: number }; clips: number }>(ctx.paths, "compose",
       ["export", await writeDoc(work, doc), "--format", format, "--out", output, "--source", p.sourceVideoPath], log, {}, job.signal);
-    if (format === "fcpxml" && (!res.verification?.ok || !res.verification.clips)) throw new Error("Final Cut timeline verification failed.");
+    if (format === "fcpxml" && (!res.verification?.ok || !res.verification.clips)) throw new Error("FCPXML timeline check failed.");
     if (!res.clips) throw new Error("The timeline has no clips.");
     return { label: `Exported ${format.toUpperCase()} with ${res.markers} plan markers` };
   } finally {

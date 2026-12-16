@@ -388,11 +388,12 @@ describe("captions and exports", () => {
     assert.equal((await send("POST", `/api/projects/${projectId}/captions/import`, { path: clip })).status, 400);
   });
 
-  test("Premiere XML, chapters, size estimate and the exports list", async () => {
+  test("XML timeline, chapters, size estimate and the exports list", async () => {
     const xml = await runJob(`/api/projects/${projectId}/export/premiere-xml`, { sequenceName: "Talk" });
     assert.equal(xml.status, "succeeded", xml.error);
     const { outputPath, clips } = xml.result as { outputPath: string; clips: number };
     assert.equal(clips, 2);
+    assert.match(outputPath, /-timeline\.xml$/);
     assert.match(readFileSync(outputPath, "utf8"), /<xmeml version="4">/);
 
     // Chapters from a seeded 4-topic transcript in source time.

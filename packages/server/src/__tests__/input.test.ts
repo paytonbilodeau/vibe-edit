@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
 import { createApp, createContext } from "../app.js";
+import { sfxParams } from "../schemas-plan.js";
 import { resolvePaths } from "../paths.js";
 import { validateFlags } from "../cli-flags.js";
 import { EXTENSION_COMMANDS } from "../cli-ext.js";
@@ -52,4 +53,11 @@ test("bad fields list accepted names and impossible times fail before a job star
   await send("inspect/sheet", { count: 0 }, /count/);
   await send("apply-cut-feedback", { timeoutMs: -1 }, /timeoutMs/);
   assert.equal(ctx.jobs.list(id).length, 0);
+});
+
+test("the sound picker returns a file the edit plan can use", async () => {
+  const res = await app.request("/api/library/sfx");
+  const { sounds } = await res.json() as { sounds: { path: string }[] };
+  assert.ok(sounds.length);
+  for (const sound of sounds) assert.ok(existsSync(sfxParams.parse({ path: sound.path }).path));
 });
