@@ -80,3 +80,9 @@ test("errors read as one plain step", () => {
   assert.match(client.text, /signed in/);
   assert.equal(friendlyError("Keep at least one range.").text, "Keep at least one range.");
 });
+
+test("engine failures read as their reason", () => {
+  const f = friendlyError("engine.deliver exited 1: ERROR Chapters need at least 30 seconds of video; this edit is 8 s");
+  assert.equal(f.text, "Chapters need at least 30 seconds of video; this edit is 8 s");
+  assert.match(f.raw, /^engine\.deliver exited 1/);
+});

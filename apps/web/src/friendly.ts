@@ -15,7 +15,8 @@ const FOLDER = /\/(Desktop|Documents|Downloads)\b|\/Volumes\//i;
 
 export function friendlyError(message: string): FriendlyError {
   const raw = String(message ?? "").trim();
-  const m = raw.replace(/\s+/g, " ");
+  // Engine failures arrive as "engine.deliver exited 1: ERROR <reason>"; the reason is the useful part.
+  const m = raw.replace(/\s+/g, " ").replace(/^engine\.[\w.]+ exited \d+:\s*(?:ERROR:?\s+)?/i, "");
   if (!m) return { text: "Something went wrong. Try again.", raw };
 
   // Already plain (server lanes now send these): keep them.
