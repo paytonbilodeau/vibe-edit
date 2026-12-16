@@ -3,13 +3,15 @@
 //
 //   npm run build && npm run test:tools            all tools, Whisper if installed
 //   npm run test:tools -- --fast                    acoustic cuts only (no Whisper)
+//   npm run test:tools -- --network                 also run tools that reach the internet (free image search, page capture, clip fetch)
 //   npm run test:tools -- --only vibe_run_qa,vibe_status --keep --strict
 //
 // Tools go through a real MCP client and the HTTP server, like an AI client would.
 // Each tool prints PASS, FAIL or SKIP (an optional dependency is missing). Tools in
 // TOOLS without a case below are listed as UNTESTED so new tools get noticed.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -83,6 +85,17 @@ const refImage = path.join(media, "reference.jpg");
 ff(["-f", "lavfi", "-i", "testsrc2=s=640x360", "-frames:v", "1", "-vf", "colorbalance=rs=0.3:gs=0.05:bs=-0.3,eq=saturation=1.4", refImage]);
 const srt = path.join(media, "captions.srt");
 writeFileSync(srt, "1\n00:00:00,500 --> 00:00:02,500\nHi, this is a quick test.\n\n2\n00:00:04,000 --> 00:00:06,500\nToday I want to show you how the cut works.\n");
+const lutFile = path.join(media, "warm.cube");
+writeFileSync(lutFile, "TITLE \"Warm\"\nLUT_3D_SIZE 2\n" + [0, 1].flatMap((b) => [0, 1].flatMap((g) => [0, 1].map((r) => `${Math.min(1, r * 1.05).toFixed(4)} ${g.toFixed(4)} ${(b * 0.95).toFixed(4)}`))).join("\n") + "\n");
+const watchDir = path.join(media, "inbox");
+mkdirSync(watchDir, { recursive: true });
+// a local link for the link-import case, so it runs offline
+const fileServer = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "video/mp4", "Content-Length": statSync(cam2).size });
+  createReadStream(cam2).pipe(res);
+});
+await new Promise((resolve) => fileServer.listen(0, "127.0.0.1", resolve));
+const cam2Url = `http://127.0.0.1:${fileServer.address().port}/cam2.mp4`;
 const html = path.join(media, "graphic.html");
 writeFileSync(html, `<!doctype html><html><body style="margin:0;background:transparent"><div id="t" style="font:80px sans-serif;color:#fff;position:absolute;top:40%;left:10%">Smoke</div>
 <script>window.vibeSeek = (s) => { document.getElementById("t").style.opacity = String(Math.min(1, s)); };</script></body></html>`);
@@ -162,7 +175,7 @@ const needs = (...ids) => {
   const missing = ids.filter((id) => state.tools[id] === false);
   if (missing.length) skip(`${missing.join(", ")} not installed`);
 };
-const latestJobPath = (r) => r.finished?.result?.outputPath ?? r.finished?.result?.outPath ?? "";
+const latestJobPath = (r) => r.finished?.result?.outputPath ?? r.finished?.result?.outPath ?? r.finished?.result?.asset?.path ?? "";
 
 const STYLE = {
   id: "smoke-style", name: "Smoke Style", mode: "dark",
@@ -479,6 +492,90 @@ const CASES = [
     const r = await call("vibe_diagnostics");
     return `${fileOk(r.path)} (${r.files.length} files, ${r.summary.failedJobs} failed jobs)`;
   }],
+  ["vibe_asset_add", async () => {
+    const r = await call("vibe_asset_add", { projectId: M(), path: refImage, mode: "copy", license: "CC0", attribution: "smoke test" });
+    state.asset = r.asset?.id ?? r.id;
+    if (!state.asset) throw new Error(`no asset id: ${JSON.stringify(r).slice(0, 120)}`);
+    return `${state.asset} added`;
+  }],
+  ["vibe_assets_list", async () => {
+    const r = await call("vibe_assets_list", { projectId: M() });
+    const list = r.assets ?? [];
+    if (!list.some((a) => a.id === state.asset)) throw new Error("added asset not listed");
+    return `${list.length} asset(s)`;
+  }],
+  ["vibe_lut_import", async () => {
+    const r = await call("vibe_lut_import", { projectId: M(), path: lutFile, name: "Smoke Warm" });
+    return JSON.stringify(r.asset?.name ?? r.name ?? r).slice(0, 60);
+  }],
+  ["vibe_captions_import", async () => {
+    const r = await call("vibe_captions_import", { projectId: M(), path: srt });
+    const cues = r.track?.cueCount ?? r.track?.cues?.length ?? r.cueCount;
+    if (!cues) throw new Error(`no cues: ${JSON.stringify(r).slice(0, 120)}`);
+    return `${typeof cues === "number" ? cues : cues.length} cue(s)`;
+  }],
+  ["vibe_export_captions", async () => {
+    const r = await call("vibe_export_captions", { projectId: M(), format: "vtt" });
+    return fileOk(r.outputPath ?? r.path);
+  }],
+  ["vibe_export_premiere_xml", async () => {
+    const r = await call("vibe_export_premiere_xml", { projectId: M(), sequenceName: "Smoke" });
+    return fileOk(r.outputPath ?? r.path ?? latestJobPath(r));
+  }],
+  ["vibe_export_chapters", async () => {
+    const r = await call("vibe_export_chapters", { projectId: M(), minSec: 5, minCount: 1 });
+    return `${(r.chapters ?? []).length} chapter(s)`;
+  }],
+  ["vibe_export_estimate", async () => {
+    const r = await call("vibe_export_estimate", { projectId: M() });
+    return JSON.stringify(r).slice(0, 80);
+  }],
+  ["vibe_narration_voices", async () => `${((await call("vibe_narration_voices")).voices ?? []).length} voice(s)`],
+  ["vibe_narration_generate", async () => {
+    const r = await call("vibe_narration_generate", { projectId: M(), text: "This is a short narration test.", engine: "auto" });
+    const out = latestJobPath(r) || r.asset?.path || r.outputPath;
+    if (!out) throw new Error(`no output: ${JSON.stringify({ ...r, finished: r.finished?.result }).slice(0, 300)}`);
+    return fileOk(out);
+  }],
+  ["vibe_watch_folder", async () => {
+    await call("vibe_watch_folder", { projectId: M(), action: "set", path: watchDir, mode: "copy" });
+    ff(["-f", "lavfi", "-i", "sine=f=440:d=1", "-ac", "1", path.join(watchDir, "drop.wav")]);
+    await new Promise((r) => setTimeout(r, 1500));
+    await call("vibe_watch_folder", { projectId: M(), action: "scan" });
+    await call("vibe_watch_folder", { projectId: M(), action: "clear" });
+    const assets = (await call("vibe_assets_list", { projectId: M() })).assets ?? [];
+    const hit = assets.filter((a) => /drop/.test(a.name ?? a.path ?? ""));
+    if (hit.length !== 1) throw new Error(`expected the dropped file imported once, found ${hit.length}`);
+    return "dropped file imported once";
+  }],
+  ["vibe_import_url", async () => {
+    const r = await call("vibe_import_url", { projectId: M(), url: cam2Url, name: "Linked camera" });
+    const out = latestJobPath(r) || r.asset?.path;
+    if (!out) throw new Error(`no output: ${JSON.stringify({ ...r, finished: r.finished?.result }).slice(0, 300)}`);
+    return fileOk(out);
+  }],
+  ["vibe_web_capture", async () => {
+    if (!opt("network")) skip("needs --network");
+    return fileOk(latestJobPath(await call("vibe_web_capture", { projectId: M(), url: "https://example.com", width: 1280, height: 720 })));
+  }],
+  ["vibe_find_images", async () => {
+    if (!opt("network")) skip("needs --network");
+    const r = await call("vibe_find_images", { query: "harbor at night", limit: 3 });
+    state.image = (r.results ?? r.images ?? [])[0]?.title;
+    return `${(r.results ?? r.images ?? []).length} image(s)`;
+  }],
+  ["vibe_asset_download", async () => {
+    if (!opt("network") || !state.image) skip("needs --network and a search result");
+    return fileOk(latestJobPath(await call("vibe_asset_download", { projectId: M(), title: state.image, maxWidth: 1280 })));
+  }],
+  ["vibe_fetch_video_clip", async () => {
+    if (!opt("network")) skip("needs --network (downloads from a public video page)");
+    skip("run by hand with a video URL you have the right to use");
+  }],
+  ["vibe_asset_remove", async () => {
+    const r = await call("vibe_asset_remove", { projectId: M(), assetId: state.asset ?? skip("no asset") });
+    return JSON.stringify(r).slice(0, 60);
+  }],
   ["vibe_delete_project", async () => {
     const r = await call("vibe_delete_project", { projectId: S() });
     if (!r.ok) throw new Error("delete failed");
@@ -524,6 +621,7 @@ if (opt("json")) console.log(JSON.stringify({ results }, null, 2));
 
 await client.close().catch(() => undefined);
 await live.close();
+fileServer.close();
 if (opt("keep")) console.log(`Kept ${tmp}`);
 else rmSync(tmp, { recursive: true, force: true });
 process.exit(count("FAIL") || (opt("strict") && untested.length) ? 1 : 0);
