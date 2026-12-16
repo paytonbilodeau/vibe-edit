@@ -628,6 +628,12 @@ export async function inspectDeliverable(file: string) {
   return stat;
 }
 
+/** Feature modules may produce an export themselves (the edit plan does). Return null to pass. */
+export type ExportHook = (
+  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext,
+) => Promise<{ label: string; warning?: string } | null>;
+export const EXPORT_HOOKS: ExportHook[] = [];
+
 export async function exportDeliverable(
   ctx: Ctx,
   id: string,
@@ -653,7 +659,12 @@ export async function exportDeliverable(
     cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
   try {
-    if (format === "mp4") {
+    let hooked: Awaited<ReturnType<ExportHook>> = null;
+    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job))) break;
+    if (hooked) {
+      label = hooked.label;
+      if (hooked.warning) job.job.exportWarning = hooked.warning;
+    } else if (format === "mp4") {
       if (!active) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
       await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });

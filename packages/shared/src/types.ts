@@ -380,6 +380,8 @@ export interface PlanEdit {
   linkedTo?: string[];
   needsReview?: boolean;
   reviewNote?: string;
+  /** Problems found by plan validation or the last render (missing file, removed by the cut, overlap). */
+  issues?: string[];
   createdBy: "engine" | "agent" | "user";
   createdAt: string;
   updatedAt: string;

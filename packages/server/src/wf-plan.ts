@@ -1,0 +1,755 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, promises as fs } from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { Mix, MixAspect, PlanEdit, PlanEditKind, ProjectState, QAReport } from "@vibe-edit/shared";
+import type { z } from "zod";
+import { runEngine } from "./engine.js";
+import type { JobContext } from "./jobs.js";
+import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
+import { lockedMaster } from "./store.js";
+import { EXPORT_HOOKS, engineLogger, ensureDiskSpace, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
+
+export const MAIN_MIX_ID = "main";
+const HISTORY_FILE = "plan-history.json";
+const HISTORY_LIMIT = 50;
+const MAX_MIXES = 12;
+const MAX_EDITS = 2000;
+
+type EditInput = z.infer<typeof planEditInput>;
+type MixCreate = z.infer<typeof mixCreateBody>;
+type MixUpdate = z.infer<typeof mixUpdateBody>;
+
+interface ComposeResult {
+  outputPath: string;
+  wavPath: string | null;
+  width: number;
+  height: number;
+  fps: number;
+  frames: number;
+  durationSec: number;
+  videoDurationSec: number;
+  audioDurationSec: number;
+  avDeltaSec: number | null;
+  range: [number, number] | null;
+  rendered: string[];
+  edits: { id: string; kind: string; windows: [number, number][] }[];
+  skipped: { id: string; kind: string; reason: string }[];
+  notes: { id: string; note: string }[];
+  timeline: { durationSec: number; frames: number };
+}
+
+// ---------------------------------------------------------------------------- mixes
+
+const even = (x: number) => Math.max(2, Math.round(x / 2) * 2);
+
+export function aspectOf(w: number, h: number): MixAspect {
+  const r = w / h;
+  const known: [MixAspect, number][] = [["16:9", 16 / 9], ["9:16", 9 / 16], ["1:1", 1], ["4:5", 0.8]];
+  for (const [name, value] of known) if (Math.abs(r - value) < 0.01) return name;
+  return "custom";
+}
+
+export function mixSize(p: ProjectState, aspect: MixAspect, width?: number, height?: number): { width: number; height: number } {
+  if (width && height) return { width: even(width), height: even(height) };
+  if (aspect === "custom") throw new Error("A custom mix needs a width and a height.");
+  const [a, b] = aspect.split(":").map(Number);
+  if (width) return { width: even(width), height: even((width * b) / a) };
+  if (height) return { width: even((height * a) / b), height: even(height) };
+  const sw = p.sourceWidth || 1920;
+  const sh = p.sourceHeight || 1080;
+  if (aspectOf(sw, sh) === aspect) return { width: even(sw), height: even(sh) };
+  const short = Math.min(sw, sh);
+  return a >= b ? { width: even((short * a) / b), height: even(short) } : { width: even(short), height: even((short * b) / a) };
+}
+
+function platformFor(width: number, height: number): NonNullable<Mix["platform"]> {
+  if (height > width * 1.2) return "shorts";
+  if (width > height * 1.2) return "youtube";
+  return "generic";
+}
+
+function defaultMainMix(p: ProjectState): Mix {
+  const width = even(p.sourceWidth || 1920);
+  const height = even(p.sourceHeight || 1080);
+  return {
+    id: MAIN_MIX_ID, name: "Main", aspect: aspectOf(width, height), width, height, reframe: "fit",
+    platform: platformFor(width, height), plan: { edits: [] }, createdAt: p.createdAt, updatedAt: p.createdAt,
+  };
+}
+
+/** Mixes as stored, or the default main mix when the project has none yet (read only). */
+export function mixesOf(p: ProjectState): Mix[] {
+  return p.mixes?.length ? p.mixes : [defaultMainMix(p)];
+}
+
+function ensureMixes(p: ProjectState): Mix[] {
+  if (!p.mixes?.length) p.mixes = [defaultMainMix(p)];
+  return p.mixes;
+}
+
+export function findMix(mixes: Mix[], mixId?: string): Mix {
+  const id = mixId || MAIN_MIX_ID;
+  const mix = mixes.find((m) => m.id === id);
+  if (!mix) throw new Error(`mix ${id} not found`);
+  return mix;
+}
+
+export function findEdit(mix: Mix, editId: string): PlanEdit {
+  const edit = mix.plan.edits.find((e) => e.id === editId);
+  if (!edit) throw new Error(`edit ${editId} not found in mix ${mix.id}`);
+  return edit;
+}
+
+function slug(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "mix";
+}
+
+export function createMix(p: ProjectState, mixes: Mix[], body: MixCreate): Mix {
+  if (mixes.length >= MAX_MIXES) throw new Error(`A project holds at most ${MAX_MIXES} mixes.`);
+  const from = findMix(mixes, body.fromMixId);
+  let id = slug(body.name);
+  for (let n = 2; mixes.some((m) => m.id === id) || id === MAIN_MIX_ID; n++) id = `${slug(body.name)}-${n}`;
+  const { width, height } = mixSize(p, body.aspect, body.width, body.height);
+  const platform = body.platform ?? platformFor(width, height);
+  const turned = (width > height) !== (from.width > from.height) || aspectOf(width, height) !== aspectOf(from.width, from.height);
+  const reframe = body.reframe ?? (turned ? "face" : from.reframe);
+  const now = new Date().toISOString();
+  const edits = body.copyEdits ? from.plan.edits.filter((e) => e.status !== "rejected").map((e) => copyForMix(e, platform, turned, now)) : [];
+  const mix: Mix = { id, name: body.name, aspect: body.aspect, width, height, reframe, platform, plan: { edits }, createdAt: now, updatedAt: now };
+  mixes.push(mix);
+  return mix;
+}
+
+/** A copied edit keeps its id; captions take the new safe zone and sizes that fit the new frame. */
+function copyForMix(e: PlanEdit, platform: NonNullable<Mix["platform"]>, turned: boolean, now: string): PlanEdit {
+  const params = structuredClone(e.params);
+  if (e.kind === "captions") {
+    params.platform = platform;
+    if (turned) {
+      delete params.size;
+      delete params.maxChars;
+    }
+  }
+  if (e.kind === "title" && turned) delete params.fontSize;
+  const copy: PlanEdit = { ...structuredClone(e), params, updatedAt: now };
+  delete copy.preview;
+  delete copy.issues;
+  return copy;
+}
+
+export function updateMix(p: ProjectState, mix: Mix, body: MixUpdate): void {
+  if (body.name) mix.name = body.name;
+  if (body.reframe) mix.reframe = body.reframe;
+  if (body.platform) mix.platform = body.platform;
+  if (body.aspect || body.width || body.height) {
+    const aspect = body.aspect ?? mix.aspect;
+    const size = mixSize(p, aspect, body.width ?? (body.aspect ? undefined : mix.width), body.height ?? (body.aspect ? undefined : mix.height));
+    mix.aspect = body.width && body.height && !body.aspect ? aspectOf(size.width, size.height) : aspect;
+    Object.assign(mix, size);
+    delete mix.lastRender;
+  }
+  mix.updatedAt = new Date().toISOString();
+}
+
+export function deleteMix(mixes: Mix[], mixId: string): Mix {
+  if (mixId === MAIN_MIX_ID) throw new Error("The main mix cannot be deleted.");
+  const i = mixes.findIndex((m) => m.id === mixId);
+  if (i < 0) throw new Error(`mix ${mixId} not found`);
+  return mixes.splice(i, 1)[0];
+}
+
+export function mixSummary(m: Mix) {
+  const count = (s: PlanEdit["status"]) => m.plan.edits.filter((e) => e.status === s).length;
+  return {
+    id: m.id, name: m.name, aspect: m.aspect, width: m.width, height: m.height, reframe: m.reframe, platform: m.platform,
+    edits: m.plan.edits.length, kept: count("kept"), proposed: count("proposed"), rejected: count("rejected"),
+    needsReview: m.plan.edits.filter((e) => e.needsReview && e.status !== "rejected").length,
+    lastRender: m.lastRender ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------- edits
+
+/** Map output seconds of the current cut (kept ranges) back to source seconds. */
+export function toSourceTime(p: ProjectState, t: number): number {
+  const kept = p.cutRanges.filter((r) => r.kept).sort((a, b) => a.recStart - b.recStart);
+  if (!kept.length) return t;
+  for (const r of kept) {
+    const len = r.duration ?? r.srcEnd - r.srcStart;
+    if (t < r.recStart + len - 1e-6) return r.srcStart + Math.max(0, t - r.recStart);
+  }
+  const last = kept[kept.length - 1];
+  return Math.min(last.srcEnd, last.srcStart + (t - last.recStart));
+}
+
+const base = (file: unknown) => path.basename(String(file ?? ""));
+
+function defaultLabel(kind: PlanEditKind, params: Record<string, unknown>): string {
+  switch (kind) {
+    case "zoom": return `Zoom ${params.keyframes ? "with keyframes" : `${params.to ?? params.scale ?? 1.12}x`}`;
+    case "overlay": return `B-roll ${base(params.path)}`;
+    case "graphic": return params.text ? `Graphic: ${String(params.text).slice(0, 40)}` : `Graphic ${base(params.path ?? params.htmlPath)}`;
+    case "captions": return "Captions";
+    case "title": return `Title: ${String(params.text ?? "").slice(0, 40)}`;
+    case "transition": return `${String(params.type ?? "dissolve").replace("_", " ")} transition`;
+    case "speed": return `${params.speed ?? 2}x speed`;
+    case "music": return `Music ${base(params.path)}`;
+    case "sfx": return `Sound ${base(params.path)}`;
+    case "move": return params.mode === "copy" ? "Repeat span" : "Move span";
+    case "grade": return `Grade ${params.preset ?? params.level ?? "look"}`;
+    case "audio_fx": return params.mute ? "Mute span" : `Gain ${params.gainDb ?? 0} dB`;
+  }
+}
+
+function zodMessage(err: z.ZodError): string {
+  return err.issues.map((i) => `${i.path.join(".") || "params"}: ${i.message}`).join("; ");
+}
+
+/** Throw a plain error when an edit is malformed: bad params for its kind or impossible times. */
+export function checkEdit(e: Pick<PlanEdit, "kind" | "srcStart" | "srcEnd" | "params">): Record<string, unknown> {
+  const parsed = PARAMS_BY_KIND[e.kind].safeParse(e.params ?? {});
+  if (!parsed.success) throw new Error(`${e.kind} edit: ${zodMessage(parsed.error)}`);
+  if (SPAN_KINDS.includes(e.kind) && e.srcEnd === undefined) throw new Error(`${e.kind} edit: needs srcEnd.`);
+  if (e.srcEnd !== undefined && e.srcEnd <= e.srcStart) throw new Error(`${e.kind} edit: srcEnd must be after srcStart.`);
+  return parsed.data as Record<string, unknown>;
+}
+
+function link(edits: PlanEdit[], a: PlanEdit, ids: string[]): void {
+  for (const other of ids) {
+    if (other === a.id) continue;
+    const b = edits.find((e) => e.id === other);
+    if (!b) throw new Error(`linked edit ${other} not found`);
+    a.linkedTo = [...new Set([...(a.linkedTo ?? []), other])];
+    b.linkedTo = [...new Set([...(b.linkedTo ?? []), a.id])];
+  }
+}
+
+export function addEdits(
+  p: ProjectState, mix: Mix, inputs: EditInput[], opts: { timeBase: "source" | "output"; link: boolean; createdBy: PlanEdit["createdBy"] },
+): PlanEdit[] {
+  if (mix.plan.edits.length + inputs.length > MAX_EDITS) throw new Error(`A mix holds at most ${MAX_EDITS} edits.`);
+  const now = new Date().toISOString();
+  const map = (t: number) => (opts.timeBase === "output" ? toSourceTime(p, t) : t);
+  const added: PlanEdit[] = [];
+  for (const input of inputs) {
+    const id = input.id ?? `e-${randomUUID().slice(0, 8)}`;
+    if (mix.plan.edits.some((e) => e.id === id) || added.some((e) => e.id === id)) throw new Error(`edit ${id} already exists`);
+    const edit: PlanEdit = {
+      id, kind: input.kind, status: input.status ?? "proposed", label: "",
+      srcStart: round(map(input.srcStart)), srcEnd: input.srcEnd === undefined ? undefined : round(map(input.srcEnd)),
+      params: input.params ?? {}, createdBy: input.createdBy ?? opts.createdBy, createdAt: now, updatedAt: now,
+    };
+    if (edit.kind === "move" && opts.timeBase === "output" && typeof edit.params.toSrc === "number") {
+      edit.params = { ...edit.params, toSrc: round(map(edit.params.toSrc)) };
+    }
+    edit.params = checkEdit(edit);
+    edit.label = input.label || defaultLabel(edit.kind, edit.params);
+    if (edit.srcEnd === undefined) delete edit.srcEnd;
+    if (input.reason) edit.reason = input.reason;
+    if (input.needsReview !== undefined) edit.needsReview = input.needsReview;
+    if (input.reviewNote) edit.reviewNote = input.reviewNote;
+    added.push(edit);
+  }
+  mix.plan.edits.push(...added);
+  inputs.forEach((input, i) => {
+    if (input.linkedTo?.length) link(mix.plan.edits, added[i], input.linkedTo);
+    if (opts.link) link(mix.plan.edits, added[i], added.map((e) => e.id));
+  });
+  mix.updatedAt = now;
+  return added;
+}
+
+const round = (x: number) => Math.round(x * 1e6) / 1e6;
+
+export interface EditPatch {
+  label?: string; reason?: string; srcStart?: number; srcEnd?: number | null; params?: Record<string, unknown>;
+  replaceParams?: boolean; status?: PlanEdit["status"]; linkedTo?: string[]; needsReview?: boolean; reviewNote?: string | null;
+  timeBase?: "source" | "output";
+}
+
+export function patchEdit(p: ProjectState, mix: Mix, editId: string, patch: EditPatch): PlanEdit {
+  const edit = findEdit(mix, editId);
+  const map = (t: number) => (patch.timeBase === "output" ? toSourceTime(p, t) : t);
+  const next: PlanEdit = structuredClone(edit);
+  if (patch.label !== undefined) next.label = patch.label;
+  if (patch.reason !== undefined) next.reason = patch.reason;
+  if (patch.srcStart !== undefined) next.srcStart = round(map(patch.srcStart));
+  if (patch.srcEnd === null) delete next.srcEnd;
+  else if (patch.srcEnd !== undefined) next.srcEnd = round(map(patch.srcEnd));
+  if (patch.params) next.params = patch.replaceParams ? patch.params : { ...next.params, ...patch.params };
+  if (patch.status) next.status = patch.status;
+  if (patch.needsReview !== undefined) next.needsReview = patch.needsReview;
+  if (patch.reviewNote === null) delete next.reviewNote;
+  else if (patch.reviewNote !== undefined) next.reviewNote = patch.reviewNote;
+  next.params = checkEdit(next);
+  const timingChanged = next.srcStart !== edit.srcStart || next.srcEnd !== edit.srcEnd || !isDeepStrictEqual(next.params, edit.params);
+  if (timingChanged) {
+    delete next.preview;
+    delete next.issues;
+  }
+  next.updatedAt = new Date().toISOString();
+  Object.assign(edit, next);
+  if (!("srcEnd" in next)) delete edit.srcEnd;
+  if (!("reviewNote" in next)) delete edit.reviewNote;
+  if (!("preview" in next)) delete edit.preview;
+  if (!("issues" in next)) delete edit.issues;
+  if (patch.linkedTo) {
+    for (const other of mix.plan.edits) other.linkedTo = other.linkedTo?.filter((x) => x !== edit.id);
+    edit.linkedTo = [];
+    link(mix.plan.edits, edit, patch.linkedTo);
+  }
+  for (const e of mix.plan.edits) if (e.linkedTo && !e.linkedTo.length) delete e.linkedTo;
+  mix.updatedAt = next.updatedAt;
+  return edit;
+}
+
+/** Edits reviewed together: the given ids plus everything linked to them, transitively. */
+export function linkedClosure(edits: PlanEdit[], ids: string[]): Set<string> {
+  const known = new Set(edits.map((e) => e.id));
+  for (const id of ids) if (!known.has(id)) throw new Error(`edit ${id} not found`);
+  const out = new Set<string>();
+  const queue = [...ids];
+  while (queue.length) {
+    const id = queue.pop()!;
+    if (out.has(id)) continue;
+    out.add(id);
+    for (const e of edits) {
+      if (e.id === id) queue.push(...(e.linkedTo ?? []));
+      else if (e.linkedTo?.includes(id)) queue.push(e.id);
+    }
+  }
+  return out;
+}
+
+export function reviewEdits(mix: Mix, ids: string[], decision: "keep" | "reject" | "reopen", note?: string): PlanEdit[] {
+  const all = linkedClosure(mix.plan.edits, ids);
+  const now = new Date().toISOString();
+  const status = decision === "keep" ? "kept" : decision === "reject" ? "rejected" : "proposed";
+  const changed: PlanEdit[] = [];
+  for (const e of mix.plan.edits) {
+    if (!all.has(e.id)) continue;
+    e.status = status;
+    if (decision !== "reopen") e.needsReview = false;
+    if (note) e.reviewNote = note;
+    e.updatedAt = now;
+    changed.push(e);
+  }
+  mix.updatedAt = now;
+  return changed;
+}
+
+export type EditFilter = "all" | "needs_review" | "proposed" | "kept" | "rejected";
+
+export function filterEdits(edits: PlanEdit[], filter: EditFilter): PlanEdit[] {
+  if (filter === "all") return edits;
+  if (filter === "needs_review") return edits.filter((e) => e.needsReview && e.status !== "rejected");
+  return edits.filter((e) => e.status === filter);
+}
+
+// ---------------------------------------------------------------------------- history (last 50 plan states)
+
+interface PlanHistory { undo: Mix[][]; redo: Mix[][] }
+
+async function readHistory(ctx: Ctx, id: string): Promise<PlanHistory> {
+  const h = await ctx.store.readSide<Partial<PlanHistory>>(id, HISTORY_FILE, {});
+  return { undo: Array.isArray(h.undo) ? h.undo : [], redo: Array.isArray(h.redo) ? h.redo : [] };
+}
+
+export async function historyDepth(ctx: Ctx, id: string): Promise<{ undo: number; redo: number }> {
+  const h = await readHistory(ctx, id);
+  return { undo: h.undo.length, redo: h.redo.length };
+}
+
+/**
+ * Change the plan under the project lock. When `record` is set and the mixes changed,
+ * the previous state goes on the undo stack and the redo stack clears.
+ */
+export async function mutatePlan<R>(
+  ctx: Ctx, id: string, fn: (mixes: Mix[], p: ProjectState) => R | Promise<R>, record = true,
+): Promise<{ project: ProjectState; result: R }> {
+  let result!: R;
+  const project = await ctx.store.update(id, async (p) => {
+    const mixes = ensureMixes(p);
+    const before = structuredClone(mixes);
+    result = await fn(mixes, p);
+    if (record && !isDeepStrictEqual(before, p.mixes)) {
+      const h = await readHistory(ctx, id);
+      h.undo = [...h.undo, before].slice(-HISTORY_LIMIT);
+      h.redo = [];
+      await ctx.store.writeSide(id, HISTORY_FILE, h);
+    }
+  });
+  return { project, result };
+}
+
+/** Undo or redo one plan change. Render results (latest renders, before/after clips) stay current. */
+export async function stepHistory(ctx: Ctx, id: string, direction: "undo" | "redo") {
+  let depth = { undo: 0, redo: 0 };
+  const project = await ctx.store.update(id, async (p) => {
+    const current = ensureMixes(p);
+    const h = await readHistory(ctx, id);
+    const from = direction === "undo" ? h.undo : h.redo;
+    const to = direction === "undo" ? h.redo : h.undo;
+    const target = from.pop();
+    if (!target) throw new Error(direction === "undo" ? "Nothing to undo." : "Nothing to redo.");
+    to.push(structuredClone(current));
+    if (to.length > HISTORY_LIMIT) to.splice(0, to.length - HISTORY_LIMIT);
+    for (const mix of target) {
+      const now = current.find((m) => m.id === mix.id);
+      if (!now) continue;
+      if (now.lastRender) mix.lastRender = now.lastRender;
+      for (const e of mix.plan.edits) {
+        const live = now.plan.edits.find((x) => x.id === e.id);
+        if (live?.preview && isDeepStrictEqual(live.params, e.params) && live.srcStart === e.srcStart && live.srcEnd === e.srcEnd) {
+          e.preview = live.preview;
+        }
+      }
+    }
+    p.mixes = target;
+    await ctx.store.writeSide(id, HISTORY_FILE, h);
+    depth = { undo: h.undo.length, redo: h.redo.length };
+  });
+  return { project, depth };
+}
+
+// ---------------------------------------------------------------------------- engine documents and validation
+
+/** The plan document compose reads. Renders from the locked master when the cut is locked. */
+export function planDoc(p: ProjectState, mix: Mix, opts: { media?: "auto" | "source" } = {}) {
+  let master: string | null = null;
+  if (opts.media !== "source" && p.cutLocked && !p.cutsPending) {
+    try {
+      master = lockedMaster(p).videoPath;
+    } catch {
+      master = null;
+    }
+  }
+  const doc = {
+    source: master ?? p.sourceVideoPath,
+    media: master ? "master" : "source",
+    sourceDurationSec: p.sourceDurationSec,
+    cutRanges: p.cutRanges,
+    words: p.words,
+    mix: { width: mix.width, height: mix.height, reframe: mix.reframe, platform: mix.platform },
+    edits: mix.plan.edits.map(({ preview: _p, issues: _i, ...e }) => e),
+  };
+  return { doc, media: doc.media as "master" | "source" };
+}
+
+async function writeDoc(dir: string, doc: unknown): Promise<string> {
+  const file = path.join(dir, "plan.json");
+  await fs.writeFile(file, JSON.stringify(doc));
+  return file;
+}
+
+function staticIssues(p: ProjectState, mix: Mix, e: PlanEdit): string[] {
+  const out: string[] = [];
+  try {
+    checkEdit(e);
+  } catch (err) {
+    out.push(err instanceof Error ? err.message : String(err));
+  }
+  if (p.sourceDurationSec && e.srcStart >= p.sourceDurationSec) out.push("It starts after the end of the recording.");
+  for (const key of ["path", "htmlPath", "lutPath"]) {
+    const file = e.params[key];
+    if (typeof file === "string" && file && !existsSync(file)) out.push(`File not found: ${path.basename(file)}.`);
+  }
+  if ((e.kind === "overlay" || e.kind === "graphic") && e.params.mode === "pip" &&
+      (e.params.position === "custom" || e.params.x !== undefined || e.params.y !== undefined)) {
+    const s = Number(e.params.scale ?? 0.3);
+    const x = Number(e.params.x ?? 0.5);
+    const y = Number(e.params.y ?? 0.5);
+    const left = e.params.centered ? x - s / 2 : x;
+    const top = e.params.centered ? y - (s * mix.width) / mix.height / 2 : y;
+    if (left < 0 || top < 0 || left + s > 1.001 || top > 0.98) out.push("Part of it sits outside the frame.");
+  }
+  if (e.kind === "captions" && typeof e.params.platform === "string") {
+    const vertical = mix.height > mix.width * 1.2;
+    const verticalZone = ["shorts", "tiktok", "reels"].includes(e.params.platform);
+    if (vertical !== verticalZone && e.params.platform !== "generic") {
+      out.push(`The ${e.params.platform} safe zone does not match this ${vertical ? "vertical" : "wide"} mix.`);
+    }
+  }
+  return out;
+}
+
+function overlapIssues(edits: PlanEdit[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const live = edits.filter((e) => e.status !== "rejected");
+  const add = (id: string, text: string) => out.set(id, [...(out.get(id) ?? []), text]);
+  const end = (e: PlanEdit) => e.srcEnd ?? e.srcStart + 2;
+  const sameLayer = (a: PlanEdit, b: PlanEdit) => {
+    if (a.kind !== b.kind) return false;
+    if (["zoom", "speed", "move"].includes(a.kind)) return true;
+    if (a.kind === "overlay" || a.kind === "graphic") {
+      return (a.params.mode ?? "full") === (b.params.mode ?? "full") && (a.params.mode !== "pip" || a.params.position === b.params.position);
+    }
+    return false;
+  };
+  for (let i = 0; i < live.length; i++) {
+    for (let j = i + 1; j < live.length; j++) {
+      const a = live[i];
+      const b = live[j];
+      if (sameLayer(a, b) && a.srcStart < end(b) - 1e-3 && b.srcStart < end(a) - 1e-3) {
+        add(a.id, `Overlaps ${b.label} (${b.id}).`);
+        add(b.id, `Overlaps ${a.label} (${a.id}).`);
+      }
+    }
+  }
+  const captions = live.filter((e) => e.kind === "captions");
+  for (const extra of captions.slice(1)) add(extra.id, "Only one captions track renders per mix.");
+  return out;
+}
+
+function applyIssues(e: PlanEdit, list: string[]): void {
+  const previous = e.issues?.join(" ");
+  if (list.length) {
+    e.issues = list;
+    e.reviewNote = list.join(" ");
+    if (e.status !== "rejected") e.needsReview = true;
+  } else if (previous !== undefined) {
+    delete e.issues;
+    if (e.reviewNote === previous) {
+      delete e.reviewNote;
+      e.needsReview = false;
+    }
+  }
+}
+
+/** Check anchors removed by cuts, overlaps, offscreen placement and missing files. Flags edits for review. */
+export async function validatePlan(ctx: Ctx, id: string, mixId?: string) {
+  const p = await mustGet(ctx, id);
+  const mix = findMix(mixesOf(p), mixId);
+  const found = new Map<string, string[]>();
+  const add = (eid: string, items: string[]) => found.set(eid, [...(found.get(eid) ?? []), ...items]);
+  for (const e of mix.plan.edits) add(e.id, e.status === "rejected" ? [] : staticIssues(p, mix, e));
+  for (const [eid, items] of overlapIssues(mix.plan.edits)) add(eid, items);
+  let timeline: { durationSec: number; frames: number } | null = null;
+  let engineError: string | null = null;
+  if (existsSync(p.sourceVideoPath) && mix.plan.edits.some((e) => e.status !== "rejected")) {
+    const work = await workDir(ctx, id, "plan-check");
+    try {
+      const { doc } = planDoc(p, mix);
+      const checkable = { ...doc, edits: doc.edits.filter((e) => !(found.get(e.id) ?? []).some((x) => x.includes(" edit: "))) };
+      const res = await runEngine<{ durationSec: number; frames: number; skipped: ComposeResult["skipped"]; notes: ComposeResult["notes"] }>(
+        ctx.paths, "compose", ["timeline", await writeDoc(work, checkable), "--include-proposed"],
+      );
+      timeline = { durationSec: res.durationSec, frames: res.frames };
+      for (const s of res.skipped) add(s.id, [s.reason]);
+      for (const n of res.notes) add(n.id, [n.note]);
+    } catch (err) {
+      engineError = err instanceof Error ? err.message.split("\n").pop() ?? err.message : String(err);
+    } finally {
+      await fs.rm(work, { recursive: true, force: true });
+    }
+  }
+  const { result } = await mutatePlan(ctx, id, (mixes) => {
+    const m = findMix(mixes, mix.id);
+    for (const e of m.plan.edits) applyIssues(e, [...new Set(found.get(e.id) ?? [])]);
+    return m.plan.edits.filter((e) => e.issues?.length).map((e) => ({ id: e.id, label: e.label, kind: e.kind, status: e.status, issues: e.issues }));
+  }, false);
+  return { mixId: mix.id, checked: mix.plan.edits.length, problems: result, timeline, engineError };
+}
+
+// ---------------------------------------------------------------------------- renders
+
+export function rendersDir(ctx: Ctx, id: string): string {
+  return path.join(ctx.store.dir(id), "renders");
+}
+
+export function renderUrl(ctx: Ctx, id: string, file: string): string {
+  const rel = path.relative(rendersDir(ctx, id), file);
+  return `/api/projects/${id}/renders/${rel.split(path.sep).map(encodeURIComponent).join("/")}`;
+}
+
+function renderFileFromUrl(ctx: Ctx, id: string, url: string | undefined): string | null {
+  const prefix = `/api/projects/${id}/renders/`;
+  if (!url?.startsWith(prefix)) return null;
+  const rel = url.slice(prefix.length).split("/").map(decodeURIComponent).join(path.sep);
+  const file = path.join(rendersDir(ctx, id), rel);
+  return file.startsWith(rendersDir(ctx, id) + path.sep) ? file : null;
+}
+
+function rangeArg(range: string | { startSec: number; endSec: number } | undefined): string | null {
+  if (!range) return null;
+  const [a, b] = typeof range === "string" ? range.split("-").map((x) => Number(x.trim())) : [range.startSec, range.endSec];
+  if (!(b > a)) throw new Error("The range end must be after its start.");
+  return `${a}-${b}`;
+}
+
+export interface RenderPlanOptions {
+  mixId?: string;
+  mode: "preview" | "final";
+  range?: string | { startSec: number; endSec: number };
+  includeProposed?: boolean;
+  previewHeight: number;
+  saveVersion?: boolean;
+}
+
+function recordRenderIssues(m: Mix, res: Pick<ComposeResult, "skipped">): void {
+  for (const s of res.skipped) {
+    const e = m.plan.edits.find((x) => x.id === s.id);
+    if (!e) continue;
+    applyIssues(e, [...new Set([...(e.issues ?? []), s.reason])]);
+  }
+}
+
+export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
+  const { signal } = job;
+  const p = await mustGet(ctx, id);
+  const mix = findMix(mixesOf(p), opts.mixId);
+  const dir = rendersDir(ctx, id);
+  await ensureDiskSpace(dir);
+  const range = rangeArg(opts.range);
+  const { doc, media } = planDoc(p, mix);
+  const saveVersion = opts.saveVersion ?? (opts.mode === "final" && mix.id === MAIN_MIX_ID && !range && media === "master");
+  if (saveVersion && (media !== "master" || range)) throw new Error("Only a full render over a locked cut can be saved as a version.");
+  const work = await workDir(ctx, id, "plan");
+  const name = `${mix.id}-${opts.mode}-${stamp()}`;
+  const out = path.join(dir, `${name}.mp4`);
+  const wav = opts.mode === "final" ? path.join(dir, `${name}.wav`) : null;
+  try {
+    const args = ["render", await writeDoc(work, doc), "--out", out, "--cache", path.join(dir, "cache")];
+    if (wav) args.push("--wav", wav);
+    if (range) args.push("--range", range);
+    if (opts.mode === "preview") args.push("--preview", String(opts.previewHeight));
+    if (opts.includeProposed) args.push("--include-proposed");
+    job.progress(2, `Rendering ${mix.name} (${opts.mode})`);
+    const res = await runEngine<ComposeResult>(ctx.paths, "compose", args, engineLogger(job, 0, 92), {}, signal);
+    signal.throwIfAborted();
+    let filePath = out;
+    let url = renderUrl(ctx, id, out);
+    let versionId: string | undefined;
+    if (saveVersion) {
+      job.progress(94, "Saving version");
+      const { version } = await ctx.store.addVersion(id, {
+        filePath: out, stage: "final", title: `Plan render: ${mix.name}`,
+        prompt: `${res.rendered.length} edits rendered in one pass`, source: p, move: true,
+      });
+      filePath = version.videoPath;
+      url = version.videoUrl;
+      versionId = version.id;
+    }
+    const previous = mix.lastRender;
+    await mutatePlan(ctx, id, (mixes) => {
+      const m = mixes.find((x) => x.id === mix.id);
+      if (!m) return;
+      m.lastRender = { url, path: filePath, mode: opts.mode, renderedAt: new Date().toISOString(), edits: res.rendered.length };
+      recordRenderIssues(m, res);
+    }, false);
+    if (previous?.mode === "preview" && previous.path !== filePath) {
+      const old = renderFileFromUrl(ctx, id, previous.url);
+      if (old) await fs.rm(old, { force: true });
+    }
+    const result = {
+      mixId: mix.id, mode: opts.mode, media, url, path: filePath, versionId,
+      wavPath: wav, wavUrl: wav ? renderUrl(ctx, id, wav) : null,
+      width: res.width, height: res.height, fps: res.fps, frames: res.frames, durationSec: res.videoDurationSec,
+      avDeltaSec: res.avDeltaSec, range: res.range, rendered: res.rendered, skipped: res.skipped, notes: res.notes,
+    };
+    job.job.result = result;
+    job.log(`OUTPUT ${filePath}`);
+    job.progress(100, `${mix.name} ${opts.mode} ready`);
+    return result;
+  } catch (err) {
+    await fs.rm(out, { force: true });
+    if (wav) await fs.rm(wav, { force: true });
+    throw err;
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+}
+
+export async function previewEdit(
+  ctx: Ctx, id: string, job: JobContext, editId: string, opts: { mixId?: string; padSec: number; previewHeight: number },
+) {
+  const p = await mustGet(ctx, id);
+  const mix = findMix(mixesOf(p), opts.mixId);
+  const edit = findEdit(mix, editId);
+  const dir = path.join(rendersDir(ctx, id), "previews");
+  await ensureDiskSpace(dir);
+  const work = await workDir(ctx, id, "plan-preview");
+  const stem = `${mix.id}-${editId}-${stamp()}`;
+  const before = path.join(dir, `${stem}-before.mp4`);
+  const after = path.join(dir, `${stem}-after.mp4`);
+  try {
+    const { doc } = planDoc(p, mix);
+    job.progress(2, `Before and after: ${edit.label}`);
+    const res = await runEngine<{ afterRange: [number, number]; beforeRange: [number, number]; skipped: ComposeResult["skipped"] }>(
+      ctx.paths, "compose",
+      ["preview-edit", await writeDoc(work, doc), "--edit", editId, "--before", before, "--after", after,
+        "--pad", String(opts.padSec), "--preview", String(opts.previewHeight), "--cache", path.join(rendersDir(ctx, id), "cache")],
+      engineLogger(job, 0, 95), {}, job.signal,
+    );
+    job.signal.throwIfAborted();
+    const preview = { beforeUrl: renderUrl(ctx, id, before), afterUrl: renderUrl(ctx, id, after), renderedAt: new Date().toISOString() };
+    let old: PlanEdit["preview"];
+    await mutatePlan(ctx, id, (mixes) => {
+      const e = findMix(mixes, mix.id).plan.edits.find((x) => x.id === editId);
+      if (!e) return;
+      old = e.preview;
+      e.preview = preview;
+    }, false);
+    for (const url of [old?.beforeUrl, old?.afterUrl]) {
+      const file = renderFileFromUrl(ctx, id, url);
+      if (file) await fs.rm(file, { force: true });
+    }
+    const result = { mixId: mix.id, editId, ...preview, beforePath: before, afterPath: after, beforeRange: res.beforeRange, afterRange: res.afterRange };
+    job.job.result = result;
+    job.progress(100, "Before and after ready");
+    return result;
+  } catch (err) {
+    await fs.rm(before, { force: true });
+    await fs.rm(after, { force: true });
+    throw err;
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------- final export renders the plan
+
+const PLAN_EXPORTS = new Set(["mp4", "fcpxml", "otio", "srt", "vtt"]);
+
+EXPORT_HOOKS.push(async (ctx, p, format, output, job) => {
+  if (!PLAN_EXPORTS.has(format)) return null;
+  const mix = mixesOf(p).find((m) => m.id === MAIN_MIX_ID);
+  const kept = mix?.plan.edits.filter((e) => e.status === "kept").length ?? 0;
+  if (!mix || !kept) return null;
+  const work = await workDir(ctx, p.id, "plan-export");
+  const cache = path.join(rendersDir(ctx, p.id), "cache");
+  const log = engineLogger(job, 0, 90);
+  try {
+    if (format === "mp4") {
+      const { doc } = planDoc(p, mix);
+      job.progress(2, `Rendering the edit plan (${kept} edits)`);
+      const res = await runEngine<ComposeResult>(ctx.paths, "compose", ["render", await writeDoc(work, doc), "--out", output, "--cache", cache],
+        log, {}, job.signal);
+      if (res.skipped.length) job.log(`Skipped: ${res.skipped.map((s) => `${s.id} (${s.reason})`).join("; ")}`);
+      job.progress(92, "Checking picture and sound");
+      const profile = p.audioMetrics?.profile;
+      const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [output, ...(profile ? ["--mic", profile] : ["--skip-loudness"])],
+        undefined, {}, job.signal);
+      const issues = [...qa.notes, ...qa.safeZoneViolations, ...(res.skipped.length ? [`${res.skipped.length} plan edits skipped`] : [])];
+      return qa.passed && !res.skipped.length
+        ? { label: `Exported MP4 from the edit plan (${res.rendered.length} edits)` }
+        : { label: "MP4 saved · Review QA flags", warning: issues.join("; ") || "Review the picture and sound." };
+    }
+    if (format === "srt" || format === "vtt") {
+      const { doc } = planDoc(p, mix);
+      const res = await runEngine<{ cues: number }>(ctx.paths, "compose", ["captions", await writeDoc(work, doc), "--format", format, "--out", output],
+        log, {}, job.signal);
+      if (!res.cues) throw new Error("No timed words in this cut. Keep a spoken range or rerun the first cut with transcription.");
+      return { label: `Exported ${format.toUpperCase()} on the plan timeline` };
+    }
+    const { doc } = planDoc(p, mix, { media: "source" });
+    const res = await runEngine<{ markers: number; verification?: { ok: boolean; clips: number }; clips: number }>(ctx.paths, "compose",
+      ["export", await writeDoc(work, doc), "--format", format, "--out", output, "--source", p.sourceVideoPath], log, {}, job.signal);
+    if (format === "fcpxml" && (!res.verification?.ok || !res.verification.clips)) throw new Error("Final Cut timeline verification failed.");
+    if (!res.clips) throw new Error("The timeline has no clips.");
+    return { label: `Exported ${format.toUpperCase()} with ${res.markers} plan markers` };
+  } finally {
+    await fs.rm(work, { recursive: true, force: true });
+  }
+});
