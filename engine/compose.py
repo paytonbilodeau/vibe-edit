@@ -35,6 +35,7 @@ import json
 import math
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import wave
@@ -44,7 +45,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from engine import captions, color_grade, inspect_media, motion_render
+from engine import captions, color_grade, common, inspect_media, motion_render
 from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log,
                            measure_loudness, missing_filter, probe, progress, require_filter, video_encoder_args)
 from engine.cut_engine import drop_subframe_keeps
@@ -707,6 +708,7 @@ def piece_frame_filters(rate: str, frames: int, crop: str) -> list[str]:
 EYE_LINE = 0.29  # eyes this far down a reframed picture
 REFRAME_TOLERANCE_PX = 60.0  # the window holds while the face stays this close to its center (1080-wide px)
 REFRAME_MAX_STEP_PX = 9.0  # most the window moves per frame (1080-wide px)
+REFRAME_JUMP = 0.35  # a face this far away (share of the output width) needs a second look before the window follows
 
 
 def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | None:
@@ -723,33 +725,58 @@ def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | N
         return cache[id(tl)]
     cw, ch = geo
     span_x, span_y = cw - ctx.width, ch - ctx.height
-    targets: list[tuple[float, float, float]] = []
-    for p in sorted((p for p in tl.pieces), key=lambda p: p.out0):
+    # (output t, x, y, media t, piece start in output seconds or None when not a piece's first sample)
+    targets: list[tuple[float, float, float, float, float | None]] = []
+    pieces = sorted((p for p in tl.pieces), key=lambda p: p.out0)
+    for k, p in enumerate(pieces):
         dur = p.media1 - p.media0
         if ctx.reframe == "face":
             count = 1 if dur <= 6.0 else min(8, int(dur // 3.0) + 1)
+            # A piece that does not continue the one before it may show a different shot.
+            hard = k > 0 and abs(pieces[k - 1].media1 - p.media0) > 1e-3
             for i in range(count):
                 local = dur * (i + 0.5) / count
                 found = _faces(ctx, p.media0 + local)
                 if found:
                     x = min(max(found[0] * cw - ctx.width / 2.0, 0.0), float(span_x))
                     y = min(max(found[1] * ch - EYE_LINE * ctx.height, 0.0), float(span_y))
-                    targets.append((tl.sec(p.out0) + local / p.speed, x, y))
+                    targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
+                                    tl.sec(p.out0) if hard and i == 0 else None))
     if not targets:
         x, y = min(max(0.5 * cw - ctx.width / 2.0, 0.0), float(span_x)), min(max(0.42 * ch - 0.38 * ctx.height, 0.0), float(span_y))
         cache[id(tl)] = [(0.0, x, y)]
         return cache[id(tl)]
     scale = ctx.width / 1080.0
     tol, step = REFRAME_TOLERANCE_PX * scale, REFRAME_MAX_STEP_PX * scale
-    # Ignore jumps across the frame (a misread face): hold the previous target instead.
-    clean = [targets[0]]
-    for t, x, y in targets[1:]:
-        if abs(x - clean[-1][1]) > 0.35 * ctx.width:
-            x, y = clean[-1][1], clean[-1][2]
-        clean.append((t, x, y))
+    jump = REFRAME_JUMP * ctx.width
+    # A single far detection is a misread: hold the previous target. A far detection that the next
+    # sample repeats is a new position and is followed. At a hard join to a different shot the
+    # window moves on the cut itself, where the change is not seen.
+    clean: list[tuple[float, float, float, float | None]] = [(targets[0][0], targets[0][1], targets[0][2], None)]
+    last_media = targets[0][3]
+    for n, (t, x, y, media_t, cut_at) in enumerate(targets[1:], start=1):
+        prev_x, prev_y = clean[-1][1], clean[-1][2]
+        snap = None
+        if abs(x - prev_x) > jump:
+            nxt = targets[n + 1] if n + 1 < len(targets) else None
+            repeated = nxt is not None and abs(nxt[1] - x) <= jump / 2
+            shot = cut_at is not None and _shot_changed(ctx, last_media, media_t)
+            if shot:
+                snap = cut_at
+            elif not repeated:
+                x, y = prev_x, prev_y
+        clean.append((t, x, y, snap))
+        last_media = media_t
     path = [(0.0, clean[0][1], clean[0][2])]
-    for t, x, y in clean[1:]:
+    for t, x, y, snap in clean[1:]:
         _, px, py = path[-1]
+        if snap is not None and snap > path[-1][0]:
+            # Hold up to the cut, then take the new position on its first frame.
+            path.append((max(path[-1][0], snap - 1.0 / ctx.fps), px, py))
+            path.append((snap, x, y))
+            if t > snap:
+                path.append((t, x, y))
+            continue
         dt = max(1.0 / ctx.fps, t - path[-1][0])
         reach = step * dt * ctx.fps
 
@@ -762,6 +789,26 @@ def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | N
         path.append((t, move(px, x), move(py, y)))
     cache[id(tl)] = path
     return path
+
+
+SHOT_CHANGE_DIFF = 0.25  # mean absolute difference (0 to 1) of two small gray frames that marks a new shot
+
+
+def _shot_changed(ctx: Ctx, a: float, b: float) -> bool:
+    """True when the pictures at media times a and b look like different shots."""
+    frames = []
+    for t in (a, b):
+        try:
+            data = subprocess.run([common.FFMPEG, "-v", "error", "-nostdin", "-ss", f"{max(0.0, t):.3f}",
+                                   "-i", str(ctx.media), "-frames:v", "1", "-vf", "scale=32:18,format=gray",
+                                   "-f", "rawvideo", "-"], capture_output=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if len(data) < 32 * 18:
+            return False
+        frames.append(data[:32 * 18])
+    diff = sum(abs(p - q) for p, q in zip(frames[0], frames[1])) / (255.0 * 32 * 18)
+    return diff >= SHOT_CHANGE_DIFF
 
 
 def _path_at(path: list[tuple[float, float, float]], t: float) -> tuple[float, float]:
@@ -1058,33 +1105,58 @@ def _overlay_box(ctx: Ctx, params: dict[str, Any], src_w: int, src_h: int, defau
 INSET_CORNERS = ("corner_br", "corner_bl", "corner_tr", "corner_tl")
 
 
-def _speaker_inset(ctx: Ctx, params: dict[str, Any]) -> tuple[int, int, int, int, float] | None:
-    """Box for the speaker inset an overlay asks for: (w, h, x, y, corner radius px), or None.
+INSET_MIN_SCALE = 0.1
 
-    The whole speaker frame is scaled down, never cropped, and the box sits inside the platform's
-    safe zone. Vertical video defaults to the top right corner so the inset stays clear of captions.
+
+def inset_max_scale(ctx: Ctx, margin: float) -> float:
+    """Largest inset scale whose box and margin fit inside the platform's safe rectangle."""
+    W, H = ctx.width, ctx.height
+    top, bottom, left, right = SAFE_ZONES[ctx.platform]
+    extra = min(W, H) * max(0.0, min(0.3, margin))
+    room_w = W - math.ceil(W * left) - math.ceil(W * right) - 2 * extra
+    room_h = H - math.ceil(H * top) - math.ceil(H * bottom) - 2 * extra
+    return max(0.0, min(room_w / W, room_h / H))
+
+
+def _speaker_inset(ctx: Ctx, params: dict[str, Any]) -> tuple[int, int, int, int, float, str | None] | None:
+    """Box for the speaker inset an overlay asks for: (w, h, x, y, corner radius px, note), or None.
+
+    The whole speaker frame is scaled down, never cropped. The box and its margin sit inside the
+    platform's safe rectangle together: a scale that does not fit is reduced to the largest that
+    does (with a note), and a margin that leaves no room is refused with the largest scale allowed.
+    Vertical video defaults to the top right corner so the inset stays clear of captions.
     """
     spec = params.get("speakerInset")
     if spec is None or spec is False:
         return None
     spec = spec if isinstance(spec, dict) else {}
     W, H = ctx.width, ctx.height
-    scale = max(0.1, min(0.6, _num(spec.get("scale"), 0.3)))
-    iw, ih = _even(W * scale), _even(H * scale)
+    margin = _num(spec.get("margin"), 0.0)
+    scale = max(INSET_MIN_SCALE, min(0.6, _num(spec.get("scale"), 0.3)))
+    most = inset_max_scale(ctx, margin)
+    note = None
+    if most < INSET_MIN_SCALE:
+        raise EngineError(f"The speaker inset margin {margin:g} leaves no room inside the {ctx.platform} safe zone. "
+                          "Use a smaller margin.")
+    if scale > most + 1e-9:
+        note = (f"Speaker inset scale {scale:g} does not fit inside the {ctx.platform} safe zone with margin "
+                f"{margin:g}; used {math.floor(most * 100) / 100:g}, the largest that fits.")
+        scale = most
     top, bottom, left, right = SAFE_ZONES[ctx.platform]
-    extra = int(round(min(W, H) * max(0.0, min(0.3, _num(spec.get("margin"), 0.0)))))
-    x0, x1 = int(round(W * left)) + extra, W - int(round(W * right)) - extra - iw
-    y0, y1 = int(round(H * top)) + extra, H - int(round(H * bottom)) - extra - ih
+    extra = int(math.ceil(min(W, H) * max(0.0, min(0.3, margin))))
+    iw, ih = int(W * scale) // 2 * 2, int(H * scale) // 2 * 2
+    x0, x1 = math.ceil(W * left) + extra, W - math.ceil(W * right) - extra - iw
+    y0, y1 = math.ceil(H * top) + extra, H - math.ceil(H * bottom) - extra - ih
     default = "corner_tr" if ctx.platform in VERTICAL_ZONES else "corner_br"
     pos = str(spec.get("position") or default)
     if pos not in INSET_CORNERS:
         pos = default
     x = x1 if pos.endswith("r") else x0
     y = y0 if pos in ("corner_tr", "corner_tl") else y1
-    x, y = max(0, min(W - iw, x)), max(0, min(H - ih, y))
+    x, y = max(x0, min(max(x0, x1), x)), max(y0, min(max(y0, y1), y))
     radius = max(0.0, _num(spec.get("radius"), 0.08))
     r_px = radius * ih if radius <= 0.5 else radius
-    return iw, ih, x, y, min(r_px, min(iw, ih) / 2)
+    return iw, ih, x, y, min(r_px, min(iw, ih) / 2), note
 
 
 def _asset_dims(path: Path) -> tuple[int, int, bool, float]:
@@ -1940,7 +2012,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             v = lv2
             if inset:
                 # The speaker stays on screen as a rounded inset over the B-roll for this window.
-                iw, ih, ix, iy, r_px = inset
+                iw, ih, ix, iy, r_px, inset_note = inset
+                if inset_note:
+                    plan.notes.append({"id": e.get("id"), "note": inset_note})
                 chain = f"[{ls}]scale={iw}:{ih},setsar=1,format=yuva420p"
                 if r_px >= 1:
                     km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(_rounded_mask(ctx, iw, ih, r_px))])
