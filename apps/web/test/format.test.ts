@@ -65,7 +65,7 @@ test("9:16 guide on 16:9 footage is a centred window", () => {
 test("errors read as one plain step", () => {
   const folder = friendlyError("ffprobe timed out after 30000ms");
   assert.match(folder.text, /Files and Folders/);
-  const perm = friendlyError("EPERM: operation not permitted, open '/Users/x/Desktop/a.mov'");
+  const perm = friendlyError("EPERM: operation not permitted, open '/Volumes/Card/a.mov'");
   assert.match(perm.text, /System Settings > Privacy & Security > Files and Folders/);
   const caps = friendlyError("engine.video_ops exited 1: ERROR this FFmpeg build lacks libass (ass/subtitles filter)");
   assert.equal(caps.action, "setup");
@@ -75,5 +75,8 @@ test("errors read as one plain step", () => {
   const tool = friendlyError("spawn ffmpeg ENOENT: ffmpeg not found on PATH");
   assert.equal(tool.action, "setup");
   assert.match(tool.text, /FFmpeg/);
+  const client = friendlyError("claude exited 1");
+  assert.equal(client.action, "setup");
+  assert.match(client.text, /signed in/);
   assert.equal(friendlyError("Keep at least one range.").text, "Keep at least one range.");
 });

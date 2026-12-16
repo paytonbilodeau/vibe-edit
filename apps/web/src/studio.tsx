@@ -39,18 +39,39 @@ export const timecode = (seconds: number) => {
     (ticks % 10)
   );
 };
-export const editable = (node: EventTarget | null) =>
-  node instanceof HTMLElement &&
-  !!node.closest(
-    "input,textarea,select,button,a,[contenteditable=true],dialog",
-  );
+/** Jobs are tracked per project, and setup installs on their own, so one never blocks another. */
+export const SETUP_JOB = "__setup";
+export const jobKey = (j: JobStatus) =>
+  j.kind === "setup_tool" ? SETUP_JOB : j.projectId || SETUP_JOB;
+export const jobActive = (j?: JobStatus) =>
+  j?.status === "running" || j?.status === "queued";
+const JOBS_KEY = "vibe.jobs";
+function savedJobs(): Record<string, string> {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(JOBS_KEY) || "{}");
+    const legacy = sessionStorage.getItem("vibe.job");
+    if (legacy) raw.__legacy = legacy;
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+function remember(key: string, jobId: string | null) {
+  const all = savedJobs();
+  delete all.__legacy;
+  sessionStorage.removeItem("vibe.job");
+  if (jobId) all[key] = jobId;
+  else delete all[key];
+  sessionStorage.setItem(JOBS_KEY, JSON.stringify(all));
+}
 function useStudioState() {
   const [projects, setProjects] = useState<ProjectState[]>([]);
   const [id, setId] = useState("");
   const [tab, setTab] = useState<Tab>("submit");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(0);
-  const [job, setJob] = useState<JobStatus>();
+  const [jobs, setJobs] = useState<Record<string, JobStatus>>({});
+  const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const currentId = useRef(id);
   currentId.current = id;
   const project = projects.find((p) => p.id === id);
@@ -75,6 +96,16 @@ function useStudioState() {
     setId(p.id);
     setTab(p.currentTab || "submit");
     localStorage.setItem("vibe.project", p.id);
+  }
+  /** Keep the newest state of a job we track. A job started elsewhere (an AI client) is picked up too. */
+  function track(j: JobStatus, adopt = false) {
+    setJobs((old) => {
+      const key = jobKey(j);
+      const prev = old[key];
+      if (prev?.id === j.id) return { ...old, [key]: j };
+      if (!adopt && !(jobActive(j) && !jobActive(prev))) return old;
+      return { ...old, [key]: j };
+    });
   }
   async function run(fn: () => Promise<unknown>) {
     setError("");
@@ -102,15 +133,12 @@ function useStudioState() {
         if (first) select(first);
       })
       .catch((e) => active && setError(e.message));
-    const previousJob = sessionStorage.getItem("vibe.job");
-    if (previousJob) {
-      api<{ job: JobStatus }>("jobs/" + encodeURIComponent(previousJob))
+    for (const jobId of new Set(Object.values(savedJobs()))) {
+      api<{ job: JobStatus }>("jobs/" + encodeURIComponent(jobId))
         .then(({ job }) => {
-          if (active) setJob(job);
+          if (active) track(job, true);
         })
-        .catch(() => {
-          if (active) sessionStorage.removeItem("vibe.job");
-        });
+        .catch(() => undefined);
     }
     let socket: WebSocket, retry: ReturnType<typeof setTimeout>;
     function connect() {
@@ -125,8 +153,7 @@ function useStudioState() {
           // Edits from any AI client or the CLI arrive here; local drafts are separate state.
           if (msg.type === "project:update") merge(msg.project);
           if (msg.type === "project:delete") drop(msg.id);
-          if (msg.type === "job:update")
-            setJob((old) => (old?.id === msg.job.id ? msg.job : old));
+          if (msg.type === "job:update") track(msg.job);
         } catch {
           /* Ignore unrelated local socket messages. */
         }
@@ -142,52 +169,53 @@ function useStudioState() {
       socket.close();
     };
   }, []);
-  const jobId = job?.id;
+  const activeIds = Object.values(jobs)
+    .filter(jobActive)
+    .map((j) => j.id)
+    .sort()
+    .join(",");
   useEffect(() => {
-    if (!jobId) return;
+    if (!activeIds) return;
     let active = true,
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
-      try {
-        const { job: j } = await api<{ job: JobStatus }>("jobs/" + jobId);
-        if (!active) return;
-        setJob(j);
-        if (j.status === "failed") {
-          sessionStorage.removeItem("vibe.job");
-          setError(j.error || j.stageLabel);
-          return;
+      for (const jobId of activeIds.split(",")) {
+        try {
+          const { job: j } = await api<{ job: JobStatus }>("jobs/" + encodeURIComponent(jobId));
+          if (!active) return;
+          track(j);
+        } catch {
+          /* The socket keeps the job current; try again on the next tick. */
         }
-        if (j.status === "cancelled") {
-          sessionStorage.removeItem("vibe.job");
-          return;
-        }
-        if (j.status === "succeeded") {
-          if (j.projectId && j.kind !== "setup_tool") {
-            const { project: p } = await api<{ project: ProjectState }>(
-              "projects/" + j.projectId,
-            );
-            if (!active) return;
-            merge(p);
-            if (
-              currentId.current === p.id &&
-              ["first_cut", "master_audio_color"].includes(j.kind)
-            )
-              setTab(j.kind === "first_cut" ? "review" : "motion");
-          }
-          sessionStorage.removeItem("vibe.job");
-          return;
-        }
-      } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : String(e));
       }
       if (active) timer = setTimeout(poll, 850);
     }
-    void poll();
+    timer = setTimeout(poll, 400);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [jobId]);
+  }, [activeIds]);
+  // Act once when a job ends: refresh its project, show its error, open the next step.
+  const settled = useRef(new Set<string>());
+  useEffect(() => {
+    for (const j of Object.values(jobs)) {
+      if (jobActive(j) || settled.current.has(j.id)) continue;
+      settled.current.add(j.id);
+      remember(jobKey(j), null);
+      if (j.status === "failed" && (jobKey(j) === currentId.current || jobKey(j) === SETUP_JOB))
+        setError(j.error || j.stageLabel);
+      if (j.status === "succeeded" && j.projectId && j.kind !== "setup_tool") {
+        void api<{ project: ProjectState }>("projects/" + encodeURIComponent(j.projectId))
+          .then(({ project: p }) => {
+            merge(p);
+            if (currentId.current === p.id && ["first_cut", "master_audio_color"].includes(j.kind))
+              setTab(j.kind === "first_cut" ? "review" : "motion");
+          })
+          .catch(() => undefined);
+      }
+    }
+  }, [jobs]);
   const endpoint = (suffix: string) =>
     "projects/" + encodeURIComponent(id) + "/" + suffix;
   async function patch(suffix: string, body: unknown) {
@@ -200,21 +228,26 @@ function useStudioState() {
   }
   async function launch(path: string, body: unknown = {}) {
     const { job: j } = await api<{ job: JobStatus }>(path, "POST", body);
-    sessionStorage.setItem("vibe.job", j.id);
-    setJob(j);
+    remember(jobKey(j), j.id);
+    track(j, true);
+    return j;
   }
-  async function cancelJob() {
-    if (!job?.id) return;
+  const job = id ? jobs[id] : undefined;
+  const setupJob = jobs[SETUP_JOB];
+  /** Ask the service to stop a job. The bar says "Stopping" until the service reports it stopped. */
+  async function cancelJob(target: JobStatus | undefined = job) {
+    if (!target?.id) return;
+    setStopping((s) => ({ ...s, [target.id]: true }));
     const { job: j } = await api<{ job: JobStatus }>(
-      "jobs/" + encodeURIComponent(job.id) + "/cancel",
+      "jobs/" + encodeURIComponent(target.id) + "/cancel",
       "POST",
       {},
     );
-    sessionStorage.removeItem("vibe.job");
-    setJob(j);
+    track(j);
   }
-  const busy =
-    pending > 0 || job?.status === "running" || job?.status === "queued";
+  // Only this project's own job blocks its controls. Setup installs and other projects never do.
+  const busy = pending > 0 || jobActive(job);
+  const setupBusy = jobActive(setupJob);
   return {
     projects,
     project,
@@ -230,9 +263,13 @@ function useStudioState() {
     cancelJob,
     endpoint,
     busy,
+    setupBusy,
     error,
     setError,
     job,
+    setupJob,
+    jobs,
+    stopping,
   };
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState> | null>(

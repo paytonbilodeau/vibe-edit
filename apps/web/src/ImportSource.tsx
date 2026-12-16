@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Upload, FolderOpen, FileVideo2, ArrowRight } from "lucide-react";
 import type { ProjectState } from "@vibe-edit/shared";
 import { api, useStudio } from "./studio";
+import { friendlyError, type FriendlyError } from "./friendly";
 
 type ImportResult = { project: ProjectState };
 function sendFile(
@@ -34,12 +35,14 @@ export function ImportSource({ close }: { close?: () => void }) {
     [path, setPath] = useState(""),
     [drag, setDrag] = useState(false),
     [percent, setPercent] = useState<number>(),
-    [filename, setFilename] = useState("");
+    [filename, setFilename] = useState(""),
+    [problem, setProblem] = useState<FriendlyError | null>(null);
 
   function start(source: File | string) {
     if (busy || request.current) return;
     const label = typeof source === "string" ? source.split(/[\\/]/).pop() || "" : source.name;
     const title = (name.trim() || label.replace(/\.[^.]+$/, "") || "Untitled project").slice(0, 120);
+    setProblem(null);
     void run(async () => {
       if (typeof source !== "string" && !source.size) throw new Error("This file is empty. Choose another video.");
       setFilename(label);
@@ -54,6 +57,9 @@ export function ImportSource({ close }: { close?: () => void }) {
           result = await sendFile(xhr, source, title, setPercent);
         }
         if (result) { select(result.project); close?.(); }
+      } catch (e) {
+        // Show the reason right here, in plain words, where the user is looking.
+        setProblem(friendlyError(e instanceof Error ? e.message : String(e)));
       } finally {
         request.current = null;
         setPercent(undefined);
@@ -115,6 +121,12 @@ export function ImportSource({ close }: { close?: () => void }) {
           }}
         />
       </div>
+      {problem && (
+        <div className="error import-error" role="alert" title={problem.raw !== problem.text ? problem.raw : undefined}>
+          <span>{problem.text}</span>
+          <button type="button" aria-label="Dismiss" onClick={() => setProblem(null)}>×</button>
+        </div>
+      )}
       <details className="path-options">
         <summary><FolderOpen size={15} /> Use a local file path or set a project name</summary>
         <form onSubmit={e => { e.preventDefault(); if (path.trim()) start(path.trim()); }}>

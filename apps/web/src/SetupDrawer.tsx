@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy, Download, ExternalLink, FolderPlus, Play, Plug, RefreshCw, Wrench } from "lucide-react";
 import type { AiClientStatus, SetupReport, ToolCheckResult, ToolInstallPlan, ToolStatus } from "@vibe-edit/shared";
-import { Progress, Sheet } from "./components";
+import { JobBar, Sheet } from "./components";
 import { api, useStudio } from "./studio";
+import { installActivity } from "./format";
+
+const WAIT = "Waiting for the current install to finish";
 
 export type SetupData = SetupReport;
 
@@ -75,7 +78,8 @@ function StatusPill({ status, label }: { status: string; label: string }) {
 }
 
 export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v: boolean) => void }) {
-  const { run, launch, busy, job, id: projectId, error: actionError } = useStudio(),
+  // Installs run as their own background job: they never block projects, and projects never block them.
+  const { run, launch, setupJob, setupBusy: busy, id: projectId, error: actionError } = useStudio(),
     [report, setReport] = useState<SetupData>(),
     [tab, setTab] = useState<TabId>("core"),
     [pending, setPending] = useState<Pending | null>(null),
@@ -83,6 +87,12 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
     [error, setError] = useState(""),
     [starter, setStarter] = useState<{ dir: string; template: string; warnings: string[] } | null>(null),
     [revision, setRevision] = useState(0);
+  const logRef = useRef<HTMLPreElement>(null);
+  const logCount = setupJob?.logs.length ?? 0;
+  useEffect(() => {
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logCount]);
 
   useEffect(() => {
     let live = true;
@@ -97,14 +107,13 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
     return () => {
       live = false;
     };
-  }, [job?.status, revision, onReady]);
+  }, [setupJob?.status, revision, onReady]);
 
   async function copy(text: string, what = "Copied") {
     await navigator.clipboard.writeText(text);
     setMessage(`${what} to the clipboard.`);
   }
 
-  const setupJob = job?.kind === "setup_tool" ? job : null;
   const byId = new Map((report?.tools ?? []).map((t) => [t.id, t]));
 
   function askInstall(t: ToolCheckResult, method?: string, plan?: ToolInstallPlan | null) {
@@ -174,7 +183,8 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
         <div className="toolbar">
           <button
             className="primary"
-            disabled={busy}
+            disabled={busy && !pending.key.startsWith("connect-")}
+            title={busy && !pending.key.startsWith("connect-") ? WAIT : undefined}
             onClick={() =>
               void run(async () => {
                 const p = pending;
@@ -215,7 +225,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
         {needsWork && plan && (plan.commandLines.length > 0 || isDownload) && (
         <div className="toolbar">
           {plan.commandLines.length > 0 && (
-            <button disabled={busy} onClick={() => askInstall(t)}>
+            <button disabled={busy} title={busy ? WAIT : undefined} onClick={() => askInstall(t)}>
               {t.action === "repair" ? <Wrench size={14} /> : <Download size={14} />}
               {t.action === "repair" ? "Repair" : "Install"}
             </button>
@@ -226,14 +236,34 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
             </a>
           )}
           {isDownload && t.packageManagerInstall?.commandLines.length ? (
-            <button disabled={busy} onClick={() => askInstall(t, "package_manager", t.packageManagerInstall)}>
+            <button disabled={busy} title={busy ? WAIT : undefined} onClick={() => askInstall(t, "package_manager", t.packageManagerInstall)}>
               <Download size={14} /> Use {t.packageManagerInstall.manager ?? "package manager"}
             </button>
           ) : null}
         </div>
         )}
+        {t.id === "hw-encoders" && encoderList()}
         {confirmBox(t.id)}
       </article>
+    );
+  }
+
+  /** The encoder details sit in the one hardware encoder row, not in a second card. */
+  function encoderList() {
+    if (!report?.encoders.length) return null;
+    return (
+      <div className="setup-encoders">
+        {report.encoders.map((e) => (
+          <div className="between setup-encoder" key={e.id}>
+            <span>{e.name}</span>
+            <StatusPill
+              status={e.usable ? "ok" : e.compiled.length ? "broken" : "not_applicable"}
+              label={e.usable ? "Works" : e.compiled.length ? "Built in, not working" : "Not in this FFmpeg"}
+            />
+          </div>
+        ))}
+        <small>{report.computeTips.local}</small>
+      </div>
     );
   }
 
@@ -258,7 +288,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
         {c.skillsDir && <small>Skills: {c.skillsInstalled ? "installed" : "not installed"} in {c.skillsDir}</small>}
         {!c.current && (
           <div className="toolbar">
-            <button disabled={busy} onClick={() => void run(() => askConnect(c.id, c.name))}>
+            <button onClick={() => void run(() => askConnect(c.id, c.name))}>
               <Plug size={14} /> {c.configured ? "Update" : "Connect"}
             </button>
           </div>
@@ -285,7 +315,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
             {report ? (report.summary.ready ? "Ready to edit" : "Core tools missing") : "Checking this computer"}
             {report && <small> {report.summary.ok} ready, {report.summary.missing} not installed</small>}
           </span>
-          <button className="icon-button" aria-label="Check again" title="Check again" disabled={busy} onClick={() => setRevision((v) => v + 1)}>
+          <button className="icon-button" aria-label="Check again" title="Check again" onClick={() => setRevision((v) => v + 1)}>
             <RefreshCw size={15} />
           </button>
         </div>
@@ -298,10 +328,18 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
         </div>
         {(error || actionError) && <p role="alert">{error || actionError}</p>}
         {message && <p role="status">{message}</p>}
-        {setupJob && <Progress />}
-        {setupJob && (setupJob.status === "running" || setupJob.status === "failed") && setupJob.logs.length > 0 && (
-          <pre className="setup-log">{setupJob.logs.slice(-6).join("\n")}</pre>
+        {setupJob && setupJob.status !== "succeeded" && <JobBar job={setupJob} />}
+        {setupJob && busy && installActivity(setupJob.logs) && (
+          <small className="setup-activity" role="status">
+            {installActivity(setupJob.logs)}
+          </small>
         )}
+        {setupJob && (busy || setupJob.status === "failed") && setupJob.logs.length > 0 && (
+          <pre className="setup-log" ref={logRef} aria-label="Install log">
+            {setupJob.logs.slice(-60).join("\n")}
+          </pre>
+        )}
+        {busy && <small className="setup-wait">{WAIT}. Other installs unlock when it ends. You can close Setup and keep editing; the install keeps going.</small>}
         {starterResult?.outputPath && (
           <p role="status">
             Plate ready: <code>{starterResult.importedPath ?? starterResult.outputPath}</code>
@@ -318,7 +356,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
             <p>{report.recommended.ids.map((i) => byId.get(i)?.name ?? i).join(", ")}</p>
             {missingCore.length > 0 && (
               <div className="toolbar">
-                <button className="primary" disabled={busy} onClick={() => void run(askRecommended)}>
+                <button className="primary" disabled={busy} title={busy ? WAIT : undefined} onClick={() => void run(askRecommended)}>
                   <Download size={14} /> Install recommended
                 </button>
               </div>
@@ -341,6 +379,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
                 <button
                   key={s.id}
                   disabled={busy}
+                  title={busy ? WAIT : undefined}
                   onClick={() =>
                     void run(async () => {
                       const res = await api<{ outDir: string; warnings?: string[] }>("setup/scaffold", "POST", { template: s.id });
@@ -364,6 +403,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
                   <button
                     className="primary"
                     disabled={busy}
+                    title={busy ? WAIT : undefined}
                     onClick={() => void run(() => launch("setup/starters/render", { dir: starter.dir, ...(projectId ? { projectId } : {}) }))}
                   >
                     <Play size={14} /> Render test plate
@@ -379,19 +419,10 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
 
         {tab !== "clients" && rows.map(toolRow)}
 
-        {tab === "core" && report && report.encoders.length > 0 && (
+        {tab === "core" && report && report.encoders.length > 0 && !rows.some((t) => t.id === "hw-encoders") && (
           <article className="setup-card">
-            <strong>Hardware encoders</strong>
-            {report.encoders.map((e) => (
-              <div className="between setup-encoder" key={e.id}>
-                <span>{e.name}</span>
-                <StatusPill
-                  status={e.usable ? "ok" : e.compiled.length ? "broken" : "not_applicable"}
-                  label={e.usable ? "Works" : e.compiled.length ? "Built in, not working" : "Not in this FFmpeg"}
-                />
-              </div>
-            ))}
-            <small>{report.computeTips.local}</small>
+            <strong>Hardware video encoders</strong>
+            {encoderList()}
           </article>
         )}
 
@@ -401,7 +432,11 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
               <strong>Connect your AI</strong>
               <p>Adds the Vibe Edit MCP server to each app in its own config format and installs the editing skills. Files are backed up first.</p>
               <div className="toolbar">
-                <button className="primary" disabled={busy || !detectedOpen} onClick={() => void run(() => askConnect("detected", "every detected app"))}>
+                <button
+                  className="primary"
+                  disabled={!detectedOpen}
+                  title={detectedOpen ? undefined : "Every app found on this computer is already connected"}
+                  onClick={() => void run(() => askConnect("detected", "every detected app"))}>
                   <Plug size={14} /> Connect detected ({detectedOpen})
                 </button>
                 <button onClick={() => void run(() => copy(report.setupPrompt, "Setup prompt copied"))}>

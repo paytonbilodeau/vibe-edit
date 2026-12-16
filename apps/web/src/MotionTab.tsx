@@ -14,6 +14,7 @@ import {
   Music,
   Scissors,
   Captions,
+  Pencil,
 } from "lucide-react";
 import type {
   FrameMark,
@@ -26,8 +27,8 @@ import { Player } from "./Player";
 import { Choices, Empty } from "./components";
 import { Library } from "./Library";
 import { StyleLab } from "./StyleLab";
-import { Feedback, useNotes } from "./Feedback";
-import { spokenAt } from "./timeline";
+import { Feedback, useNotes, type DraftMarks } from "./Feedback";
+import { typingIn } from "./keys";
 import { EditsView } from "./EditsPanel";
 function paint(
   ctx: CanvasRenderingContext2D,
@@ -80,9 +81,11 @@ function paint(
   }
 }
 export function MotionTab() {
-  const { project } = useStudio(),
+  const { project, launch, endpoint, run, busy, setTab } = useStudio(),
     [view, setView] = useState("Video & feedback"),
     version = project?.versions.find((v) => v.id === project.activeVersionId);
+  const p = project;
+  const openNotes = p && version ? notesForVersion(p, version.id, "review").length : 0;
   return (
     <>
       <div className="subnav finish-nav">
@@ -108,11 +111,43 @@ export function MotionTab() {
           p={project}
           version={version}
         />
-      ) : (
+      ) : p && version && version.stage !== "raw" ? (
         <Empty>
-          Confirm the cut to annotate a mastered video. The motion library and
-          Style Lab are available now.
+          <p>
+            Lock the cut to master the sound and color, then draw notes on the finished video here. Library and Style Lab
+            work now.
+          </p>
+          <div className="toolbar">
+            <button
+              className="primary"
+              disabled={busy || p.cutsPending}
+              title={p.cutsPending ? "Render or reset your cut edits in Review first" : undefined}
+              onClick={() =>
+                void run(() =>
+                  launch(endpoint("lock-cut"), {
+                    micProfile: p.config.micProfile,
+                    colorGrade: p.config.colorGrade,
+                    colorPreset: p.config.colorPreset || undefined,
+                    colorLook: p.config.colorLook || undefined,
+                    fromLog: p.config.fromLog || undefined,
+                    targetLufs: p.config.targetLufs,
+                    customLutPath: p.config.customLutPath || undefined,
+                  }),
+                )
+              }
+            >
+              Lock and master
+            </button>
+            <button onClick={() => setTab("review")}>Back to Review</button>
+            {openNotes > 0 && (
+              <small>
+                {openNotes} review note{openNotes === 1 ? "" : "s"} not applied
+              </small>
+            )}
+          </div>
         </Empty>
+      ) : (
+        <Empty>Make the first cut, then lock it to finish here. Library and Style Lab work now.</Empty>
       )}
     </>
   );
@@ -140,7 +175,7 @@ function MotionStage({
   version: VersionRecord;
 }) {
   const { launch, endpoint, busy, run, job, setError } = useStudio(),
-    { add, remove } = useNotes(p);
+    { remove } = useNotes(p);
   const video = useRef<HTMLVideoElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
     stroke = useRef<FrameMark | null>(null),
@@ -165,7 +200,22 @@ function MotionStage({
       scopes?: { histogram: { luma: number[] } };
     } | null>(null),
     [lookPreset, setLookPreset] = useState(p.config.colorPreset || "warm_editorial"),
-    [musicPath, setMusicPath] = useState("");
+    [musicPath, setMusicPath] = useState(""),
+    [drawing, setDrawing] = useState(false),
+    [draft, setDraft] = useState<DraftMarks | null>(null),
+    [focusSignal, setFocusSignal] = useState(0);
+  // Escape leaves draw mode, unless the user is typing in a field.
+  useEffect(() => {
+    if (!drawing) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || typingIn(e.target) || document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      stroke.current = null;
+      setDrawing(false);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [drawing]);
 
   useEffect(() => {
     let active = true;
@@ -184,7 +234,8 @@ function MotionStage({
       Math.abs(n.timestampSec - time) < 0.5 / (version.fps || 30) &&
       !n.resolvedInVersion,
   );
-  const marks = frameNotes.flatMap((n) => n.marks);
+  const onDraftFrame = draft && Math.abs(draft.at - time) < 0.5 / (version.fps || 30);
+  const marks = [...frameNotes.flatMap((n) => n.marks), ...(onDraftFrame ? draft.marks : [])];
   function redraw() {
     const c = canvas.current;
     if (!c) return;
@@ -211,9 +262,9 @@ function MotionStage({
   function down(e: PointerEvent<HTMLCanvasElement>) {
     const v = video.current;
     if (
+      !drawing ||
       !v ||
       v.readyState < 2 ||
-      busy ||
       saving.current ||
       stroke.current ||
       e.button !== 0
@@ -263,29 +314,21 @@ function MotionStage({
         h: Math.abs(a.y - b.y),
       };
     }
-    saving.current = true;
-    void run(async () => {
-      try {
-        ctx.drawImage(v, 0, 0, capture.width, capture.height);
-        paint(ctx, [m], capture.width, capture.height);
-        await add({
-          versionId: version.id,
-          tab: "motion",
-          timestampSec: at,
-          spokenQuote: spokenAt(p, at, version),
-          text:
-            "Review this " +
-            (m.kind === "point" ? "pin" : m.kind) +
-            " annotation.",
-          category: "motion",
-          marks: [m],
-          annotatedPngDataUrl: capture.toDataURL("image/png"),
-        });
-      } finally {
-        saving.current = false;
-        redraw();
-      }
-    });
+    // Marks on one frame gather into one draft note. The note box takes focus so the
+    // user can say what is wrong; nothing is queued until they do.
+    const sameFrame = draft && Math.abs(draft.at - at) < 0.5 / (version.fps || 30);
+    const all = [...(sameFrame ? draft.marks : []), m];
+    let png: string | undefined;
+    try {
+      ctx.drawImage(v, 0, 0, capture.width, capture.height);
+      paint(ctx, all, capture.width, capture.height);
+      png = capture.toDataURL("image/png");
+    } catch {
+      png = undefined;
+    }
+    setDraft({ at: sameFrame ? draft.at : at, marks: all, png });
+    setFocusSignal((n) => n + 1);
+    redraw();
   }
   const qa = version.qa,
     metrics = qa?.audioMetrics || p.audioMetrics,
@@ -315,10 +358,24 @@ function MotionStage({
           <h2>{p.name}</h2>
           <code>{version.id}</code>
         </header>
-        <div className="toolbar ink-tools">
+        <div className={"toolbar ink-tools" + (drawing ? " drawing" : "")}>
+          <button
+            className={drawing ? "primary" : ""}
+            aria-pressed={drawing}
+            title={drawing ? "Stop drawing (Esc)" : "Mark the frame, then say what is wrong"}
+            onClick={() => {
+              setDrawing((d) => !d);
+              video.current?.pause();
+            }}
+          >
+            <Pencil size={15} />
+            {drawing ? "Done drawing" : "Draw on frame"}
+          </button>
+          {drawing && (
+            <>
           {(
             [
-              ["freehand", PenLine, "Draw"],
+              ["freehand", PenLine, "Pen"],
               ["circle", Circle, "Circle"],
               ["box", Square, "Box"],
               ["arrow", MoveUpRight, "Arrow"],
@@ -348,24 +405,32 @@ function MotionStage({
             ))}
           </div>
           <button
-            disabled={busy || !frameNotes.length}
-            onClick={() =>
-              void run(() => remove(frameNotes[frameNotes.length - 1].id))
-            }
+            disabled={!draft?.marks.length && (busy || !frameNotes.length)}
+            title={draft?.marks.length ? "Remove the last mark" : "Remove the last note on this frame"}
+            onClick={() => {
+              if (draft?.marks.length) {
+                const rest = draft.marks.slice(0, -1);
+                setDraft(rest.length ? { ...draft, marks: rest, png: undefined } : null);
+              } else void run(() => remove(frameNotes[frameNotes.length - 1].id));
+            }}
           >
             <Undo2 size={15} />
             Undo
           </button>
           <button
-            disabled={busy || !frameNotes.length}
-            onClick={() =>
-              void run(async () => {
-                for (const n of frameNotes) await remove(n.id);
-              })
-            }
+            disabled={!draft?.marks.length && (busy || !frameNotes.length)}
+            onClick={() => {
+              setDraft(null);
+              if (frameNotes.length)
+                void run(async () => {
+                  for (const n of frameNotes) await remove(n.id);
+                });
+            }}
           >
             Clear frame
           </button>
+            </>
+          )}
         </div>
         <Player
           project={p}
@@ -377,7 +442,7 @@ function MotionStage({
           onPlayingChange={setPlaying}
           overlay={
             <canvas
-              className={"draw-overlay" + (playing ? " playing-hide" : "")}
+              className={"draw-overlay" + (playing ? " playing-hide" : "") + (drawing ? " drawing" : "")}
               ref={canvas}
               width={version.width || 1280}
               height={version.height || 720}
@@ -672,6 +737,9 @@ function MotionStage({
         version={version}
         tab="motion"
         anchor={anchor}
+        draft={draft}
+        clearDraft={() => setDraft(null)}
+        focusSignal={focusSignal}
         freeze={() => {
           video.current?.pause();
           setAnchor(video.current?.currentTime || 0);
@@ -687,7 +755,7 @@ function MotionStage({
             )
           }
         >
-          Apply Queued Feedback
+          Apply {ids.length} note{ids.length === 1 ? "" : "s"}
         </button>
       </div>}
       </aside>

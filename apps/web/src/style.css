@@ -921,8 +921,19 @@ select option {
   width: 100%;
   border: 0;
 }
+/* A 9:16 preview shows the whole portrait frame, centred in the card. */
+.preview-window.portrait {
+  aspect-ratio: 4/3;
+  position: relative;
+}
 .preview-window.portrait iframe {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  height: 100%;
   width: auto;
+  max-width: 100%;
   aspect-ratio: 9/16;
 }
 .preview .transport {
@@ -1240,7 +1251,6 @@ html[data-keyboard="true"] *::before {
 }
 .safe-guide {
   position: absolute;
-  inset: 0;
   z-index: 3;
   pointer-events: none;
   overflow: hidden;
@@ -1867,4 +1877,491 @@ div.check-item {
 }
 .setup-card details pre {
   margin: 8px 0 0;
+}
+
+/* ------------------------------------------------------------------ Studio usability pass */
+.spin {
+  animation: spin 1.1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.job .job-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.job .job-text small {
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 52ch;
+}
+.job .job-time {
+  color: var(--subtle);
+}
+.job.compact {
+  padding: 10px 12px;
+  margin-top: 0;
+}
+.error .error-action {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--ink);
+}
+.error > span {
+  flex: 1;
+}
+.sheet-error {
+  margin: 0 0 14px;
+}
+.notice {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 9px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  color: var(--ink);
+}
+.notes-drop {
+  position: fixed;
+  inset: 12px;
+  z-index: 50;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  border: 2px dashed var(--accent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--canvas) 82%, transparent);
+  color: var(--ink);
+  pointer-events: none;
+  text-align: center;
+}
+.notes-drop span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.dot.working {
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.update-slot:empty {
+  display: none;
+}
+/* Guides show the frame the chosen shape keeps; the rest is dimmed. */
+.video-wrap:has(.safe-guide.cropped) {
+  overflow: hidden;
+}
+.safe-guide.cropped {
+  overflow: visible;
+  outline: 1px dashed rgba(255, 255, 255, 0.75);
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.55);
+}
+.safe-guide.cropped .sg-band,
+.safe-guide.cropped .sg-box {
+  overflow: hidden;
+}
+.sg-crop-label {
+  position: absolute;
+  top: -1px;
+  left: 50%;
+  transform: translate(-50%, -100%);
+  padding: 2px 6px;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 10px;
+  color: #fff;
+  white-space: nowrap;
+}
+.pane-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 4;
+  pointer-events: none;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: rgba(11, 12, 12, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f2f0ef;
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+.screen > .video-wrap {
+  max-width: 100%;
+}
+/* Keep the pane label left of a centered 9:16 crop. */
+.video-wrap:has(.safe-guide.cropped) .pane-badge {
+  max-width: calc(34% - 16px);
+}
+.original-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.original-pill button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  font-size: 10px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  color: inherit;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.compare-select {
+  height: 30px;
+  padding: 0 28px 0 10px;
+  font: inherit;
+  font-size: 12px;
+  border-radius: 7px;
+  border: 1px solid var(--edge);
+  background: var(--chrome);
+  color: var(--ink);
+  max-width: 34ch;
+}
+.draw-overlay {
+  pointer-events: none;
+}
+.draw-overlay.drawing {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.ink-tools.drawing {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.draft-marks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+  color: var(--ink);
+  font-size: 12px;
+}
+.slash-menu {
+  display: grid;
+  gap: 2px;
+  margin-top: 6px;
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--raised, var(--surface));
+}
+.slash-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-start;
+  border: 0;
+  background: none;
+  padding: 6px 8px;
+  font-size: 12px;
+  text-align: left;
+}
+.slash-menu button[aria-selected="true"] {
+  background: var(--selected, color-mix(in srgb, var(--accent) 14%, transparent));
+}
+.slash-menu code {
+  color: var(--accent);
+  min-width: 13ch;
+}
+.slash-menu small {
+  padding: 6px 8px;
+  color: var(--subtle);
+}
+.form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--warn);
+}
+.other-notes {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.other-notes > strong {
+  font-size: 12px;
+  color: var(--muted);
+}
+.note-row.other p {
+  margin: 2px 0 0;
+  font-size: 13px;
+}
+.note-row.other button {
+  white-space: nowrap;
+  font-size: 12px;
+}
+.applied-notes {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.applied-notes p {
+  margin: 4px 0;
+}
+/* Review: side panel scrolls on its own with a visible bar and a fade at the bottom. */
+.review-grid .audit {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  align-self: start;
+}
+.audit .side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: auto;
+  scrollbar-gutter: stable;
+}
+/* One column that never grows past the panel. */
+.audit .side-scroll .stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.audit .side-scroll::after {
+  content: "";
+  position: sticky;
+  bottom: 0;
+  display: block;
+  height: 26px;
+  margin-top: -26px;
+  background: linear-gradient(transparent, var(--surface));
+  pointer-events: none;
+}
+.side-tabs {
+  margin-left: auto;
+}
+.side-tabs button {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.run-actions {
+  align-items: center;
+}
+.lock-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lock-group small,
+.span-toolbar small,
+.toolbar > small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.version-strip > button.active-version code::after {
+  content: " ·";
+  color: var(--accent);
+}
+.preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  font-size: 13px;
+}
+.preview-bar > span {
+  flex: 1;
+  min-width: 24ch;
+}
+.preview-bar small {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+.preview-bar button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.span-toolbar code {
+  color: var(--ink);
+}
+.join-results {
+  display: grid;
+  gap: 8px;
+  margin: 10px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--chrome);
+}
+.join-results .between button {
+  padding: 2px 6px;
+}
+.join-row {
+  display: grid;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.join-row p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.join-row .toolbar {
+  padding: 4px 0 0;
+  gap: 6px;
+}
+.join-row .toolbar button {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+.audit-row .parts {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.audit-row .parts summary {
+  cursor: pointer;
+}
+.part-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.part-row small {
+  flex: 1;
+}
+.part-row button {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.transcript-tools small,
+.transcript-words + small {
+  color: var(--muted);
+}
+.transcript-tools button {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+.transcript-words button.removed {
+  color: var(--subtle);
+  opacity: 0.75;
+}
+.transcript-words button.removed del {
+  text-decoration-thickness: 1.5px;
+}
+.transcript-words.editing button {
+  outline: 1px dashed color-mix(in srgb, var(--accent) 40%, transparent);
+  outline-offset: -1px;
+}
+.transcript-words .word-edit {
+  padding: 2px 4px;
+  font: inherit;
+  width: auto;
+}
+.replace-form {
+  display: flex;
+  gap: 6px;
+}
+.replace-form input {
+  flex: 1;
+  min-width: 0;
+}
+.lab-notice {
+  margin: 0;
+  font-size: 12px;
+  color: var(--accent);
+}
+.panel.drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+}
+.setup-log {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.setup-activity {
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--ink);
+}
+.setup-wait {
+  color: var(--muted);
+}
+.setup-encoders {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+.setting-help {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.source .player .video-wrap,
+.source .player .video-wrap > video {
+  max-height: min(400px, 40vh);
+}
+.confirm-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.confirm-inline small {
+  color: var(--warn);
+  font-size: 12px;
+}
+.final-ready {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  font-size: 13px;
+}
+.final-ready > span {
+  flex: 1;
+}
+.final-ready .button-link.primary {
+  color: #fbfeff;
+}
+.import-error {
+  margin: 12px 0 0;
+}
+.import-error button {
+  background: none;
+  border: 0;
+  color: inherit;
+  font-size: 16px;
+  padding: 0 4px;
 }

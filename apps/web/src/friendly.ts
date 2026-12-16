@@ -46,6 +46,13 @@ export function friendlyError(message: string): FriendlyError {
     const name = /whisper/i.test(tool) ? "a speech model" : /python/i.test(tool) ? "the Vibe Edit Python environment" : tool.replace(/^ffmpeg$/i, "FFmpeg").replace(/^ffprobe$/i, "FFprobe").replace(/^blender$/i, "Blender").replace(/^hyperframes$/i, "HyperFrames").replace(/^playwright$/i, "Playwright");
     return { text: `This needs ${name}, which is not installed. Open Setup to install it.`, action: "setup", raw };
   }
+  if (/^(claude|codex|antigravity|cursor|grok) exited \d+|ACP process exited early|has no headless runner/i.test(m))
+    return {
+      text:
+        "Your AI client stopped before it applied the notes. Open it once to check you are signed in, or pick another client in Setup > AI clients, then try again.",
+      action: "setup",
+      raw,
+    };
   if (/Local service returned 5\d\d|Failed to fetch|NetworkError|ECONNREFUSED/i.test(m))
     return { text: "The Vibe Edit service is not answering. Restart Vibe Edit, then try again.", raw };
   return { text: m, raw };

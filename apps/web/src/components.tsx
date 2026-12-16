@@ -1,6 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { JobStatus } from "@vibe-edit/shared";
 import { X, CircleCheck, CircleAlert, LoaderCircle } from "lucide-react";
 import { useStudio } from "./studio";
+import { elapsed } from "./format";
 export function Sheet({
   title,
   close,
@@ -47,34 +49,72 @@ export function Sheet({
     </dialog>
   );
 }
-export function Progress() {
-  const { job, id, cancelJob, run } = useStudio();
-  if (!job || (job.kind !== "setup_tool" && job.projectId !== id)) return null;
-  if (job.status === "succeeded" && job.kind !== "export_nle") return null;
+/** Seconds since a job started, ticking once a second while it runs. */
+export function useElapsed(job?: JobStatus) {
+  const [now, setNow] = useState(() => Date.now());
+  const running = job?.status === "running" || job?.status === "queued";
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running]);
+  if (!job) return 0;
+  const end = job.finishedAt ? Date.parse(job.finishedAt) : now;
+  return Math.max(0, (end - Date.parse(job.startedAt)) / 1000);
+}
+/** The last useful log line, so a long step shows that it is still moving. */
+export function latestLine(job?: JobStatus) {
+  const line = [...(job?.logs ?? [])].reverse().find((l) => l.trim() && !/^\s*[━─=#.\s]+$/.test(l));
+  return line ? line.trim().slice(0, 140) : "";
+}
+export function JobBar({ job, compact = false }: { job: JobStatus; compact?: boolean }) {
+  const { cancelJob, run, stopping } = useStudio();
   const active = job.status === "running" || job.status === "queued";
+  const isStopping = active && !!stopping[job.id];
+  const seconds = useElapsed(job);
+  const line = latestLine(job);
+  const label = isStopping
+    ? "Stopping…"
+    : job.status === "cancelled"
+      ? stopping[job.id]
+        ? "Stopped"
+        : "Cancelled"
+      : job.stageLabel;
+  return (
+    <div className={"job" + (compact ? " compact" : "")} role="status" data-status={job.status}>
+      {job.status === "succeeded" ? (
+        <CircleCheck size={16} />
+      ) : job.status === "failed" || job.status === "cancelled" ? (
+        <CircleAlert size={16} />
+      ) : (
+        <LoaderCircle size={16} className="spin" />
+      )}
+      <div className="job-text">
+        <span>{label}</span>
+        {active && !compact && line && line !== job.stageLabel && <small title={line}>{line}</small>}
+      </div>
+      {(active || job.status === "succeeded") && (
+        <>
+          <progress max={100} value={job.progressPct} />
+          <code>{Math.round(job.progressPct)}%</code>
+        </>
+      )}
+      {active && <code className="job-time" title="Time since this step started">{elapsed(seconds)}</code>}
+      {active && !isStopping && (
+        <button type="button" className="job-cancel" onClick={() => void run(() => cancelJob(job))}>
+          Cancel
+        </button>
+      )}
+    </div>
+  );
+}
+export function Progress() {
+  const { job } = useStudio();
+  if (!job) return null;
+  if (job.status === "succeeded" && job.kind !== "export_nle") return null;
   return (
     <>
-      <div className="job" role="status">
-        {job.status === "succeeded" ? (
-          <CircleCheck size={16} />
-        ) : job.status === "failed" || job.status === "cancelled" ? (
-          <CircleAlert size={16} />
-        ) : (
-          <LoaderCircle size={16} />
-        )}
-        <span>{job.stageLabel}</span>
-        <progress max={100} value={job.progressPct} />
-        <code>{Math.round(job.progressPct)}%</code>
-        {active && (
-          <button
-            type="button"
-            className="job-cancel"
-            onClick={() => void run(cancelJob)}
-          >
-            Cancel
-          </button>
-        )}
-      </div>
+      <JobBar job={job} />
       {job.kind === "export_nle" &&
         job.status === "succeeded" &&
         !!job.logs.length && (

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { MotionBeat, MotionTemplate } from "@vibe-edit/shared";
-import { api, useStudio, timecode, editable } from "./studio";
+import { api, useStudio, timecode } from "./studio";
+import { ignoreShortcut } from "./keys";
+import { categoryLabel } from "./format";
 import { Choices, Sheet } from "./components";
 import { PreviewCard } from "./PreviewCard";
 type Sound = {
@@ -87,7 +89,7 @@ export function Library() {
                 aria-pressed={category === c}
                 onClick={() => setCategory(c)}
               >
-                {c}
+                {c === "All" ? c : categoryLabel(c)}
               </button>
             ))}
           </div>
@@ -100,7 +102,7 @@ export function Library() {
                   <div className="inset">
                     <div className="between">
                       <h3>{t.name}</h3>
-                      <small className="tag">{t.category}</small>
+                      <small className="tag">{categoryLabel(t.category)}</small>
                     </div>
                     <p>{t.whenToUse}</p>
                     <div className="segments">
@@ -328,15 +330,7 @@ function SoundAudition() {
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (
-        editable(e.target) ||
-        !sound ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        e.repeat
-      )
-        return;
+      if (!sound || e.repeat || ignoreShortcut(e)) return;
       if (e.key === " " || e.key.toLowerCase() === "v") {
         e.preventDefault();
         void run(() => listen(e.key !== " "));

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Check, Film, SlidersHorizontal } from "lucide-react";
 import type {
   ProjectConfig,
@@ -9,6 +9,7 @@ import type {
 import { useStudio, timecode } from "./studio";
 import { Choices } from "./components";
 import { ImportSource } from "./ImportSource";
+import { Player } from "./Player";
 
 const microphones: [Exclude<MicProfile, "off">, string, string][] = [
   ["no_mic", "No mic", "Phone / laptop"],
@@ -24,19 +25,19 @@ const cuts: [CutLevel, string, string, string][] = [
     "tight",
     "Tight",
     "Short-form",
-    "Articulation-safe tight pacing: trims dead air, breaths, and mistakes while protecting trailing word endings and consonant releases.",
+    "Fast pace for shorts. Removes pauses, breaths and retakes without clipping words.",
   ],
   [
     "balanced",
     "Balanced",
     "Long-form",
-    "Trims dead air and picks the cleanest take while keeping natural pauses and breaths. Best default for YouTube.",
+    "Natural pace for longer videos. Removes dead air and keeps the cleanest take, with short pauses and breaths left in.",
   ],
   [
     "conservative",
     "Conservative",
     "Mistakes only",
-    "Only removes long dead air and spoken retakes like \"cut cut\" or \"full stop restart\".",
+    "Keeps natural pauses and breaths. Removes only long silences and retakes you call out, like \"cut cut\".",
   ],
 ];
 
@@ -116,6 +117,8 @@ function MicArt({ type }: { type: MicProfile }) {
 
 export function SubmitTab({ newProject }: { newProject: () => void }) {
   const { project, patch, launch, endpoint, busy, run } = useStudio();
+  const video = useRef<HTMLVideoElement>(null);
+  const [time, setTime] = useState(0);
   if (!project) return <ImportSource />;
   const cfg = project.config;
   function change(value: Partial<ProjectConfig>) {
@@ -126,7 +129,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
       <div className="page-title">
         <div>
           <h1>Set up your cut</h1>
-          <p>Choose a pace. Review every cut and take before applying sound and color.</p>
+          <p>Choose a pace and run the first cut. Sound and color come after you review it.</p>
         </div>
       </div>
       <div className="submit-grid">
@@ -136,13 +139,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
             <h2>Source footage</h2>
           </header>
 
-          <video
-            key={project.sourceVideoUrl}
-            className="source-video"
-            src={project.sourceVideoUrl}
-            controls
-            preload="metadata"
-          />
+          <Player key={project.sourceVideoUrl} project={project} video={video} time={time} onTime={setTime} simple />
           <div className="source-details">
             <h3>{project.name}</h3>
             <div className="badges">
@@ -168,7 +165,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
           </header>
           <fieldset disabled={busy}>
             <div className="setting">
-              <h3>Pacing</h3>
+              <h3>Pace</h3>
               <div className="cut-grid">
                 {cuts.map(([v, name, sub]) => (
                   <button
@@ -201,6 +198,23 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                 </label>
               </div>
             </div>
+          </fieldset>
+          <div className="run-bar">
+            <small>
+              {project?.cutsPending ? "Review your pending edits first" : "Source ready. Review every cut before sound and color."}
+            </small>
+            <button
+              className="primary"
+              disabled={!project || busy || project.cutsPending}
+              title={project.cutsPending ? "Render or reset your edits in Review first" : undefined}
+              onClick={() =>
+                void run(() => launch(endpoint("first-cut"), { config: cfg }))
+              }
+            >
+              Run First Cut <ArrowRight size={16} />
+            </button>
+          </div>
+          <fieldset disabled={busy}>
             <details className="finish-options">
               <summary>
                 Audio &amp; color{" "}
@@ -250,14 +264,18 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                       change({ useAuphonicIfConfigured: e.target.checked })
                     }
                   />
-                  Send audio to Auphonic using my key
+                  Clean the voice with Auphonic (optional, paid)
                 </label>
+                <small className="setting-help">
+                  Needs your own Auphonic key, set as AUPHONIC_API_KEY before Vibe Edit starts. Without a key the
+                  built-in cleanup runs.
+                </small>
               </div>
               <div className="setting">
                 <div className="between">
                   <h3>Color grade</h3>
-                  <small className="tag">15 Log Curves + HDR</small>
                 </div>
+                <small className="setting-help">Log and HDR footage is found and turned into normal color first.</small>
                 <Choices<ColorGradeLevel>
                   label="Grade intensity"
                   items={[
@@ -311,20 +329,6 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
               </div>
             </details>
           </fieldset>
-          <footer className="run-bar">
-            <small>
-              {project?.cutsPending ? "Review your pending edits first" : project ? "Source ready" : "Waiting for a video"}
-            </small>
-            <button
-              className="primary"
-              disabled={!project || busy || project.cutsPending}
-              onClick={() =>
-                void run(() => launch(endpoint("first-cut"), { config: cfg }))
-              }
-            >
-              Run First Cut <ArrowRight size={16} />
-            </button>
-          </footer>
         </section>
       </div>
     </>
