@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { assertReadable } from "./folder-access.js";
 
 const MIME: Record<string, string> = {
   ".mp4": "video/mp4",
@@ -169,6 +170,8 @@ export function timelineRate(nominal: string, average: string): number {
 }
 
 export async function probeMedia(file: string): Promise<MediaInfo> {
+  // A file macOS keeps behind Files and Folders permission fails here in under 2 s with the fix, not in a probe timeout.
+  await assertReadable(file);
   const out = await run(process.env.VIBE_FFPROBE ?? "ffprobe", [
     "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file,
   ]);
