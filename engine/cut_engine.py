@@ -1108,6 +1108,11 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
         bars = compute_level_bars(full_db, levels["soundLineDbfs"])
 
     kept = [r for r in ranges if r.get("kept")]
+    # Report floors: an edge is only "in sound" when it is loud next to the speech, never at room-tone levels.
+    speech = bars["speechP85"]
+    touch_db = max(bars["articulation"], speech - AUDIT_TOUCH_BELOW_SPEECH_DB, AUDIT_ABS_FLOOR_DBFS)
+    fric_db = max(bars["fricativeFloor"], speech - AUDIT_FRICATIVE_BELOW_SPEECH_DB, AUDIT_ABS_FLOOR_DBFS)
+    spoken = [w for w in (words or []) if _visible(str(w.get("word", ""))) and float(w["end"]) - float(w["start"]) >= 0.05]
     joins = []
     flagged = 0
     for a, b in zip(kept, kept[1:]):
@@ -1115,19 +1120,37 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
         in_t = float(b["srcStart"])
         out_db = sounddet.level_between(full_db, win, out_t - 0.015, out_t, "max")
         in_db = sounddet.level_between(full_db, win, in_t, in_t + 0.015, "max")
-        out_hf = _hf_ratio(full_db, hf_db, win, out_t - 0.015, out_t)
-        in_hf = _hf_ratio(full_db, hf_db, win, in_t, in_t + 0.015)
-        issues = []
-        if out_db > bars["articulation"] or (out_db > bars["fricativeFloor"] and out_hf > FRICATIVE_RATIO):
-            issues.append(f"outgoing edge touches sound ({out_db:.1f} dBFS)")
-        if in_db > bars["articulation"] or (in_db > bars["fricativeFloor"] and in_hf > FRICATIVE_RATIO):
-            issues.append(f"incoming edge touches sound ({in_db:.1f} dBFS)")
-        if words:
-            for w in words:
+        continuous = abs(in_t - out_t) <= 0.005  # nothing removed: the sound runs on unchanged
+        issues: list[str] = []
+        score = 0.0
+        if not continuous:
+            out_hf = _hf_ratio(full_db, hf_db, win, out_t - 0.015, out_t)
+            in_hf = _hf_ratio(full_db, hf_db, win, in_t, in_t + 0.015)
+            out_in = out_db > touch_db or (out_db > fric_db and out_hf > FRICATIVE_RATIO)
+            in_in = in_db > touch_db or (in_db > fric_db and in_hf > FRICATIVE_RATIO)
+            for w in spoken:
                 if w["start"] + 0.02 < out_t < w["end"] - 0.02:
-                    issues.append(f"splits word '{w['word']}' at outgoing edge")
+                    issues.append(f"cuts off the end of \"{w['word']}\"")
+                    score += 3.0
+                    out_in = False
                 if w["start"] + 0.02 < in_t < w["end"] - 0.02:
-                    issues.append(f"splits word '{w['word']}' at incoming edge")
+                    issues.append(f"cuts into the start of \"{w['word']}\"")
+                    score += 3.0
+                    in_in = False
+            if out_in:
+                issues.append(f"outgoing edge ends in sound ({out_db:.0f} dBFS, speech {speech:.0f})")
+                score += 1.0 + max(0.0, out_db - touch_db) / 10.0
+            if in_in:
+                issues.append(f"incoming edge starts in sound ({in_db:.0f} dBFS, speech {speech:.0f})")
+                score += 1.0 + max(0.0, in_db - touch_db) / 10.0
+            if out_in and in_in and min(out_db, in_db) > speech - 12.0:
+                issues.append("both edges are loud, so the join may click")
+                score += 1.0
+            before = _speech_level(full_db, win, out_t - AUDIT_LEVEL_SPAN_SEC, out_t, levels["soundLineDbfs"])
+            after = _speech_level(full_db, win, in_t, in_t + AUDIT_LEVEL_SPAN_SEC, levels["soundLineDbfs"])
+            if before is not None and after is not None and abs(after - before) > AUDIT_LEVEL_JUMP_DB:
+                issues.append(f"level jumps {after - before:+.0f} dB across the join")
+                score += abs(after - before) / AUDIT_LEVEL_JUMP_DB
         if issues:
             flagged += 1
         joins.append({
@@ -1141,15 +1164,41 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
             "inEdgeDbfs": round(in_db, 1),
             "outStrip": _level_strip(full_db, win, out_t),
             "inStrip": _level_strip(full_db, win, in_t),
+            "continuous": continuous,
             "issues": issues,
+            "score": round(score, 2),
             "clean": not issues,
         })
+    ranked = sorted((j for j in joins if j["issues"]), key=lambda j: -j["score"])[:AUDIT_RANKED]
     return {
         "joinsTotal": len(joins),
         "flaggedCount": flagged,
-        "thresholds": bars,
+        "thresholds": {**bars, "reportTouchDbfs": round(touch_db, 2), "reportFricativeDbfs": round(fric_db, 2)},
         "joins": joins,
+        "ranked": [{"outputSec": j["outputSec"], "rangeIds": [j["leftRangeId"], j["rightRangeId"]],
+                    "score": j["score"], "issue": "; ".join(j["issues"])} for j in ranked],
     }
+
+
+AUDIT_TOUCH_BELOW_SPEECH_DB = 30.0      # edges quieter than speech minus this are not "in sound"
+AUDIT_FRICATIVE_BELOW_SPEECH_DB = 38.0  # soft hiss of s/f/sh counts down to this
+AUDIT_ABS_FLOOR_DBFS = -60.0            # nothing below this is ever reported as sound
+AUDIT_LEVEL_SPAN_SEC = 0.35
+AUDIT_LEVEL_JUMP_DB = 6.0
+AUDIT_RANKED = 10
+
+
+def _visible(text: str) -> bool:
+    return bool(re.sub(r"[\u200b-\u200f\u2060-\u2064\ufeff\u00ad\s]", "", text))
+
+
+def _speech_level(dbs: list[float], win: float, t0: float, t1: float, line: float) -> float | None:
+    """Mean level of the windows above the sound line in [t0, t1], or None when there is no speech."""
+    i0, i1 = max(0, int(t0 / win)), min(len(dbs), int(t1 / win) + 1)
+    vals = [d for d in dbs[i0:i1] if d > line]
+    if len(vals) < max(3, int(0.08 / win)):
+        return None
+    return sum(vals) / len(vals)
 
 
 def check_repeats(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None,

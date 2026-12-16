@@ -125,6 +125,28 @@ class V2CapabilitiesTests(unittest.TestCase):
         audit = cut_engine.audit_joins(self.clip_a, cut["cutRanges"], cut["words"])
         self.assertGreaterEqual(audit["joinsTotal"], 1)
         self.assertIn("|", audit["joins"][0]["outStrip"])
+        self.assertLessEqual(len(audit["ranked"]), 10)
+        self.assertEqual([r["score"] for r in audit["ranked"]], sorted((r["score"] for r in audit["ranked"]), reverse=True))
+
+        # Two kept ranges that touch remove nothing: never a problem, whatever the level there.
+        kept = [r for r in cut["cutRanges"] if r["kept"]][0]
+        mid = round((kept["srcStart"] + kept["srcEnd"]) / 2, 3)
+        split = [{**kept, "id": "x1", "srcEnd": mid}, {**kept, "id": "x2", "srcStart": mid}]
+        quiet = cut_engine.audit_joins(self.clip_a, split, [{"word": "\u200b", "start": mid - 0.1, "end": mid + 0.1}])
+        self.assertTrue(quiet["joins"][0]["continuous"])
+        self.assertEqual(quiet["flaggedCount"], 0)
+
+        # Joins inside a word are named by the word; empty words are ignored.
+        words = [{"word": "hello", "start": 0.5, "end": 0.9}, {"word": "", "start": 1.0, "end": 1.0},
+                 {"word": "world", "start": 1.2, "end": 1.6}]
+        a = 0.7
+        inside = [{"id": "y1", "srcStart": 0.0, "srcEnd": a, "kept": True, "recStart": 0.0, "duration": a},
+                  {"id": "y2", "srcStart": a + 0.3, "srcEnd": a + 1.0, "kept": True, "recStart": a, "duration": 0.7}]
+        flagged = cut_engine.audit_joins(self.clip_a, inside, words)
+        issues = flagged["joins"][0]["issues"]
+        self.assertTrue(any('cuts off the end of "hello"' in i for i in issues), flagged["joins"][0])
+        self.assertFalse(any('""' in i for i in issues), issues)
+        self.assertEqual(flagged["ranked"][0]["outputSec"], flagged["joins"][0]["outputSec"])
         rep = cut_engine.check_repeats(cut["cutRanges"], cut["words"])
         self.assertIn("passed", rep)
 
