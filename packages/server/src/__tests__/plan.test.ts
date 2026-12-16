@@ -201,9 +201,9 @@ describe("edit plan routes", () => {
     assert.equal(created.mix.id, "short");
     assert.deepEqual([created.mix.width, created.mix.height], [180, 320]);
     assert.equal(created.mix.reframe, "face");
-    assert.equal(created.mix.platform, "shorts");
+    assert.equal(created.mix.platform, "all", "vertical mixes default to the zone that fits every app");
     const caps = created.mix.plan.edits.find((e) => e.id === "caps");
-    assert.equal(caps?.params.platform, "shorts");
+    assert.equal(caps?.params.platform, "all");
     assert.equal(caps?.params.maxChars, undefined);
     assert.ok(!created.mix.plan.edits.some((e) => e.status === "rejected"));
 

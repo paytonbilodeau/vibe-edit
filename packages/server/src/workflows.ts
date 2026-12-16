@@ -788,6 +788,29 @@ export async function auditJoins(ctx: Ctx, id: string): Promise<unknown> {
   return runEngine(ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf]);
 }
 
+/** Transcript problems that would show in captions (hidden characters, empty words, missing periods at cuts). */
+export async function checkTranscript(ctx: Ctx, id: string): Promise<TranscriptCheck> {
+  const p = await mustGet(ctx, id);
+  if (!p.words.length) return { count: 0, kinds: {}, issues: [], truncated: false };
+  const dir = await workDir(ctx, id, "transcript-check");
+  const wf = path.join(dir, "words.json");
+  const rf = path.join(dir, "ranges.json");
+  await fs.writeFile(wf, JSON.stringify({ words: p.words }));
+  await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges }));
+  try {
+    return await runEngine<TranscriptCheck>(ctx.paths, "captions", ["check", "--words", wf, ...(p.cutRanges.length ? ["--ranges", rf] : [])]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export interface TranscriptCheck {
+  count: number;
+  kinds: Record<string, number>;
+  issues: { index: number; word: string; startSec: number; kind: string; message: string; fix: string }[];
+  truncated: boolean;
+}
+
 export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45): Promise<unknown> {
   const p = await mustGet(ctx, id);
   if (!p.cutRanges.length) throw new Error("run the first cut before checking repeats");

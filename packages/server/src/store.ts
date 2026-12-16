@@ -302,6 +302,7 @@ export class ProjectStore extends EventEmitter {
         cutMap: input.cutMap ?? (isCut ? undefined : p.versions.find((v) => v.id === p.activeVersionId)?.cutMap),
         resolvesNoteIds: input.resolvesNoteIds ?? [],
         qa: input.qa,
+        ...(input.qa && !input.qa.passed ? { needsFix: input.qa.failures?.length ? input.qa.failures : ["QA check failed"] } : {}),
         createdAt: new Date().toISOString(),
       };
       if (isCut) {

@@ -497,14 +497,19 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions. Returns how many words changed; read the result with vibe_get_transcript.",
+    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Indexes refer to the transcript before this call, so several edits can come from one vibe_get_transcript read. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
         z.object({
+          op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional()
+            .describe("replace (default); delete; insert text before/after index; merge count words; split a token with spaces"),
           index: z.number().int().min(0).optional(),
           find: z.string().min(1).optional(),
-          replace: z.string(),
+          replace: z.string().optional().describe("New text. Empty deletes the word; text with spaces splits it into timed words."),
+          text: z.string().min(1).max(200).optional().describe("Word(s) to insert"),
+          position: z.enum(["before", "after"]).optional(),
+          count: z.number().int().min(1).max(50).optional(),
           startSec: z.number().min(0).optional(),
           endSec: z.number().min(0).optional(),
         }),
@@ -512,7 +517,7 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: write("Fix transcript", true),
     handler: async (api, a) => {
-      const res = await api.request<{ project: ProjectState; changed: number }>(
+      const res = await api.request<{ project: ProjectState; changed: number; applied?: string[]; skipped?: string[] }>(
         "PATCH",
         `/api/projects/${enc(String(a.projectId))}/transcript`,
         { replacements: a.replacements },
@@ -520,10 +525,30 @@ const CORE_TOOLS: ToolDef[] = [
       return {
         projectId: res.project.id,
         changed: res.changed,
+        applied: res.applied ?? [],
+        skipped: res.skipped ?? [],
         wordCount: res.project.words.length,
         next: res.changed
-          ? "Check the words with vibe_get_transcript, then burn or export captions."
+          ? "Check the words with vibe_check_transcript, then burn or export captions."
           : "No words matched. Use vibe_search_transcript or vibe_get_transcript to find the right index or spelling.",
+      };
+    },
+  },
+  {
+    name: "vibe_check_transcript",
+    description: "List transcript problems that would show in captions, with word indexes and a one-line fix each: hidden characters, empty words, two words in one slot, a comma before a capital at a cut, a missing period where a sentence ends at a cut or pause, and words that were hard to hear. Run it before rendering captions.",
+    inputSchema: { projectId: id },
+    annotations: read("Check transcript"),
+    handler: async (api, a) => {
+      const res = await api.request<{ count: number; kinds: Record<string, number>; issues: unknown[]; truncated: boolean }>(
+        "GET",
+        `/api/projects/${enc(String(a.projectId))}/transcript/check`,
+      );
+      return {
+        ...res,
+        next: res.count
+          ? "Apply the fixes with vibe_fix_transcript (all edits in one call), then check again."
+          : "The transcript is ready for captions.",
       };
     },
   },

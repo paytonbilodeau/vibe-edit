@@ -46,7 +46,7 @@ from typing import Any
 
 from engine import captions, color_grade, inspect_media, motion_render
 from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log,
-                           missing_filter, probe, progress, require_filter, video_encoder_args)
+                           measure_loudness, missing_filter, probe, progress, require_filter, video_encoder_args)
 from engine.cut_engine import drop_subframe_keeps
 
 SR = 48000
@@ -105,6 +105,55 @@ def _rate_str(rate: Fraction) -> str:
 
 def _db(gain_db: float) -> float:
     return 10.0 ** (gain_db / 20.0)
+
+
+# Music beds and effects sit this many LU under the voice unless an edit sets gainDb.
+LU_UNDER_VOICE = 27.0
+FINAL_TP_LIMIT = "alimiter=limit=-2dB:attack=5:release=50:level=disabled:latency=true"
+
+
+def _cached_lufs(path: Path, cache: Path) -> float:
+    """Integrated loudness of a file, cached by path, size and modified time."""
+    st = path.stat()
+    key = hashlib.sha1(f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+    spot = cache / f"lufs-{key}.json"
+    if spot.is_file():
+        try:
+            return float(json.loads(spot.read_text())["lufs"])
+        except (OSError, ValueError, KeyError):
+            pass
+    lufs = float(measure_loudness(path)["integratedLufs"])
+    try:
+        spot.write_text(json.dumps({"lufs": lufs}))
+    except OSError:
+        pass
+    return lufs
+
+
+def voice_lufs(ctx: "Ctx") -> float:
+    """Loudness of the dialogue: given by the plan, the target for a locked master, else measured."""
+    audio = ctx.doc.get("audio") or {}
+    if isinstance(audio.get("voiceLufs"), (int, float)):
+        return float(audio["voiceLufs"])
+    if ctx.doc.get("media") == "master":
+        return _num(audio.get("targetLufs"), -16.0)
+    return _cached_lufs(ctx.media, ctx.cache)
+
+
+def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float) -> float:
+    """File gain that puts a music or effect file lu_under LU below the voice."""
+    lufs = _cached_lufs(path, ctx.cache)
+    if lufs <= -69.0:
+        return 0.0
+    return max(-60.0, min(24.0, voice_lufs(ctx) - lu_under - lufs))
+
+
+def _layer_gain(ctx: "Ctx", params: dict[str, Any], path: Path, default_db: float) -> tuple[float, bool]:
+    """(gain in dB, relative) for a music or sfx edit: gainDb wins, else luUnderVoice (default 27 LU)."""
+    if params.get("gainDb") is not None and params.get("luUnderVoice") is None:
+        return _num(params.get("gainDb"), default_db), False
+    lu = max(6.0, min(40.0, _num(params.get("luUnderVoice"), LU_UNDER_VOICE)))
+    return relative_gain_db(ctx, path, lu), True
 
 
 def _hex(color: Any, default: str) -> str:
@@ -443,6 +492,14 @@ class Ctx:
     def fps(self) -> float:
         return float(self.rate)
 
+    @property
+    def layout(self) -> str:
+        """Output channel layout: the plan's audio.channels, else mono for a mono (single mic) source."""
+        want = str((self.doc.get("audio") or {}).get("channels") or "")
+        if want in ("mono", "stereo"):
+            return want
+        return "mono" if int(self.info.get("channels") or 0) <= 1 else "stereo"
+
     def media_time(self, t: float) -> float:
         if not self.master_map:
             return t
@@ -777,6 +834,11 @@ def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
     for p in tl.pieces:
         p.media0, p.media1 = ctx.media_time(p.src0), ctx.media_time(p.src1)
     plan = Plan(ctx, tl, edits, skipped=list(tl.skipped), notes=list(tl.notes))
+    src_fps = float(ctx.info.get("fps") or 0.0)
+    if ctx.doc.get("fps") and src_fps and abs(src_fps - ctx.fps) > 0.01:
+        plan.notes.append({"id": None, "note": (
+            f"The plan renders at {ctx.fps:.3f} fps but the source is {src_fps:.3f} fps; "
+            "frames will be repeated or dropped. Leave fps out to keep the source rate.")})
     skipped_ids = {s["id"] for s in plan.skipped}
     for e in edits:
         eid = e.get("id")
@@ -1404,7 +1466,9 @@ def _ffmpeg_with_fallback(build: Any) -> None:
 def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, wav: Path | None = None,
                 range_sec: tuple[float, float] | None = None, preview_height: int | None = None,
                 include_proposed: bool = False, cache: Path | None = None, force: tuple[str, ...] = (),
-                exclude: tuple[str, ...] = (), quiet: bool = False, layout_out: Path | None = None) -> dict[str, Any]:
+                exclude: tuple[str, ...] = (), quiet: bool = False, layout_out: Path | None = None,
+                target_lufs: float | None = None) -> dict[str, Any]:
+    """Render the plan in one pass. With target_lufs, the encoded mix is measured and corrected to it."""
     with tempfile.TemporaryDirectory(prefix="vibe-compose-") as tmpd:
         tmp = Path(tmpd)
         ctx = make_ctx(doc, source, cache, tmp, preview_height)
@@ -1414,7 +1478,45 @@ def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, w
         if not quiet:
             progress(10, f"Planned {len(plan.resolved)} edits on {len(plan.tl.pieces)} pieces")
         result = _render(plan, out, wav, range_sec, quiet, layout_out)
+        if target_lufs is not None and probe(out)["hasAudio"]:
+            result["loudness"] = correct_loudness(out, wav, float(target_lufs), tmp, quiet)
     return result
+
+
+def correct_loudness(out: Path, wav: Path | None, target: float, tmp: Path, quiet: bool = True,
+                     passes: int = 2) -> dict[str, Any]:
+    """Measure the encoded mix and fix it to the target: constant gain, then a limiter for true-peak headroom.
+
+    The picture is copied, never re-encoded. Up to two passes; the result reports the final measurement.
+    """
+    m = measure_loudness(out)
+    first = dict(m)
+    total = 0.0
+    n = 0
+    while n < passes and (abs(m["integratedLufs"] - target) > 0.5 or m["truePeakDbtp"] > -1.0):
+        if m["integratedLufs"] <= -69.0:
+            break
+        gain = target - m["integratedLufs"]
+        n += 1
+        if not quiet:
+            progress(97, f"Loudness pass {n}: {m['integratedLufs']:.1f} LUFS to {target:.0f} LUFS")
+        af = f"volume={gain:.3f}dB,{FINAL_TP_LIMIT}"
+        fixed = tmp / f"loud-{n}{out.suffix}"
+        info = probe(out)
+        ffmpeg(["-i", str(out), "-map", "0:v:0?", "-map", "0:a:0", "-c:v", "copy", "-af", af,
+                "-ar", str(info.get("sampleRate") or SR), *audio_encoder_args("320k"),
+                "-movflags", "+faststart", str(fixed)])
+        fixed.replace(out)
+        if wav and wav.is_file():
+            wfixed = tmp / f"loud-{n}.wav"
+            ffmpeg(["-i", str(wav), "-af", af, "-c:a", "pcm_s24le", str(wfixed)])
+            wfixed.replace(wav)
+        total += gain
+        m = measure_loudness(out)
+    return {"targetLufs": target, "integratedLufs": round(m["integratedLufs"], 2),
+            "truePeakDbtp": round(m["truePeakDbtp"], 2), "beforeLufs": round(first["integratedLufs"], 2),
+            "gainDb": round(total, 2), "passes": n,
+            "passed": abs(m["integratedLufs"] - target) <= 1.0 and m["truePeakDbtp"] <= -1.0}
 
 
 def _guard_outputs(ctx: Ctx, *paths: Path | None) -> None:
@@ -1491,11 +1593,11 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     af.append(_atempo(p.speed))
                 if p.mute:
                     af.append("volume=0")
-                af += [f"aresample={SR}", "aformat=sample_fmts=fltp:channel_layouts=stereo"]
+                af += [f"aresample={SR}", f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout}"]
                 src = f"[{alabels[j]}]"
             else:
-                af = [f"aformat=sample_fmts=fltp:channel_layouts=stereo"]
-                src = f"anullsrc=r={SR}:cl=stereo,"
+                af = [f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout}"]
+                src = f"anullsrc=r={SR}:cl={ctx.layout},"
             join_in = tl.joins[i - 1] if i > 0 else None
             join_out = tl.joins[i] if i < len(tl.joins) else None
             fade = 0.005
@@ -1668,7 +1770,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     dur = frames / fps
                     gain = _db(_num(params.get("gainDb"), 0.0))
                     g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                          f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain:.5f},"
+                          f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={gain:.5f},"
                           f"afade=t=in:d=0.03,afade=t=out:st={max(0.0, dur - 0.05):.4f}:d=0.05,"
                           f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{la}]")
                     extra_audio.append(la)
@@ -1756,18 +1858,20 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             in_sec = max(0.0, _num(params.get("inSec"), 0.0))
             loop = ["-stream_loop", "-1"] if params.get("loop", True) else []
             k = g.add_input([*loop, "-ss", f"{in_sec:.6f}", "-i", str(path)])
-            gain = _db(_num(params.get("gainDb"), -14.0))
+            gain_db, relative = _layer_gain(ctx, params, path, -14.0)
+            gain = _db(gain_db)
             fi = max(0.0, min(dur / 2, _num(params.get("fadeInSec"), 1.0)))
             fo = max(0.0, min(dur / 2, _num(params.get("fadeOutSec"), 1.5)))
             lm = g.label("mu")
             chain = (f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                     f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={dur:.6f},atrim=0:{dur:.6f},"
+                     f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},apad=whole_dur={dur:.6f},atrim=0:{dur:.6f},"
                      f"volume={gain:.5f}")
             if fi > 0:
                 chain += f",afade=t=in:d={fi:.3f}"
             if fo > 0:
                 chain += f",afade=t=out:st={dur - fo:.4f}:d={fo:.3f}"
-            mode = str(params.get("duck") or ("words" if all_words else "sidechain"))
+            # At 27 LU under the voice a bed needs no ducking; a file gain keeps the older duck default.
+            mode = str(params.get("duck") or ("none" if relative else "words" if all_words else "sidechain"))
             depth = min(0.0, _num(params.get("duckDb"), -14.0))
             if mode == "words" and all_words:
                 runs = [(s0 - w.f0 / fps, s1 - w.f0 / fps) for s0, s1 in
@@ -1778,7 +1882,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                                max(0.02, _num(params.get("releaseSec"), 0.6)))
                 ke = g.add_input(["-i", str(env)])
                 le = g.label("env")
-                g.add(f"[{ke}:a:0]aresample={SR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                g.add(f"[{ke}:a:0]aresample={SR},aformat=sample_fmts=fltp:channel_layouts={ctx.layout},"
                       f"apad=whole_dur={dur:.6f},atrim=0:{dur:.6f}[{le}]")
                 g.add(chain + f"[{lm}_raw]")
                 g.add(f"[{lm}_raw][{le}]amultiply,adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
@@ -1812,7 +1916,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             ls = g.label("sfx")
             dur = (w.f1 - w.f0) / fps
             g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                  f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={_db(_num(params.get('gainDb'), -6.0)):.5f},"
+                  f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={_db(_layer_gain(ctx, params, path, -6.0)[0]):.5f},"
                   f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{ls}]")
             extra_audio.append(ls)
             used.append(e)
@@ -2302,6 +2406,7 @@ def main() -> None:
     r.add_argument("--include-proposed", action="store_true")
     r.add_argument("--cache")
     r.add_argument("--layout", help="write the caption and title boxes this render drew (for QA)")
+    r.add_argument("--target-lufs", type=float, help="measure the encoded mix and correct it to this loudness")
     pe = sub.add_parser("preview-edit")
     pe.add_argument("plan")
     pe.add_argument("--edit", required=True)
@@ -2335,7 +2440,7 @@ def main() -> None:
             emit(render_plan(doc, Path(args.out), source=source, wav=Path(args.wav) if args.wav else None,
                              range_sec=_parse_range(args.range), preview_height=args.preview,
                              include_proposed=args.include_proposed, cache=Path(args.cache) if args.cache else None,
-                             layout_out=Path(args.layout) if args.layout else None))
+                             layout_out=Path(args.layout) if args.layout else None, target_lufs=args.target_lufs))
         elif args.cmd == "preview-edit":
             emit(preview_edit(doc, args.edit, Path(args.before), Path(args.after), source=source, pad=args.pad,
                               preview_height=args.preview, cache=Path(args.cache) if args.cache else None))

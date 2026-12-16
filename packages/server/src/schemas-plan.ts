@@ -19,7 +19,8 @@ const gainDb = z.number().min(-60).max(24);
 
 export const positions = ["corner_br", "corner_bl", "corner_tr", "corner_tl", "center", "left", "right", "custom"] as const;
 export const transitionTypes = ["dissolve", "dip_black", "dip_white", "push", "slide", "wipe", "zoom", "whip"] as const;
-export const platforms = ["generic", "youtube", "shorts", "tiktok", "reels"] as const;
+/** Caption safe zones. "all" fits one vertical file posted to every app and is the vertical default. */
+export const platforms = ["generic", "youtube", "all", "shorts", "tiktok", "reels"] as const;
 
 const placement = {
   mode: z.enum(["full", "pip"]),
@@ -88,6 +89,18 @@ export const captionsParams = z.object({
   platform: z.enum(platforms),
   /** Delay every word highlight by this many seconds (Whisper starts run early; 0.08 to 0.12 suits most speech). */
   offsetSec: z.number().min(-0.5).max(0.5),
+  /** Most words in one caption. Portrait defaults to 4, landscape to 12. */
+  maxWords: z.number().int().min(1).max(20),
+  /** Move the caption lane left (-) or right (+) as a share of the width; 0 keeps it centered. */
+  offsetX: z.number().min(-0.3).max(0.3),
+  /** Space kept clear on each side as a share of the width; the safe zone sets it when left out. */
+  sideMargin: z.number().min(0).max(0.4),
+  /** Start each word on its measured sound instead of the transcript time. On by default. */
+  snapOnsets: z.boolean(),
+  /** How long a caption may stay after its last word, in seconds, when nothing follows (never past a cut). */
+  holdSec: z.number().min(0).max(1),
+  /** Soft edge on the outline, in pixels. */
+  blur: z.number().min(0).max(8),
 }).partial().strict();
 
 export const titleParams = z.object({

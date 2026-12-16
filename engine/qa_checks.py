@@ -6,8 +6,11 @@
   loudness       encoded integrated LUFS within +/-1 LU of target and true peak <= -1 dBTP
   safe zone      for 9:16, text boxes from a layout file must avoid the platform UI margins
   first frame    the first frame must not be a uniform (blank) picture
+  never blank    the picture is not one flat colour for its whole length, a plate with alpha is not
+                 fully transparent, and the audio is not silent when sound is expected; with --source,
+                 a blank output only fails when the source was not blank too
 
-Usage:  python3 -m engine.qa_checks INPUT [--layout layout.json] [--target -16] [--mic shotgun]
+Usage:  python3 -m engine.qa_checks INPUT [--layout layout.json] [--target -16] [--mic shotgun] [--source SRC]
 Layout: {"boxes": [{"id": "title", "x": 0.1, "y": 0.2, "w": 0.8, "h": 0.1}]}  (normalized 0-1)
 """
 
@@ -119,8 +122,79 @@ def first_frame_blank(path: Path) -> str | None:
     return f"{path.name}: first frame is blank (luma {lo:.0f}-{hi:.0f})" if hi - lo < 8 else None
 
 
+_STAT = re.compile(r"lavfi\.signalstats\.(YMIN|YMAX|YAVG|UAVG|VAVG)=([\d.]+)")
+SILENT_DB = -70.0
+
+
+def _frame_stats(path: Path, alpha: bool = False) -> list[dict[str, float]]:
+    """Per-sample luma and chroma stats (about 2 samples a second), or alpha stats when alpha is True."""
+    dur = probe(path)["durationSec"]
+    rate = 2 if dur <= 120 else max(0.05, 240 / dur)
+    chain = f"fps={rate:.4f},scale=96:-2"
+    chain += ",format=yuva444p,alphaextract,format=gray,signalstats" if alpha else ",format=yuv444p,signalstats"
+    proc = ffmpeg(["-i", str(path), "-vf", f"{chain},metadata=print:file=-", "-an", "-f", "null", "-"])
+    frames: list[dict[str, float]] = []
+    cur: dict[str, float] = {}
+    for key, val in _STAT.findall(proc.stdout or ""):
+        if key in cur:
+            frames.append(cur)
+            cur = {}
+        cur[key] = float(val)
+    if cur:
+        frames.append(cur)
+    return frames
+
+
+def _flat(frames: list[dict[str, float]]) -> bool:
+    if not frames:
+        return False
+    if any(f.get("YMAX", 0) - f.get("YMIN", 0) >= 8 for f in frames):
+        return False
+    spread = lambda k: max(f.get(k, 0) for f in frames) - min(f.get(k, 0) for f in frames)  # noqa: E731
+    return spread("YAVG") < 6 and spread("UAVG") < 6 and spread("VAVG") < 6
+
+
+def has_alpha(info: dict[str, Any]) -> bool:
+    fmt = str(info.get("pixFmt") or "")
+    return fmt.startswith(("yuva", "rgba", "argb", "bgra", "abgr", "gbrap", "ya")) or fmt in {"pal8"}
+
+
+def peak_db(path: Path) -> float:
+    """Loudest sample in dBFS; -inf style -91 for digital silence."""
+    proc = ffmpeg(["-i", str(path), "-vn", "-af", "volumedetect", "-f", "null", "-"])
+    m = re.search(r"max_volume:\s*(-?[\d.]+|-inf) dB", proc.stderr or "")
+    if not m or m.group(1) == "-inf":
+        return -91.0
+    return float(m.group(1))
+
+
+def blank_problems(path: Path, source: Path | None = None, expect_audio: bool = True) -> list[str]:
+    """Reasons this file must not ship as it is: flat picture, fully transparent plate, silent audio."""
+    info = probe(path)
+    src = probe(source) if source and Path(source).exists() else None
+    out: list[str] = []
+    if info["hasVideo"]:
+        if has_alpha(info):
+            # A plate is judged by its alpha: flat colour under changing alpha is normal.
+            alpha = _frame_stats(path, alpha=True)
+            if alpha and max(f.get("YMAX", 0) for f in alpha) <= 1:
+                out.append(f"{path.name}: every frame is fully transparent, so the plate shows nothing")
+        elif _flat(stats := _frame_stats(path)) and not (src and src["hasVideo"] and _flat(_frame_stats(Path(source)))):
+            luma = stats[0].get("YAVG", 0)
+            what = "black" if luma < 20 else "one flat colour"
+            out.append(f"{path.name}: the picture is {what} for the whole video")
+    if expect_audio and (src is None or src["hasAudio"]):
+        if not info["hasAudio"]:
+            if src is not None:
+                out.append(f"{path.name}: the source has sound but this file has no audio track")
+        elif peak_db(path) <= SILENT_DB and not (src and peak_db(Path(source)) <= SILENT_DB):
+            out.append(f"{path.name}: the audio is silent for the whole video")
+    return out
+
+
 def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16.0, mic: str = "off",
-           denoiser: str = "bypass", check_loudness: bool = True) -> dict[str, Any]:
+           denoiser: str = "bypass", check_loudness: bool = True, source: Path | None = None,
+           expect_audio: bool | None = None) -> dict[str, Any]:
     info = probe(path)
     notes: list[str] = []
     flashes = flash_frames(path, info["durationSec"]) if info["hasVideo"] else []
@@ -145,9 +219,10 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
     if len(safe) > 8:
         safe = safe[:8] + [f"{len(safe) - 8} more boxes outside the safe zone"]
     blank = [b for b in [first_frame_blank(path)] if b] if info["hasVideo"] else []
+    empty = blank_problems(path, source, check_loudness if expect_audio is None else expect_audio)
     if drift > 1.0:
         notes.append(f"A/V offset {drift} frames")
-    passed = not flashes and drift <= 1.0 and loud_ok and not safe and not blank
+    passed = not flashes and drift <= 1.0 and loud_ok and not safe and not blank and not empty
     report = {
         "passed": passed,
         "checkedAt": datetime.now(timezone.utc).isoformat(),
@@ -156,11 +231,28 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
         "safeZonesChecked": layout is not None,
         "safeZoneViolations": safe,
         "blankFirstFrames": blank,
+        "blank": empty,
         "notes": notes,
     }
+    report["failures"] = failure_reasons(report)
     if audio:
         report["audioMetrics"] = audio
     return report
+
+
+def failure_reasons(report: dict[str, Any]) -> list[str]:
+    """Short, plain reasons a report failed, most serious first. Empty when it passed."""
+    out: list[str] = list(report.get("blank") or [])
+    out += [n for n in report.get("notes", []) if n.startswith(("loudness", "true peak"))]
+    if report.get("flashFrames"):
+        n = len(report["flashFrames"])
+        out.append(f"{n} flash frame{'s' if n != 1 else ''} or very short shot{'s' if n != 1 else ''}")
+    if report.get("lipSyncMaxDriftFrames", 0) > 1.0:
+        out.append(f"sound and picture drift {report['lipSyncMaxDriftFrames']} frames apart")
+    if report.get("safeZoneViolations"):
+        out.append(f"{len(report['safeZoneViolations'])} caption or title boxes sit outside the safe zone")
+    out += list(report.get("blankFirstFrames") or [])
+    return out
 
 
 def main() -> None:
@@ -171,10 +263,13 @@ def main() -> None:
     ap.add_argument("--mic", default="off")
     ap.add_argument("--denoiser", default="bypass")
     ap.add_argument("--skip-loudness", action="store_true")
+    ap.add_argument("--source", help="the media this file was made from; a blank output only fails when it was not blank")
+    ap.add_argument("--no-audio-expected", action="store_true", help="do not fail a file for silent or missing audio")
     args = ap.parse_args()
-    layout = json.loads(Path(args.layout).read_text()) if args.layout else None
+    layout = json.loads(Path(args.layout).read_text()) if args.layout and Path(args.layout).exists() else None
     try:
-        emit(run_qa(Path(args.input), layout, args.target, args.mic, args.denoiser, not args.skip_loudness))
+        emit(run_qa(Path(args.input), layout, args.target, args.mic, args.denoiser, not args.skip_loudness,
+                    Path(args.source) if args.source else None, False if args.no_audio_expected else None))
     except EngineError as exc:
         raise SystemExit(f"ERROR {exc}")
 

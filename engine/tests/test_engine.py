@@ -399,6 +399,40 @@ class QATests(EngineTestBase):
         self.assertEqual(rep["flashFrames"], [])
         self.assertTrue(rep["passed"], rep)
 
+    def test_flat_picture_fails_unless_the_source_was_flat(self) -> None:
+        flat = self.tmp / "flat.mp4"
+        ffmpeg(["-f", "lavfi", "-i", "color=black:s=320x240:r=30:d=1", "-f", "lavfi", "-i", "sine=f=300:d=1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(flat)])
+        rep = qa_checks.run_qa(flat, check_loudness=False)
+        self.assertFalse(rep["passed"])
+        self.assertTrue(any("black for the whole video" in b for b in rep["blank"]), rep["blank"])
+        self.assertIn(rep["blank"][0], rep["failures"])
+        self.assertEqual(qa_checks.blank_problems(flat, source=flat), [])
+
+    def test_moving_picture_is_not_blank(self) -> None:
+        self.assertEqual(qa_checks.blank_problems(self.mp4), [])
+
+    def test_silent_audio_fails_when_sound_is_expected(self) -> None:
+        quiet = self.tmp / "quiet.mp4"
+        ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=1", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-t", "1", str(quiet)])
+        problems = qa_checks.blank_problems(quiet)
+        self.assertTrue(any("silent" in p for p in problems), problems)
+        self.assertEqual(qa_checks.blank_problems(quiet, expect_audio=False), [])
+        self.assertEqual(qa_checks.blank_problems(quiet, source=quiet), [])
+
+    def test_transparent_plate_fails_and_visible_plate_passes(self) -> None:
+        clear = self.tmp / "clear.mov"
+        ffmpeg(["-f", "lavfi", "-i", "color=white@0.0:s=160x90:r=30:d=0.5,format=yuva444p10le",
+                "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", str(clear)])
+        problems = qa_checks.blank_problems(clear, expect_audio=False)
+        self.assertTrue(any("fully transparent" in p for p in problems), problems)
+        shown = self.tmp / "shown.mov"
+        ffmpeg(["-f", "lavfi", "-i", "color=white@0.0:s=160x90:r=30:d=0.5,format=yuva444p10le,"
+                "drawbox=x=40:y=20:w=60:h=40:color=white@1.0:t=fill:replace=1",
+                "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", str(shown)])
+        self.assertEqual(qa_checks.blank_problems(shown, expect_audio=False), [])
+
     def test_safe_zone(self) -> None:
         boxes = [{"id": "ok", "x": 0.2, "y": 0.3, "w": 0.6, "h": 0.1},
                  {"id": "low", "x": 0.1, "y": 0.85, "w": 0.6, "h": 0.1}]
