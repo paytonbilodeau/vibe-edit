@@ -62,6 +62,7 @@ class StubApi implements VibeApi {
     if (p.startsWith("/api/jobs/")) return { job: { id: "j1", status: "running", logs: ["a", "b"] } } as T;
     if (method === "POST" && p.endsWith("/first-cut")) return { job: { id: "j1", kind: "first_cut", status: "queued" } } as T;
     if (method === "POST" && p.endsWith("/color/grade")) return { job: { id: "j2", kind: "color_op", status: "queued" } } as T;
+    if (method === "POST" && p.endsWith("/render-html")) return { job: { id: "j3", kind: "render_motion", status: "queued" } } as T;
     if (method === "POST" && p.includes("/takes/")) return { project } as T;
     if (p.startsWith("/api/projects/p1")) return { project } as T;
     if (p === "/api/projects") return { projects: [project] } as T;
@@ -158,6 +159,17 @@ describe("tool behaviour against the API", () => {
 
     const grade = JSON.parse(text(await client.callTool({ name: "vibe_apply_grade", arguments: { projectId: "p1", preset: "warm_editorial" } })));
     assert.equal(grade.job.id, "j2");
+
+    const preview = JSON.parse(text(await client.callTool({
+      name: "vibe_render_html_graphic",
+      arguments: { projectId: "p1", htmlPath: "/tmp/card.html", previewOnly: true, checkTimes: [0.3, 1.5], overSec: 2.0 },
+    })));
+    assert.equal(preview.job.id, "j3");
+    const lastCall = api.calls.at(-1)!;
+    assert.equal(lastCall.path, "/api/projects/p1/render-html");
+    assert.equal((lastCall.body as { previewOnly: boolean }).previewOnly, true);
+    assert.deepEqual((lastCall.body as { checkTimes: number[] }).checkTimes, [0.3, 1.5]);
+    assert.equal((lastCall.body as { overSec: number }).overSec, 2.0);
   });
 
   test("add note defaults to the active version", async () => {

@@ -159,6 +159,64 @@ def trim_unsupported_tail(words: list[dict[str, Any]], sounds: list[dict[str, An
     return words
 
 
+def _cuda_available() -> bool:
+    """Return True when CTranslate2 reports at least one usable CUDA device."""
+    try:
+        import ctranslate2  # type: ignore
+        return int(ctranslate2.get_cuda_device_count()) > 0
+    except Exception:
+        return False
+
+
+def _faster_whisper_transcribe(wav: Path, model_name: str) -> list[dict[str, Any]]:
+    """Prefer CUDA GPU when available and fall back cleanly to CPU int8 on any GPU error."""
+    from faster_whisper import WhisperModel  # type: ignore
+    pref = os.environ.get("VIBE_WHISPER_DEVICE", "auto").lower()
+    attempts: list[tuple[str, str]] = []
+    if pref == "cuda" or (pref == "auto" and _cuda_available()):
+        attempts.extend([("cuda", "float16"), ("cuda", "int8_float16")])
+    attempts.append(("cpu", "int8"))
+    last_exc: Exception | None = None
+    for device, compute_type in attempts:
+        try:
+            fw = WhisperModel(model_name, device=device, compute_type=compute_type)
+            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False)
+            words = [{"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
+                     for seg in segments for w in (seg.words or [])]
+            return _clean_words(words)
+        except Exception as exc:
+            last_exc = exc
+            if device != "cpu":
+                log(f"faster-whisper {device}/{compute_type} failed ({type(exc).__name__}), falling back")
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
+
+
+def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) -> list[dict[str, Any]]:
+    """Run whisper-cli with stale-output cleanup and one single-threaded CPU crash recovery retry."""
+    wav16 = workdir / "whisper16k.wav"
+    ffmpeg(["-i", str(wav), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav16)])
+    base = workdir / "whisper"
+    json_out = Path(f"{base}.json")
+
+    def run_once(extra: list[str]) -> list[dict[str, Any]]:
+        json_out.unlink(missing_ok=True)
+        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", *extra, "-of", str(base)])
+        data = json.loads(json_out.read_text())
+        words = [{"word": t["text"], "start": t["offsets"]["from"] / 1000.0, "end": t["offsets"]["to"] / 1000.0}
+                 for t in data.get("transcription", []) if t.get("text", "").strip()]
+        return _clean_words(words)
+
+    try:
+        return run_once([])
+    except Exception as exc:
+        log(f"whisper-cli failed ({type(exc).__name__}); retrying single-threaded")
+        json_out.unlink(missing_ok=True)
+        return run_once(["-t", "1"])
+
+
 def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, str]:
     """Try installed Whisper backends in order; return (words, backend) or (None, "acoustic")."""
     choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
@@ -180,26 +238,14 @@ def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, s
             log(f"mlx-whisper unavailable: {type(exc).__name__}")
     if choice in ("auto", "faster-whisper"):
         try:
-            from faster_whisper import WhisperModel  # type: ignore
-            fw = WhisperModel(model or "small", compute_type="int8")
-            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False)
-            words = [{"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
-                     for seg in segments for w in (seg.words or [])]
-            return _clean_words(words), "faster-whisper"
+            return _faster_whisper_transcribe(wav, model or "small"), "faster-whisper"
         except Exception as exc:
             log(f"faster-whisper unavailable: {type(exc).__name__}")
     cli = which("whisper-cli")
     cpp_model = os.environ.get("VIBE_WHISPER_CPP_MODEL")
     if choice in ("auto", "whisper-cli") and cli and cpp_model:
         try:
-            wav16 = workdir / "whisper16k.wav"
-            ffmpeg(["-i", str(wav), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav16)])
-            base = workdir / "whisper"
-            run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", "-of", str(base)])
-            data = json.loads(Path(f"{base}.json").read_text())
-            words = [{"word": t["text"], "start": t["offsets"]["from"] / 1000.0, "end": t["offsets"]["to"] / 1000.0}
-                     for t in data.get("transcription", []) if t.get("text", "").strip()]
-            return _clean_words(words), "whisper-cli"
+            return _whisper_cli_transcribe(cli, cpp_model, wav, workdir), "whisper-cli"
         except Exception as exc:
             log(f"whisper-cli failed: {type(exc).__name__}")
     return None, "acoustic"

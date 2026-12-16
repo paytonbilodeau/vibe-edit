@@ -137,6 +137,292 @@ def _find_blender() -> str | None:
     return None
 
 
+def _html_capture_env() -> dict[str, str]:
+    """Build a clean subprocess environment for Playwright/Chromium without mutating os.environ."""
+    from engine.setup_tools import node_module_paths, system_chrome
+    env = dict(os.environ)
+    existing = [p for p in env.get("NODE_PATH", "").split(os.pathsep) if p]
+    env["NODE_PATH"] = os.pathsep.join([*node_module_paths(), *existing])
+    chrome = env.get("VIBE_EDIT_CHROME") or system_chrome()
+    if chrome:
+        env["VIBE_EDIT_CHROME"] = chrome
+    return env
+
+
+def _sample_times(duration_sec: float, fps: float, check_times: list[float] | None = None) -> list[float]:
+    """Deduplicated, time-ordered sample timestamps clamped inside [0, max_t]."""
+    max_frame = max(0, int(round(duration_sec * fps)) - 1)
+    max_t = max_frame / max(fps, 1.0)
+    raw = check_times if check_times else [duration_sec * 0.15, duration_sec * 0.50, duration_sec * 0.85]
+    seen: set[int] = set()
+    out: list[float] = []
+    for t in raw:
+        clamped = min(max(0.0, float(t)), max_t)
+        frame = min(max_frame, max(0, int(round(clamped * fps))))
+        if frame not in seen:
+            seen.add(frame)
+            out.append(round(frame / max(fps, 1.0), 4))
+    out.sort()
+    return out or [0.0]
+
+
+_HTML_CAPTURE_DRIVER = r"""
+import { pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { writeFileSync } from 'node:fs';
+
+let pw;
+try { pw = await import('playwright'); } catch {
+  // Fall back to CommonJS resolution, which honors NODE_PATH (Vibe Edit node tools, global npm root).
+  const req = createRequire(import.meta.url);
+  try { pw = req('playwright'); } catch { pw = req('playwright-core'); }
+}
+const [htmlFile, outDir, wStr, hStr, fpsStr, nStr, alphaStr, mode, timesJson, reportPath] = process.argv.slice(2);
+const w = Number(wStr), h = Number(hStr), fps = Number(fpsStr), n = Number(nStr), alpha = alphaStr === '1';
+const opts = { headless: true, args: ['--use-gl=angle', '--enable-webgl', '--allow-file-access-from-files'] };
+let browser;
+try { browser = await pw.chromium.launch(opts); } catch (err) {
+  if (!process.env.VIBE_EDIT_CHROME) throw err;
+  browser = await pw.chromium.launch({ ...opts, executablePath: process.env.VIBE_EDIT_CHROME });
+}
+const pageErrors = [];
+const consoleErrors = [];
+try {
+  const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+  page.on('pageerror', (err) => pageErrors.push(String(err?.message || err).slice(0, 300)));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text().slice(0, 300));
+  });
+  await page.goto(pathToFileURL(htmlFile).href, { waitUntil: 'networkidle' });
+  await page.evaluate(async () => {
+    if (document.fonts && document.fonts.ready) {
+      await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2000))]);
+    }
+  });
+  const seekAndSettle = async (sec) => {
+    await page.evaluate(async (s) => {
+      const fn = window.vibeSeek || window.seek;
+      if (typeof fn === 'function') await fn(s);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }, sec);
+  };
+  if (mode === 'preview') {
+    const times = JSON.parse(timesJson);
+    const samples = [];
+    for (let idx = 0; idx < times.length; idx++) {
+      const t = Number(times[idx]);
+      await seekAndSettle(t);
+      const metrics = await page.evaluate(({ vw, vh }) => {
+        const docEl = document.documentElement;
+        const body = document.body;
+        const scrollWidth = Math.max(docEl?.scrollWidth || 0, body?.scrollWidth || 0);
+        const scrollHeight = Math.max(docEl?.scrollHeight || 0, body?.scrollHeight || 0);
+        const clipped = [];
+        let visibleArea = 0;
+        const nodes = document.querySelectorAll('body *');
+        for (const el of nodes) {
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.01) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0.5 || r.height <= 0.5) continue;
+          const isLeafOrVisual = el.children.length === 0 || el.tagName === 'CANVAS' || el.tagName === 'SVG' || el.tagName === 'IMG' || el.tagName === 'VIDEO';
+          if (isLeafOrVisual) {
+            const ix = Math.max(0, Math.min(vw, r.right) - Math.max(0, r.left));
+            const iy = Math.max(0, Math.min(vh, r.bottom) - Math.max(0, r.top));
+            visibleArea += ix * iy;
+          }
+          if (isLeafOrVisual && (r.left < -2 || r.top < -2 || r.right > vw + 2 || r.bottom > vh + 2)) {
+            if (clipped.length < 8) {
+              const label = el.id ? `#${el.id}` : (el.tagName.toLowerCase() + (el.textContent?.trim() ? `("${el.textContent.trim().slice(0, 28)}")` : ''));
+              clipped.push({
+                element: label,
+                left: Math.round(r.left), top: Math.round(r.top),
+                right: Math.round(r.right), bottom: Math.round(r.bottom),
+              });
+            }
+          }
+        }
+        const brokenImages = [];
+        for (const img of document.querySelectorAll('img')) {
+          if (!img.complete || img.naturalWidth === 0) brokenImages.push(img.getAttribute('src') || '(unnamed img)');
+        }
+        const loadedFonts = [];
+        const missingFonts = [];
+        if (document.fonts) {
+          for (const f of document.fonts) {
+            if (f.status === 'loaded') loadedFonts.push(f.family);
+            else if (f.status === 'error') missingFonts.push(f.family);
+          }
+        }
+        return {
+          rootWidth: docEl?.offsetWidth || vw,
+          rootHeight: docEl?.offsetHeight || vh,
+          scrollWidth, scrollHeight,
+          overflowX: scrollWidth > vw + 2,
+          overflowY: scrollHeight > vh + 2,
+          clippedElements: clipped,
+          brokenImages: brokenImages.slice(0, 8),
+          loadedFonts: [...new Set(loadedFonts)].slice(0, 12),
+          missingFonts: [...new Set(missingFonts)].slice(0, 12),
+          hasVisibleContent: visibleArea > 4,
+        };
+      }, { vw: w, vh: h });
+      const file = `${outDir}/check_${String(idx).padStart(3, '0')}.png`;
+      await page.screenshot({ path: file, omitBackground: alpha });
+      samples.push({ index: idx, timeSec: t, path: file, ...metrics });
+    }
+    writeFileSync(reportPath, JSON.stringify({
+      samples,
+      pageErrors: [...new Set(pageErrors)].slice(0, 10),
+      consoleErrors: [...new Set(consoleErrors)].slice(0, 10),
+    }));
+  } else {
+    for (let i = 0; i < n; i++) {
+      const t = i / fps;
+      await seekAndSettle(t);
+      const file = `${outDir}/frame_${String(i).padStart(6, '0')}.png`;
+      await page.screenshot({ path: file, omitBackground: alpha });
+    }
+    if (reportPath) {
+      writeFileSync(reportPath, JSON.stringify({
+        pageErrors: [...new Set(pageErrors)].slice(0, 10),
+        consoleErrors: [...new Set(consoleErrors)].slice(0, 10),
+      }));
+    }
+  }
+  // Release any off-screen media decoders cleanly before closing.
+  await page.evaluate(() => {
+    for (const m of document.querySelectorAll('video, audio')) {
+      try { m.pause(); m.removeAttribute('src'); m.load(); } catch {}
+    }
+  }).catch(() => {});
+} finally {
+  await browser.close();
+}
+"""
+
+
+def _composite_preview_strip(samples: list[dict[str, Any]], out_dir: Path, width: int, height: int,
+                             over_video: Path | None = None, over_sec: float | None = None) -> tuple[Path | None, list[str]]:
+    """Optionally composite sample PNGs over source footage and build one horizontal contact strip JPEG."""
+    if not samples:
+        return None, []
+    tile_w = min(640, max(240, width // 3 if width >= 960 else width))
+    tile_h = max(136, int(round(tile_w * height / max(width, 1))))
+    tile_w -= tile_w % 2
+    tile_h -= tile_h % 2
+    tiles: list[Path] = []
+    composites: list[str] = []
+    use_video = over_video is not None and over_video.is_file()
+    base_sec = max(0.0, float(over_sec or 0.0))
+    for i, s in enumerate(samples):
+        src_png = Path(s["path"])
+        tile = out_dir / f"tile_{i:03d}.png"
+        if use_video:
+            assert over_video is not None
+            at = base_sec + float(s["timeSec"])
+            comp = out_dir / f"composite_{i:03d}.png"
+            fc = (
+                f"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},format=rgba[bg];"
+                f"[1:v]setpts=PTS-STARTPTS,scale={width}:{height}:force_original_aspect_ratio=decrease,format=rgba[g];"
+                f"[bg][g]overlay=x=(W-w)/2:y=(H-h)/2:format=auto[out]"
+            )
+            ffmpeg(["-ss", f"{at:.3f}", "-i", str(over_video), "-i", str(src_png),
+                    "-filter_complex", fc, "-map", "[out]", "-frames:v", "1", str(comp)])
+            composites.append(str(comp))
+            ffmpeg(["-i", str(comp), "-vf", f"scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:color=#14181f",
+                    "-frames:v", "1", str(tile)])
+        else:
+            fc = (
+                f"color=c=#14181f:s={tile_w}x{tile_h}:d=0.1,format=rgba[bg];"
+                f"[0:v]setpts=PTS-STARTPTS,scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,format=rgba[g];"
+                f"[bg][g]overlay=x=(W-w)/2:y=(H-h)/2:format=auto[out]"
+            )
+            ffmpeg(["-i", str(src_png), "-filter_complex", fc, "-map", "[out]", "-frames:v", "1", str(tile)])
+        tiles.append(tile)
+    sheet = out_dir / "preview-sheet.jpg"
+    if len(tiles) == 1:
+        ffmpeg(["-i", str(tiles[0]), "-q:v", "3", str(sheet)])
+    else:
+        inputs: list[str] = []
+        for t in tiles:
+            inputs += ["-i", str(t)]
+        stack = "".join(f"[{i}:v]" for i in range(len(tiles))) + f"hstack=inputs={len(tiles)}[s]"
+        ffmpeg([*inputs, "-filter_complex", stack, "-map", "[s]", "-frames:v", "1", "-q:v", "3", str(sheet)])
+    return (sheet if sheet.is_file() else None), composites
+
+
+def preview_html_graphic(html_path: Path, out_dir: Path, *, width: int = 1920, height: int = 1080,
+                         fps: float = 30.0, duration_sec: float = 3.0, alpha: bool = True,
+                         check_times: list[float] | None = None, over_video: Path | None = None,
+                         over_sec: float | None = None) -> dict[str, Any]:
+    """Capture sample timestamps of an HTML/Three.js graphic to audit layout before a full render."""
+    if not html_path.is_file():
+        raise EngineError(f"HTML graphic file not found: {html_path}")
+    node = which("node")
+    if not node:
+        raise EngineError("Node.js is required to drive headless Chromium for HTML/Three.js graphics")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    times = _sample_times(duration_sec, fps, check_times)
+    with tempfile.TemporaryDirectory(prefix="vibe-html-preview-") as tmpd:
+        tmp = Path(tmpd)
+        driver = tmp / "capture.mjs"
+        report_file = tmp / "report.json"
+        driver.write_text(_HTML_CAPTURE_DRIVER)
+        proc = run([
+            node, str(driver), str(html_path.resolve()), str(out_dir),
+            str(width), str(height), str(fps), str(max(1, int(round(duration_sec * fps)))),
+            "1" if alpha else "0", "preview", json.dumps(times), str(report_file),
+        ], check=False, env=_html_capture_env())
+        if proc.returncode != 0 or not report_file.is_file():
+            raise EngineError(
+                "HTML and Three.js layout preview needs Playwright and a Chromium or Chrome browser. "
+                "Install them with `vibe-edit setup playwright --confirm`: "
+                + (proc.stderr or "")[-400:]
+            )
+        report = json.loads(report_file.read_text())
+    samples: list[dict[str, Any]] = report.get("samples", [])
+    page_errors: list[str] = report.get("pageErrors", [])
+    console_errors: list[str] = report.get("consoleErrors", [])
+    issues: list[str] = []
+    for err in page_errors:
+        issues.append(f"pageerror: {err}")
+    for err in console_errors:
+        issues.append(f"console error: {err}")
+    for s in samples:
+        t = s["timeSec"]
+        if s.get("overflowX") or s.get("overflowY"):
+            issues.append(f"t={t}s: content overflows viewport ({s.get('scrollWidth')}x{s.get('scrollHeight')} vs {width}x{height})")
+        if s.get("clippedElements"):
+            names = ", ".join(c["element"] for c in s["clippedElements"][:3])
+            issues.append(f"t={t}s: {len(s['clippedElements'])} element(s) clipped outside frame ({names})")
+        if s.get("brokenImages"):
+            issues.append(f"t={t}s: {len(s['brokenImages'])} broken image(s)")
+        if s.get("missingFonts"):
+            issues.append(f"t={t}s: missing font(s): {', '.join(s['missingFonts'])}")
+        if not s.get("hasVisibleContent"):
+            issues.append(f"t={t}s: frame appears empty (no visible painted elements)")
+    sheet, composites = _composite_preview_strip(samples, out_dir, width, height, over_video=over_video, over_sec=over_sec)
+    return {
+        "previewOnly": True,
+        "ok": not issues,
+        "issues": issues,
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "durationSec": duration_sec,
+        "alpha": alpha,
+        "checkTimes": times,
+        "samples": samples,
+        "samplePaths": [s["path"] for s in samples],
+        "compositePaths": composites,
+        "contactSheetPath": str(sheet) if sheet else None,
+        "outputPath": str(sheet) if sheet else (samples[0]["path"] if samples else str(out_dir)),
+        "pageErrors": page_errors,
+        "consoleErrors": console_errors,
+    }
+
+
 def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height: int = 1080,
                         fps: float = 30.0, duration_sec: float = 3.0, alpha: bool = True) -> dict[str, Any]:
     """Deterministically render an HTML/CSS/JS or Three.js page exposing window.vibeSeek(sec) to video."""
@@ -147,66 +433,43 @@ def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height
         raise EngineError("Node.js is required to drive headless Chromium for HTML/Three.js graphics")
     frames = max(1, int(round(duration_sec * fps)))
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="vibe-html-gfx-") as tmpd:
-        tmp = Path(tmpd)
-        frames_dir = tmp / "frames"
-        frames_dir.mkdir()
-        driver = tmp / "capture.mjs"
-        driver.write_text(
-            "import { pathToFileURL } from 'node:url';\n"
-            "import { createRequire } from 'node:module';\n"
-            "let pw;\n"
-            "try { pw = await import('playwright'); } catch {\n"
-            "  // Fall back to CommonJS resolution, which honors NODE_PATH (Vibe Edit node tools, global npm root).\n"
-            "  const req = createRequire(import.meta.url);\n"
-            "  try { pw = req('playwright'); } catch { pw = req('playwright-core'); }\n"
-            "}\n"
-            "const [htmlFile, outDir, wStr, hStr, fpsStr, nStr, alphaStr] = process.argv.slice(2);\n"
-            "const w = Number(wStr), h = Number(hStr), fps = Number(fpsStr), n = Number(nStr), alpha = alphaStr === '1';\n"
-            "const opts = { headless: true, args: ['--use-gl=angle', '--enable-webgl', '--allow-file-access-from-files'] };\n"
-            "let browser;\n"
-            "try { browser = await pw.chromium.launch(opts); } catch (err) {\n"
-            "  // No bundled Chromium: use the installed Chrome or Chromium the setup check found.\n"
-            "  if (!process.env.VIBE_EDIT_CHROME) throw err;\n"
-            "  browser = await pw.chromium.launch({ ...opts, executablePath: process.env.VIBE_EDIT_CHROME });\n"
-            "}\n"
-            "const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });\n"
-            "await page.goto(pathToFileURL(htmlFile).href, { waitUntil: 'networkidle' });\n"
-            "for (let i = 0; i < n; i++) {\n"
-            "  const t = i / fps;\n"
-            "  await page.evaluate(async (sec) => {\n"
-            "    const fn = window.vibeSeek || window.seek;\n"
-            "    if (typeof fn === 'function') await fn(sec);\n"
-            "    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\n"
-            "  }, t);\n"
-            "  const file = `${outDir}/frame_${String(i).padStart(6, '0')}.png`;\n"
-            "  await page.screenshot({ path: file, omitBackground: alpha });\n"
-            "}\n"
-            "await browser.close();\n"
-        )
-        # Let the driver find Playwright in the Vibe Edit node tools folder and the global npm root.
-        from engine.setup_tools import node_module_paths, system_chrome
-        os.environ["NODE_PATH"] = os.pathsep.join(
-            [*node_module_paths(), *[p for p in os.environ.get("NODE_PATH", "").split(os.pathsep) if p]])
-        chrome = os.environ.get("VIBE_EDIT_CHROME") or system_chrome()
-        if chrome:
-            os.environ["VIBE_EDIT_CHROME"] = chrome
-        proc = run([node, str(driver), str(html_path.resolve()), str(frames_dir),
-                    str(width), str(height), str(fps), str(frames), "1" if alpha else "0"], check=False)
-        if proc.returncode != 0:
-            raise EngineError(
-                "HTML and Three.js renders need Playwright and a Chromium or Chrome browser. "
-                "Install them with `vibe-edit setup playwright --confirm`: "
-                + (proc.stderr or "")[-400:]
-            )
-        if alpha and out.suffix.lower() == ".mov":
-            ffmpeg(["-framerate", str(fps), "-i", str(frames_dir / "frame_%06d.png"),
-                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
-                    "-vendor", "apl0", str(out)])
-        else:
-            ffmpeg(["-framerate", str(fps), "-i", str(frames_dir / "frame_%06d.png"),
-                    *video_encoder_args(width, height, fps), "-movflags", "+faststart", str(out)])
-    return {"outputPath": str(out), "width": width, "height": height, "fps": fps, "frames": frames, "alpha": alpha}
+    page_errors: list[str] = []
+    console_errors: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="vibe-html-gfx-") as tmpd:
+            tmp = Path(tmpd)
+            frames_dir = tmp / "frames"
+            frames_dir.mkdir()
+            driver = tmp / "capture.mjs"
+            report_file = tmp / "report.json"
+            driver.write_text(_HTML_CAPTURE_DRIVER)
+            proc = run([
+                node, str(driver), str(html_path.resolve()), str(frames_dir),
+                str(width), str(height), str(fps), str(frames), "1" if alpha else "0",
+                "render", "[]", str(report_file),
+            ], check=False, env=_html_capture_env())
+            if proc.returncode != 0:
+                raise EngineError(
+                    "HTML and Three.js renders need Playwright and a Chromium or Chrome browser. "
+                    "Install them with `vibe-edit setup playwright --confirm`: "
+                    + (proc.stderr or "")[-400:]
+                )
+            if report_file.is_file():
+                diag = json.loads(report_file.read_text())
+                page_errors = diag.get("pageErrors", [])
+                console_errors = diag.get("consoleErrors", [])
+            if alpha and out.suffix.lower() == ".mov":
+                ffmpeg(["-framerate", str(fps), "-i", str(frames_dir / "frame_%06d.png"),
+                        "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+                        "-vendor", "apl0", str(out)])
+            else:
+                ffmpeg(["-framerate", str(fps), "-i", str(frames_dir / "frame_%06d.png"),
+                        *video_encoder_args(width, height, fps), "-movflags", "+faststart", str(out)])
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+    return {"outputPath": str(out), "width": width, "height": height, "fps": fps, "frames": frames, "alpha": alpha,
+            "pageErrors": page_errors, "consoleErrors": console_errors}
 
 
 def render_blender_scene(out: Path, *, blend_file: Path | None = None, script_file: Path | None = None,
@@ -675,6 +938,10 @@ def main() -> None:
     hg.add_argument("--fps", type=float, default=30.0)
     hg.add_argument("--duration", type=float, default=3.0)
     hg.add_argument("--opaque", action="store_true")
+    hg.add_argument("--preview-only", action="store_true")
+    hg.add_argument("--check-times", help="Comma-separated sample timestamps in seconds for --preview-only")
+    hg.add_argument("--over-video", help="Optional footage file to composite preview samples over")
+    hg.add_argument("--over-sec", type=float, help="Timestamp in --over-video where graphic starts")
 
     bl = sub.add_parser("blender")
     bl.add_argument("--blend")
@@ -691,6 +958,15 @@ def main() -> None:
             emit(render(json.loads(Path(args.scenes).read_text()), Path(args.out)))
             return
         if args.cmd == "html-graphic":
+            if args.preview_only:
+                times = [float(x) for x in args.check_times.split(",") if x.strip()] if args.check_times else None
+                emit(preview_html_graphic(
+                    Path(args.html), Path(args.out), width=args.width, height=args.height,
+                    fps=args.fps, duration_sec=args.duration, alpha=not args.opaque,
+                    check_times=times, over_video=Path(args.over_video) if args.over_video else None,
+                    over_sec=args.over_sec,
+                ))
+                return
             emit(render_html_graphic(Path(args.html), Path(args.out), width=args.width, height=args.height,
                                      fps=args.fps, duration_sec=args.duration, alpha=not args.opaque))
             return

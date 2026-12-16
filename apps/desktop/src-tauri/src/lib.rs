@@ -152,30 +152,7 @@ fn migrate_old_projects_home(app: &tauri::AppHandle, node_bin: &str, cli_path: &
 
 /// Verify an already-listening local server is actually Vibe Edit (not an unrelated dev server on 4173).
 fn is_vibe_edit_server(port: u16) -> bool {
-    let Ok(addr) = format!("127.0.0.1:{port}").parse() else {
-        return false;
-    };
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(150)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-    let req = format!("GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(req.as_bytes()).is_err() {
-        return false;
-    }
-    let mut buf = [0u8; 1024];
-    let mut n = 0;
-    while n < buf.len() {
-        match stream.read(&mut buf[n..]) {
-            Ok(0) => break,
-            Ok(count) => n += count,
-            Err(_) => return false,
-        }
-        if String::from_utf8_lossy(&buf[..n]).contains("\"workspaceRoot\"") { break; }
-    }
-    let resp = String::from_utf8_lossy(&buf[..n]);
-    resp.starts_with("HTTP/1.") && resp.contains("200") && resp.contains("\"workspaceRoot\"")
+    vibe_edit_health(port).is_some()
 }
 
 fn find_free_port(preferred: u16) -> u16 {
@@ -236,7 +213,7 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
         .spawn()
         .ok()?;
 
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if child.try_wait().ok()?.is_some() { return None; }
         if is_vibe_edit_server(port) {

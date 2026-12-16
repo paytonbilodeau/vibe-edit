@@ -340,6 +340,10 @@ export const renderHtmlGraphicBody = z.object({
   fps: z.number().min(12).max(120).default(30),
   durationSec: z.number().min(0.2).max(120).default(3.0),
   alpha: z.boolean().default(true),
+  previewOnly: z.boolean().default(false),
+  checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8).optional(),
+  overSec: z.number().min(0).optional(),
+  versionId: z.string().optional(),
 });
 
 export const renderBlenderBody = z.object({

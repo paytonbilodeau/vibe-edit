@@ -123,12 +123,19 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     return c.json(await SW.removeAsset(wf, id, c.req.param("assetId"), del));
   });
 
+  const ACTIVE_ASSET_EXTS = new Set([".html", ".htm", ".svg", ".xml", ".js", ".mjs"]);
+
   app.get("/api/projects/:id/assets/:assetId/file", async (c) => {
     const p = await project(c.req.param("id"));
     const asset = (p.assets ?? []).find((a) => a.id === c.req.param("assetId"));
     if (!asset) throw new HTTPException(404, { message: "asset not found" });
     const safeName = path.basename(asset.path).replace(/["\r\n]/g, "");
-    return serveFile(asset.path, c.req.header("range"), { "Content-Disposition": `inline; filename="${safeName}"` });
+    const ext = path.extname(asset.path).toLowerCase();
+    const disposition = ACTIVE_ASSET_EXTS.has(ext) ? "attachment" : "inline";
+    return serveFile(asset.path, c.req.header("range"), {
+      "Content-Disposition": `${disposition}; filename="${safeName}"`,
+      "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox",
+    });
   });
 
   // ------------------------------------------------------------------ links and the web

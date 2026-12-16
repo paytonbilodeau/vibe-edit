@@ -1155,10 +1155,43 @@ export async function renderHtmlGraphic(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  opts: { htmlPath: string; width: number; height: number; fps: number; durationSec: number; alpha: boolean },
+  opts: {
+    htmlPath: string;
+    width: number;
+    height: number;
+    fps: number;
+    durationSec: number;
+    alpha: boolean;
+    previewOnly?: boolean;
+    checkTimes?: number[];
+    overSec?: number;
+    versionId?: string;
+  },
 ): Promise<void> {
-  await mustGet(ctx, id);
+  const p = await mustGet(ctx, id);
   await ensureDiskSpace(ctx.store.dir(id));
+  if (opts.previewOnly) {
+    const outDir = await workDir(ctx, id, "gfx-preview");
+    const args = [
+      "html-graphic", path.resolve(opts.htmlPath), "--out", outDir,
+      "--width", String(opts.width), "--height", String(opts.height),
+      "--fps", String(opts.fps), "--duration", String(opts.durationSec),
+      "--preview-only",
+    ];
+    if (!opts.alpha) args.push("--opaque");
+    if (opts.checkTimes?.length) args.push("--check-times", opts.checkTimes.join(","));
+    if (opts.overSec !== undefined) {
+      const video = targetVideoPath(p, opts.versionId);
+      args.push("--over-video", video, "--over-sec", String(opts.overSec));
+    }
+    const res = await runEngine<{ outputPath: string; ok?: boolean; issues?: string[] }>(
+      ctx.paths, "motion_render", args, engineLogger(job, 0, 95), {}, job.signal,
+    );
+    job.job.result = res;
+    job.log(`PREVIEW ${res.outputPath} (${res.ok ? "clean" : `${res.issues?.length ?? 0} issue(s)`})`);
+    job.progress(100, res.ok ? "Graphic layout preview clean" : "Graphic layout preview found issues");
+    return;
+  }
   const ext = opts.alpha ? ".mov" : ".mp4";
   const out = await exportPath(ctx, id, `graphic-${stamp()}${ext}`);
   const args = [
@@ -1167,10 +1200,15 @@ export async function renderHtmlGraphic(
     "--fps", String(opts.fps), "--duration", String(opts.durationSec),
   ];
   if (!opts.alpha) args.push("--opaque");
-  const res = await runEngine<{ outputPath: string }>(ctx.paths, "motion_render", args, engineLogger(job, 0, 95), {}, job.signal);
-  job.job.result = res;
-  job.log(`OUTPUT ${res.outputPath}`);
-  job.progress(100, "HTML/3D graphic rendered");
+  try {
+    const res = await runEngine<{ outputPath: string }>(ctx.paths, "motion_render", args, engineLogger(job, 0, 95), {}, job.signal);
+    job.job.result = res;
+    job.log(`OUTPUT ${res.outputPath}`);
+    job.progress(100, "HTML/3D graphic rendered");
+  } catch (err) {
+    await fs.rm(out, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export async function renderBlenderScene(
@@ -1191,10 +1229,15 @@ export async function renderBlenderScene(
   if (opts.blendPath) args.push("--blend", path.resolve(opts.blendPath));
   if (opts.scriptPath) args.push("--script", path.resolve(opts.scriptPath));
   if (opts.alpha) args.push("--alpha");
-  const res = await runEngine<{ outputPath: string }>(ctx.paths, "motion_render", args, engineLogger(job, 0, 95), {}, job.signal);
-  job.job.result = res;
-  job.log(`OUTPUT ${res.outputPath}`);
-  job.progress(100, "Blender scene rendered");
+  try {
+    const res = await runEngine<{ outputPath: string }>(ctx.paths, "motion_render", args, engineLogger(job, 0, 95), {}, job.signal);
+    job.job.result = res;
+    job.log(`OUTPUT ${res.outputPath}`);
+    job.progress(100, "Blender scene rendered");
+  } catch (err) {
+    await fs.rm(out, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 export async function scaffoldTool(

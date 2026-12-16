@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +31,10 @@ def progress(pct: float, label: str) -> None:
 
 
 def run(cmd: list[str], *, capture: bool = True, check: bool = True,
-        timeout: float | None = None) -> subprocess.CompletedProcess:
+        timeout: float | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     try:
         proc = subprocess.run(cmd, stdout=subprocess.PIPE if capture else None,
-                              stderr=subprocess.PIPE if capture else None, text=True, timeout=timeout)
+                              stderr=subprocess.PIPE if capture else None, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as exc:
         raise EngineError(f"command timed out after {timeout}s: {' '.join(cmd[:6])}") from exc
     if check and proc.returncode != 0:
@@ -112,24 +113,34 @@ def probe(path: str | Path) -> dict[str, Any]:
     return info
 
 
-def encoders() -> set[str]:
-    out = run([FFMPEG, "-hide_banner", "-encoders"], check=False).stdout or ""
+@lru_cache(maxsize=4)
+def _cached_encoders(ffmpeg_bin: str) -> frozenset[str]:
+    out = run([ffmpeg_bin, "-hide_banner", "-encoders"], check=False).stdout or ""
     names = set()
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 2 and len(parts[0]) == 6 and parts[0][0] in "VAS":
             names.add(parts[1])
-    return names
+    return frozenset(names)
 
 
-def filters() -> set[str]:
-    out = run([FFMPEG, "-hide_banner", "-filters"], check=False).stdout or ""
+def encoders() -> set[str]:
+    return set(_cached_encoders(FFMPEG))
+
+
+@lru_cache(maxsize=4)
+def _cached_filters(ffmpeg_bin: str) -> frozenset[str]:
+    out = run([ffmpeg_bin, "-hide_banner", "-filters"], check=False).stdout or ""
     names = set()
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 3 and re.fullmatch(r"[TSC.]{2,3}", parts[0]):
             names.add(parts[1])
-    return names
+    return frozenset(names)
+
+
+def filters() -> set[str]:
+    return set(_cached_filters(FFMPEG))
 
 
 def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True) -> list[str]:
