@@ -3,7 +3,20 @@ export { JobRunner } from "./jobs.js";
 export { Library, skillMarkdown } from "./library.js";
 export { extractWaveform, probeMedia, serveFile } from "./media.js";
 export { findRepoRoot, resolvePaths, type Paths } from "./paths.js";
-export { connectMcp, detectAgents, extractJson, runAgent, runnerCommand, subscriptionEnv, STRIPPED_ENV } from "./runners.js";
+export {
+  connectMcp,
+  detectAgents,
+  extractJson,
+  getSkill,
+  installSkills,
+  listSkills,
+  MCP_TARGETS,
+  runAgent,
+  runnerCommand,
+  SKILL_TARGETS,
+  subscriptionEnv,
+  STRIPPED_ENV,
+} from "./runners.js";
 export { startServer, type RunningServer } from "./server.js";
 export { ensureSfx, sfxCatalog } from "./sfx.js";
 export { DEFAULT_CONFIG, ProjectStore } from "./store.js";

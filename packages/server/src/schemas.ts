@@ -1,18 +1,43 @@
 import { z } from "zod";
 
-export const micProfile = z.enum(["no_mic", "wireless", "dynamic", "shotgun", "off"]);
+export const micProfile = z.enum(["no_mic", "wireless", "dynamic", "shotgun", "podcast", "broadcast", "off"]);
 export const cutLevel = z.enum(["conservative", "balanced", "tight"]);
-export const colorGradeLevel = z.enum(["off", "light", "normal", "heavy"]);
-export const renderEngine = z.enum(["hyperframes", "remotion", "canvas"]);
+export const colorGradeLevel = z.enum(["off", "light", "normal", "heavy", "custom"]);
+export const colorPreset = z.enum([
+  "clean_rec709", "warm_editorial", "crisp_studio", "film_matte", "teal_orange", "moody_dark", "high_contrast_mono",
+]);
+export const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 export const agentRuntimeId = z.enum(["claude", "codex", "antigravity", "cursor", "grok", "manual"]);
+
+export const colorLook = z
+  .object({
+    exposure: z.number().min(-3).max(3),
+    contrast: z.number().min(-1).max(1),
+    warmth: z.number().min(-1).max(1),
+    tint: z.number().min(-1).max(1),
+    saturation: z.number().min(0).max(2.5),
+    shadows: z.number().min(-1).max(1),
+    highlights: z.number().min(-1).max(1),
+    fade: z.number().min(0).max(0.25),
+    shadowTint: z.tuple([z.number(), z.number(), z.number()]),
+    highlightTint: z.tuple([z.number(), z.number(), z.number()]),
+  })
+  .partial();
 
 export const projectConfigPatch = z
   .object({
     micProfile,
     cutLevel,
     colorGrade: colorGradeLevel,
-    aspectRatio: z.enum(["16:9", "9:16", "1:1"]),
+    aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]),
     customLutPath: z.string().nullable(),
+    colorPreset: colorPreset.nullable(),
+    colorLook: colorLook.nullable(),
+    fromLog: z.string().nullable(),
+    targetLufs: z.number().min(-30).max(-6),
+    autoRetakes: z.boolean(),
+    removeFillers: z.boolean(),
+    joinFadeMs: z.number().min(1).max(25),
     useAuphonicIfConfigured: z.boolean(),
     preferredEngine: renderEngine,
     preferredAgent: agentRuntimeId,
@@ -106,10 +131,230 @@ export const motionBeatPatch = z
   .partial();
 
 export const lockCut = z
-  .object({ micProfile: micProfile.optional(), colorGrade: colorGradeLevel.optional(), customLutPath: z.string().optional() })
+  .object({
+    micProfile: micProfile.optional(),
+    colorGrade: colorGradeLevel.optional(),
+    customLutPath: z.string().optional(),
+    colorPreset: colorPreset.nullable().optional(),
+    colorLook: colorLook.nullable().optional(),
+    fromLog: z.string().nullable().optional(),
+    targetLufs: z.number().min(-30).max(-6).optional(),
+    declick: z.boolean().optional(),
+    dereverb: z.boolean().optional(),
+  })
   .default({});
 
-export const exportBody = z.object({ format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "srt", "vtt", "wav_stem"]) });
+export const exportBody = z.object({
+  format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
+});
+
+export const batchCutEdits = z.object({
+  edits: z.array(
+    z.object({
+      rangeId: z.string().min(1),
+      kept: z.boolean().optional(),
+      srcStart: z.number().min(0).optional(),
+      srcEnd: z.number().min(0).optional(),
+    }),
+  ).min(1),
+});
+
+export const selectTakeBody = z.object({
+  takeIndex: z.number().int().min(1),
+});
+
+export const transcriptFixBody = z.object({
+  replacements: z.array(
+    z.object({
+      index: z.number().int().min(0).optional(),
+      find: z.string().min(1).optional(),
+      replace: z.string(),
+      startSec: z.number().min(0).optional(),
+      endSec: z.number().min(0).optional(),
+    }),
+  ).min(1),
+});
+
+export const colorAnalyzeBody = z.object({
+  atSec: z.number().min(0).optional(),
+  versionId: z.string().optional(),
+  sourcePath: z.string().optional(),
+  area: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
+  scopes: z.boolean().default(true),
+  skin: z.boolean().default(true),
+});
+
+export const colorMatchBody = z.object({
+  referencePath: z.string().min(1),
+  atSec: z.number().min(0).optional(),
+  refAtSec: z.number().min(0).optional(),
+  versionId: z.string().optional(),
+  saveLut: z.boolean().default(true),
+});
+
+export const createLutBody = z.object({
+  name: z.string().min(1).max(80).default("Vibe Edit Look"),
+  preset: colorPreset.optional(),
+  look: colorLook.optional(),
+  fromLog: z.string().optional(),
+  filename: z.string().optional(),
+});
+
+export const applyGradeBody = z.object({
+  level: colorGradeLevel.default("normal"),
+  preset: colorPreset.optional(),
+  look: colorLook.optional(),
+  lutPath: z.string().optional(),
+  fromLog: z.string().optional(),
+  versionId: z.string().optional(),
+});
+
+export const audioSyncBody = z.object({
+  secondaryPath: z.string().min(1),
+  referencePath: z.string().optional(),
+});
+
+export const duckMusicBody = z.object({
+  musicPath: z.string().min(1),
+  depthDb: z.number().min(-40).max(0).default(-18),
+  fadeDownSec: z.number().min(0.05).max(3).default(0.3),
+  fadeUpSec: z.number().min(0.05).max(5).default(0.8),
+  minGapSec: z.number().min(0.2).max(15).default(2.0),
+  musicGainDb: z.number().min(-40).max(6).default(-14),
+  versionId: z.string().optional(),
+});
+
+export const audioBeatsBody = z.object({
+  audioPath: z.string().optional(),
+  minBpm: z.number().min(40).max(200).default(70),
+  maxBpm: z.number().min(60).max(240).default(175),
+});
+
+export const audioClipBody = z.object({
+  startSec: z.number().min(0),
+  endSec: z.number().min(0),
+  versionId: z.string().optional(),
+});
+
+export const inspectSheetBody = z.object({
+  startSec: z.number().min(0).default(0),
+  endSec: z.number().min(0).optional(),
+  count: z.number().int().min(1).max(24).default(9),
+  mode: z.enum(["uniform", "scene", "activity"]).default("uniform"),
+  focusSec: z.number().min(0).optional(),
+  columns: z.number().int().min(1).max(6).default(3),
+  versionId: z.string().optional(),
+  includeBase64: z.boolean().default(false),
+});
+
+export const inspectFrameBody = z.object({
+  atSec: z.number().min(0),
+  crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
+  maxWidth: z.number().int().min(160).max(3840).default(1280),
+  versionId: z.string().optional(),
+  includeBase64: z.boolean().default(false),
+});
+
+export const inspectSoundPictureBody = z.object({
+  atSec: z.number().min(0),
+  windowSec: z.number().min(0.4).max(10).default(2.0),
+  count: z.number().int().min(2).max(12).default(6),
+  versionId: z.string().optional(),
+});
+
+export const punchInBody = z.object({
+  aspect: z.string().optional(),
+  zoom: z.number().min(1.0).max(3.5).default(1.12),
+  startSec: z.number().min(0).optional(),
+  endSec: z.number().min(0).optional(),
+  anchorX: z.number().min(0).max(1).optional(),
+  anchorY: z.number().min(0).max(1).optional(),
+  autoFace: z.boolean().default(true),
+  versionId: z.string().optional(),
+});
+
+export const pipBody = z.object({
+  overlayPath: z.string().min(1),
+  layout: z.enum(["corner_br", "corner_bl", "corner_tr", "corner_tl", "split_lr", "split_tb"]).default("corner_br"),
+  scalePct: z.number().min(0.1).max(0.8).default(0.28),
+  marginPct: z.number().min(0).max(0.2).default(0.04),
+  startSec: z.number().min(0).default(0),
+  endSec: z.number().min(0).optional(),
+  audio: z.enum(["main", "overlay", "both"]).default("main"),
+  versionId: z.string().optional(),
+});
+
+export const transitionBody = z.object({
+  secondClipPath: z.string().min(1),
+  kind: z.enum(["dissolve", "dip", "slide", "push", "wipe", "whip", "blur", "zoom"]).default("dissolve"),
+  durationSec: z.number().min(0.1).max(3.0).default(0.45),
+  direction: z.enum(["left", "right", "up", "down"]).default("left"),
+  versionId: z.string().optional(),
+});
+
+export const speedRampBody = z.object({
+  startSec: z.number().min(0),
+  endSec: z.number().min(0),
+  speed: z.number().min(0.25).max(16).default(4.0),
+  keepAudio: z.boolean().default(false),
+  versionId: z.string().optional(),
+});
+
+export const splitEditBody = z.object({
+  secondClipPath: z.string().min(1),
+  mode: z.enum(["j_cut", "l_cut"]).default("j_cut"),
+  offsetSec: z.number().min(0.1).max(5.0).default(0.6),
+  versionId: z.string().optional(),
+});
+
+export const multicamBody = z.object({
+  cameraPaths: z.array(z.string().min(1)).min(1),
+  switchMinSec: z.number().min(1).max(30).default(3.0),
+  masterIndex: z.number().int().min(0).default(0),
+  autoSync: z.boolean().default(true),
+});
+
+export const burnCaptionsBody = z.object({
+  srtPath: z.string().optional(),
+  style: z.enum(["clean", "bold_pop", "minimal", "highlight"]).default("clean"),
+  safeZone: z.boolean().default(true),
+  fontSize: z.number().int().min(16).max(160).optional(),
+  primaryColor: z.string().default("#FFFFFF"),
+  accentColor: z.string().default("#72DFA5"),
+  versionId: z.string().optional(),
+});
+
+export const extractClipsBody = z.object({
+  count: z.number().int().min(1).max(10).default(3),
+  minSec: z.number().min(2).max(180).default(15),
+  maxSec: z.number().min(5).max(240).default(60),
+  aspect: z.string().default("9:16"),
+  burnSubs: z.boolean().default(false),
+  versionId: z.string().optional(),
+});
+
+export const renderHtmlGraphicBody = z.object({
+  htmlPath: z.string().min(1),
+  width: z.number().int().min(128).max(3840).default(1920),
+  height: z.number().int().min(128).max(3840).default(1080),
+  fps: z.number().min(12).max(120).default(30),
+  durationSec: z.number().min(0.2).max(120).default(3.0),
+  alpha: z.boolean().default(true),
+});
+
+export const renderBlenderBody = z.object({
+  blendPath: z.string().optional(),
+  scriptPath: z.string().optional(),
+  startFrame: z.number().int().min(1).default(1),
+  endFrame: z.number().int().min(1).default(90),
+  fps: z.number().min(12).max(120).default(30),
+  alpha: z.boolean().default(true),
+});
+
+export const scaffoldBody = z.object({
+  template: z.enum(["html", "threejs", "blender", "hyperframes", "remotion"]),
+  outDir: z.string().optional(),
+});
 
 export const vibeKitImport = z.object({
   format: z.literal("vibe-kit").optional(),

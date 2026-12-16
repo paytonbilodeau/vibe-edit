@@ -7,15 +7,24 @@ import { after, before, describe, test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { HttpVibeClient, type VibeApi } from "../client.js";
-import { createMcpServer, TOOL_NAMES } from "../index.js";
+import { createMcpServer, TOOL_NAMES, TOOLS } from "../index.js";
 
-const EXPECTED = [
+const CORE_18 = [
   "vibe_list_projects", "vibe_create_project", "vibe_get_project", "vibe_run_first_cut", "vibe_toggle_cut_range",
   "vibe_lock_cut_and_master", "vibe_list_notes", "vibe_add_note", "vibe_resolve_note", "vibe_promote_rule",
   "vibe_list_versions", "vibe_restore_version", "vibe_list_motion_library", "vibe_curate_template",
   "vibe_save_style_pack", "vibe_plan_beats", "vibe_render_motion", "vibe_export_deliverable",
 ];
-const READ_ONLY = ["vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library"];
+
+const READ_ONLY = new Set([
+  "vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library",
+  "vibe_status", "vibe_get_transcript", "vibe_search_transcript", "vibe_get_waveform",
+  "vibe_audit_joins", "vibe_check_repeats",
+  "vibe_analyze_loudness", "vibe_sync_audio", "vibe_detect_beats",
+  "vibe_analyze_color",
+  "vibe_contact_sheet", "vibe_extract_frame", "vibe_sound_picture", "vibe_detect_faces", "vibe_detect_screen_activity", "vibe_check_lip_sync", "vibe_run_qa",
+  "vibe_setup_check", "vibe_list_skills", "vibe_get_skill",
+]);
 
 type Call = { method: string; path: string; body?: unknown };
 
@@ -23,7 +32,14 @@ const project = {
   id: "p1", name: "Talk", sourceDurationSec: 5, currentTab: "review", cutLocked: false, activeVersionId: "v2",
   versions: [{ id: "v1", parentId: null, stage: "first_cut", title: "First", durationSec: 3, sha256: "abc", createdAt: "x" }],
   notes: [{ id: "n1", resolvedInVersion: undefined }], beats: [], rules: [], config: {}, updatedAt: "x",
-  cutRanges: [{ id: "r0001", srcStart: 0, srcEnd: 1, kept: true, duration: 1 }],
+  words: [
+    { word: "Welcome", start: 0.1, end: 0.4 },
+    { word: "to", start: 0.45, end: 0.55 },
+    { word: "Vibe", start: 0.6, end: 0.8 },
+    { word: "Edit", start: 0.85, end: 1.0 },
+  ],
+  cutRanges: [{ id: "r0001", srcStart: 0, srcEnd: 1.1, recStart: 0, kept: true, duration: 1.1 }],
+  takeGroups: [{ id: "tg001", selectedIndex: 2, takes: [{ takeIndex: 1, start: 0, end: 1, wordCount: 4, score: 55, selected: false, text: "a" }, { takeIndex: 2, start: 1, end: 2, wordCount: 4, score: 85, selected: true, text: "a" }] }],
 };
 
 class StubApi implements VibeApi {
@@ -31,10 +47,14 @@ class StubApi implements VibeApi {
   async request<T>(method: string, p: string, body?: unknown): Promise<T> {
     this.calls.push({ method, path: p, body });
     if (p === "/api/projects/missing") throw new Error("project missing not found");
+    if (p === "/api/health") return { ok: true, version: "2.0.0", port: 4173, workspaceRoot: "/tmp/vibe" } as T;
     if (p.startsWith("/api/jobs/")) return { job: { id: "j1", status: "running", logs: ["a", "b"] } } as T;
     if (method === "POST" && p.endsWith("/first-cut")) return { job: { id: "j1", kind: "first_cut", status: "queued" } } as T;
+    if (method === "POST" && p.endsWith("/color/grade")) return { job: { id: "j2", kind: "color_op", status: "queued" } } as T;
+    if (method === "POST" && p.includes("/takes/")) return { project } as T;
     if (p.startsWith("/api/projects/p1")) return { project } as T;
     if (p === "/api/projects") return { projects: [project] } as T;
+    if (p === "/api/skills") return { skills: [{ name: "vibe-edit-dialogue", description: "Dialogue", filePath: "/skills/vibe-edit-dialogue/SKILL.md" }] } as T;
     return {} as T;
   }
 }
@@ -42,7 +62,7 @@ class StubApi implements VibeApi {
 async function connect(api: VibeApi): Promise<Client> {
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   const server = createMcpServer(api);
-  const client = new Client({ name: "test", version: "1.0.0" });
+  const client = new Client({ name: "test", version: "2.0.0" });
   await Promise.all([server.connect(serverT), client.connect(clientT)]);
   return client;
 }
@@ -50,17 +70,20 @@ async function connect(api: VibeApi): Promise<Client> {
 const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).content[0].text);
 
 describe("tool registry", () => {
-  test("exactly the 18 tools, with annotations and object schemas", async () => {
-    assert.deepEqual(TOOL_NAMES, EXPECTED);
+  test("all 65 tools including the 18 core tools are registered with annotations and object schemas", async () => {
+    assert.equal(TOOLS.length, 65);
+    assert.equal(TOOL_NAMES.length, 65);
+    assert.equal(new Set(TOOL_NAMES).size, 65, "duplicate tool names");
+    for (const core of CORE_18) assert.ok(TOOL_NAMES.includes(core), `missing core tool ${core}`);
     const client = await connect(new StubApi());
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 18);
-    assert.deepEqual(tools.map((t) => t.name).sort(), [...EXPECTED].sort());
+    assert.equal(tools.length, 65);
     for (const t of tools) {
       assert.equal(t.inputSchema.type, "object", t.name);
       assert.ok(t.description && t.description.length > 20, t.name);
-      assert.equal(t.annotations?.readOnlyHint, READ_ONLY.includes(t.name), `${t.name} readOnlyHint`);
-      assert.equal(t.annotations?.openWorldHint, false);
+      assert.equal(t.annotations?.readOnlyHint, READ_ONLY.has(t.name), `${t.name} readOnlyHint`);
+      assert.equal(t.annotations?.openWorldHint, t.name === "vibe_setup_install", `${t.name} openWorldHint`);
+      assert.equal(t.annotations?.destructiveHint, t.name === "vibe_delete_project", `${t.name} destructiveHint`);
     }
     const note = tools.find((t) => t.name === "vibe_add_note")!;
     assert.deepEqual([...(note.inputSchema.required ?? [])].sort(), ["category", "projectId", "text", "timestampSec"]);
@@ -93,15 +116,35 @@ describe("tool behaviour against the API", () => {
   test("long work returns a job immediately", async () => {
     const api = new StubApi();
     const client = await connect(api);
-    const res = await client.callTool({ name: "vibe_run_first_cut", arguments: { projectId: "p1", cutLevel: "tight" } });
+    const res = await client.callTool({ name: "vibe_run_first_cut", arguments: { projectId: "p1", cutLevel: "tight", autoRetakes: true } });
     const out = JSON.parse(text(res));
     assert.equal(out.job.id, "j1");
     assert.match(out.next, /vibe_get_project/);
-    assert.deepEqual(api.calls[0].body, { config: { cutLevel: "tight" } });
-    const status = JSON.parse(text(await client.callTool({ name: "vibe_get_project", arguments: { projectId: "p1", jobId: "j1", include: ["cutRanges"] } })));
+    assert.deepEqual(api.calls[0].body, { config: { cutLevel: "tight", autoRetakes: true } });
+    const status = JSON.parse(text(await client.callTool({ name: "vibe_get_project", arguments: { projectId: "p1", jobId: "j1", include: ["cutRanges", "takeGroups"] } })));
     assert.equal(status.job.status, "running");
     assert.equal(status.cutRanges.length, 1);
+    assert.equal(status.takeGroups.length, 1);
     assert.equal(status.project.openNotes, 1);
+  });
+
+  test("v2 transcript search, take select, color grade, and status tools route properly", async () => {
+    const api = new StubApi();
+    const client = await connect(api);
+    const st = JSON.parse(text(await client.callTool({ name: "vibe_status", arguments: {} })));
+    assert.equal(st.ok, true);
+    assert.equal(st.projectCount, 1);
+
+    const search = JSON.parse(text(await client.callTool({ name: "vibe_search_transcript", arguments: { projectId: "p1", query: "Vibe Edit" } })));
+    assert.equal(search.matchCount, 1);
+    assert.equal(search.matches[0].match, "Vibe Edit");
+
+    const take = JSON.parse(text(await client.callTool({ name: "vibe_select_take", arguments: { projectId: "p1", groupId: "tg001", takeIndex: 1 } })));
+    assert.equal(take.takeGroup.id, "tg001");
+    assert.equal(api.calls.at(-1)?.path, "/api/projects/p1/takes/tg001/select");
+
+    const grade = JSON.parse(text(await client.callTool({ name: "vibe_apply_grade", arguments: { projectId: "p1", preset: "warm_editorial" } })));
+    assert.equal(grade.job.id, "j2");
   });
 
   test("add note defaults to the active version", async () => {
@@ -146,14 +189,21 @@ describe("live server round trip", () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  test("create, list and read through MCP", async () => {
+  test("create, inspect color, list skills, setup check, and delete through MCP", async () => {
     const created = JSON.parse(text(await client.callTool({ name: "vibe_create_project", arguments: { name: "Clip", sourceVideoPath: clip, cutLevel: "tight" } })));
     assert.equal(created.project.config.cutLevel, "tight");
     const list = JSON.parse(text(await client.callTool({ name: "vibe_list_projects", arguments: {} })));
     assert.equal(list.projects.length, 1);
-    const versions = JSON.parse(text(await client.callTool({ name: "vibe_list_versions", arguments: { projectId: created.project.id } })));
-    assert.deepEqual(versions.versions, []);
+    const color = JSON.parse(text(await client.callTool({ name: "vibe_analyze_color", arguments: { projectId: created.project.id, scopes: true, skin: true } })));
+    assert.ok(color.scopes?.histogram?.luma?.length === 16);
+    const skills = JSON.parse(text(await client.callTool({ name: "vibe_list_skills", arguments: {} })));
+    assert.ok(skills.skills.length >= 25);
+    const setup = JSON.parse(text(await client.callTool({ name: "vibe_setup_check", arguments: {} })));
+    assert.ok(setup.tools.length >= 16);
+    assert.ok(setup.categories.length >= 4);
     const lib = JSON.parse(text(await client.callTool({ name: "vibe_list_motion_library", arguments: { kind: "sfx" } })));
     assert.equal(lib.sfx.length, 5);
+    const del = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id } })));
+    assert.equal(del.ok, true);
   });
 });

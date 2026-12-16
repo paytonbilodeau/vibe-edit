@@ -8,17 +8,17 @@
 
 <p align="center">
   <strong>The free, open-source AI video editor built for the AI subscription you already pay for.</strong><br />
-  Cut dead air and retakes, clean up dialogue, grade color, circle frame changes, and render motion graphics locally on your machine.
+  Articulation-safe cutting, automatic best-take selection, camera Log color grading &amp; scopes, 6-profile audio mastering, motion graphics, 3D rendering, 65 MCP tools, and full CLI control locally on your machine.
 </p>
 
 <p align="center">
   <a href="#install"><strong>Install</strong></a> ·
   <a href="#how-it-works">How it works</a> ·
-  <a href="#editing-skills">Skills</a> ·
+  <a href="#creative-stack-setup">Creative Stack</a> ·
+  <a href="#mcp--cli">MCP &amp; CLI</a> ·
+  <a href="#editing-skills">28 Skills</a> ·
   <a href="#desktop-app">Desktop app</a> ·
-  <a href="https://github.com/paytonbilodeau/vibe-feedback">Vibe Feedback</a> ·
-  <a href="https://github.com/paytonbilodeau/vibe-package">Vibe Package</a> ·
-  <a href="docs/API_CONTRACT.md">Docs</a>
+  <a href="docs/API_CONTRACT.md">API Docs</a>
 </p>
 
 <p align="center">
@@ -33,71 +33,106 @@
 
 ## Set this up for my AI
 
+Paste this prompt into Claude Code, Codex, Antigravity, Cursor, OpenCode, or Grok:
+
 ```text
-Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+, Python 3, FFmpeg and ffprobe. Build the app, start it on loopback, verify /api/health and open Try sample project. Check that Field Notes shows two pauses and plays. Ask before connecting a client or sending media to a provider.
+Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+, Python 3, FFmpeg and ffprobe, build the app, run `vibe-edit doctor`, connect Vibe Edit's 65-tool MCP server and 28 skills to my client, start Studio on loopback, verify /api/health, and open Try sample project. Ask before installing optional large tools like Blender or sending media to any external provider.
 ```
 
-[Download the desktop app](https://github.com/paytonbilodeau/vibe-edit/releases/latest) or [build from source](#install). The desktop installer includes the Studio and media engine. The tools above must be on your PATH.
+[Download the desktop app](https://github.com/paytonbilodeau/vibe-edit/releases/latest) or [build from source](#install). The desktop installer ships the Studio, media engine, and all 28 portable skills. Node.js 20+, Python 3, FFmpeg, and ffprobe must be on your PATH.
 
 ## What you get
 
-- **First cut** trims pauses and retakes while keeping your source intact.
-- **Review** shows how much time came out. Hear the original pause, play the edit or put a section back. Search for a phrase and jump to any match.
-- **Finish** adds audio and color after you approve the cut. Add frame notes, preview motion templates, then export video, captions or an editable timeline.
-- **AI support** connects your existing client through 18 MCP tools. The sample works without an AI account.
+- **Articulation-safe cutting & automatic best-take picker:** Trims dead air, breaths, stutters, and false starts without clipping trailing word endings (`/t/`, `/k/`, `/p/`, `/s/`, `/sh/`). Automatically groups multi-take retakes, picks the strongest complete take, and lets you swap takes non-destructively in 1 click.
+- **Broadcast color grading & digital scopes:** True mathematical conversion for 15 camera Log curves (S-Log/2/3, Apple Log, V-Log, C-Log/2/3, N-Log, F-Log/2, LogC3/4, D-Log/M), PQ/HLG HDR tonemapping, 7 curated Look presets, tetrahedral 33^3 `.cube` LUT compiler, shot-to-shot color matching, and live Waveform / RGB Parade / Vectorscope / Histogram scopes.
+- **Pro audio mastering & music tools:** 6 mic profiles (`no_mic`, `wireless`, `dynamic`, `shotgun`, `podcast`, `broadcast`), automatic 50/60 Hz hum notch filtering, optional de-click/de-reverb, loudness normalization to target LUFS, cross-correlation audio sync with clock drift, speech-driven music ducking, beat detection, and loudness moment audits.
+- **Full video operations & AI eyes:** Labeled contact sheets, cropped frame inspection, paired sound+picture strips, eye-line face detection, punch-ins and aspect reframing (`16:9`, `9:16`, `1:1`, `4:5`), PiP & split-screen, 8 transition styles, speed ramps, J/L split edits, audio-synced active-speaker multicam, burned safe-zone captions, and standalone vertical Shorts extraction.
+- **Creative Stack setup (2D + 3D):** Guided one-click check, install, and starter scaffolding for **FFmpeg**, **Python**, **Whisper**, **Silero VAD**, **DeepFilterNet3**, **HyperFrames**, **Remotion**, **Three.js**, **Blender 3D**, **Playwright/Chromium**, **OpenCV**, **yt-dlp**, and **DaVinci Resolve**.
+- **Works with any AI (65 MCP tools + full CLI + 28 skills):** Connect Claude, Claude Desktop, Codex, Antigravity, Cursor, OpenCode, or Grok in one click, or call every single tool straight from the terminal with `vibe-edit tool <name> '<json>'`.
 
 ## How it works
 
 ### 1. Drop your footage and pick your defaults
 
-Choose a video or drag it in. The browser copies it to the local project store with progress and cancel controls. Drag onto the desktop app or expand **Use a local file path** to edit in place. Leave the original at that path.
-
-Pick **Tight**, **Balanced** or **Conservative** pacing. Open **Audio & color** to change the mic profile or grade. Those settings apply after you approve the edit. **Try sample project** opens a ready-to-review story with two pauses.
+Choose a video or drag it in, or expand **Use a local file path** to edit in place with zero copying. Pick **Tight**, **Balanced**, or **Conservative** pacing, toggle automatic best-take detection and optional isolated filler trimming, and open **Audio & color** to pick your mic profile, Log/HDR grade, Look preset, or custom `.cube` LUT.
 
 <p align="center">
   <img src="assets/readme/studio-submit.png" width="100%" alt="Vibe Edit import, with Choose video, local path and a Field Notes sample project." />
 </p>
 
-The first cut uses room tone and optional word timing. Review the opening, closing, and every spoken restart. Transcription can miss speech or add words. In **Transcript**, press Enter to advance through matches, Shift+Enter to go back or **At playhead** to return to your position.
+### 2. Review cuts, swap takes, and audit joins
 
-### 2. Review at up to 3x and lock the cut
+Scrub up to `3x`, press `\` to flip between Raw and Edit, toggle `9:16` or `16:9` safe-zone guides, search the transcript, or use `Q / W / S` and `-1f / +1f` to refine any cut. Switch to the **Takes** tab to audition alternate takes and swap in one click, or run **Audit joins** to verify every cut boundary against real source audio levels.
 
-Scrub at `1x`, `1.5x`, `2x`, or `3x`, press `\` to flip instantly between Before (Raw) and After (Edit), toggle `9:16` or `16:9` safe-zone guides, search the word-level transcript to jump straight to any line, or use `Q / W / S` and `-1f / +1f` inside **Review** to restore or trim any cut.
+Pause anywhere to queue a timestamped note, hold `V` to dictate by voice, or type `/` to insert an editing skill pass. Click **Lock cut & master** to run one clean local mastering and grading pass.
 
-The sample uses original music and timed titles. Amber bands mark the two pauses. Pick **Original** to hear a pause, then **Play edit** to check the transition. Try **Put back** and choose **Render changes** for a new version or **Reset edits** to undo pending trims. Versions made in 1.4 save their cut ranges with the picture.
+### 3. Circle frame changes, inspect color scopes, and render 2D/3D motion
 
-Pause anywhere to queue a timestamped note, hold `V` to dictate by voice, or type `/` to insert a quick editing skill. When the cut feels right, click **Lock cut & master** to run one clean local mastering and grading pass.
-
-### 3. Circle frame changes, browse motion templates, and lock your style
-
-Once the cut is locked, draw circles, boxes, arrows, or pins directly on any paused frame so your AI sees the exact spot you want changed. Browse the 24 live 60 fps templates in **Library & beats**, keep what fits your channel, and save your palette, fonts, and pacing rules in **Style Lab** so every future video matches your taste.
+Draw circles, boxes, arrows, or pins directly on any paused frame so your AI sees the exact spot you want changed. Inspect live frame luma histograms and clipping in **Color Scopes & Look Lab**, browse the 24 live 60 fps templates in **Library & beats**, lock your channel style in **Style Lab**, or render custom HTML/Three.js and Blender 3D ProRes 4444 alpha plates.
 
 <p align="center">
-  <img src="assets/readme/studio-library.png" width="100%" alt="Vibe Edit Tab 3 Motion and Style showing live 60 fps motion graphic templates with 16:9 and 9:16 previews and Keep/Cut/Note curation." />
+  <img src="assets/readme/studio-library.png" width="100%" alt="Vibe Edit Motion Library showing live 60 fps motion graphic templates with 16:9 and 9:16 previews and Keep/Cut/Note curation." />
 </p>
-
-Turn any recurring feedback note into a dated permanent rule (what failed, why it hurt the viewer, and the permanent rule) saved in `.vibe-edit/rules.md` so your AI stops making the same mistake twice.
 
 ### 4. Export finished video or hand off to your NLE
 
-Export directly from Tab 3 and download in one click:
-- Final **MP4** video
-- Transparent **ProRes 4444 alpha** motion graphic plates
-- **FCPXML** (DaVinci Resolve and Final Cut Pro) and **OpenTimelineIO (`.otio`)**
-- **SRT** and **WebVTT (`.vtt`)** caption tracks
-- Separate mastered **48 kHz 24-bit WAV** audio stems
+Export directly from Finish (or via CLI / MCP):
+- Final QA-checked **MP4** video
+- Transparent **ProRes 4444 alpha** motion graphic & 3D plates
+- **FCPXML** (DaVinci Resolve & Final Cut Pro), **OpenTimelineIO (`.otio`)**, and **CMX 3600 EDL (`.edl`)**
+- **SRT** and **WebVTT (`.vtt`)** caption tracks (plus burned safe-zone captions)
+- Reusable **33^3 `.cube` LUTs** and mastered **48 kHz 24-bit WAV** stems
+
+## Creative Stack Setup
+
+Open **Setup** in Studio (or run `vibe-edit doctor`) to detect, install, and scaffold the complete local AI editing and motion stack:
+
+| Group | Tools |
+| --- | --- |
+| **Core Engine** | FFmpeg, FFprobe, Python 3, Node.js |
+| **Speech & Audio AI** | Whisper (`mlx-whisper` / `faster-whisper`), Silero VAD, DeepFilterNet3 (`deep-filter`), Earshot SFX |
+| **Motion Graphics & 3D** | HyperFrames CLI, Remotion CLI, Three.js (WebGL), Blender 3D, Playwright, Chromium |
+| **Pro Framing & NLE** | OpenCV (eye-line face framing), Pillow, yt-dlp, DaVinci Resolve handoff |
+
+Generate ready-to-render starters directly from Studio Setup or the CLI:
+
+```bash
+vibe-edit scaffold threejs --out ./starter-3d
+vibe-edit scaffold html --out ./starter-graphic
+vibe-edit scaffold blender --out ./starter-blender
+vibe-edit scaffold hyperframes --out ./starter-hf
+vibe-edit scaffold remotion --out ./starter-remotion
+```
+
+## MCP & CLI
+
+Vibe Edit is 100% controllable from both **MCP** (65 tools) and the **CLI** (with `--json` output for scripting and agent workflows):
+
+```bash
+# Connect Vibe Edit MCP & install all 28 skills in one command
+vibe-edit connect-mcp all
+vibe-edit install-skills all
+
+# Inspect every available MCP tool or call any MCP tool straight from the terminal
+vibe-edit tools
+vibe-edit tool vibe_status
+vibe-edit tool vibe_analyze_color '{"projectId":"<id>","scopes":true,"skin":true}'
+
+# Direct engine commands (zero server needed)
+vibe-edit cut raw.mp4 --level tight --out ./cut-out
+vibe-edit audit raw.mp4 --ranges ./cut-out/cut_result.json
+vibe-edit master ./cut-out/cut.mp4 --mic podcast --target -16 --out master.mp4
+vibe-edit grade master.mp4 --level custom --preset warm_editorial --out graded.mp4
+vibe-edit duck graded.mp4 bed.wav --depth -18 --out mixed.mp4
+vibe-edit punch-in mixed.mp4 --aspect 9:16 --zoom 1.12 --out short.mp4
+vibe-edit clips graded.mp4 --count 3 --aspect 9:16 --cut ./cut-out/cut_result.json --out-dir ./shorts
+vibe-edit render-html ./starter-3d/scene.html --duration 4 --out plate.mov
+vibe-edit render-blender --script ./starter-blender/scene.py --end-frame 90 --alpha --out 3d.mov
+```
 
 ## Install
 
-### Option 1: Paste one line into your AI coding agent
-
-Copy this into Claude Code, Codex, Antigravity, Cursor, OpenCode, or Grok Build:
-
-```text
-Set up https://github.com/paytonbilodeau/vibe-edit using the instructions above. Open the sample and verify it plays.
-```
-
-### Option 2: One-line terminal install
+### Option 1: One-line terminal install
 
 macOS / Linux (requires Git, Node.js 20+, Python 3, and FFmpeg):
 
@@ -111,9 +146,9 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.ps1 | iex
 ```
 
-Then run `vibe-edit` to open Studio at `http://127.0.0.1:4173`, or `vibe-edit doctor` to check your local tools.
+Then run `vibe-edit` to open Studio at `http://127.0.0.1:4173`, or `vibe-edit doctor` to inspect your Creative Stack.
 
-### Option 3: Build from source
+### Option 2: Build from source
 
 ```bash
 git clone https://github.com/paytonbilodeau/vibe-edit.git
@@ -123,17 +158,11 @@ npm run build
 npm start
 ```
 
-### Connect your AI client in one click
-
-Click **Setup** in the top bar of Vibe Edit Studio (or run `vibe-edit connect-mcp <claude|claude-desktop|codex|antigravity|cursor|opencode>`). Vibe Edit backs up your existing config file (`.bak`) before adding its 18-tool local MCP server.
-
 ## Desktop app
 
-[Download the latest desktop build](https://github.com/paytonbilodeau/vibe-edit/releases/latest). Install Node.js 20+, Python 3, FFmpeg and ffprobe first. The Mac builds use an ad hoc signature for integrity. They have no Apple Developer ID or notarization, so macOS may ask for verification. The local Studio in your browser is also available from the source checkout.
+[Download the latest desktop build](https://github.com/paytonbilodeau/vibe-edit/releases/latest). Install Node.js 20+, Python 3, FFmpeg, and ffprobe first. The Mac builds use an ad hoc signature for integrity and have no Apple Developer ID or notarization, so macOS may ask for verification.
 
-The desktop launcher uses `VIBE_EDIT_PYTHON` when set. Otherwise it checks for a trusted virtual environment named `python-env` inside its application data directory (on Mac, `~/Library/Application Support/com.vibeeditors.vibeedit/`). This lets a Finder launch use installed speech tools. Without that environment it uses system Python. Keep the model cache local if you need to work offline.
-
-Prefer a native desktop app instead of a browser tab? `apps/desktop/` wraps Vibe Edit Studio in a lightweight **Tauri 2** desktop shell (`Vibe Edit.app`) with native macOS titlebar integration, native `Cmd+C/V/Z` shortcuts, zero-copy video drag-and-drop, and automatic local server startup:
+`apps/desktop/` wraps Vibe Edit Studio in a lightweight **Tauri 2** desktop shell (`Vibe Edit.app`) with native macOS titlebar integration, native shortcuts, zero-copy drag-and-drop, bundled skills, and automatic local server startup:
 
 ```bash
 npm run build
@@ -145,27 +174,21 @@ Tagged releases (`v*`) build installers for macOS (`.dmg`), Windows (`.exe` / `.
 
 ## Editing skills
 
-Type `/` in the feedback box or copy any portable Markdown skill from [`skills/`](skills/README.md) straight into your AI client:
+Vibe Edit ships **28 portable Markdown skills** in [`skills/`](skills/README.md). Install them to every AI client at once with `vibe-edit install-skills all`, load any skill via MCP (`vibe_get_skill`), or type `/` in Studio's feedback bar:
 
-| Skill | What it does |
-| --- | --- |
-| [`vibe-edit`](skills/vibe-edit/SKILL.md) | Full 3-stage edit pipeline from raw clip to mastered export |
-| [`vibe-edit-feedback`](skills/vibe-edit-feedback/SKILL.md) | Applies timestamped notes, circled frame PNGs, and permanent rules |
-| [`vibe-edit-punch-in`](skills/vibe-edit-punch-in/SKILL.md) | Smooth 1.0x to 1.12x framing punch-ins on jump cuts and key lines |
-| [`vibe-edit-captions`](skills/vibe-edit-captions/SKILL.md) | Safe-zone verified `.srt`, `.vtt`, and styled captions |
-| [`vibe-edit-music-duck`](skills/vibe-edit-music-duck/SKILL.md) | Clean FFmpeg sidechain ducking for music beds under speech |
-| [`vibe-edit-clips`](skills/vibe-edit-clips/SKILL.md) | Pulls 15 to 60s vertical 9:16 shorts from a locked long-form cut |
-| [`vibe-edit-style-lock`](skills/vibe-edit-style-lock/SKILL.md) | Locks palette, typography, card style, and pacing into a portable `SKILL.md` |
-| [`vibe-edit-reverse-style`](skills/vibe-edit-reverse-style/SKILL.md) | Extracts original structural design tokens from reference clips |
+- **Core workflows:** `vibe-edit`, `vibe-edit-dialogue-pass`, `vibe-edit-audio-cleanup`, `vibe-edit-color-grade`, `vibe-edit-feedback`, `vibe-edit-style-lock`, `vibe-edit-reverse-style`
+- **Finishing & ops:** `vibe-edit-punch-in`, `vibe-edit-captions`, `vibe-edit-music-duck`, `vibe-edit-b-roll-pip`, `vibe-edit-transitions`, `vibe-edit-split-edits`, `vibe-edit-speed-waits`, `vibe-edit-multicam`, `vibe-edit-clips`, `vibe-edit-hook-fit`
+- **Formats & genres:** `vibe-edit-talking-head`, `vibe-edit-short`, `vibe-edit-podcast`, `vibe-edit-tutorial`, `vibe-edit-product-demo`, `vibe-edit-commentary`, `vibe-edit-vlog`, `vibe-edit-video-essay`, `vibe-edit-highlight-reel`
+- **Creative Stack & 3D:** `vibe-edit-creative-stack`, `vibe-edit-motion-3d`
 
-[Browse all skills ->](skills/README.md)
+[Browse all 28 skills ->](skills/README.md)
 
 ## Companion free tools
 
-Vibe Edit is the full local AI video editor. Pair it with the two other free open-source tools built for the same AI workflow:
+Pair Vibe Edit with two other free open-source tools built for the same local AI workflow:
 
-- [**Vibe Feedback**](https://github.com/paytonbilodeau/vibe-feedback) ([open live Claude Artifact](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a)): zero-install browser video review tool and cross-AI skill to watch cuts up to `3x`, circle issues on the frame, hold `V` to dictate notes, compare `v1` vs `v2` with a wipe slider, and copy a revision brief for either an **AI Editor** or a **Human Editor**.
-- [**Vibe Package**](https://github.com/paytonbilodeau/vibe-package) ([open live Claude Artifact](https://claude.ai/artifact/98WuK2yd9jo1yGYh1XohER)): YouTube thumbnail and packaging studio with pixel-accurate 2026 YouTube feeds, visual diagnostic lenses, BENS+IS and multi-expert scoring, video-context truth checks, circle-to-feedback, and a 9-tool MCP server.
+- [**Vibe Feedback**](https://github.com/paytonbilodeau/vibe-feedback) ([open live Claude Artifact](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a)): zero-install browser video review tool to watch cuts up to `3x`, circle frame changes, hold `V` to dictate notes, compare `v1` vs `v2`, and copy revision briefs.
+- [**Vibe Package**](https://github.com/paytonbilodeau/vibe-package) ([open live Claude Artifact](https://claude.ai/artifact/98WuK2yd9jo1yGYh1XohER)): YouTube thumbnail and packaging studio with pixel-accurate feeds, multi-expert scoring, circle-to-feedback, and an MCP server.
 
 ## "Wait, what are you selling me?"
 
@@ -177,13 +200,13 @@ P.S. If you ever want my private custom motion styles and full step-by-step AI v
 
 ## Privacy & local-first
 
-- **Local storage.** The CLI uses `.vibe-edit/` by default. The desktop server uses the application data folder. AI requests can send transcripts, notes and other context to your selected provider.
+- **Local storage.** The CLI uses `.vibe-edit/` by default. The desktop server uses the application data folder. AI requests can send transcripts, notes, and other context to your selected provider.
 - **Zero telemetry.** Vibe Edit does not collect analytics, usage metrics, or error telemetry.
 - **No silent API spending.** Optional BYO Auphonic or cloud GPU offload ([docs/COMPUTE-OFFLOAD.md](docs/COMPUTE-OFFLOAD.md)) only runs if you explicitly configure and choose it.
 
 ## Documentation, License & Trademarks
 
-- [Local HTTP, WebSocket & MCP Contract](docs/API_CONTRACT.md)
+- [Local HTTP, WebSocket, CLI & MCP Contract](docs/API_CONTRACT.md)
 - [Audio DSP & Auto-Log Color Recipes](docs/AUDIO-COLOR-RECIPES.md)
 - [Optional Cloud Offload Tips](docs/COMPUTE-OFFLOAD.md)
 - [Upstream Open-Source Engine Radar](docs/UPSTREAM-RADAR.md)

@@ -1,6 +1,6 @@
 import { notesForVersion } from "@vibe-edit/shared";
 import { useEffect, useRef, useState } from "react";
-import { RotateCcw, Play, Scissors, FileText } from "lucide-react";
+import { RotateCcw, Play, Scissors, FileText, Layers, ShieldCheck } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { useStudio, api, timecode, editable } from "./studio";
 import { Player } from "./Player";
@@ -31,7 +31,9 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     [anchor, setAnchor] = useState(0),
     [selected, setSelected] = useState(p.cutRanges.find(c => !c.kept)?.id ?? ""),
     [all, setAll] = useState(false),
-    [sideMode, setSideMode] = useState<"audit" | "transcript">("audit");
+    [sideMode, setSideMode] = useState<"audit" | "takes" | "transcript">("audit"),
+    [joinAudit, setJoinAudit] = useState<{ joinsTotal: number; flaggedCount: number } | null>(null);
+  const takeGroups = p.takeGroups ?? [];
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const audit = p.cutRanges.filter(
@@ -109,9 +111,31 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
       <div className="cut-summary">
         <div>
           <h1>{p.cutsPending ? "Review your changes" : p.cutLocked ? "Cut locked" : "Review your cut"}</h1>
-          <p>{timecode(p.sourceDurationSec)} original <span>→</span> {timecode(p.sourceDurationSec - saved)} {p.cutsPending ? "planned" : "edited"} <strong>{saved.toFixed(1)}s removed</strong></p>
+          <p>
+            {timecode(p.sourceDurationSec)} original <span>→</span> {timecode(p.sourceDurationSec - saved)}{" "}
+            {p.cutsPending ? "planned" : "edited"} <strong>{saved.toFixed(1)}s removed</strong>
+            {takeGroups.length > 0 && <> · <strong>{takeGroups.length} take group{takeGroups.length === 1 ? "" : "s"}</strong></>}
+            {p.joinMetrics?.fillersRemoved ? <> · {p.joinMetrics.fillersRemoved} filler{p.joinMetrics.fillersRemoved === 1 ? "" : "s"}</> : null}
+          </p>
         </div>
         <div className="wrap">
+          <button
+            disabled={busy || !p.cutRanges.length}
+            title="Check every cut boundary against real source audio levels for clipped word endings"
+            onClick={() =>
+              void run(async () => {
+                const res = await api<{ joinsTotal: number; flaggedCount: number }>(endpoint("audit-joins"), "POST", {});
+                setJoinAudit(res);
+              })
+            }
+          >
+            <ShieldCheck size={14} />{" "}
+            {joinAudit
+              ? joinAudit.flaggedCount === 0
+                ? `Joins clean (${joinAudit.joinsTotal})`
+                : `${joinAudit.flaggedCount}/${joinAudit.joinsTotal} joins flagged`
+              : "Audit joins"}
+          </button>
           {p.cutsPending && <button disabled={busy} onClick={() => void run(async () => {
             const res = await api<{project: ProjectState}>(endpoint("reset-cuts"), "POST", {});
             merge(res.project);
@@ -125,7 +149,12 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           {!p.cutLocked && !noteIds.length && !p.cutsPending && (
             <button className="primary" disabled={busy} title="Lock this version and master audio and color"
               onClick={() => void run(() => launch(endpoint("lock-cut"), {
-                micProfile: p.config.micProfile, colorGrade: p.config.colorGrade,
+                micProfile: p.config.micProfile,
+                colorGrade: p.config.colorGrade,
+                colorPreset: p.config.colorPreset || undefined,
+                colorLook: p.config.colorLook || undefined,
+                fromLog: p.config.fromLog || undefined,
+                targetLufs: p.config.targetLufs,
                 customLutPath: p.config.customLutPath || undefined,
               }))}>Lock cut &amp; master</button>
           )}
@@ -288,11 +317,13 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           <header>
             {sideMode === "audit" ? (
               <Scissors size={16} />
+            ) : sideMode === "takes" ? (
+              <Layers size={16} />
             ) : (
               <FileText size={16} />
             )}
             <h2 title="Q / W: previous or next span. S: toggle the selected cut.">
-              {sideMode === "audit" ? "Review" : "Find a line"}
+              {sideMode === "audit" ? "Review" : sideMode === "takes" ? "Best Takes" : "Find a line"}
             </h2>
             <div className="segments" style={{ marginLeft: "auto" }}>
               <button
@@ -303,6 +334,16 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               >
                 Cuts ({p.cutRanges.filter((c) => !c.kept).length})
               </button>
+              {takeGroups.length > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={sideMode === "takes"}
+                  onClick={() => setSideMode("takes")}
+                  style={{ padding: "4px 8px", fontSize: 11 }}
+                >
+                  Takes ({takeGroups.length})
+                </button>
+              )}
               <button
                 type="button"
                 aria-pressed={sideMode === "transcript"}
@@ -321,6 +362,66 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               currentSourceTime={currentSource}
               seekSource={(srcSec) => seek(srcSec)}
             />
+          ) : sideMode === "takes" ? (
+            <div className="takes-list">
+              {takeGroups.length === 0 ? (
+                <p className="inset">No repeated takes detected in this recording.</p>
+              ) : (
+                takeGroups.map((group) => (
+                  <article key={group.id} className="audit-row">
+                    <div className="between">
+                      <strong>Take group {group.id.toUpperCase()}</strong>
+                      <small className="tag">
+                        Using Take {group.selectedIndex} of {group.takes.length}
+                      </small>
+                    </div>
+                    <div className="stack" style={{ gap: 8, marginTop: 8 }}>
+                      {group.takes.map((t) => (
+                        <div
+                          key={t.takeIndex}
+                          className={"take-option" + (t.selected ? " selected" : "")}
+                        >
+                          <div className="between">
+                            <code>
+                              Take {t.takeIndex} · {timecode(t.start)}
+                            </code>
+                            <small className="tag">Score {Math.round(t.score)}</small>
+                          </div>
+                          <p>{t.text}</p>
+                          <div className="toolbar">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                seek(t.start);
+                                void run(() => audition(t.start, t.end));
+                              }}
+                            >
+                              <Play size={12} /> Audition
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || t.selected}
+                              onClick={() =>
+                                void run(async () => {
+                                  const res = await api<{ project: ProjectState }>(
+                                    endpoint(`takes/${group.id}/select`),
+                                    "POST",
+                                    { takeIndex: t.takeIndex },
+                                  );
+                                  merge(res.project);
+                                })
+                              }
+                            >
+                              {t.selected ? "Active take" : "Use this take"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </article>
+                ))
+              )}
+            </div>
           ) : (
             <>
               <label className="check inset">

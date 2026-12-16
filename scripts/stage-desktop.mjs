@@ -38,5 +38,5 @@ copy("packages/server/dist");
 for (const name of readdirSync(join(root, "engine"))) {
   if (/^[a-z_]+\.py$/.test(name)) copy("engine/" + name);
 }
-for (const item of ["package.json", "apps/web/dist", "library", "assets/field-notes.mp4", "LICENSE", "NOTICE.md"]) copy(item);
+for (const item of ["package.json", "apps/web/dist", "library", "skills", "assets/field-notes.mp4", "LICENSE", "NOTICE.md"]) copy(item);
 execFileSync(process.execPath, ["packages/server/dist/cli.js", "--version"], { cwd: runtime, stdio: "inherit" });

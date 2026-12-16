@@ -10,10 +10,16 @@ Vibe Edit itself is licensed under the **MIT License** (`LICENSE`). It integrate
 - **DeepFilterNet (`Rikorose/DeepFilterNet`)**: Dual MIT / Apache-2.0 License.
 - **RNNoise (`xiph/rnnoise`)**: BSD-3-Clause License.
 - **Earshot (`Leonxlnx/earshot`)**: MIT License (CPU-only procedural & recorded sound effects).
+- **Three.js (`mrdoob/three.js`)**: MIT License (optional user-installed WebGL 3D library).
+- **Playwright (`microsoft/playwright`)**: Apache License 2.0 (optional user-installed deterministic HTML/3D renderer).
+- **OpenCV (`opencv/opencv-python`)**: Apache License 2.0 (optional user-installed face-anchored framing).
+- **Pillow (`python-pillow/Pillow`)**: HPND License (optional user-installed image utilities).
+- **yt-dlp (`yt-dlp/yt-dlp`)**: Unlicense (optional user-installed reference media utility).
 - **Independent Implementation**: Vibe Edit is a clean-room, independent MIT-licensed editor and feedback suite.
 
 ## External User-Installed Tools (Not Bundled)
 - **FFmpeg / FFprobe**: Invoked as an external user-installed CLI binary. FFmpeg builds compiled with `libx264`/`libx265` are governed by the GPLv3; LGPL builds are also supported.
+- **Blender (`blender.org`)**: Optional user-installed external CLI application licensed under the GNU GPL-3.0. Invoked out-of-process only when the user renders a `.blend` or Python `bpy` scene.
 - **Remotion (`remotion-dev/remotion`)**: Optional user-installed motion renderer supported by Vibe Edit skills and render bridges. Remotion uses a source-available dual license that is free for individuals, non-profits, and companies with up to 3 employees, and requires a paid Remotion Company License for companies with 4 or more employees. Review Remotion's license before commercial team use.
-- **Tesseract (`mirage-hq/Tesseract`)**: **Not bundled, wrapped, or derived in Vibe Edit.** Users who wish to explore Tesseract may independently evaluate Mirage's Terms and install it separately from Mirage's official repository.
+- **DaVinci Resolve**: Optional external proprietary NLE (free tier available) that imports Vibe Edit FCPXML, OTIO, CMX 3600 EDL, and `.cube` LUT exports.
 - **Auphonic**: Optional bring-your-own API key integration for users who already pay for Auphonic presets.

@@ -1,15 +1,16 @@
-"""Free local dialogue mastering by microphone type, ending at an exact -16 LUFS.
+"""Free local dialogue mastering by microphone type, ending at an exact target LUFS (default -16).
 
-Chain: -6 dB headroom + pre-denoise high-pass filter -> adaptive denoise (DeepFilterNet3
-`deep-filter` if installed, else FFmpeg afftdn, or arnndn when an RNNoise model is supplied) ->
-mic EQ -> de-esser / dynamics -> measured constant gain -> lookahead limiter at -2 dBFS ->
-48 kHz mono AAC -> verify (loudness, true peak, post-master noise floor & SNR).
+Chain: -6 dB headroom + pre-denoise high-pass filter + optional mouth de-click + automatic
+50/60 Hz mains hum notch -> measured adaptive denoise (DeepFilterNet3 `deep-filter` if installed,
+else RNNoise `arnndn` when model supplied, else FFmpeg `afftdn`) -> mic EQ & de-esser / dynamics
+-> measured constant gain -> lookahead limiter at -2 dBFS -> 48 kHz mono AAC -> verify (loudness,
+true peak, post-master noise floor, hiss floor & SNR).
 
 Loudness rule: loudnorm is used ONLY to measure. The output stage is a deterministic
 `volume=<gain>dB` computed from the measurement, followed by a limiter. The encoded file is
 measured again and the gain corrected (max 3 passes) until it sits within +/-0.5 LU of target.
 
-Profiles: no_mic, wireless, dynamic, shotgun, off (off = no DSP, loudness and limiter only).
+Profiles: no_mic, wireless, dynamic, shotgun, podcast, broadcast, off.
 Optional: Auphonic (bring your own key) when AUPHONIC_API_KEY is set and --use-auphonic is given.
 
 Usage:  python3 -m engine.audio_master INPUT --mic shotgun --out OUTPUT.(mp4|m4a) [--target -16]
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import tempfile
@@ -37,16 +39,35 @@ TOLERANCE_LU = 0.5
 LIMITER = "alimiter=limit=-2dB:attack=5:release=50:level=disabled:latency=true"
 
 PROFILES: dict[str, dict[str, Any]] = {
-    "no_mic": {"hpf": 80, "eq": [(300, -2.0), (3200, 1.5)], "deess": False, "nr": 14, "dynaudnorm": True,
-               "comp": "acompressor=threshold=-22dB:ratio=2:attack=15:release=160:makeup=1"},
-    "wireless": {"hpf": 80, "eq": [(200, -2.0), (3800, 1.5)], "deess": True, "nr": 10, "dynaudnorm": False,
-                 "comp": "acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120:makeup=1"},
-    "dynamic": {"hpf": 65, "eq": [(140, -1.5), (4000, 1.5)], "deess": False, "nr": 8, "dynaudnorm": False,
-                "comp": "acompressor=threshold=-20dB:ratio=2:attack=12:release=140:makeup=1",
-                "bypass_floor_dbfs": -55.0},
-    "shotgun": {"hpf": 70, "eq": [(280, -1.5), (3000, 1.5)], "deess": False, "nr": 11, "dynaudnorm": False,
-                "comp": "acompressor=threshold=-21dB:ratio=2.5:attack=10:release=130:makeup=1"},
-    "off": {"hpf": 0, "eq": [], "deess": False, "nr": 0, "dynaudnorm": False, "comp": ""},
+    "no_mic": {
+        "hpf": 80, "eq": [(300, -2.0), (3200, 1.5)], "deess": False, "declick": False, "nr": 14,
+        "dynaudnorm": True, "comp": "acompressor=threshold=-22dB:ratio=2:attack=15:release=160:makeup=1",
+    },
+    "wireless": {
+        "hpf": 80, "eq": [(200, -2.0), (3800, 1.5)], "deess": True, "declick": True, "nr": 10,
+        "dynaudnorm": False, "comp": "acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120:makeup=1",
+    },
+    "dynamic": {
+        "hpf": 65, "eq": [(140, -1.5), (4000, 1.5)], "deess": False, "declick": False, "nr": 8,
+        "dynaudnorm": False, "comp": "acompressor=threshold=-20dB:ratio=2:attack=12:release=140:makeup=1",
+        "bypass_floor_dbfs": -55.0,
+    },
+    "shotgun": {
+        "hpf": 70, "eq": [(280, -1.5), (3000, 1.5)], "deess": False, "declick": False, "nr": 11,
+        "dynaudnorm": False, "comp": "acompressor=threshold=-21dB:ratio=2.5:attack=10:release=130:makeup=1",
+    },
+    "podcast": {
+        "hpf": 65, "eq": [(120, 1.2), (260, -1.8), (3500, 1.6)], "deess": True, "declick": True, "nr": 9,
+        "dynaudnorm": False, "comp": "acompressor=threshold=-21dB:ratio=2.2:attack=12:release=140:makeup=1.2",
+        "bypass_floor_dbfs": -56.0,
+    },
+    "broadcast": {
+        "hpf": 75, "eq": [(250, -2.0), (3600, 2.2), (8500, 1.2)], "deess": True, "declick": True, "nr": 11,
+        "dynaudnorm": False, "comp": "acompressor=threshold=-19dB:ratio=2.8:attack=8:release=110:makeup=1.5",
+    },
+    "off": {
+        "hpf": 0, "eq": [], "deess": False, "declick": False, "nr": 0, "dynaudnorm": False, "comp": "",
+    },
 }
 
 
@@ -55,11 +76,60 @@ def hpf_filter(profile: str) -> str:
     return f"highpass=f={hpf}:poles=2" if hpf else ""
 
 
-def eq_chain(profile: str, include_hpf: bool = False) -> str:
+def detect_mains_hum(wav: Path, tmp: Path) -> int | None:
+    """Detect strong 50 Hz or 60 Hz electrical hum in the recording; returns frequency or None."""
+    try:
+        small = extract_wav(wav, tmp / "hum_probe.wav", 8000)
+        raw, sr = sounddet.read_wav_int16(small)
+    except Exception:
+        return None
+    from array import array
+    samples = array("h")
+    samples.frombytes(raw)
+    # Inspect up to 6 seconds using Goertzel power at 42, 50, 60, 70 Hz
+    n = min(len(samples), sr * 6)
+    if n < sr // 2:
+        return None
+
+    def goertzel_db(freq: float) -> float:
+        w = 2.0 * math.pi * freq / sr
+        coeff = 2.0 * math.cos(w)
+        s1 = s2 = 0.0
+        for x in samples[:n]:
+            s0 = (x / 32768.0) + coeff * s1 - s2
+            s2, s1 = s1, s0
+        power = max(1e-18, (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (n * n))
+        return 10.0 * math.log10(power)
+
+    p42, p50, p60, p70 = goertzel_db(42.0), goertzel_db(50.0), goertzel_db(60.0), goertzel_db(70.0)
+    ref = max(p42, p70)
+    if p60 - ref >= 10.0 and p60 > -58.0 and p60 >= p50 + 2.0:
+        return 60
+    if p50 - ref >= 10.0 and p50 > -58.0 and p50 >= p60 + 2.0:
+        return 50
+    return None
+
+
+def hum_notch_filter(hum_hz: int | None) -> str:
+    if hum_hz not in (50, 60):
+        return ""
+    return (f"equalizer=f={hum_hz}:t=q:w=12:g=-14,"
+            f"equalizer=f={hum_hz * 2}:t=q:w=14:g=-9")
+
+
+def eq_chain(profile: str, include_hpf: bool = False, *, declick: bool = False, dereverb: bool = False,
+             hum_hz: int | None = None) -> str:
     p = PROFILES[profile]
     parts = []
     if include_hpf and p["hpf"]:
         parts.append(f"highpass=f={p['hpf']}:poles=2")
+    if hum_hz:
+        parts.append(hum_notch_filter(hum_hz))
+    if declick and "adeclick" in filters():
+        parts.append("adeclick=w=40:o=75:t=2.5")
+    if dereverb:
+        # Gentle downward expansion + midrange room-resonance control without pumping speech
+        parts.append("equalizer=f=420:t=q:w=1.4:g=-1.8,agate=threshold=-42dB:ratio=1.6:attack=8:release=140:range=-8dB")
     parts += [f"equalizer=f={f}:t=q:w=1.0:g={g}" for f, g in p["eq"]]
     if p["deess"]:
         parts.append("deesser=i=0.35:m=0.5:f=0.5:s=o")
@@ -102,7 +172,6 @@ def adaptive_nr(profile: str, pre_lufs: float, target: float) -> int:
     base_nr = int(PROFILES[profile]["nr"])
     if base_nr <= 0 or pre_lufs == float("-inf"):
         return base_nr
-    # pre_lufs is measured after -6 dB headroom, so natural source loudness is pre_lufs + 6.
     expected_boost = max(0.0, target - (pre_lufs + 6.0))
     if expected_boost <= 10.0:
         return base_nr
@@ -120,13 +189,7 @@ def compute_measured_denoise(
     target_hiss_dbfs: float = -64.0,
     max_nr_db: int = 20,
 ) -> dict[str, Any]:
-    """Predict post-leveling room tone and hiss floors and compute safe noise reduction.
-
-    Because constant-gain loudness normalization shifts the noise floor by the exact gain
-    delta (target - pre_lufs), measuring room tone and high-frequency hiss before leveling
-    prevents quiet recordings from pulling hiss into the final mix while keeping clean
-    studio recordings untouched.
-    """
+    """Predict post-leveling room tone and hiss floors and compute safe noise reduction."""
     p = PROFILES[profile]
     base_nr = int(p["nr"])
     room_db = float(floors["roomToneDbfs"])
@@ -146,7 +209,6 @@ def compute_measured_denoise(
     proj_room = round(room_db + expected_gain, 2)
     proj_hiss = round(hiss_db + expected_gain, 2)
     required_db = round(max(0.0, proj_room - target_room_dbfs, proj_hiss - target_hiss_dbfs), 2)
-    # Bypass cleanly when a quiet studio mic already clears both post-leveling noise targets.
     clean_bypass = (
         p.get("bypass_floor_dbfs") is not None
         and room_db < float(p["bypass_floor_dbfs"])
@@ -158,7 +220,6 @@ def compute_measured_denoise(
         scaled = adaptive_nr(profile, pre_lufs, target)
         needed = int(min(max_nr_db, round(required_db))) if required_db > 0 else 0
         nr_db = min(max_nr_db, max(scaled, needed))
-    # Keep afftdn's noise floor safely below speech level so speech transients stay intact.
     raw_nf = room_db + 6.0
     if speech_db > room_db + 4.0:
         raw_nf = min(raw_nf, speech_db - 4.0)
@@ -210,7 +271,7 @@ def _encode(src: Path, dst: Path, gain_db: float) -> None:
 
 
 def loudness_stage(processed: Path, out_audio: Path, target: float) -> tuple[float, dict[str, float], int]:
-    """Measure, apply exact constant gain + limiter, re-measure the encode, correct. Returns (gain, metrics, passes)."""
+    """Measure, apply exact constant gain + limiter, re-measure the encode, correct."""
     first = measure_loudness(processed)
     if first["integratedLufs"] == float("-inf"):
         raise EngineError("input is silent; nothing to master")
@@ -243,7 +304,6 @@ def _multipart(fields: dict[str, str], file_field: str, file_path: Path) -> tupl
 
 
 def auphonic_master(src: Path, dst: Path, key: str, timeout_sec: int = 1800) -> Path:
-    """Upload to Auphonic's simple API, wait for the production, download the first output."""
     fields = {"title": src.stem, "action": "start", "output_basename": src.stem + "_auphonic"}
     preset = os.environ.get("AUPHONIC_PRESET")
     if preset:
@@ -278,7 +338,7 @@ def auphonic_master(src: Path, dst: Path, key: str, timeout_sec: int = 1800) -> 
 # --------------------------------------------------------------------------- entry point
 
 def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LUFS, video: Path | None = None,
-           use_auphonic: bool = False) -> dict[str, Any]:
+           use_auphonic: bool = False, *, declick: bool | None = None, dereverb: bool = False) -> dict[str, Any]:
     if mic not in PROFILES:
         raise EngineError(f"unknown mic profile {mic!r}; use one of {sorted(PROFILES)}")
     info = probe(src)
@@ -286,6 +346,7 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         raise EngineError("input has no audio")
     video_src = video or (src if info["hasVideo"] else None)
     out.parent.mkdir(parents=True, exist_ok=True)
+    hum_hz: int | None = None
     with tempfile.TemporaryDirectory(prefix="vibe-master-") as tmpd:
         tmp = Path(tmpd)
         pre = tmp / "pre.wav"
@@ -308,9 +369,10 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
             denoiser, floor, hiss_pre = "auphonic", pre_floors["roomToneDbfs"], pre_floors["hissDbfs"]
             denoise_plan = {"projectedRoomDbfs": floor, "projectedHissDbfs": hiss_pre}
         else:
-            progress(15, "Measuring room tone, hiss, and gain headroom")
+            progress(15, "Measuring room tone, hiss, hum, and gain headroom")
             pre_floors = measure_noise_floors(pre, tmp, "floor_pre")
             floor, hiss_pre = pre_floors["roomToneDbfs"], pre_floors["hissDbfs"]
+            hum_hz = detect_mains_hum(src, tmp) if mic != "off" else None
             pre_lufs = measure_loudness(pre)["integratedLufs"]
             denoise_plan = compute_measured_denoise(mic, pre_floors, pre_lufs, target)
             effective_nr = int(denoise_plan["nrDb"])
@@ -322,7 +384,8 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
                 nf_override=float(denoise_plan["noiseFloorDbfs"]),
             )
             progress(55, "Mic EQ and dynamics")
-            eq_str = eq_chain(mic, include_hpf=False)
+            use_declick = PROFILES[mic]["declick"] if declick is None else declick
+            eq_str = eq_chain(mic, include_hpf=False, declick=use_declick, dereverb=dereverb, hum_hz=hum_hz)
             chain = f"{hpf} -> [{denoiser}] -> {eq_str}" if hpf_before_denoise else eq_str
             processed = tmp / "proc.wav"
             ffmpeg(["-i", str(den), "-af", eq_str, "-c:a", "pcm_f32le", str(processed)])
@@ -334,7 +397,6 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         post_hiss = post_floors["hissDbfs"]
         progress(90, "Writing deliverable")
         if video_src and out.suffix.lower() in (".mp4", ".mov", ".m4v"):
-            # Preserve every picture frame even when the audio ends a packet early.
             picture = probe(video_src)
             duration = picture.get("videoDuration") or picture["durationSec"]
             ffmpeg(["-i", str(video_src), "-t", str(duration), "-i", str(audio_out), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
@@ -352,6 +414,7 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         "channels": oinfo.get("channels", 0),
         "profile": mic,
         "denoiser": denoiser,
+        "humNotchHz": hum_hz,
         "targetLufs": target,
         "gainDb": round(gain, 3),
         "loudnessPasses": passes,
@@ -380,10 +443,13 @@ def main() -> None:
     ap.add_argument("--target", type=float, default=TARGET_LUFS)
     ap.add_argument("--video", help="video to mux under the master (defaults to the input's own video)")
     ap.add_argument("--use-auphonic", action="store_true")
+    ap.add_argument("--declick", action="store_true")
+    ap.add_argument("--dereverb", action="store_true")
     args = ap.parse_args()
     try:
         emit(master(Path(args.input), Path(args.out), args.mic, args.target,
-                    Path(args.video) if args.video else None, args.use_auphonic))
+                    Path(args.video) if args.video else None, args.use_auphonic,
+                    declick=True if args.declick else None, dereverb=args.dereverb))
     except EngineError as exc:
         log(f"ERROR {exc}")
         sys.exit(1)

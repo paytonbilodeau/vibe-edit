@@ -77,9 +77,9 @@ const AGENTS: AgentDef[] = [
     notes: "Runs `cursor-agent -p --output-format stream-json` on your Cursor login.",
   },
   {
-    id: "grok", name: "Grok CLI", bin: "grok", mcpTarget: null,
+    id: "grok", name: "Grok CLI", bin: "grok", mcpTarget: "grok",
     authFiles: (h) => [path.join(h, ".grok")],
-    notes: "Detected only. Connect it to the Vibe Edit MCP server through its own MCP settings.",
+    notes: "Connects Vibe Edit MCP directly into ~/.grok/mcp.json.",
   },
   {
     id: "manual", name: "Manual (copy prompt)", bin: null, mcpTarget: null, authFiles: () => [],
@@ -89,8 +89,8 @@ const AGENTS: AgentDef[] = [
 
 // ---------------------------------------------------------------------------- MCP config files
 
-export type McpTarget = "claude-desktop" | "claude" | "codex" | "antigravity" | "cursor" | "opencode";
-export const MCP_TARGETS: McpTarget[] = ["claude-desktop", "claude", "codex", "antigravity", "cursor", "opencode"];
+export type McpTarget = "claude-desktop" | "claude" | "codex" | "antigravity" | "cursor" | "opencode" | "grok";
+export const MCP_TARGETS: McpTarget[] = ["claude-desktop", "claude", "codex", "antigravity", "cursor", "opencode", "grok"];
 
 export function mcpConfigPath(target: McpTarget, home: string): string {
   switch (target) {
@@ -108,6 +108,8 @@ export function mcpConfigPath(target: McpTarget, home: string): string {
       return path.join(home, ".cursor", "mcp.json");
     case "opencode":
       return path.join(home, ".config", "opencode", "opencode.json");
+    case "grok":
+      return path.join(home, ".grok", "mcp.json");
   }
 }
 
@@ -142,13 +144,26 @@ export interface ConnectResult {
   ok: boolean;
   configPath?: string;
   backupPath?: string;
+  results?: Record<string, ConnectResult>;
   message: string;
 }
 
 /** Add a `vibe-edit` MCP server entry to an agent's config, backing the old file up as .bak first. */
 export async function connectMcp(target: string, paths: Paths): Promise<ConnectResult> {
+  if (target === "all") {
+    const results: Record<string, ConnectResult> = {};
+    for (const item of MCP_TARGETS) {
+      results[item] = await connectMcp(item, paths);
+    }
+    const okCount = Object.values(results).filter((r) => r.ok).length;
+    return {
+      ok: okCount > 0,
+      results,
+      message: `Connected vibe-edit MCP to ${okCount}/${MCP_TARGETS.length} clients. Restart each app to load it.`,
+    };
+  }
   const t = (target === "claude-code" ? "claude" : target) as McpTarget;
-  if (!MCP_TARGETS.includes(t)) return { ok: false, message: `unknown MCP target ${target}; use one of ${MCP_TARGETS.join(", ")}` };
+  if (!MCP_TARGETS.includes(t)) return { ok: false, message: `unknown MCP target ${target}; use one of ${MCP_TARGETS.join(", ")}, all` };
   const file = mcpConfigPath(t, paths.userHome);
   const command = process.execPath;
   const args = [paths.cliPath, "mcp"];
@@ -186,6 +201,114 @@ export async function connectMcp(target: string, paths: Paths): Promise<ConnectR
     await fs.writeFile(file, `${JSON.stringify(json, null, 2)}\n`);
   }
   return { ok: true, configPath: file, backupPath, message: `Connected vibe-edit MCP to ${t}. Restart the app to load it.` };
+}
+
+// ---------------------------------------------------------------------------- portable skills
+
+export type SkillTarget = "claude" | "agents" | "codex" | "cursor" | "opencode" | "antigravity";
+export const SKILL_TARGETS: SkillTarget[] = ["claude", "agents", "codex", "cursor", "opencode", "antigravity"];
+
+export function skillInstallDir(target: SkillTarget, home: string): string {
+  switch (target) {
+    case "claude":
+      return path.join(home, ".claude", "skills");
+    case "agents":
+      return path.join(home, ".agents", "skills");
+    case "codex":
+      return path.join(process.env.CODEX_HOME ?? path.join(home, ".codex"), "skills");
+    case "cursor":
+      return path.join(home, ".cursor", "skills");
+    case "opencode":
+      return path.join(home, ".config", "opencode", "skills");
+    case "antigravity":
+      return path.join(home, ".gemini", "antigravity", "skills");
+  }
+}
+
+export interface SkillEntry {
+  name: string;
+  description: string;
+  filePath: string;
+}
+
+function parseFrontmatter(md: string): { name?: string; description?: string } {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(md);
+  if (!m) return {};
+  const out: { name?: string; description?: string } = {};
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^(\w+):\s*(.+)$/.exec(line.trim());
+    if (!kv) continue;
+    const val = kv[2].trim().replace(/^["']|["']$/g, "");
+    if (kv[1] === "name") out.name = val;
+    if (kv[1] === "description") out.description = val;
+  }
+  return out;
+}
+
+export async function listSkills(paths: Paths): Promise<SkillEntry[]> {
+  if (!existsSync(paths.skillsDir)) return [];
+  const entries = await fs.readdir(paths.skillsDir, { withFileTypes: true });
+  const skills: SkillEntry[] = [];
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith(".")) continue;
+    const filePath = path.join(paths.skillsDir, e.name, "SKILL.md");
+    if (!existsSync(filePath)) continue;
+    const md = await fs.readFile(filePath, "utf8");
+    const fm = parseFrontmatter(md);
+    skills.push({
+      name: fm.name || e.name,
+      description: fm.description || "",
+      filePath,
+    });
+  }
+  return skills.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function getSkill(paths: Paths, name: string): Promise<{ name: string; description: string; content: string; filePath: string } | null> {
+  if (!/^[\w-]+$/.test(name)) return null;
+  const direct = path.join(paths.skillsDir, name, "SKILL.md");
+  const filePath = existsSync(direct) ? direct : (await listSkills(paths)).find((s) => s.name === name)?.filePath;
+  if (!filePath || !existsSync(filePath)) return null;
+  const content = await fs.readFile(filePath, "utf8");
+  const fm = parseFrontmatter(content);
+  return { name: fm.name || name, description: fm.description || "", content, filePath };
+}
+
+export async function installSkills(
+  target: string,
+  paths: Paths,
+): Promise<{ ok: boolean; target: string; installedCount: number; paths: string[]; message: string }> {
+  const skills = await listSkills(paths);
+  if (!skills.length) {
+    return { ok: false, target, installedCount: 0, paths: [], message: "No bundled skills found in skills/." };
+  }
+  const targets: SkillTarget[] =
+    target === "all"
+      ? SKILL_TARGETS
+      : SKILL_TARGETS.includes(target as SkillTarget)
+        ? [target as SkillTarget]
+        : [];
+  if (!targets.length) {
+    return { ok: false, target, installedCount: 0, paths: [], message: `unknown skill target ${target}; use one of ${SKILL_TARGETS.join(", ")}, all` };
+  }
+  const writtenDirs: string[] = [];
+  for (const t of targets) {
+    const destRoot = skillInstallDir(t, paths.userHome);
+    await fs.mkdir(destRoot, { recursive: true });
+    for (const s of skills) {
+      const srcDir = path.dirname(s.filePath);
+      const destDir = path.join(destRoot, path.basename(srcDir));
+      await fs.cp(srcDir, destDir, { recursive: true, force: true });
+    }
+    writtenDirs.push(destRoot);
+  }
+  return {
+    ok: true,
+    target,
+    installedCount: skills.length,
+    paths: writtenDirs,
+    message: `Installed ${skills.length} Vibe Edit skills to ${writtenDirs.join(", ")}.`,
+  };
 }
 
 // ---------------------------------------------------------------------------- running prompts

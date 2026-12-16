@@ -559,6 +559,41 @@ select option {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin-bottom: 13px;
 }
+.mic-grid.mic-grid-6 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.take-option {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--chrome);
+}
+.take-option.selected {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.scope-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+}
+.scope-hist {
+  display: grid;
+  grid-template-columns: repeat(16, 1fr);
+  align-items: end;
+  gap: 3px;
+  height: 54px;
+  padding-top: 6px;
+}
+.scope-hist span {
+  display: block;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+  opacity: 0.85;
+}
 .mic-card,
 .cut-grid button {
   position: relative;
@@ -613,7 +648,7 @@ select option {
 }
 .setting > .segments {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
 }
 .segments button[aria-pressed="true"] {
   background: var(--selected);

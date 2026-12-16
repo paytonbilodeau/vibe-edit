@@ -5,6 +5,7 @@ import path from "node:path";
 import type {
   AgentRuntimeId,
   AudioMetrics,
+  ColorLook,
   ColorMetrics,
   CutRange,
   JoinMetrics,
@@ -13,6 +14,7 @@ import type {
   ProjectState,
   QAReport,
   StyleTokens,
+  TakeGroup,
   WordTiming,
 } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
@@ -32,6 +34,7 @@ export interface Ctx {
 interface CutResult {
   words: WordTiming[];
   cutRanges: CutRange[];
+  takeGroups?: TakeGroup[];
   joinMetrics?: JoinMetrics;
   removedSpans: { atOriginalSec: number; removedSec: number; outputSec: number }[];
   outputPath: string;
@@ -98,7 +101,7 @@ async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: st
     title,
     prompt,
     cutMap: { removedSpans: res.removedSpans },
-    cut: { words: res.words, cutRanges: res.cutRanges, joinMetrics: res.joinMetrics },
+    cut: { words: res.words, cutRanges: res.cutRanges, takeGroups: res.takeGroups ?? source.takeGroups ?? [], joinMetrics: res.joinMetrics },
     resolvesNoteIds: resolves,
     move: true,
   });
@@ -111,18 +114,63 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "first-cut");
   job.log(`Cut level: ${p.config.cutLevel}`);
+  const extraFlags: string[] = [];
+  if (p.config.autoRetakes === false) extraFlags.push("--no-auto-retakes");
+  if (p.config.removeFillers === true) extraFlags.push("--remove-fillers");
+  else if (p.config.removeFillers === false) extraFlags.push("--keep-fillers");
+  if (p.config.joinFadeMs !== undefined) extraFlags.push("--fade-ms", String(p.config.joinFadeMs));
   const res = await runEngine<CutResult>(
     ctx.paths,
     "cut_engine",
-    ["cut", p.sourceVideoPath, "--level", p.config.cutLevel, "--out", out, "--markers", p.config.spokenMarkers.join(",")],
+    ["cut", p.sourceVideoPath, "--level", p.config.cutLevel, "--out", out, "--markers", p.config.spokenMarkers.join(","), ...extraFlags],
     engineLogger(job, 0, 90),
     {},
     job.signal,
   );
-  job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts`);
+  const takes = res.takeGroups?.length ?? 0;
+  job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts${takes ? `; ${takes} take group(s)` : ""}`);
   job.signal.throwIfAborted();
   await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", []);
   job.progress(100, "First cut ready");
+}
+
+/** Swap which take is kept within a detected multi-take group (non-destructive). */
+export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: number): { cutRanges: CutRange[]; takeGroups: TakeGroup[] } {
+  const groups = (p.takeGroups ?? []).map((g) => ({ ...g, takes: g.takes.map((t) => ({ ...t })) }));
+  const group = groups.find((g) => g.id === groupId);
+  if (!group) throw new Error(`take group ${groupId} not found`);
+  const chosen = group.takes.find((t) => t.takeIndex === takeIndex);
+  if (!chosen) throw new Error(`take ${takeIndex} not found in group ${groupId}`);
+
+  group.selectedIndex = takeIndex;
+  for (const t of group.takes) t.selected = t.takeIndex === takeIndex;
+
+  let ranges = p.cutRanges.map((r) => ({ ...r }));
+  for (const t of group.takes) {
+    const keepThis = t.takeIndex === takeIndex;
+    for (const r of ranges) {
+      const overlap = Math.max(0, Math.min(r.srcEnd, t.end) - Math.max(r.srcStart, t.start));
+      if (r.takeGroupId === groupId && r.takeIndex === t.takeIndex) {
+        r.kept = keepThis;
+        r.reason = keepThis ? "speech" : "retake";
+      } else if (overlap > 0.5 * Math.max(0.05, Math.min(r.duration, t.end - t.start))) {
+        r.kept = keepThis;
+        r.takeGroupId = groupId;
+        r.takeIndex = t.takeIndex;
+        r.takeCount = group.takes.length;
+        r.takeScore = t.score;
+        r.reason = keepThis ? "speech" : "retake";
+      }
+    }
+  }
+  let rec = 0;
+  for (const r of ranges) {
+    r.duration = Number((r.srcEnd - r.srcStart).toFixed(6));
+    r.recStart = Number(rec.toFixed(6));
+    if (r.kept) rec += r.duration;
+  }
+  if (!ranges.some((r) => r.kept)) throw new Error("At least one range must remain kept.");
+  return { cutRanges: ranges, takeGroups: groups };
 }
 
 /** Apply a handle trim or put-it-back toggle to one range; ranges stay contiguous. */
@@ -202,7 +250,14 @@ export async function applyCutFeedback(
   const out = await workDir(ctx, id, "recut");
   const rangesFile = path.join(out, "ranges.json");
   await fs.writeFile(rangesFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
-  const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", p.sourceVideoPath, "--ranges", rangesFile, "--out", out], engineLogger(job, 20, 95), {}, job.signal);
+  const res = await runEngine<CutResult>(
+    ctx.paths,
+    "cut_engine",
+    ["render", p.sourceVideoPath, "--ranges", rangesFile, "--out", out, ...(p.config.joinFadeMs !== undefined ? ["--fade-ms", String(p.config.joinFadeMs)] : [])],
+    engineLogger(job, 20, 95),
+    {},
+    job.signal,
+  );
   job.signal.throwIfAborted();
   await saveCut(ctx, p, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
   job.progress(100, "New cut ready");
@@ -219,7 +274,17 @@ export async function lockCut(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  body: { micProfile?: ProjectState["config"]["micProfile"]; colorGrade?: ProjectState["config"]["colorGrade"]; customLutPath?: string },
+  body: {
+    micProfile?: ProjectState["config"]["micProfile"];
+    colorGrade?: ProjectState["config"]["colorGrade"];
+    customLutPath?: string;
+    colorPreset?: string | null;
+    colorLook?: ColorLook | null;
+    fromLog?: string | null;
+    targetLufs?: number;
+    declick?: boolean;
+    dereverb?: boolean;
+  },
 ): Promise<void> {
   // MCP callers can lock directly after changing ranges. Never master the stale preview.
   if ((await mustGet(ctx, id)).cutsPending) {
@@ -228,22 +293,33 @@ export async function lockCut(
   }
   const source = await mustGet(ctx, id);
   if (source.cutsPending) throw new Error("The cut changed during rendering. Review and try again.");
-  const p = { ...source, config: { ...source.config, ...body } };
+  const { declick, dereverb, ...configPatch } = body;
+  const p = { ...source, config: { ...source.config, ...configPatch } };
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   if (!active) throw new Error("no version to lock; run the first cut");
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "lock");
   const graded = path.join(out, "graded.mp4");
-  const lutArgs = p.config.colorGrade === "heavy" && p.config.customLutPath ? ["--lut", p.config.customLutPath] : [];
+  const gradeArgs: string[] = [active.videoPath, "--level", p.config.colorGrade, "--out", graded];
+  if ((p.config.colorGrade === "heavy" || p.config.colorGrade === "custom") && p.config.customLutPath) {
+    gradeArgs.push("--lut", p.config.customLutPath);
+  }
+  if (p.config.colorPreset) gradeArgs.push("--preset", p.config.colorPreset);
+  if (p.config.colorLook && Object.keys(p.config.colorLook).length) gradeArgs.push("--look", JSON.stringify(p.config.colorLook));
+  if (p.config.fromLog) gradeArgs.push("--from-log", p.config.fromLog);
   const color = await runEngine<ColorMetrics & { outputPath: string }>(
-    ctx.paths, "color_grade", [active.videoPath, "--level", p.config.colorGrade, "--out", graded, ...lutArgs], engineLogger(job, 0, 40), {}, job.signal,
+    ctx.paths, "color_grade", gradeArgs, engineLogger(job, 0, 40), {}, job.signal,
   );
   const stems = await ctx.store.readSide<Stems>(id, "stems.json", {});
   const audioSrc = stems[active.id] ?? active.videoPath;
   const final = path.join(out, "locked_master.mp4");
-  const auphonic = p.config.useAuphonicIfConfigured ? ["--use-auphonic"] : [];
+  const audioArgs: string[] = [audioSrc, "--mic", p.config.micProfile, "--video", graded, "--out", final];
+  if (p.config.targetLufs !== undefined) audioArgs.push("--target", String(p.config.targetLufs));
+  if (p.config.useAuphonicIfConfigured) audioArgs.push("--use-auphonic");
+  if (declick) audioArgs.push("--declick");
+  if (dereverb) audioArgs.push("--dereverb");
   const audio = await runEngine<MasterResult>(
-    ctx.paths, "audio_master", [audioSrc, "--mic", p.config.micProfile, "--video", graded, "--out", final, ...auphonic], engineLogger(job, 40, 85), {}, job.signal,
+    ctx.paths, "audio_master", audioArgs, engineLogger(job, 40, 85), {}, job.signal,
   );
   job.progress(88, "Delivery QA");
   const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser], undefined, {}, job.signal);
@@ -254,6 +330,7 @@ export async function lockCut(
     channels: audio.channels,
     profile: audio.profile,
     denoiser: audio.denoiser,
+    ...(audio.humNotchHz !== undefined ? { humNotchHz: audio.humNotchHz } : {}),
     ...(audio.noiseFloorDbfs !== undefined ? { noiseFloorDbfs: audio.noiseFloorDbfs } : {}),
     ...(audio.postNoiseFloorDbfs !== undefined ? { postNoiseFloorDbfs: audio.postNoiseFloorDbfs } : {}),
     ...(audio.postHissFloorDbfs !== undefined ? { postHissFloorDbfs: audio.postHissFloorDbfs } : {}),
@@ -266,17 +343,20 @@ export async function lockCut(
       audioMetrics,
       colorMetrics: {
         detectedLog: color.detectedLog,
+        detectedLogCurve: color.detectedLogCurve ?? null,
         detectedHdr: color.detectedHdr ?? null,
         hdrApplied: color.hdrApplied ?? false,
         level: color.level,
+        preset: color.preset ?? null,
+        look: color.look ?? null,
         lutPath: color.lutPath ?? null,
         meanLumaDelta: color.meanLumaDelta,
       },
-      config: body,
+      config: configPatch,
     },
     filePath: final,
     stage: "locked_master",
-    title: `Locked master (${p.config.micProfile}, ${p.config.colorGrade} grade)`,
+    title: `Locked master (${p.config.micProfile}, ${p.config.colorPreset || p.config.colorGrade} grade)`,
     qa,
     move: true,
   });
@@ -531,7 +611,7 @@ export async function createSampleProject(ctx: Ctx): Promise<ProjectState> {
 
 /** Single allowlist for staging, the export browser and direct attachment links. */
 export async function inspectDeliverable(file: string) {
-  if (!/^[^.].*\.(mp4|mov|wav|otio|fcpxml|srt|vtt)$/i.test(path.basename(file))) return null;
+  if (!/^[^.].*\.(mp4|mov|wav|otio|fcpxml|edl|srt|vtt|cube)$/i.test(path.basename(file))) return null;
   const stat = await fs.lstat(file).catch(() => null);
   if (!stat?.isFile() || !stat.size) return null;
   if (/\.(srt|vtt)$/i.test(file)) {
@@ -552,7 +632,7 @@ export async function exportDeliverable(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "srt" | "vtt" | "wav_stem",
+  format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem",
 ): Promise<string> {
   const { signal } = job;
   signal.throwIfAborted();
@@ -626,7 +706,7 @@ export async function exportDeliverable(
       const result = await runExport("--cut", cutFile, "--source", p.sourceVideoPath, "--fps", String(p.sourceFps || 30));
       if (captions && !(result.cues && result.cues > 0)) throw new Error(noCaptions);
       if (format === "fcpxml" && (!result.verification?.ok || !result.verification.clips)) throw new Error("Final Cut timeline verification failed.");
-      if (format === "otio" && !result.clips) throw new Error("The timeline has no clips.");
+      if ((format === "otio" || format === "edl") && !result.clips) throw new Error("The timeline has no clips.");
     }
     if (format !== "prores_alpha_plates" && !await inspectDeliverable(output)) throw new Error("The export was empty.");
     assertEditCurrent(await mustGet(ctx, id), p);
@@ -643,4 +723,474 @@ export async function exportDeliverable(
   job.log(`OUTPUT ${dest}`);
   job.progress(100, label);
   return dest;
+}
+
+// ---------------------------------------------------------------------------- v2 Pro Editing Suite workflows
+
+function targetVideoPath(p: ProjectState, versionId?: string): string {
+  if (versionId === "source") return p.sourceVideoPath;
+  if (versionId) {
+    const v = p.versions.find((x) => x.id === versionId);
+    if (!v) throw new Error(`version ${versionId} not found`);
+    return v.videoPath;
+  }
+  const active = p.versions.find((x) => x.id === p.activeVersionId);
+  return active?.videoPath ?? p.sourceVideoPath;
+}
+
+async function exportPath(ctx: Ctx, id: string, filename: string): Promise<string> {
+  const dir = path.join(ctx.store.dir(id), "exports");
+  await fs.mkdir(dir, { recursive: true });
+  return path.join(dir, filename);
+}
+
+export async function auditJoins(ctx: Ctx, id: string): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  if (!p.cutRanges.length) throw new Error("run the first cut before auditing joins");
+  const dir = await workDir(ctx, id, "audit");
+  const rf = path.join(dir, "ranges.json");
+  await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
+  return runEngine(ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf]);
+}
+
+export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  if (!p.cutRanges.length) throw new Error("run the first cut before checking repeats");
+  const dir = await workDir(ctx, id, "repeats");
+  const rf = path.join(dir, "ranges.json");
+  await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
+  return runEngine(ctx.paths, "cut_engine", ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)]);
+}
+
+export async function analyzeColor(
+  ctx: Ctx,
+  id: string,
+  opts: { atSec?: number; versionId?: string; sourcePath?: string; area?: [number, number, number, number]; scopes?: boolean; skin?: boolean },
+): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const media = opts.sourcePath ? path.resolve(opts.sourcePath) : targetVideoPath(p, opts.versionId);
+  const args = [media, "--analyze"];
+  if (opts.atSec !== undefined) args.push("--at", String(opts.atSec));
+  if (opts.area) args.push("--area", opts.area.join(","));
+  if (opts.scopes !== false) args.push("--scopes");
+  if (opts.skin !== false) args.push("--skin");
+  return runEngine(ctx.paths, "color_grade", args);
+}
+
+export async function matchColor(
+  ctx: Ctx,
+  id: string,
+  opts: { referencePath: string; atSec?: number; refAtSec?: number; versionId?: string; saveLut?: boolean },
+): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const media = targetVideoPath(p, opts.versionId);
+  const args = [media, "--match", path.resolve(opts.referencePath)];
+  if (opts.atSec !== undefined) args.push("--at", String(opts.atSec));
+  if (opts.refAtSec !== undefined) args.push("--ref-at", String(opts.refAtSec));
+  if (opts.saveLut !== false) {
+    const lutOut = await exportPath(ctx, id, `match-${stamp()}.cube`);
+    args.push("--out-lut", lutOut);
+  }
+  return runEngine(ctx.paths, "color_grade", args);
+}
+
+export async function createLut(
+  ctx: Ctx,
+  id: string,
+  opts: { name: string; preset?: string; look?: ColorLook; fromLog?: string; filename?: string },
+): Promise<unknown> {
+  await mustGet(ctx, id);
+  const safeName = (opts.filename || opts.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "look").replace(/\.cube$/i, "");
+  const out = await exportPath(ctx, id, `${safeName}-${stamp()}.cube`);
+  const args = ["--create-lut", "--name", opts.name, "--out", out];
+  if (opts.preset) args.push("--preset", opts.preset);
+  if (opts.look && Object.keys(opts.look).length) args.push("--look", JSON.stringify(opts.look));
+  if (opts.fromLog) args.push("--from-log", opts.fromLog);
+  return runEngine(ctx.paths, "color_grade", args);
+}
+
+export async function applyGrade(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { level: string; preset?: string; look?: ColorLook; lutPath?: string; fromLog?: string; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const media = targetVideoPath(p, opts.versionId);
+  const out = await exportPath(ctx, id, `${p.id}-grade-${stamp()}.mp4`);
+  const args = [media, "--level", opts.level, "--out", out];
+  if (opts.lutPath) args.push("--lut", path.resolve(opts.lutPath));
+  if (opts.preset) args.push("--preset", opts.preset);
+  if (opts.look && Object.keys(opts.look).length) args.push("--look", JSON.stringify(opts.look));
+  if (opts.fromLog) args.push("--from-log", opts.fromLog);
+  const res = await runEngine<ColorMetrics & { outputPath: string }>(ctx.paths, "color_grade", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Color grade ready");
+}
+
+export async function analyzeLoudness(ctx: Ctx, id: string, versionId?: string): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  return runEngine(ctx.paths, "audio_tools", ["loudness", targetVideoPath(p, versionId)]);
+}
+
+export async function syncAudio(ctx: Ctx, id: string, secondaryPath: string, referencePath?: string): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const ref = referencePath ? path.resolve(referencePath) : p.sourceVideoPath;
+  return runEngine(ctx.paths, "audio_tools", ["sync", ref, path.resolve(secondaryPath)]);
+}
+
+export async function duckMusic(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { musicPath: string; depthDb: number; fadeDownSec: number; fadeUpSec: number; minGapSec: number; musicGainDb: number; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const media = targetVideoPath(p, opts.versionId);
+  const out = await exportPath(ctx, id, `${p.id}-music-mix-${stamp()}.mp4`);
+  const args = [
+    "duck", media, path.resolve(opts.musicPath), "--out", out,
+    "--depth", String(opts.depthDb),
+    "--fade-down", String(opts.fadeDownSec),
+    "--fade-up", String(opts.fadeUpSec),
+    "--min-gap", String(opts.minGapSec),
+    "--music-gain", String(opts.musicGainDb),
+  ];
+  const words = outputWords(p);
+  if (words.length) {
+    const dir = await workDir(ctx, id, "duck");
+    const wf = path.join(dir, "words.json");
+    await fs.writeFile(wf, JSON.stringify({ words }));
+    args.push("--words", wf);
+  }
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "audio_tools", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Music mix ready");
+}
+
+export async function detectBeats(ctx: Ctx, id: string, opts: { audioPath?: string; minBpm: number; maxBpm: number }): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const media = opts.audioPath ? path.resolve(opts.audioPath) : targetVideoPath(p);
+  return runEngine(ctx.paths, "audio_tools", ["beats", media, "--min-bpm", String(opts.minBpm), "--max-bpm", String(opts.maxBpm)]);
+}
+
+export async function extractAudioClip(ctx: Ctx, id: string, opts: { startSec: number; endSec: number; versionId?: string }): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const out = await exportPath(ctx, id, `audio-clip-${stamp()}.wav`);
+  return runEngine(ctx.paths, "audio_tools", [
+    "clip", targetVideoPath(p, opts.versionId), "--start", String(opts.startSec), "--end", String(opts.endSec), "--out", out,
+  ]);
+}
+
+export async function contactSheet(
+  ctx: Ctx,
+  id: string,
+  opts: { startSec: number; endSec?: number; count: number; mode: string; focusSec?: number; columns: number; versionId?: string; includeBase64: boolean },
+): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const dir = await workDir(ctx, id, "sheet");
+  const out = path.join(dir, "sheet.jpg");
+  const args = [
+    "sheet", targetVideoPath(p, opts.versionId), "--out", out,
+    "--start", String(opts.startSec), "--count", String(opts.count),
+    "--mode", opts.mode, "--columns", String(opts.columns),
+  ];
+  if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
+  if (opts.focusSec !== undefined) args.push("--focus", String(opts.focusSec));
+  if (opts.includeBase64) args.push("--base64");
+  return runEngine(ctx.paths, "inspect_media", args);
+}
+
+export async function extractFrame(
+  ctx: Ctx,
+  id: string,
+  opts: { atSec: number; crop?: [number, number, number, number]; maxWidth: number; versionId?: string; includeBase64: boolean },
+): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const dir = await workDir(ctx, id, "frame");
+  const out = path.join(dir, "frame.jpg");
+  const args = ["frame", targetVideoPath(p, opts.versionId), "--at", String(opts.atSec), "--out", out, "--max-width", String(opts.maxWidth)];
+  if (opts.crop) args.push("--crop", opts.crop.join(","));
+  if (opts.includeBase64) args.push("--base64");
+  return runEngine(ctx.paths, "inspect_media", args);
+}
+
+export async function soundPicture(
+  ctx: Ctx,
+  id: string,
+  opts: { atSec: number; windowSec: number; count: number; versionId?: string },
+): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const dir = await workDir(ctx, id, "soundpic");
+  const out = path.join(dir, "sound-picture.jpg");
+  return runEngine(ctx.paths, "inspect_media", [
+    "sound-picture", targetVideoPath(p, opts.versionId), "--at", String(opts.atSec),
+    "--window", String(opts.windowSec), "--count", String(opts.count), "--out", out,
+  ]);
+}
+
+export async function detectFaces(ctx: Ctx, id: string, atSec?: number, versionId?: string): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const args = ["faces", targetVideoPath(p, versionId)];
+  if (atSec !== undefined) args.push("--at", String(atSec));
+  return runEngine(ctx.paths, "inspect_media", args);
+}
+
+export async function detectScreenActivity(
+  ctx: Ctx,
+  id: string,
+  opts: { startSec?: number; endSec?: number; threshold?: number; versionId?: string },
+): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  const args = ["screen-activity", targetVideoPath(p, opts.versionId), "--start", String(opts.startSec ?? 0), "--threshold", String(opts.threshold ?? 24)];
+  if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
+  return runEngine(ctx.paths, "inspect_media", args);
+}
+
+export async function checkLipSync(ctx: Ctx, id: string, versionId?: string): Promise<unknown> {
+  const p = await mustGet(ctx, id);
+  return runEngine(ctx.paths, "inspect_media", ["lip-sync", targetVideoPath(p, versionId)]);
+}
+
+export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<QAReport> {
+  const p = await mustGet(ctx, id);
+  const media = targetVideoPath(p, versionId);
+  const profile = p.audioMetrics?.profile;
+  return runEngine<QAReport>(ctx.paths, "qa_checks", [media, ...(profile ? ["--mic", profile] : ["--skip-loudness"])]);
+}
+
+export async function reframePunchIn(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { aspect?: string; zoom: number; startSec?: number; endSec?: number; anchorX?: number; anchorY?: number; autoFace: boolean; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const out = await exportPath(ctx, id, `${p.id}-reframe-${stamp()}.mp4`);
+  const args = ["punch-in", targetVideoPath(p, opts.versionId), "--out", out, "--zoom", String(opts.zoom)];
+  if (opts.aspect) args.push("--aspect", opts.aspect);
+  if (opts.startSec !== undefined) args.push("--start", String(opts.startSec));
+  if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
+  if (opts.anchorX !== undefined) args.push("--anchor-x", String(opts.anchorX));
+  if (opts.anchorY !== undefined) args.push("--anchor-y", String(opts.anchorY));
+  if (!opts.autoFace) args.push("--no-face");
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Reframe ready");
+}
+
+export async function composePip(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { overlayPath: string; layout: string; scalePct: number; marginPct: number; startSec: number; endSec?: number; audio: string; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const out = await exportPath(ctx, id, `${p.id}-pip-${stamp()}.mp4`);
+  const args = [
+    "pip", targetVideoPath(p, opts.versionId), path.resolve(opts.overlayPath), "--out", out,
+    "--layout", opts.layout, "--scale", String(opts.scalePct), "--margin", String(opts.marginPct),
+    "--start", String(opts.startSec), "--audio", opts.audio,
+  ];
+  if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "PiP composite ready");
+}
+
+export async function applyTransition(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { secondClipPath: string; kind: string; durationSec: number; direction: string; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const out = await exportPath(ctx, id, `${p.id}-${opts.kind}-${stamp()}.mp4`);
+  const res = await runEngine<{ outputPath: string }>(
+    ctx.paths, "video_ops",
+    ["transition", targetVideoPath(p, opts.versionId), path.resolve(opts.secondClipPath), "--out", out, "--kind", opts.kind, "--duration", String(opts.durationSec), "--direction", opts.direction],
+    engineLogger(job, 0, 95), {}, job.signal,
+  );
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Transition ready");
+}
+
+export async function speedRamp(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { startSec: number; endSec: number; speed: number; keepAudio: boolean; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const out = await exportPath(ctx, id, `${p.id}-speed-${stamp()}.mp4`);
+  const args = [
+    "speed-ramp", targetVideoPath(p, opts.versionId), "--start", String(opts.startSec),
+    "--end", String(opts.endSec), "--speed", String(opts.speed), "--out", out,
+  ];
+  if (opts.keepAudio) args.push("--keep-audio");
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Speed ramp ready");
+}
+
+export async function splitEdit(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { secondClipPath: string; mode: string; offsetSec: number; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const out = await exportPath(ctx, id, `${p.id}-${opts.mode}-${stamp()}.mp4`);
+  const res = await runEngine<{ outputPath: string }>(
+    ctx.paths, "video_ops",
+    ["split-edit", targetVideoPath(p, opts.versionId), path.resolve(opts.secondClipPath), "--mode", opts.mode, "--offset", String(opts.offsetSec), "--out", out],
+    engineLogger(job, 0, 95), {}, job.signal,
+  );
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, `${opts.mode} ready`);
+}
+
+export async function multicamSwitch(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { cameraPaths: string[]; switchMinSec: number; masterIndex: number; autoSync: boolean },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const out = await exportPath(ctx, id, `${p.id}-multicam-${stamp()}.mp4`);
+  const cameras = [p.sourceVideoPath, ...opts.cameraPaths.map((c) => path.resolve(c))];
+  const args = ["multicam", ...cameras, "--out", out, "--switch-min", String(opts.switchMinSec), "--master-idx", String(opts.masterIndex)];
+  if (!opts.autoSync) args.push("--no-sync");
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Multicam cut ready");
+}
+
+export async function burnCaptions(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { srtPath?: string; style: string; safeZone: boolean; fontSize?: number; primaryColor: string; accentColor: string; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  let srt = opts.srtPath ? path.resolve(opts.srtPath) : "";
+  if (!srt) {
+    const dir = await workDir(ctx, id, "captions");
+    const cutFile = path.join(dir, "cut.json");
+    srt = path.join(dir, "captions.srt");
+    const ranges = p.cutRanges.length ? p.cutRanges : [{ srcStart: 0, srcEnd: p.sourceDurationSec, recStart: 0, duration: p.sourceDurationSec, kept: true }];
+    await fs.writeFile(cutFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
+    await runEngine(ctx.paths, "motion_render", ["export", "--format", "srt", "--cut", cutFile, "--fps", String(p.sourceFps || 30), "--out", srt]);
+  }
+  const out = await exportPath(ctx, id, `${p.id}-captioned-${stamp()}.mp4`);
+  const args = [
+    "captions", targetVideoPath(p, opts.versionId), "--srt", srt, "--out", out,
+    "--style", opts.style, "--color", opts.primaryColor, "--accent", opts.accentColor,
+  ];
+  if (!opts.safeZone) args.push("--no-safe-zone");
+  if (opts.fontSize !== undefined) args.push("--font-size", String(opts.fontSize));
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Captioned video ready");
+}
+
+export async function extractClips(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { count: number; minSec: number; maxSec: number; aspect: string; burnSubs: boolean; versionId?: string },
+): Promise<void> {
+  const p = await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const outDir = await exportPath(ctx, id, `clips-${stamp()}`);
+  await fs.mkdir(outDir, { recursive: true });
+  const args = [
+    "clips", targetVideoPath(p, opts.versionId), "--out-dir", outDir,
+    "--count", String(opts.count), "--min-sec", String(opts.minSec),
+    "--max-sec", String(opts.maxSec), "--aspect", opts.aspect,
+  ];
+  const words = outputWords(p);
+  if (words.length) {
+    const wf = path.join(outDir, ".words.json");
+    await fs.writeFile(wf, JSON.stringify({ words }));
+    args.push("--cut", wf);
+  }
+  if (opts.burnSubs) args.push("--burn-subs");
+  const res = await runEngine<{ clips: Array<{ outputPath: string }> }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`Extracted ${res.clips?.length ?? 0} clips to ${outDir}`);
+  job.progress(100, "Clips extracted");
+}
+
+export async function renderHtmlGraphic(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { htmlPath: string; width: number; height: number; fps: number; durationSec: number; alpha: boolean },
+): Promise<void> {
+  await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  const ext = opts.alpha ? ".mov" : ".mp4";
+  const out = await exportPath(ctx, id, `graphic-${stamp()}${ext}`);
+  const args = [
+    "html-graphic", path.resolve(opts.htmlPath), "--out", out,
+    "--width", String(opts.width), "--height", String(opts.height),
+    "--fps", String(opts.fps), "--duration", String(opts.durationSec),
+  ];
+  if (!opts.alpha) args.push("--opaque");
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "motion_render", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "HTML/3D graphic rendered");
+}
+
+export async function renderBlenderScene(
+  ctx: Ctx,
+  id: string,
+  job: JobContext,
+  opts: { blendPath?: string; scriptPath?: string; startFrame: number; endFrame: number; fps: number; alpha: boolean },
+): Promise<void> {
+  await mustGet(ctx, id);
+  await ensureDiskSpace(ctx.store.dir(id));
+  if (!opts.blendPath && !opts.scriptPath) throw new Error("Provide blendPath or scriptPath");
+  const ext = opts.alpha ? ".mov" : ".mp4";
+  const out = await exportPath(ctx, id, `blender-${stamp()}${ext}`);
+  const args = [
+    "blender", "--out", out,
+    "--start-frame", String(opts.startFrame), "--end-frame", String(opts.endFrame), "--fps", String(opts.fps),
+  ];
+  if (opts.blendPath) args.push("--blend", path.resolve(opts.blendPath));
+  if (opts.scriptPath) args.push("--script", path.resolve(opts.scriptPath));
+  if (opts.alpha) args.push("--alpha");
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "motion_render", args, engineLogger(job, 0, 95), {}, job.signal);
+  job.job.result = res;
+  job.log(`OUTPUT ${res.outputPath}`);
+  job.progress(100, "Blender scene rendered");
+}
+
+export async function scaffoldTool(
+  paths: Paths,
+  template: "html" | "threejs" | "blender" | "hyperframes" | "remotion",
+  outDir?: string,
+): Promise<unknown> {
+  const dest = outDir ? path.resolve(outDir) : path.join(paths.home, "starters", `${template}-${stamp()}`);
+  return runEngine(paths, "setup_tools", ["scaffold", template, "--out", dest]);
 }
