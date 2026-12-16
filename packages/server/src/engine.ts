@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import type { Paths } from "./paths.js";
+import { trackWorkerGroup } from "./runners.js";
 
 export interface EngineProgress {
   pct: number;
@@ -41,6 +42,8 @@ export function runEngine<T = unknown>(
       env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...env },
       detached,
     });
+    // On POSIX the engine leads its own process group; on Windows taskkill /T ends its tree from its pid.
+    const untrack = child.pid ? trackWorkerGroup(child.pid) : () => undefined;
     let stdout = "";
     let errTail: string[] = [];
     let buf = "";
@@ -92,10 +95,12 @@ export function runEngine<T = unknown>(
       }
     });
     child.on("error", (err) => {
+      untrack();
       signal?.removeEventListener("abort", onAbort);
       reject(err);
     });
     child.on("close", (code) => {
+      untrack();
       signal?.removeEventListener("abort", onAbort);
       if (killTimer) clearTimeout(killTimer);
       if (cancelled) {

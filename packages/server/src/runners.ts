@@ -317,6 +317,8 @@ function stopTree(child: ChildProcess) {
 
 /** Running passes in this process, each with the function that stops its worker group. */
 const passes = new Map<ChildProcess, (err: Error) => void>();
+/** Engine processes (Python) this process started, each the leader of its own process group. */
+const engineGroups = new Set<number>();
 let workersFile: string | undefined;
 
 /**
@@ -328,12 +330,25 @@ export function listWorkersIn(file: string | undefined) {
   recordWorkers();
 }
 
+/**
+ * List a running engine process with the worker groups until the returned function is called, so a
+ * host that has to end a stuck server also ends the engine and everything it started.
+ */
+export function trackWorkerGroup(pid: number): () => void {
+  engineGroups.add(pid);
+  recordWorkers();
+  return () => {
+    if (engineGroups.delete(pid)) recordWorkers();
+  };
+}
+
 function recordWorkers() {
   const file = workersFile;
   if (!file) return;
   try {
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ pid: process.pid, groups: [...passes.keys()].map((c) => c.pid).filter(Boolean) }));
+    const groups = [...passes.keys()].map((c) => c.pid).filter(Boolean);
+    writeFileSync(tmp, JSON.stringify({ pid: process.pid, groups: [...groups, ...engineGroups] }));
     renameSync(tmp, file);
   } catch {
     /* The host can still stop the server itself. */

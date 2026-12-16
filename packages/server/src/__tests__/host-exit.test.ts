@@ -26,6 +26,14 @@ echo "$$ $!" > "$VIBE_TEST_PIDS.tmp" && mv "$VIBE_TEST_PIDS.tmp" "$VIBE_TEST_PID
 if [ "$VIBE_TEST_MODE" = quick ]; then echo '{"type":"result","result":"done"}'; exit 0; fi
 wait
 `, { mode: 0o755 });
+// A stand-in engine interpreter: the even-levels engine starts a helper, reports both pids and waits.
+const python = path.join(bin, "fake-python");
+writeFileSync(python, `#!/bin/sh
+if [ "$2" != engine.levels ]; then exit 1; fi
+/bin/sleep 60 </dev/null >/dev/null 2>&1 &
+echo "$$ $!" > "$VIBE_TEST_PIDS.tmp" && mv "$VIBE_TEST_PIDS.tmp" "$VIBE_TEST_PIDS"
+wait
+`, { mode: 0o755 });
 const envPath = `${bin}${path.delimiter}/bin${path.delimiter}/usr/bin`;
 
 async function readPids(file: string, ms = 10_000): Promise<number[]> {
@@ -92,10 +100,9 @@ test("closing the server ends passes that outlived their job and clears the work
   }
 });
 
-test("when the desktop host exits during a pass, the server shuts down and every descendant exits", posix, async () => {
-  const home = mkdtempSync(path.join(root, "host-"));
-  const pidFile = path.join(home, "pids");
-  const workersFile = path.join(home, "workers.json");
+/** A project with one cut version and a note, in a fresh library under `root`. */
+async function projectIn(prefix: string) {
+  const home = mkdtempSync(path.join(root, prefix));
   const paths = resolvePaths({ home, userHome: root });
   const store = createContext(paths, 0).store;
   const filePath = path.join(paths.repoRoot, "assets/field-notes.mp4");
@@ -104,9 +111,12 @@ test("when the desktop host exits during a pass, the server shuts down and every
     words: [], cutRanges: [{ id: "a", srcStart: 0, srcEnd: 1, duration: 1, recStart: 0, kept: true }],
   } });
   const note = await store.addNote(id, { versionId: "v1", tab: "review", timestampSec: 0.4, category: "cut", text: "Tighten", marks: [] });
+  return { home, paths, id, noteId: note.id, pidFile: path.join(home, "pids"), workersFile: path.join(home, "workers.json") };
+}
 
-  // Stand in for the desktop shell: start the server with a pipe on its stdin, as the app does.
-  const cli = path.join(paths.repoRoot, "packages/server/dist/cli.js");
+/** Stand in for the desktop shell: start the server with a pipe on its stdin, as the app does. */
+async function hostedServer(lib: Awaited<ReturnType<typeof projectIn>>, env: NodeJS.ProcessEnv = {}) {
+  const cli = path.join(lib.paths.repoRoot, "packages/server/dist/cli.js");
   const host = spawn(process.execPath, ["-e", `
     const { spawn } = require("node:child_process");
     const server = spawn(process.execPath, [${JSON.stringify(cli)}, "serve", "--port", "0", "--no-open"], { stdio: ["pipe", "ignore", "inherit"] });
@@ -115,33 +125,88 @@ test("when the desktop host exits during a pass, the server shuts down and every
   `], {
     stdio: ["ignore", "pipe", "inherit"],
     env: {
-      ...process.env, PATH: envPath, VIBE_EDIT_HOME: home, VIBE_EDIT_USER_HOME: root,
-      VIBE_EDIT_EXIT_ON_STDIN_CLOSE: "1", VIBE_EDIT_WORKERS_FILE: workersFile, VIBE_TEST_PIDS: pidFile,
+      ...process.env, PATH: envPath, VIBE_EDIT_HOME: lib.home, VIBE_EDIT_USER_HOME: root,
+      VIBE_EDIT_EXIT_ON_STDIN_CLOSE: "1", VIBE_EDIT_WORKERS_FILE: lib.workersFile, VIBE_TEST_PIDS: lib.pidFile, ...env,
     },
   });
+  const started = new Promise<number>((resolve, reject) => {
+    host.stdout!.once("data", (d: Buffer) => resolve(Number(d.toString().trim())));
+    host.once("exit", () => reject(new Error("host exited early")));
+  });
+  return { host, started };
+}
+
+async function serverPort(home: string): Promise<number> {
+  const infoFile = path.join(home, "server.json");
+  for (let i = 0; i < 500 && !existsSync(infoFile); i++) await delay(20);
+  return (JSON.parse(readFileSync(infoFile, "utf8")) as { port: number }).port;
+}
+
+function listedGroups(workersFile: string): number[] {
+  return (JSON.parse(readFileSync(workersFile, "utf8")) as { groups: number[] }).groups;
+}
+
+test("when the desktop host exits during a pass, the server shuts down and every descendant exits", posix, async () => {
+  const lib = await projectIn("host-");
+  const { id, pidFile, workersFile } = lib;
+  const { host, started } = await hostedServer(lib);
   let serverPid = 0;
   let pids: number[] = [];
   try {
-    serverPid = await new Promise<number>((resolve, reject) => {
-      host.stdout!.once("data", (d: Buffer) => resolve(Number(d.toString().trim())));
-      host.once("exit", () => reject(new Error("host exited early")));
-    });
-    const infoFile = path.join(home, "server.json");
-    for (let i = 0; i < 500 && !existsSync(infoFile); i++) await delay(20);
-    const { port } = JSON.parse(readFileSync(infoFile, "utf8")) as { port: number };
+    serverPid = await started;
+    const port = await serverPort(lib.home);
     const res = await fetch(`http://127.0.0.1:${port}/api/projects/${id}/apply-cut-feedback`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ noteIds: [note.id] }),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ noteIds: [lib.noteId] }),
     });
     assert.equal(res.status, 202);
     pids = await readPids(pidFile);
     // The server lists the worker for the app, and its children do not inherit the app's settings.
-    assert.deepEqual((JSON.parse(readFileSync(workersFile, "utf8")) as { groups: number[] }).groups, [pids[0]]);
+    assert.deepEqual(listedGroups(workersFile), [pids[0]]);
     assert.equal(readFileSync(`${pidFile}.env`, "utf8").trim(), "unset unset");
 
     host.kill("SIGKILL");
     const alive = await waitForExit([serverPid, ...pids], 15_000);
     assert.deepEqual(alive, [], `still running after the host exited: ${alive.join(", ")}`);
-    assert.deepEqual((JSON.parse(readFileSync(workersFile, "utf8")) as { groups: number[] }).groups, []);
+    assert.deepEqual(listedGroups(workersFile), []);
+  } finally {
+    host.kill("SIGKILL");
+    stopGroups(pids);
+    killAll(serverPid ? [serverPid] : []);
+  }
+});
+
+test("when a hung server is ended during an engine job, the groups it listed leave no descendant alive", posix, async () => {
+  const lib = await projectIn("hung-");
+  const { host, started } = await hostedServer(lib, { VIBE_EDIT_PYTHON: python });
+  let serverPid = 0;
+  let pids: number[] = [];
+  try {
+    serverPid = await started;
+    const port = await serverPort(lib.home);
+    const res = await fetch(`http://127.0.0.1:${port}/api/projects/${lib.id}/audio/even-levels`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    });
+    assert.equal(res.status, 202);
+    pids = await readPids(lib.pidFile);
+    // The engine leads its own process group, so the server lists it for the app.
+    assert.deepEqual(listedGroups(lib.workersFile), [pids[0]]);
+
+    // The server stops responding, then the host quits and closes its stdin. The server cannot react.
+    process.kill(serverPid, "SIGSTOP");
+    host.kill("SIGKILL");
+    await delay(300);
+    assert.deepEqual(await waitForExit(pids, 200), pids, "the engine stopped before the host ended it");
+    // What the desktop app does after its grace period: end the server, then every group it listed.
+    process.kill(serverPid, "SIGKILL");
+    for (const group of listedGroups(lib.workersFile).filter((g) => g > 1)) {
+      try {
+        process.kill(-group, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+    const alive = await waitForExit([serverPid, ...pids], 5000);
+    assert.deepEqual(alive, [], `still running after the app ended the hung server: ${alive.join(", ")}`);
   } finally {
     host.kill("SIGKILL");
     stopGroups(pids);
