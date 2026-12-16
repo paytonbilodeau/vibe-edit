@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type { AgentConnectionStatus, AgentRuntimeId } from "@vibe-edit/shared";
 import type { Paths } from "./paths.js";
+import { CLIENT_IDS, clientSkillsDir, connectClients, listClients, type ClientId } from "./setup-clients.js";
 
 /**
  * Bring-your-own-subscription agent runners. Vibe Edit never asks for an API key: it drives the
@@ -51,7 +52,7 @@ interface AgentDef {
   name: string;
   bin: string | null;
   authFiles: (home: string) => string[];
-  mcpTarget: McpTarget | null;
+  mcpTarget: ClientId | null;
   notes: string;
 }
 
@@ -79,7 +80,7 @@ const AGENTS: AgentDef[] = [
   {
     id: "grok", name: "Grok CLI", bin: "grok", mcpTarget: "grok",
     authFiles: (h) => [path.join(h, ".grok")],
-    notes: "Connects Vibe Edit MCP directly into ~/.grok/mcp.json.",
+    notes: "Runs the Grok Build CLI. Connect its MCP with `vibe-edit connect grok` (~/.grok/config.toml).",
   },
   {
     id: "manual", name: "Manual (copy prompt)", bin: null, mcpTarget: null, authFiles: () => [],
@@ -88,41 +89,14 @@ const AGENTS: AgentDef[] = [
 ];
 
 // ---------------------------------------------------------------------------- MCP config files
+// Client formats, paths and safe writes live in setup-clients.ts.
 
-export type McpTarget = "claude-desktop" | "claude" | "codex" | "antigravity" | "cursor" | "opencode" | "grok";
-export const MCP_TARGETS: McpTarget[] = ["claude-desktop", "claude", "codex", "antigravity", "cursor", "opencode", "grok"];
-
-export function mcpConfigPath(target: McpTarget, home: string): string {
-  switch (target) {
-    case "claude-desktop":
-      if (process.platform === "darwin") return path.join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json");
-      if (process.platform === "win32") return path.join(process.env.APPDATA ?? path.join(home, "AppData", "Roaming"), "Claude", "claude_desktop_config.json");
-      return path.join(home, ".config", "Claude", "claude_desktop_config.json");
-    case "claude":
-      return path.join(home, ".claude.json");
-    case "codex":
-      return path.join(process.env.CODEX_HOME ?? path.join(home, ".codex"), "config.toml");
-    case "antigravity":
-      return path.join(home, ".gemini", "antigravity", "mcp_config.json");
-    case "cursor":
-      return path.join(home, ".cursor", "mcp.json");
-    case "opencode":
-      return path.join(home, ".config", "opencode", "opencode.json");
-    case "grok":
-      return path.join(home, ".grok", "mcp.json");
-  }
-}
-
-async function mcpConfigured(target: McpTarget, home: string): Promise<boolean> {
-  try {
-    return (await fs.readFile(mcpConfigPath(target, home), "utf8")).includes("vibe-edit");
-  } catch {
-    return false;
-  }
-}
+export type McpTarget = ClientId;
+export const MCP_TARGETS: McpTarget[] = CLIENT_IDS;
 
 export async function detectAgents(paths: Paths, envPath = process.env.PATH ?? ""): Promise<AgentConnectionStatus[]> {
   const out: AgentConnectionStatus[] = [];
+  const clients = new Map((await listClients(paths, { envPath })).map((c) => [c.id, c]));
   for (const a of AGENTS) {
     const cliPath = a.bin ? which(a.bin, envPath) : null;
     const detected = a.id === "manual" || Boolean(cliPath);
@@ -132,7 +106,7 @@ export async function detectAgents(paths: Paths, envPath = process.env.PATH ?? "
       name: a.name,
       detected,
       cliPath,
-      mcpConfigured: a.mcpTarget ? await mcpConfigured(a.mcpTarget, paths.userHome) : false,
+      mcpConfigured: a.mcpTarget ? Boolean(clients.get(a.mcpTarget)?.configured) : false,
       subscriptionReady: detected && authed,
       notes: a.notes,
     });
@@ -148,81 +122,29 @@ export interface ConnectResult {
   message: string;
 }
 
-/** Add a `vibe-edit` MCP server entry to an agent's config, backing the old file up as .bak first. */
-export async function connectMcp(target: string, paths: Paths): Promise<ConnectResult> {
-  if (target === "all") {
+/**
+ * Add the `vibe-edit` MCP server to a client's config (or `all` / `detected`). Idempotent; the file is
+ * backed up before any write and other servers are never touched. See setup-clients.ts.
+ */
+export async function connectMcp(target: string, paths: Paths, opts: { dryRun?: boolean; skills?: boolean } = {}): Promise<ConnectResult> {
+  const res = await connectClients(target, paths, opts);
+  if ("results" in res) {
     const results: Record<string, ConnectResult> = {};
-    for (const item of MCP_TARGETS) {
-      results[item] = await connectMcp(item, paths);
-    }
-    const okCount = Object.values(results).filter((r) => r.ok).length;
-    return {
-      ok: okCount > 0,
-      results,
-      message: `Connected vibe-edit MCP to ${okCount}/${MCP_TARGETS.length} clients. Restart each app to load it.`,
-    };
+    for (const [k, r] of Object.entries(res.results)) results[k] = { ok: r.ok, configPath: r.configPath, backupPath: r.backupPath, message: r.message };
+    return { ok: res.ok, results, message: res.message };
   }
-  const t = (target === "claude-code" ? "claude" : target) as McpTarget;
-  if (!MCP_TARGETS.includes(t)) return { ok: false, message: `unknown MCP target ${target}; use one of ${MCP_TARGETS.join(", ")}, all` };
-  const file = mcpConfigPath(t, paths.userHome);
-  const command = process.execPath;
-  const args = [paths.cliPath, "mcp"];
-  let backupPath: string | undefined;
-  let existing = "";
-  if (existsSync(file)) {
-    existing = await fs.readFile(file, "utf8");
-    backupPath = `${file}.bak`;
-    await fs.copyFile(file, backupPath);
-  }
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  if (t === "codex") {
-    const block = `[mcp_servers.vibe-edit]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
-    const re = /\[mcp_servers\.(?:"vibe-edit"|vibe-edit)\][\s\S]*?(?=\n\[|$)/;
-    const next = re.test(existing) ? existing.replace(re, block.trimEnd()) : `${existing.trimEnd()}${existing ? "\n\n" : ""}${block}`;
-    await fs.writeFile(file, next.endsWith("\n") ? next : `${next}\n`);
-  } else {
-    let json: Record<string, unknown> = {};
-    if (existing.trim()) {
-      try {
-        json = JSON.parse(existing) as Record<string, unknown>;
-      } catch {
-        return { ok: false, configPath: file, backupPath, message: `${file} is not valid JSON; left unchanged` };
-      }
-    }
-    if (t === "opencode") {
-      const mcp = (json.mcp as Record<string, unknown>) ?? {};
-      mcp["vibe-edit"] = { type: "local", command: [command, ...args], enabled: true };
-      json.mcp = mcp;
-    } else {
-      const servers = (json.mcpServers as Record<string, unknown>) ?? {};
-      servers["vibe-edit"] = t === "claude" ? { type: "stdio", command, args, env: {} } : { command, args };
-      json.mcpServers = servers;
-    }
-    await fs.writeFile(file, `${JSON.stringify(json, null, 2)}\n`);
-  }
-  return { ok: true, configPath: file, backupPath, message: `Connected vibe-edit MCP to ${t}. Restart the app to load it.` };
+  return { ok: res.ok, configPath: res.configPath, backupPath: res.backupPath, message: res.message };
 }
 
 // ---------------------------------------------------------------------------- portable skills
 
-export type SkillTarget = "claude" | "agents" | "codex" | "cursor" | "opencode" | "antigravity";
-export const SKILL_TARGETS: SkillTarget[] = ["claude", "agents", "codex", "cursor", "opencode", "antigravity"];
+export type SkillTarget = "agents" | Exclude<ClientId, "claude-desktop" | "zed">;
+export const SKILL_TARGETS: SkillTarget[] = ["claude", "agents", "codex", "cursor", "opencode", "antigravity", "gemini", "grok", "vscode", "windsurf"];
 
-export function skillInstallDir(target: SkillTarget, home: string): string {
-  switch (target) {
-    case "claude":
-      return path.join(home, ".claude", "skills");
-    case "agents":
-      return path.join(home, ".agents", "skills");
-    case "codex":
-      return path.join(process.env.CODEX_HOME ?? path.join(home, ".codex"), "skills");
-    case "cursor":
-      return path.join(home, ".cursor", "skills");
-    case "opencode":
-      return path.join(home, ".config", "opencode", "skills");
-    case "antigravity":
-      return path.join(home, ".gemini", "antigravity", "skills");
-  }
+/** Skills folder for a target. `agents` is the shared ~/.agents/skills folder that Codex and others read. */
+export function skillInstallDir(target: SkillTarget, paths: Paths): string {
+  if (target === "agents") return path.join(paths.userHome, ".agents", "skills");
+  return clientSkillsDir(target, paths) ?? path.join(paths.userHome, ".agents", "skills");
 }
 
 export interface SkillEntry {
@@ -293,7 +215,8 @@ export async function installSkills(
   }
   const writtenDirs: string[] = [];
   for (const t of targets) {
-    const destRoot = skillInstallDir(t, paths.userHome);
+    if (writtenDirs.includes(skillInstallDir(t, paths))) continue;
+    const destRoot = skillInstallDir(t, paths);
     await fs.mkdir(destRoot, { recursive: true });
     for (const s of skills) {
       const srcDir = path.dirname(s.filePath);

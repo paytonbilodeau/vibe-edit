@@ -8,7 +8,7 @@
 
 <p align="center">
   <strong>The free, open-source AI video editor built for the AI subscription you already pay for.</strong><br />
-  Articulation-safe cutting, automatic best-take selection, camera Log color grading &amp; scopes, 6-profile audio mastering, motion graphics, 3D rendering, 65 MCP tools, and full CLI control locally on your machine.
+  Articulation-safe cutting, automatic best-take selection, camera Log color grading &amp; scopes, 6-profile audio mastering, motion graphics, 3D rendering, 66 MCP tools, and full CLI control locally on your machine.
 </p>
 
 <p align="center">
@@ -33,13 +33,13 @@
 
 ## Set this up for my AI
 
-Paste this prompt into Claude Code, Codex, Antigravity, Cursor, OpenCode, or Grok:
+Paste this prompt into Claude Code, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok, VS Code, Windsurf, or Zed:
 
 ```text
-Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+, Python 3, FFmpeg and ffprobe, build the app, run `vibe-edit doctor`, connect Vibe Edit's 65-tool MCP server and 28 skills to my client, start Studio on loopback, verify /api/health, and open Try sample project. Ask before installing optional large tools like Blender or sending media to any external provider.
+Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+, Python 3, FFmpeg and ffprobe, build the app, run `vibe-edit doctor`, preview `vibe-edit setup recommended` and run it with --confirm after I agree, connect Vibe Edit's 66-tool MCP server and 28 skills with `vibe-edit connect <my client>`, start Studio on loopback, verify /api/health, and open Try sample project. Ask before installing optional large tools like Blender or sending media to any external provider.
 ```
 
-[Download the desktop app](https://github.com/paytonbilodeau/vibe-edit/releases/latest) or [build from source](#install). The desktop installer ships the Studio, media engine, and all 28 portable skills. Node.js 20+, Python 3, FFmpeg, and ffprobe must be on your PATH.
+Once it is built, `vibe-edit setup-prompt` prints a longer step-by-step version. [Download the desktop app](https://github.com/paytonbilodeau/vibe-edit/releases/latest) or [build from source](#install). The desktop installer ships the Studio, media engine, and all 28 portable skills. Node.js 20+, Python 3, FFmpeg, and ffprobe must be on your PATH.
 
 ## What you get
 
@@ -47,8 +47,8 @@ Set up https://github.com/paytonbilodeau/vibe-edit for my AI. Check Node.js 20+,
 - **Broadcast color grading & digital scopes:** True mathematical conversion for 15 camera Log curves (S-Log/2/3, Apple Log, V-Log, C-Log/2/3, N-Log, F-Log/2, LogC3/4, D-Log/M), PQ/HLG HDR tonemapping, 7 curated Look presets, tetrahedral 33^3 `.cube` LUT compiler, shot-to-shot color matching, and live Waveform / RGB Parade / Vectorscope / Histogram scopes.
 - **Pro audio mastering & music tools:** 6 mic profiles (`no_mic`, `wireless`, `dynamic`, `shotgun`, `podcast`, `broadcast`), automatic 50/60 Hz hum notch filtering, optional de-click/de-reverb, loudness normalization to target LUFS, cross-correlation audio sync with clock drift, speech-driven music ducking, beat detection, and loudness moment audits.
 - **Full video operations & AI eyes:** Labeled contact sheets, cropped frame inspection, paired sound+picture strips, eye-line face detection, punch-ins and aspect reframing (`16:9`, `9:16`, `1:1`, `4:5`), PiP & split-screen, 8 transition styles, speed ramps, J/L split edits, audio-synced active-speaker multicam, burned safe-zone captions, and standalone vertical Shorts extraction.
-- **Creative Stack setup (2D + 3D):** Guided one-click check, install, and starter scaffolding for **FFmpeg**, **Python**, **Whisper**, **Silero VAD**, **DeepFilterNet3**, **HyperFrames**, **Remotion**, **Three.js**, **Blender 3D**, **Playwright/Chromium**, **OpenCV**, **yt-dlp**, and **DaVinci Resolve**.
-- **Works with any AI (65 MCP tools + full CLI + 28 skills):** Connect Claude, Claude Desktop, Codex, Antigravity, Cursor, OpenCode, or Grok in one click, or call every single tool straight from the terminal with `vibe-edit tool <name> '<json>'`.
+- **Creative Stack setup (2D + 3D):** Checks and installs FFmpeg, Python with a private Python environment, MLX Whisper, faster-whisper, WhisperX, Silero VAD, DeepFilterNet, Demucs, HyperFrames, Remotion, Three.js, Playwright, Blender, OpenCV, MediaPipe, Pillow, ImageMagick, yt-dlp and DaVinci Resolve, and shows which hardware encoders work. Installs are dry runs until you confirm, and each starter renders a 3 second test plate with one command. See [docs/SETUP.md](docs/SETUP.md).
+- **Works with any AI (66 MCP tools + full CLI + 28 skills):** Connect Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok, VS Code, Windsurf, or Zed in one click, or call every single tool straight from the terminal with `vibe-edit tool <name> '<json>'`.
 
 ## How it works
 
@@ -85,33 +85,43 @@ Export directly from Finish (or via CLI / MCP):
 
 ## Creative Stack Setup
 
-Open **Setup** in Studio (or run `vibe-edit doctor`) to detect, install, and scaffold the complete local AI editing and motion stack:
+Open **Setup** in Studio or run `vibe-edit doctor` to see every tool with its status, version and what it unlocks. Installs are dry runs until you confirm, a step that needs a password hands you the exact command instead of hanging, and large apps (Blender, Resolve, CUDA) point to their official downloads. Full details: [docs/SETUP.md](docs/SETUP.md).
 
 | Group | Tools |
 | --- | --- |
-| **Core Engine** | FFmpeg, FFprobe, Python 3, Node.js |
-| **Speech & Audio AI** | Whisper (`mlx-whisper` / `faster-whisper`), Silero VAD, DeepFilterNet3 (`deep-filter`), Earshot SFX |
-| **Motion Graphics & 3D** | HyperFrames CLI, Remotion CLI, Three.js (WebGL), Blender 3D, Playwright, Chromium |
-| **Pro Framing & NLE** | OpenCV (eye-line face framing), Pillow, yt-dlp, DaVinci Resolve handoff |
-
-Generate ready-to-render starters directly from Studio Setup or the CLI:
+| **Core** | FFmpeg, FFprobe, Python 3, Node.js, the Vibe Edit Python environment, hardware encoders (VideoToolbox, NVENC, Quick Sync, AMF) |
+| **Speech and audio** | MLX Whisper, faster-whisper, WhisperX, Silero VAD, DeepFilterNet, Demucs, CUDA, Earshot SFX |
+| **Motion and 3D** | HyperFrames, Remotion, Three.js, Playwright, Chrome or Chromium, Blender |
+| **Framing and sources** | OpenCV, MediaPipe, Pillow, ImageMagick, yt-dlp, DaVinci Resolve |
+| **AI clients** | Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok, VS Code, Windsurf, Zed |
 
 ```bash
-vibe-edit scaffold threejs --out ./starter-3d
-vibe-edit scaffold html --out ./starter-graphic
-vibe-edit scaffold blender --out ./starter-blender
-vibe-edit scaffold hyperframes --out ./starter-hf
-vibe-edit scaffold remotion --out ./starter-remotion
+vibe-edit doctor                          # readable report (--json for everything)
+vibe-edit setup recommended               # dry run of the core set
+vibe-edit setup recommended --confirm     # install it
+vibe-edit setup faster-whisper --confirm  # any tool id from the doctor
+```
+
+Each starter renders a 3 second ProRes 4444 alpha test plate with one command. Add `--project <id>` to import the plate into a project:
+
+```bash
+vibe-edit scaffold threejs --out ./starter-3d --render
+vibe-edit scaffold html --out ./starter-graphic --render
+vibe-edit scaffold blender --out ./starter-blender --render
+vibe-edit scaffold hyperframes --out ./starter-hf --render
+vibe-edit scaffold remotion --out ./starter-remotion --render
+vibe-edit render-starter ./starter-3d --project <id>
 ```
 
 ## MCP & CLI
 
-Vibe Edit is 100% controllable from both **MCP** (65 tools) and the **CLI** (with `--json` output for scripting and agent workflows):
+Vibe Edit is 100% controllable from both **MCP** (66 tools) and the **CLI** (with `--json` output for scripting and agent workflows):
 
 ```bash
-# Connect Vibe Edit MCP & install all 28 skills in one command
-vibe-edit connect-mcp all
-vibe-edit install-skills all
+# Connect Vibe Edit MCP and its 28 skills to every AI client found on this computer
+vibe-edit clients
+vibe-edit connect detected --dry-run
+vibe-edit connect detected
 
 # Inspect every available MCP tool or call any MCP tool straight from the terminal
 vibe-edit tools

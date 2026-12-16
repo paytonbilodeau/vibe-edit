@@ -639,11 +639,12 @@ def find_playwright() -> str | None:
     env = os.environ.get("VIBE_PLAYWRIGHT_DIR")
     if env and (Path(env) / "package.json").exists():
         return env
-    from engine.setup_tools import _node_pkg
-    for pkg in ("playwright", "playwright-core"):
-        found, _ = _node_pkg(pkg)
-        if found:
-            return found
+    from engine.setup_tools import node_module_paths
+    for root in node_module_paths():
+        for pkg in ("playwright", "playwright-core"):
+            d = Path(root) / pkg
+            if (d / "package.json").exists():
+                return str(d)
     return None
 
 
@@ -743,8 +744,8 @@ def capture_web(url: str, out: Path, *, width: int = 1920, height: int = 1080, s
     if not node:
         raise EngineError("Node.js is required for web captures")
     pw_dir = find_playwright()
-    from engine.setup_tools import _chromium
-    chrome = _chromium() or ""
+    from engine.setup_tools import system_chrome
+    chrome = os.environ.get("VIBE_EDIT_CHROME") or system_chrome() or ""
     out.parent.mkdir(parents=True, exist_ok=True)
     if not pw_dir:
         if not chrome or full_page or selector:

@@ -1,31 +1,26 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import path from "node:path";
-import type { ToolCategory, ToolCheckResult } from "@vibe-edit/shared";
 import { createApp, createContext, VERSION } from "./app.js";
 import { runEngine } from "./engine.js";
 import { resolvePaths } from "./paths.js";
-import { connectMcp, getSkill, installSkills, listSkills } from "./runners.js";
 import { startServer } from "./server.js";
 import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
 import { createCliApi } from "./connect.js";
 import { legacyHomeHint } from "./migrate.js";
 
-const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + 65 MCP tools)
+const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + 66 MCP tools)
 
 Usage
   vibe-edit [serve] [--port 4173] [--host 127.0.0.1] [--no-open]   start Studio and open the browser
   vibe-edit mcp                                                      MCP server on stdio (for Claude, Codex, Antigravity, Cursor, Grok...)
-  vibe-edit tools [--json]                                           list all 65 MCP tools callable via CLI
+  vibe-edit tools [--json]                                           list all 66 MCP tools callable via CLI
   vibe-edit tool <name> ['{"projectId":"..."}']                      call any MCP tool directly from the CLI
 
 Setup, Creative Stack & AI Wiring
-  vibe-edit doctor [--json]                                          check all 18 Creative Stack tools (FFmpeg, Python, Remotion, HyperFrames, Three.js, Blender...)
-  vibe-edit setup <toolId> [--dry-run] [--json]                      install a Creative Stack tool safely without sudo
-  vibe-edit scaffold <html|threejs|blender|hyperframes|remotion> [--out dir]
-  vibe-edit connect-mcp <claude|claude-desktop|codex|antigravity|cursor|opencode|grok|all>
-  vibe-edit install-skills <claude|agents|codex|cursor|opencode|antigravity|all>
-  vibe-edit skills [list|show <name>] [--json]
+  Start with \`vibe-edit doctor\`. Setup commands (doctor, setup, scaffold, render-starter, connect,
+  clients, setup-prompt, skills, install-skills) are listed under More commands. Installs are dry runs
+  unless you add --confirm.
 
 Direct Engine Commands (all support --json)
   vibe-edit cut <file> [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--fade-ms 5]
@@ -144,101 +139,6 @@ async function main(argv: string[]): Promise<void> {
         return;
       }
       outJson(result);
-      return;
-    }
-    case "doctor": {
-      const res = await runEngine<{ tools: ToolCheckResult[]; categories?: Record<string, string>; aiPrompts?: Record<string, string> }>(
-        paths, "setup_tools", ["check", "--grouped"],
-      );
-      const groups: ToolCategory[] = [
-        { id: "core", title: "Core Engine", description: "Required local media and runtime tools.", tools: [] },
-        { id: "audio_speech", title: "Speech & Audio AI", description: "Local transcription, VAD, denoise, and SFX.", tools: [] },
-        { id: "motion_3d", title: "Motion Graphics & 3D", description: "HyperFrames, Remotion, Three.js, Blender, Playwright, Chromium.", tools: [] },
-        { id: "pro_media", title: "Pro Framing & NLE Handoff", description: "OpenCV, Pillow, yt-dlp, DaVinci Resolve.", tools: [] },
-      ];
-      const catMap = res.categories ?? {};
-      for (const t of res.tools) {
-        const cid = catMap[t.id] ?? "core";
-        (groups.find((g) => g.id === cid) ?? groups[0]).tools.push(t.id);
-      }
-      if (asJson) {
-        outJson({ tools: res.tools, categories: groups, aiPrompts: res.aiPrompts ?? {} });
-      } else {
-        const byId = new Map(res.tools.map((t) => [t.id, t]));
-        for (const cat of groups) {
-          if (!cat.tools.length) continue;
-          console.log(`\n${cat.title}`);
-          for (const tid of cat.tools) {
-            const t = byId.get(tid);
-            if (!t) continue;
-            const mark = t.installed ? "ok " : t.required ? "MISSING" : "-- ";
-            console.log(`  ${mark.padEnd(8)} ${t.id.padEnd(14)} ${t.name.padEnd(36)} ${t.installed ? (t.version ?? "") : t.installHint}`);
-          }
-        }
-      }
-      if (res.tools.some((t) => t.required && !t.installed)) process.exitCode = 1;
-      return;
-    }
-    case "setup": {
-      const toolId = rest.find((a) => !a.startsWith("--"));
-      if (!toolId) throw new Error("usage: vibe-edit setup <toolId> [--dry-run]");
-      const args = ["install", toolId, ...(rest.includes("--dry-run") ? ["--dry-run"] : [])];
-      const res = await runEngine<{ ok: boolean; message: string; commands?: string[][] }>(paths, "setup_tools", args, logger);
-      if (asJson) outJson(res);
-      else console.log(res.message);
-      if (!res.ok) process.exitCode = 1;
-      return;
-    }
-    case "scaffold": {
-      const tpl = rest.find((a) => !a.startsWith("--"));
-      if (!tpl) throw new Error("usage: vibe-edit scaffold <html|threejs|blender|hyperframes|remotion> [--out dir]");
-      const out = flag(rest, "out", path.join(process.cwd(), `vibe-${tpl}-starter`))!;
-      const res = await runEngine<{ ok: boolean; outDir: string; files: string[]; nextCommand: string }>(
-        paths, "setup_tools", ["scaffold", tpl, "--out", path.resolve(out)],
-      );
-      if (asJson) outJson(res);
-      else {
-        console.log(`Scaffolded ${tpl} starter in ${res.outDir}`);
-        console.log(`Next: ${res.nextCommand}`);
-      }
-      return;
-    }
-    case "skills": {
-      const sub = rest[0] && !rest[0].startsWith("--") ? rest[0] : "list";
-      if (sub === "show") {
-        const name = rest[1];
-        if (!name) throw new Error("usage: vibe-edit skills show <skill-name>");
-        const skill = await getSkill(paths, name);
-        if (!skill) throw new Error(`skill ${name} not found`);
-        if (asJson) outJson(skill);
-        else console.log(skill.content);
-        return;
-      }
-      const skills = await listSkills(paths);
-      if (asJson) outJson({ skills });
-      else {
-        for (const s of skills) console.log(`${s.name.padEnd(28)} ${s.description}`);
-      }
-      return;
-    }
-    case "install-skills": {
-      const target = rest[0] ?? "all";
-      const res = await installSkills(target, paths);
-      if (asJson) outJson(res);
-      else console.log(res.message);
-      if (!res.ok) process.exitCode = 1;
-      return;
-    }
-    case "connect-mcp": {
-      const target = rest[0];
-      if (!target) throw new Error("usage: vibe-edit connect-mcp <claude|claude-desktop|codex|antigravity|cursor|opencode|grok|all>");
-      const res = await connectMcp(target, paths);
-      if (asJson) outJson(res);
-      else {
-        console.log(res.message);
-        if (res.backupPath) console.log(`Backup: ${res.backupPath}`);
-      }
-      if (!res.ok) process.exitCode = 1;
       return;
     }
     case "cut": {

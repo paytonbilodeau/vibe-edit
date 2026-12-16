@@ -5,6 +5,7 @@ import type { Paths } from "./paths.js";
 import { OPS_COMMANDS } from "./cli-ops.js";
 import { AUDIO_COMMANDS } from "./cli-audio.js";
 import { SOURCES_COMMANDS } from "./cli-sources.js";
+import { SETUP_COMMANDS } from "./cli-setup.js";
 
 export interface CliApi {
   request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
@@ -56,6 +57,7 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...AUDIO_COMMANDS,
   ...SOURCES_COMMANDS,
   ...PLAN_COMMANDS,
+  ...SETUP_COMMANDS,
 };
 
 export function extensionHelp(): string {
