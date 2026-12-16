@@ -205,7 +205,7 @@ Any MCP client that is not listed below takes the same generic entry. `setup-mcp
 
 ### Repair
 
-`vibe-edit doctor` marks an AI app entry that will not start with `!!`, says why (for example, the Node binary it runs no longer exists), and prints `Repair: vibe-edit setup-mcp --repair`. Repair refreshes the launcher and rewrites every existing `vibe-edit` entry that is not current, in every app's config, including the older locations below. It backs each file up first, keeps your other servers and any keys you added to the entry, and leaves apps with no `vibe-edit` entry alone. Use `--dry-run` to see the list first. MCP: `vibe_connect_agent { repair: true }`. HTTP: `POST /api/setup/clients/repair`.
+`vibe-edit doctor` marks an AI app entry that will not start with `!!`, says why (for example, the Node binary it runs no longer exists), and prints `Repair: vibe-edit setup-mcp --repair`. Repair refreshes the launcher and rewrites every existing `vibe-edit` entry that is not current, in every app's config, including the older locations below. It backs each file up first, keeps your other servers and any keys you added to the entry, and leaves apps with no `vibe-edit` entry alone. A config file it cannot read or parse is reported and left as it was, and a Codex entry written inline or with dotted keys is reported instead of rewritten. Use `--dry-run` to see the list first, and `--client <id>` to repair one app only. MCP: `vibe_connect_agent { repair: true, target: "cursor" }`. HTTP: `POST /api/setup/clients/repair` with `{ "target": "cursor" }`.
 
 ### Where each app keeps its config
 
@@ -327,7 +327,7 @@ HyperFrames renders run with `HYPERFRAMES_NO_TELEMETRY=1`, `HYPERFRAMES_NO_UPDAT
 | Render a starter | `render-starter <dir> [--project id]` | `vibe_render_starter` | `POST /api/setup/starters/render` |
 | List AI clients | `clients` | `vibe_setup_check { detail: true }` | `GET /api/setup/clients` |
 | Connect AI clients | `setup-mcp [--client id] [--dry-run]`, `connect <client\|all\|detected>` | `vibe_connect_agent` | `POST /api/setup/clients/:clientId/connect` |
-| Repair AI client entries | `setup-mcp --repair [--dry-run]` | `vibe_connect_agent { repair: true }` | `POST /api/setup/clients/repair` |
+| Repair AI client entries | `setup-mcp --repair [--client <id>] [--dry-run]` | `vibe_connect_agent { repair: true, target? }` | `POST /api/setup/clients/repair` |
 | Write the launcher | `launcher [--dry-run]` | | |
 | Install skills | `install-skills [all] [--target t] [--dry-run]` | `vibe_install_skills` | `POST /api/setup/skills/:target/install` |
 | Setup prompt | `setup-prompt` | `vibe_setup_check { detail: true }` | `GET /api/setup/prompt` |

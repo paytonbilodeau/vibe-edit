@@ -150,7 +150,7 @@ export const SETUP_TOOLS: ToolDef[] = [
   {
     name: "vibe_connect_agent",
     description:
-      "Add the Vibe Edit MCP server to an AI client's config in the location its documentation gives (Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok Build, VS Code, Devin Desktop formerly Windsurf, Zed), or to all / detected clients, and install the core skills where the client has a skills folder. Every entry runs the Vibe Edit launcher, so it keeps working after Node updates. repair: true rewrites every existing vibe-edit entry that no longer starts (for example one that names a Node binary an upgrade removed). Idempotent; backs up the file before any change and keeps every other server. Use dryRun to preview. The result includes a generic entry for any other MCP client.",
+      "Add the Vibe Edit MCP server to an AI client's config in the location its documentation gives (Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok Build, VS Code, Devin Desktop formerly Windsurf, Zed), or to all / detected clients, and install the core skills where the client has a skills folder. Every entry runs the Vibe Edit launcher, so it keeps working after Node updates. repair: true rewrites every existing vibe-edit entry that no longer starts (for example one that names a Node binary an upgrade removed); with a target it repairs only that client. Idempotent; backs up the file before any change and keeps every other server. Use dryRun to preview. The result includes a generic entry for any other MCP client.",
     inputSchema: {
       target: z.enum([...CLIENT_TARGETS, "all", "detected"]).optional().describe("Default detected"),
       dryRun: z.boolean().optional(),
@@ -160,7 +160,7 @@ export const SETUP_TOOLS: ToolDef[] = [
     },
     annotations: write("Connect AI client", true),
     handler: async (api, a) => {
-      if (a.repair) return api.request("POST", "/api/setup/clients/repair", compact({ dryRun: a.dryRun }));
+      if (a.repair) return api.request("POST", "/api/setup/clients/repair", compact({ dryRun: a.dryRun, target: a.target }));
       return api.request("POST", `/api/setup/agents/${enc(String(a.target ?? "detected"))}/connect-mcp`,
         compact({ dryRun: a.dryRun, skills: a.skills, skillSet: a.skillSet }));
     },

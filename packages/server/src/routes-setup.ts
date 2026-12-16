@@ -6,7 +6,9 @@ import { z } from "zod";
 import { requestObject } from "./schemas.js";
 import type { RouteModule } from "./extensions.js";
 import { detectAgents, getSkill, listSkills } from "./runners.js";
-import { connectClients, genericEntry, installClientSkills, listClients, repairClients, setupPrompt } from "./setup-clients.js";
+import {
+  CLIENT_IDS, connectClients, genericEntry, installClientSkills, listClients, repairClients, resolveClientId, setupPrompt,
+} from "./setup-clients.js";
 import { CORE_SKILLS } from "./skills-install.js";
 import * as SW from "./wf-setup.js";
 
@@ -47,7 +49,7 @@ const connectBody = requestObject({
   skillSet: z.enum(["core", "all"]).optional(),
 });
 
-const repairBody = requestObject({ dryRun: z.boolean().optional() });
+const repairBody = requestObject({ dryRun: z.boolean().optional(), target: z.string().min(1).optional() });
 
 const skillsBody = requestObject({
   skills: z.enum(["core", "all"]).optional(),
@@ -134,8 +136,15 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     const b = connectBody.parse(raw ?? {});
     return connectClients(target, paths, { dryRun: b.dryRun, skills: b.skills, skillSet: b.skillSet });
   };
-  // Point every existing vibe-edit entry at the launcher (fixes entries whose Node binary moved).
-  app.post("/api/setup/clients/repair", async (c) => c.json(await repairClients(paths, { dryRun: repairBody.parse((await body(c)) ?? {}).dryRun })));
+  // Point every existing vibe-edit entry at the launcher (fixes entries whose Node binary moved). A target limits
+  // the repair to that one client.
+  app.post("/api/setup/clients/repair", async (c) => {
+    const b = repairBody.parse((await body(c)) ?? {});
+    if (b.target && !["all", "detected"].includes(b.target) && !resolveClientId(b.target)) {
+      throw new HTTPException(400, { message: `Unknown client ${b.target}. Use one of: ${CLIENT_IDS.join(", ")}, all.` });
+    }
+    return c.json(await repairClients(paths, { dryRun: b.dryRun, target: b.target }));
+  });
   app.post("/api/setup/clients/:clientId/connect", async (c) => c.json(await connect(c.req.param("clientId"), await body(c))));
   app.post("/api/setup/agents/:agentId/connect-mcp", async (c) => c.json(await connect(c.req.param("agentId"), await body(c))));
 
