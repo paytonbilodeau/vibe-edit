@@ -23,6 +23,7 @@ import {
 import { ignoreShortcut, installPointerFocusRelease, typingIn } from "./keys";
 import { projectLabels, versionTitle } from "./format";
 import { friendlyError } from "./friendly";
+import { DesktopUpdates, MacFirstRun } from "./DesktopUpdates";
 import { NotesDrop } from "./NotesDrop";
 import { SetupDrawer, type SetupData } from "./SetupDrawer";
 import { Sheet, Progress, JobBar } from "./components";
@@ -200,7 +201,9 @@ function App() {
           ))}
         </nav>
         <div className="head-tools">
-          <div className="update-slot" id="vibe-update-slot" />
+          <div className="update-slot" id="vibe-update-slot">
+            <DesktopUpdates setSheet={setSheet} />
+          </div>
           <button
             className="setup-btn"
             onClick={() => setSheet("setup")}
@@ -264,6 +267,7 @@ function App() {
         )}
         <NotesDrop />
         <Progress />
+        {!p && !sheet && <MacFirstRun />}
         {sheet === "new" && !p ? null : tab === "submit" ? (
           <SubmitTab key={p?.id || "new"} newProject={() => setSheet("new")} />
         ) : tab === "review" ? (

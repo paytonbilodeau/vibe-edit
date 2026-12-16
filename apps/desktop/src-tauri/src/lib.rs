@@ -1,3 +1,7 @@
+mod menu;
+mod node;
+mod updates;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -7,45 +11,9 @@ use std::time::{Duration, Instant};
 use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
 struct ServerProcess(Mutex<Option<Child>>);
+struct StudioOrigin(String);
 
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "mkv", "mxf", "webm"];
-
-fn enriched_path() -> String {
-    let mut dirs: Vec<String> = Vec::new();
-    #[cfg(target_os = "macos")]
-    {
-        dirs.push("/opt/homebrew/bin".into());
-        dirs.push("/opt/homebrew/sbin".into());
-        dirs.push("/usr/local/bin".into());
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(format!("{home}/.local/bin"));
-        dirs.push(format!("{home}/.cargo/bin"));
-        dirs.push(format!("{home}/.nvm/versions/node/current/bin"));
-    }
-    if let Ok(existing) = std::env::var("PATH") {
-        for part in std::env::split_paths(&existing) {
-            if let Some(s) = part.to_str() {
-                if !s.is_empty() && !dirs.iter().any(|d| d == s) {
-                    dirs.push(s.to_string());
-                }
-            }
-        }
-    }
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    dirs.join(sep)
-}
-
-fn find_node(path_env: &str) -> String {
-    let bin_name = if cfg!(windows) { "node.exe" } else { "node" };
-    for dir in std::env::split_paths(path_env) {
-        let candidate = dir.join(bin_name);
-        if candidate.is_file() {
-            return candidate.to_string_lossy().into_owned();
-        }
-    }
-    bin_name.to_string()
-}
 
 fn is_video_file(p: &Path) -> bool {
     p.extension()
@@ -107,13 +75,13 @@ fn vibe_edit_health(port: u16) -> Option<serde_json::Value> {
 
 /// A server the CLI or an AI client already started for this library, at this app's version.
 /// Attaching keeps one server per library so AI edits and job progress show live in the window.
-fn attach_existing_server(home: &Path) -> Option<u16> {
+fn attach_existing_server(home: &Path, app_version: &str) -> Option<u16> {
     let info: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("server.json")).ok()?).ok()?;
     let port = u16::try_from(info.get("port")?.as_u64()?).ok()?;
     let health = vibe_edit_health(port)?;
     let root = health.get("workspaceRoot")?.as_str()?;
     let version = health.get("version")?.as_str()?;
-    (same_path(Path::new(root), home) && version == env!("CARGO_PKG_VERSION")).then_some(port)
+    (same_path(Path::new(root), home) && version == app_version).then_some(port)
 }
 
 /// Older desktop builds kept projects in an app-local projects-home. Move them into the shared
@@ -176,21 +144,21 @@ fn resolve_server_entry(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
     cli.is_file().then_some((root, cli))
 }
 
-fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
+fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) -> Option<(u16, Option<Child>)> {
     // Attach only to a server announced in this library's server.json that reports the same
     // library and version; never to an arbitrary listener on 4173.
     let (root, cli_path) = resolve_server_entry(app)?;
-    let path_env = enriched_path();
-    let node_bin = find_node(&path_env);
 
     let home = canonical_home()?;
     std::fs::create_dir_all(&home).ok()?;
-    migrate_old_projects_home(app, &node_bin, &cli_path, &root, &path_env, &home);
-    if let Some(port) = attach_existing_server(&home) {
+    migrate_old_projects_home(app, node_bin, &cli_path, &root, path_env, &home);
+    if let Some(port) = attach_existing_server(&home, &app.package_info().version.to_string()) {
         return Some((port, None));
     }
-    let port = find_free_port(4173);
-    let mut server = Command::new(&node_bin);
+    let preferred = std::env::var("VIBE_EDIT_PORT").ok()
+        .and_then(|v| v.parse().ok()).filter(|port| *port > 0).unwrap_or(4173);
+    let port = find_free_port(preferred);
+    let mut server = Command::new(node_bin);
     // GUI launches do not inherit a shell's activated Python environment.
     let interpreter = app.path().app_local_data_dir().ok()?.join("python-env")
         .join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python3" });
@@ -204,7 +172,7 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
         .arg(port.to_string())
         .arg("--no-open")
         .current_dir(&root)
-        .env("PATH", &path_env)
+        .env("PATH", path_env)
         .env("VIBE_EDIT_HOME", home)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env_remove("VIBE_EDIT_REPO")
@@ -227,62 +195,54 @@ fn spawn_local_server(app: &tauri::AppHandle) -> Option<(u16, Option<Child>)> {
     None
 }
 
-#[cfg(target_os = "macos")]
-fn install_native_menu(app: &tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
-    let app_menu = SubmenuBuilder::new(app, "Vibe Edit")
-        .about(None)
-        .separator()
-        .hide()
-        .hide_others()
-        .show_all()
-        .separator()
-        .quit()
-        .build()?;
-    let edit_menu = SubmenuBuilder::new(app, "Edit")
-        .undo()
-        .redo()
-        .separator()
-        .cut()
-        .copy()
-        .paste()
-        .select_all()
-        .build()?;
-    let zoom_in = MenuItemBuilder::with_id("view_zoom_in", "Zoom In")
-        .accelerator("CmdOrCtrl+=")
-        .build(app)?;
-    let zoom_out = MenuItemBuilder::with_id("view_zoom_out", "Zoom Out")
-        .accelerator("CmdOrCtrl+-")
-        .build(app)?;
-    let zoom_reset = MenuItemBuilder::with_id("view_zoom_reset", "Actual Size")
-        .accelerator("CmdOrCtrl+0")
-        .build(app)?;
-    let view_menu = SubmenuBuilder::new(app, "View")
-        .items(&[&zoom_in, &zoom_out, &zoom_reset])
-        .build()?;
-    let window_menu = SubmenuBuilder::new(app, "Window")
-        .minimize()
-        .maximize()
-        .separator()
-        .close_window()
-        .build()?;
-    let menu = MenuBuilder::new(app)
-        .items(&[&app_menu, &edit_menu, &view_menu, &window_menu])
-        .build()?;
-    app.set_menu(menu)?;
-    Ok(())
+fn stop_server(app: &tauri::AppHandle) {
+    if let Ok(mut guard) = app.state::<ServerProcess>().0.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn startup_error(app: &tauri::AppHandle, message: &'static str) {
+    use tauri_plugin_dialog::DialogExt;
+    let handle = app.clone();
+    app.dialog().message(message).title("Vibe Edit").show(move |_| handle.exit(1));
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(updates::Pending::default())
+        .invoke_handler(tauri::generate_handler![
+            updates::update_settings, updates::check_update, updates::install_update
+        ])
         .manage(ServerProcess(Mutex::new(None)))
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            let _ = install_native_menu(app);
-
+            menu::install(app)?;
             let handle = app.handle().clone();
-            if let Some((port, maybe_child)) = spawn_local_server(&handle) {
+            if app.config().plugins.0.contains_key("updater") {
+                handle.plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
+            let path = node::enriched_path();
+            let Some(node) = node::find_node(&path) else {
+                startup_error(&handle, "Vibe Edit needs Node.js 22.6 or newer. Install the LTS version from nodejs.org, then reopen Vibe Edit.");
+                return Ok(());
+            };
+            if let Some((port, maybe_child)) = spawn_local_server(&handle, &node, &path) {
+                let origin = if cfg!(debug_assertions) {
+                    app.config().build.dev_url.as_ref().unwrap().origin().ascii_serialization()
+                } else {
+                    format!("http://127.0.0.1:{port}")
+                };
+                app.manage(StudioOrigin(origin));
+                // Grant only our update commands to this Studio, never to arbitrary localhost pages.
+                app.add_capability(tauri::ipc::CapabilityBuilder::new("running-studio")
+                    .window("main").local(cfg!(debug_assertions))
+                    .remote(format!("http://127.0.0.1:{port}/*"))
+                    .permission("studio-updates")
+                    .permission("core:window:allow-start-dragging"))?;
                 if let Some(child) = maybe_child {
                     if let Ok(mut guard) = app.state::<ServerProcess>().0.lock() {
                         *guard = Some(child);
@@ -299,9 +259,7 @@ pub fn run() {
                     }
                 }
             } else if !cfg!(debug_assertions) {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.eval(r#"const explain = () => { document.body.textContent = 'Vibe Edit could not start its local server. Check that Node.js 20 or newer is on your PATH, then reopen the app. Video editing also needs Python 3, FFmpeg and ffprobe.'; document.body.style.padding='60px 32px'; }; document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded',explain) : explain();"#);
-                }
+                startup_error(&handle, "Vibe Edit could not start its local server. Reopen the app. If this continues, reinstall Vibe Edit.");
             }
             Ok(())
         })
@@ -315,7 +273,10 @@ pub fn run() {
                 "view_zoom_in" => Some("in"),
                 "view_zoom_out" => Some("out"),
                 "view_zoom_reset" => Some("reset"),
-                _ => None,
+                _ => {
+                    menu::handle(app_handle, event.id().as_ref());
+                    None
+                }
             };
             if let (Some(act), Some(wv)) = (action, app_handle.get_webview_window("main")) {
                 let script = format!(
@@ -347,12 +308,7 @@ pub fn run() {
             if let Some(window) = app_handle.get_webview_window("main") {
                 let _ = window.hide();
             }
-            if let Ok(mut guard) = app_handle.state::<ServerProcess>().0.lock() {
-                if let Some(mut child) = guard.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-            }
+            stop_server(app_handle);
         }
     });
 }
