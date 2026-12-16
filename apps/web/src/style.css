@@ -1989,6 +1989,15 @@ div.check-item {
   color: #fff;
   white-space: nowrap;
 }
+/* A 9:16 crop of wide footage fills the frame height, so the label sits inside the window. */
+.safe-9-16.cropped > .sg-crop-label {
+  top: auto;
+  bottom: 4px;
+  transform: translateX(-50%);
+  z-index: 1;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+}
 .pane-badge {
   position: absolute;
   top: 10px;
@@ -2364,4 +2373,164 @@ div.check-item {
   color: inherit;
   font-size: 16px;
   padding: 0 4px;
+}
+/* Version results: QA needs a fix, caption timing. Warn color only where something needs action. */
+.version-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.timing-chip,
+.needs-fix-chip {
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.timing-chip {
+  color: var(--muted);
+}
+.timing-chip.warn,
+.needs-fix-chip {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+.needs-fix-line {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.finish-video > .needs-fix-line {
+  border-bottom: 1px solid var(--line);
+}
+.version-strip > button.needs-fix {
+  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+}
+.fix-mark {
+  color: var(--warn);
+  font-size: 10px;
+}
+.tag.warn-tag {
+  color: var(--warn);
+  border-color: currentColor;
+}
+.final-ready.needs-fix {
+  align-items: flex-start;
+  border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+}
+.final-ready.needs-fix > svg {
+  color: var(--warn);
+}
+.final-ready .fix-detail {
+  display: block;
+  margin-top: 4px;
+  color: var(--warn);
+  font-size: 12px;
+}
+.final-ready .fix-detail.ok {
+  color: var(--muted);
+}
+/* Export menu help and the chapters result. */
+.export-help {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.chapters-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+.chapters-result button {
+  padding: 5px 9px;
+  font-size: 12px;
+  gap: 5px;
+}
+/* Beat planner and motion draft results. */
+.job-note {
+  margin: 0;
+  padding: 10px 16px;
+  color: var(--muted);
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+}
+.draft-ready {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  color: var(--ink);
+}
+.draft-ready > span {
+  flex: 1;
+  min-width: 200px;
+}
+/* Color scopes: 16 by 16 grids from the engine. */
+.scopes {
+  display: grid;
+  gap: 8px;
+}
+.scopes .segments button {
+  font-size: 11px;
+  padding: 5px 9px;
+}
+.scope-grid {
+  display: grid;
+  grid-template-columns: repeat(16, 1fr);
+  grid-template-rows: repeat(16, 1fr);
+  aspect-ratio: 16 / 9;
+  background: #050605;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.scope-grid span {
+  display: block;
+}
+.scope-parade {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.scope-parade .scope-grid {
+  aspect-ratio: 3 / 4;
+}
+.scope-vector {
+  position: relative;
+  width: min(100%, 220px);
+  justify-self: center;
+}
+.scope-vector .scope-grid {
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+.scope-vector .skin-line {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 50%;
+  height: 0;
+  border-top: 1px dashed rgba(255, 255, 255, 0.55);
+  transform-origin: 0 0;
+  transform: rotate(-123deg);
+  pointer-events: none;
+}
+.scope-hists {
+  display: grid;
+  gap: 6px;
+}
+.scope-hists .scope-hist {
+  height: 38px;
+}
+.scope-help {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
 }

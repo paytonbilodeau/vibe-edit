@@ -22,6 +22,7 @@ import {
 } from "./studio";
 import { ignoreShortcut, installPointerFocusRelease, typingIn } from "./keys";
 import { projectLabels, versionTitle } from "./format";
+import { captionTimingText, qaFix } from "./finish";
 import { friendlyError } from "./friendly";
 import { DesktopUpdates, MacFirstRun } from "./DesktopUpdates";
 import { NotesDrop } from "./NotesDrop";
@@ -55,6 +56,7 @@ function App() {
     busy,
     setupJob,
     setupBusy,
+    captionTiming,
   } = useStudio();
   const labels = projectLabels(projects);
   const friendly = error ? friendlyError(error) : null;
@@ -328,15 +330,27 @@ function App() {
         <Sheet title="Version history" close={() => setSheet("")}>
           <div className="sheet-body stack">
             {p?.versions.length ? (
-              [...p.versions].reverse().map((v) => (
+              [...p.versions].reverse().map((v) => {
+                const fix = qaFix(v.needsFix);
+                const timing = captionTimingText(captionTiming({ versionId: v.id, url: v.videoUrl }));
+                return (
                 <article className="setup-item" key={v.id}>
                   <div className="between">
                     <h3>{versionTitle(v)}</h3>
-                    <code>{v.id}</code>
+                    <code className={fix ? "needs-fix-chip" : undefined}>
+                      {v.id}
+                      {fix && " · needs a fix"}
+                    </code>
                   </div>
                   <p>
                     {v.stage.replaceAll("_", " ")} · {timecode(v.durationSec)}
                   </p>
+                  {fix && (
+                    <p className="needs-fix-line">
+                      <strong>Needs a fix:</strong> {fix.reason}. {fix.step}
+                    </p>
+                  )}
+                  {timing && <p className={timing.passed ? undefined : "needs-fix-line"}>{timing.detail}</p>}
                   <button
                     disabled={busy || p.cutsPending || v.id === p.activeVersionId}
                     onClick={() =>
@@ -356,7 +370,8 @@ function App() {
                       : "Restore as new version"}
                   </button>
                 </article>
-              ))
+                );
+              })
             ) : (
               <p>Versions appear here after the first cut.</p>
             )}

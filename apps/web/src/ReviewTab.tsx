@@ -13,6 +13,7 @@ import { sourceTime, recordTime } from "./timeline";
 import { ignoreShortcut } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
 import { frameTimecode, versionTitle } from "./format";
+import { captionTimingText, qaFix } from "./finish";
 
 /** What the join check returns for each place two kept pieces meet. */
 interface JoinCheck {
@@ -57,7 +58,7 @@ function takeTitle(group: TakeGroup) {
 }
 
 function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
-  const { patch, launch, endpoint, run, busy, merge } = useStudio(),
+  const { patch, launch, endpoint, run, busy, merge, captionTiming } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
   const [rawTime, setRawTime] = useState<number | null>(null),
     [time, setTime] = useState(0),
@@ -298,13 +299,19 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                   p.sourceDurationSec > 0
                     ? Math.round(((p.sourceDurationSec - v.durationSec) / p.sourceDurationSec) * 100)
                     : 0;
+                const fix = qaFix(v.needsFix);
+                const timing = captionTimingText(captionTiming({ versionId: v.id, url: v.videoUrl }));
                 return (
                   <button
                     key={v.id}
                     type="button"
                     aria-pressed={v.id === shown.id}
-                    className={isActive ? "active-version" : undefined}
-                    title={`${v.id} · ${versionTitle(v)} (${timecode(v.durationSec)})${isActive ? " · active" : " · click to preview"}`}
+                    className={[isActive ? "active-version" : "", fix ? "needs-fix" : ""].filter(Boolean).join(" ") || undefined}
+                    title={[
+                      `${v.id} · ${versionTitle(v)} (${timecode(v.durationSec)})${isActive ? " · active" : " · click to preview"}`,
+                      fix ? `Needs a fix: ${fix.reason}. ${fix.step}` : "",
+                      timing ? timing.detail : "",
+                    ].filter(Boolean).join("\n")}
                     onClick={() => {
                       setConfirmRestore(false);
                       setPreviewId(isActive ? null : v.id);
@@ -312,6 +319,8 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                   >
                     <code>{v.id}</code>
                     {savedPct > 0 && <span className="trim-delta">-{savedPct}%</span>}
+                    {fix && <span className="fix-mark">needs a fix</span>}
+                    {timing && !timing.passed && <span className="fix-mark">captions off</span>}
                   </button>
                 );
               })}

@@ -44,3 +44,8 @@
   .edits-bar .wrap { width: 100%; }
   .edits-bar .wrap button { flex: 1 1 auto; }
 }
+/* Speaker inset on a full-frame overlay: corner and size. */
+.inset-control { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.inset-control label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; }
+.inset-control select { font-size: 12px; padding: 4px 6px; }
+.inset-control .segments button { padding: 4px 8px; font-size: 11px; }
