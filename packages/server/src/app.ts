@@ -10,7 +10,8 @@ import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
 import { JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
-import { extractWaveform, safeJoinReal, serveFile } from "./media.js";
+import { checkProjectTimes, checkTimes } from "./time-input.js";
+import { extractWaveform, probeMedia, safeJoinReal, serveFile } from "./media.js";
 import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
@@ -93,10 +94,11 @@ export function createApp(ctx: AppContext): Hono {
     if (!p) throw new HTTPException(404, { message: `project ${id} not found` });
     return p;
   };
-  const body = async (c: { req: { json: () => Promise<unknown> } }) => {
+  const body = async (c: { req: { json: () => Promise<unknown>; raw?: Request } }) => {
     try {
       return (await c.req.json()) as unknown;
     } catch {
+      if (c.req.raw?.body) throw new HTTPException(400, { message: "Send a valid JSON body." });
       return {};
     }
   };
@@ -182,6 +184,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   app.post("/api/projects/sample", async (c) => {
+    S.noArgs.parse(await body(c));
     const p = await W.createSampleProject(wf);
     return c.json({ project: p }, 201);
   });
@@ -273,7 +276,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/first-cut", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { config?: unknown };
+    const b = S.firstCut.parse(await body(c));
     if (b.config) {
       const patch = S.projectConfigPatch.parse(b.config);
       await store.update(id, (proj) => {
@@ -399,14 +402,18 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: updated });
   });
 
-  app.post("/api/projects/:id/audit-joins", async (c) => c.json(await W.auditJoins(wf, c.req.param("id"))));
+  app.post("/api/projects/:id/audit-joins", async (c) => {
+    S.noArgs.parse(await body(c));
+    return c.json(await W.auditJoins(wf, c.req.param("id")));
+  });
 
   app.post("/api/projects/:id/check-repeats", async (c) => {
-    const b = (await body(c)) as { minSilence?: number; minClip?: number };
+    const b = S.checkRepeats.parse(await body(c));
     return c.json(await W.checkRepeats(wf, c.req.param("id"), b.minSilence, b.minClip));
   });
 
   app.post("/api/projects/:id/reset-cuts", async (c) => {
+    S.noArgs.parse(await body(c));
     const id = c.req.param("id");
     const project = await store.update(id, async (p) => {
       const base = await store.readSide<{ version: string; ranges: typeof p.cutRanges; locked: boolean } | null>(id, "pending-base.json", null);
@@ -443,8 +450,10 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/notes", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const { annotatedPngDataUrl, ...note } = S.createNote.parse(await body(c));
+    checkProjectTimes(await project(id), {
+      versionId: note.versionId === "v0" ? "source" : note.versionId, startSec: note.timestampSec, endSec: note.endTimestampSec, atSec: note.markedAtSec,
+    });
     const saved = await store.addNote(id, note, annotatedPngDataUrl);
     return c.json({ note: saved }, 201);
   });
@@ -481,6 +490,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   app.post("/api/projects/:id/versions/:versionId/restore", async (c) => {
+    S.noArgs.parse(await body(c));
     await project(c.req.param("id"));
     return c.json({ project: await store.restore(c.req.param("id"), c.req.param("versionId")) });
   });
@@ -489,8 +499,7 @@ export function createApp(ctx: AppContext): Hono {
   app.get("/api/library/templates", async (c) => c.json({ templates: await library.templates() }));
 
   app.patch("/api/library/templates/:id", async (c) => {
-    const b = (await body(c)) as { curation?: "keep" | "cut" | "unmarked"; note?: string };
-    if (b.curation && !["keep", "cut", "unmarked"].includes(b.curation)) throw new HTTPException(400, { message: "bad curation" });
+    const b = S.curation.parse(await body(c));
     const t = await library.curate(c.req.param("id"), { curation: b.curation, note: b.note });
     if (!t) throw new HTTPException(404, { message: "template not found" });
     return c.json({ template: t });
@@ -531,19 +540,24 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/render-motion", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { beatIds?: string[]; engine?: "hyperframes" | "remotion" | "canvas" | "threejs" | "blender" };
-    if (b.engine) S.renderEngine.parse(b.engine);
+    const b = S.renderMotion.parse(await body(c));
     return c.json({ job: startJob(id, "render_motion", (j) => W.renderMotion(wf, id, j, b)) }, 202);
   });
 
   // ------------------------------------------------------------------ v2 Pro Editing Suite routes (color, audio, inspection, ops, 3D)
   app.post("/api/projects/:id/color/analyze", async (c) => {
     const opts = S.colorAnalyzeBody.parse(await body(c));
+    if (opts.atSec !== undefined) {
+      if (opts.sourcePath) checkTimes(opts, (await probeMedia(opts.sourcePath)).durationSec);
+      else checkProjectTimes(await project(c.req.param("id")), opts);
+    }
     return c.json(await W.analyzeColor(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/color/match", async (c) => {
     const opts = S.colorMatchBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), { atSec: opts.atSec, versionId: opts.versionId });
+    if (opts.refAtSec !== undefined) checkTimes({ refAtSec: opts.refAtSec }, (await probeMedia(opts.referencePath)).durationSec);
     return c.json(await W.matchColor(wf, c.req.param("id"), opts));
   });
 
@@ -560,7 +574,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   app.post("/api/projects/:id/audio/loudness", async (c) => {
-    const b = (await body(c)) as { versionId?: string };
+    const b = S.versionBody.parse(await body(c));
     return c.json(await W.analyzeLoudness(wf, c.req.param("id"), b.versionId));
   });
 
@@ -583,55 +597,61 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/audio/clip", async (c) => {
     const opts = S.audioClipBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.extractAudioClip(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/sheet", async (c) => {
     const opts = S.inspectSheetBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.contactSheet(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/frame", async (c) => {
     const opts = S.inspectFrameBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.extractFrame(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/sound-picture", async (c) => {
     const opts = S.inspectSoundPictureBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.soundPicture(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/faces", async (c) => {
-    const b = (await body(c)) as { atSec?: number; versionId?: string };
+    const b = S.facesBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), b);
     return c.json(await W.detectFaces(wf, c.req.param("id"), b.atSec, b.versionId));
   });
 
   app.post("/api/projects/:id/inspect/screen-activity", async (c) => {
-    const b = (await body(c)) as { startSec?: number; endSec?: number; threshold?: number; versionId?: string };
+    const b = S.activityBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), b);
     return c.json(await W.detectScreenActivity(wf, c.req.param("id"), b));
   });
 
   app.post("/api/projects/:id/inspect/lip-sync", async (c) => {
-    const b = (await body(c)) as { versionId?: string };
+    const b = S.versionBody.parse(await body(c));
     return c.json(await W.checkLipSync(wf, c.req.param("id"), b.versionId));
   });
 
   app.post("/api/projects/:id/qa", async (c) => {
-    const b = (await body(c)) as { versionId?: string };
+    const b = S.versionBody.parse(await body(c));
     return c.json({ qa: await W.runQa(wf, c.req.param("id"), b.versionId) });
   });
 
   app.post("/api/projects/:id/ops/punch-in", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const opts = S.punchInBody.parse(await body(c));
+    checkProjectTimes(await project(id), opts);
     return c.json({ job: startJob(id, "video_op", (j) => W.reframePunchIn(wf, id, j, opts)) }, 202);
   });
 
   app.post("/api/projects/:id/ops/pip", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const opts = S.pipBody.parse(await body(c));
+    checkProjectTimes(await project(id), opts);
     return c.json({ job: startJob(id, "video_op", (j) => W.composePip(wf, id, j, opts)) }, 202);
   });
 
@@ -644,8 +664,8 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/ops/speed-ramp", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const opts = S.speedRampBody.parse(await body(c));
+    checkProjectTimes(await project(id), opts);
     return c.json({ job: startJob(id, "video_op", (j) => W.speedRamp(wf, id, j, opts)) }, 202);
   });
 
@@ -756,7 +776,7 @@ export function createApp(ctx: AppContext): Hono {
     if (!/^[\w-]+$/.test(sfxId) || sfxId === "__proto__" || sfxId === "constructor" || sfxId === "prototype") {
       throw new HTTPException(400, { message: "bad sfx id" });
     }
-    const b = (await body(c)) as { approved?: "yes" | "maybe" | "no" };
+    const b = S.approval.parse(await body(c));
     if (!b.approved || !["yes", "maybe", "no"].includes(b.approved)) throw new HTTPException(400, { message: "approved must be yes, maybe or no" });
     const file = path.join(paths.sfxDir, "approvals.json");
     const approvals = await readJson<Record<string, string>>(file, {});
@@ -832,6 +852,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   app.post("/api/jobs/:jobId/cancel", async (c) => {
+    S.noArgs.parse(await body(c));
     const job = jobs.cancel(c.req.param("jobId"));
     if (!job) throw new HTTPException(404, { message: "job not found" });
     return c.json({ job: await jobs.wait(job.id) });

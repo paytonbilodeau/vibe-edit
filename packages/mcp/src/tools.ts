@@ -480,6 +480,12 @@ const CORE_TOOLS: ToolDef[] = [
     annotations: read("Get transcript"),
     handler: async (api, a) => {
       const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
+      const duration = a.scope !== "all" && project.cutRanges.length
+        ? project.cutRanges.reduce((sum, r) => sum + (r.kept ? r.duration : 0), 0)
+        : project.sourceDurationSec;
+      if (typeof a.startSec === "number" && a.startSec > duration) throw new Error("startSec is past the end of this transcript.");
+      if (typeof a.endSec === "number" && a.endSec > duration) throw new Error("endSec is past the end of this transcript.");
+      if (typeof a.endSec === "number" && a.endSec <= Number(a.startSec ?? 0)) throw new Error("endSec must be later than startSec.");
       let words = (project.words ?? []).map((w, sourceIndex) => ({ ...w, sourceIndex }));
       if (a.scope !== "all" && project.cutRanges.length) {
         const kept = project.cutRanges.filter((r) => r.kept);

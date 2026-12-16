@@ -1,3 +1,5 @@
+import { checkTimes } from "./time-input.js";
+import { requestObject } from "./schemas.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { Hono } from "hono";
@@ -13,20 +15,20 @@ import { mustGet, workDir } from "./workflows.js";
  * fit to a target length, cold-open hook candidates and sponsor reads.
  */
 
-const reviewBody = z.object({}).passthrough();
-const tightenBody = z.object({
+const reviewBody = requestObject({});
+const tightenBody = requestObject({
   startSec: z.number().min(0).optional(),
   endSec: z.number().min(0).optional(),
   maxPauseSec: z.number().min(0.05).max(2).optional(),
   apply: z.boolean().optional(),
 });
-const fitBody = z.object({
+const fitBody = requestObject({
   targetSec: z.number().positive(),
   keepFirst: z.number().int().min(0).max(20).optional(),
   keepLast: z.number().int().min(0).max(20).optional(),
   apply: z.boolean().optional(),
 });
-const hooksBody = z.object({ count: z.number().int().min(1).max(20).optional() });
+const hooksBody = requestObject({ count: z.number().int().min(1).max(20).optional() });
 
 async function rangesFile(deps: RouteDeps, p: ProjectState, label: string): Promise<string> {
   if (!p.cutRanges.length) throw new HTTPException(400, { message: "Run the first cut first." });
@@ -69,6 +71,7 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const b = tightenBody.parse(await body(c));
     const id = c.req.param("id");
     const p = await mustGet(deps.wf, id);
+    checkTimes(b, p.sourceDurationSec);
     const rf = await rangesFile(deps, p, "tighten");
     const args = ["tighten", p.sourceVideoPath, "--ranges", rf];
     if (b.startSec !== undefined) args.push("--start", String(b.startSec));
@@ -110,6 +113,7 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
 
   app.post("/api/projects/:id/story/sponsor", async (c) => {
     const p = await mustGet(deps.wf, c.req.param("id"));
+    requestObject({}).parse(await body(c));
     const rf = await rangesFile(deps, p, "sponsor");
     return c.json(await runEngine(ctx.paths, "story", ["sponsor", "--ranges", rf]));
   });

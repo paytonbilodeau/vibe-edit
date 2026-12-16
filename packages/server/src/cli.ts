@@ -2,6 +2,9 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { createApp, createContext, VERSION } from "./app.js";
+import { checkTimes } from "./time-input.js";
+import { probeMedia } from "./media.js";
+import { validateFlags } from "./cli-flags.js";
 import { runEngine } from "./engine.js";
 import { resolvePaths } from "./paths.js";
 import { startServer } from "./server.js";
@@ -97,6 +100,8 @@ function outJson(data: unknown): void {
 
 async function main(argv: string[]): Promise<void> {
   const [cmd = "serve", ...rest] = argv;
+  if (cmd.startsWith("--") && !["--version", "--help"].includes(cmd)) await validateFlags("serve", argv);
+  else await validateFlags(cmd, rest);
   const asJson = rest.includes("--json");
   const paths = resolvePaths();
   const logger = asJson ? undefined : progressLine;
@@ -318,6 +323,7 @@ async function main(argv: string[]): Promise<void> {
       if (dest && source.dev === dest.dev && source.ino === dest.ino) {
         throw new Error("Choose a different file for the frame. The output points to the recording.");
       }
+      checkTimes({ atSec: Number(at) }, (await probeMedia(file)).durationSec);
       const args = ["frame", path.resolve(file), "--at", at, "--out", path.resolve(out)];
       if (flag(rest, "crop")) args.push("--crop", flag(rest, "crop")!);
       if (flag(rest, "max-width")) args.push("--max-width", flag(rest, "max-width")!);

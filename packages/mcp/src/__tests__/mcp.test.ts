@@ -267,6 +267,9 @@ test("lean discovery leaves the full catalog callable with the same validation",
   const call = tools.find(t => t.name === "vibe_call")!;
   const hidden = TOOLS.filter(t => !tools.some(v => v.name === t.name));
   for (const t of hidden) assert.ok(call.description?.split(/\s+/).includes(t.name), t.name);
+  const late = await client.callTool({ name: "vibe_get_transcript", arguments: { projectId: "p1", startSec: 99 } });
+  assert.ok(late.isError);
+  assert.match(text(late), /startSec.*past the end/);
   const list = JSON.parse(text(await client.callTool({ name: "vibe_list_tools", arguments: {} })));
   assert.equal(list.count, TOOLS.length);
   const name = "vibe_search_transcript";

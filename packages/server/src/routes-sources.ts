@@ -4,7 +4,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import type { RouteModule } from "./extensions.js";
 import { serveFile } from "./media.js";
-import { projectConfigPatch } from "./schemas.js";
+import { projectConfigPatch, requestObject } from "./schemas.js";
 import * as SW from "./wf-sources.js";
 import { baselineFolder, scanNow, watchServiceFor } from "./watch-sources.js";
 
@@ -12,7 +12,7 @@ const assetKind = z.enum(["video", "audio", "image", "lut", "font", "doc"]);
 const httpUrl = z.string().trim().min(8).max(4000).refine((u) => /^https?:\/\//i.test(u), "Use an http or https link");
 
 export const sourcesSchemas = {
-  assetAdd: z.object({
+  assetAdd: requestObject({
     path: z.string().min(1),
     mode: z.enum(["copy", "reference"]).default("copy"),
     name: z.string().max(160).optional(),
@@ -22,24 +22,24 @@ export const sourcesSchemas = {
     sourceUrl: z.string().max(4000).optional(),
     note: z.string().max(1000).optional(),
   }),
-  importUrl: z.object({
+  importUrl: requestObject({
     url: httpUrl,
     name: z.string().max(160).optional(),
     maxMb: z.number().positive().max(512 * 1024).optional(),
   }),
-  importUrlProject: z.object({
+  importUrlProject: requestObject({
     url: httpUrl,
     name: z.string().max(160).optional(),
     maxMb: z.number().positive().max(512 * 1024).optional(),
     config: projectConfigPatch.optional(),
   }),
-  watch: z.object({
+  watch: requestObject({
     action: z.enum(["set", "clear", "status", "scan"]).default("status"),
     path: z.string().min(1).optional(),
     mode: z.enum(["copy", "reference"]).default("copy"),
     importExisting: z.boolean().default(false),
   }),
-  webCapture: z.object({
+  webCapture: requestObject({
     url: z.string().trim().min(5).max(4000).refine((u) => /^(https?|file):\/\//i.test(u), "Use an http, https or file link"),
     width: z.number().int().min(200).max(7680).default(1920),
     height: z.number().int().min(200).max(4320).default(1080),
@@ -49,21 +49,21 @@ export const sourcesSchemas = {
     waitMs: z.number().int().min(0).max(30000).default(500),
     name: z.string().max(160).optional(),
   }),
-  findImages: z.object({
+  findImages: requestObject({
     query: z.string().trim().min(1).max(300),
     limit: z.coerce.number().int().min(1).max(50).default(12),
     type: z.enum(["photo", "any"]).default("photo"),
   }),
-  commons: z.object({
+  commons: requestObject({
     title: z.string().trim().min(3).max(1000),
     maxWidth: z.number().int().min(320).max(8192).default(3840),
   }),
-  brandIcon: z.object({
+  brandIcon: requestObject({
     name: z.string().trim().max(120).default(""),
     site: z.string().trim().min(3).max(2000).optional(),
     color: z.string().trim().regex(/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/, "Use a hex colour such as ffffff").optional(),
   }).refine((b) => b.name || b.site, "Give the product name, its site, or both"),
-  clip: z.object({
+  clip: requestObject({
     url: httpUrl,
     startSec: z.number().min(0),
     endSec: z.number().positive(),
@@ -71,7 +71,7 @@ export const sourcesSchemas = {
     name: z.string().max(160).optional(),
   }).refine((b) => b.endSec > b.startSec, "endSec must be after startSec")
     .refine((b) => b.endSec - b.startSec <= 1800, "Clips are limited to 30 minutes"),
-  narration: z.object({
+  narration: requestObject({
     text: z.string().min(1).max(60000).optional(),
     scriptPath: z.string().min(1).optional(),
     voice: z.string().max(200).optional(),
@@ -79,14 +79,14 @@ export const sourcesSchemas = {
     engine: z.enum(["auto", "say", "espeak", "piper", "sapi", "elevenlabs"]).default("auto"),
     name: z.string().max(120).optional(),
   }).refine((b) => !!b.text !== !!b.scriptPath, "Give text or scriptPath, not both"),
-  captionsImport: z.object({
+  captionsImport: requestObject({
     path: z.string().min(1),
     name: z.string().max(160).optional(),
     timebase: z.enum(["source", "output"]).default("source"),
     offsetSec: z.number().min(-36000).max(36000).optional(),
     language: z.string().max(20).optional(),
   }),
-  captionsExport: z.object({
+  captionsExport: requestObject({
     format: z.enum(["srt", "vtt"]).default("srt"),
     startSec: z.number().min(0).optional(),
     endSec: z.number().positive().optional(),
@@ -95,14 +95,14 @@ export const sourcesSchemas = {
     /** "shorts": one line of 1 to 4 words. Defaults to shorts for a 9:16 project. */
     lineStyle: z.enum(["standard", "shorts"]).optional(),
   }).refine((b) => b.startSec === undefined || b.endSec === undefined || b.endSec > b.startSec, "endSec must be after startSec"),
-  premiere: z.object({ sequenceName: z.string().max(160).optional() }),
-  chapters: z.object({
+  premiere: requestObject({ sequenceName: z.string().max(160).optional() }),
+  chapters: requestObject({
     minSec: z.number().min(5).max(600).default(10),
     minCount: z.number().int().min(1).max(20).default(3),
     maxCount: z.number().int().min(1).max(50).optional(),
   }),
-  estimate: z.object({ versionId: z.string().optional(), sample: z.boolean().default(false) }),
-  lut: z.object({ path: z.string().min(1), name: z.string().max(160).optional() }),
+  estimate: requestObject({ versionId: z.string().optional(), sample: z.boolean().default(false) }),
+  lut: requestObject({ path: z.string().min(1), name: z.string().max(160).optional() }),
 };
 
 const S = sourcesSchemas;

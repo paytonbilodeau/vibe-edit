@@ -1,3 +1,4 @@
+import { requestObject } from "./schemas.js";
 import path from "node:path";
 import type { Hono } from "hono";
 import { z } from "zod";
@@ -10,13 +11,13 @@ import { chainVersion, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp
  * phrase, so quiet asides and loud bursts sit together before the master.
  */
 
-const evenBody = z.object({
+const evenBody = requestObject({
   versionId: z.string().optional(),
   maxBoostDb: z.number().min(0).max(12).optional(),
   maxCutDb: z.number().min(0).max(12).optional(),
   strength: z.number().min(0.1).max(1).optional(),
 });
-const measureBody = z.object({ versionId: z.string().optional() });
+const measureBody = requestObject({ versionId: z.string().optional() });
 
 export function registerAudioRoutes(app: Hono, deps: RouteDeps): void {
   const { wf, body, startJob, project } = deps;
