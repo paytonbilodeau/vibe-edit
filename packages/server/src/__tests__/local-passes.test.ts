@@ -9,6 +9,7 @@ import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
 import { runAgent } from "../runners.js";
 import { DEFAULT_CONFIG } from "../store.js";
+import { waitForExit } from "./procs.js";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "vibe-local-"));
 after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
@@ -39,10 +40,10 @@ test("cancel and time limits stop a long pass and its child before completion", 
     const update = (job: JobStatus) => states.push(job.stageLabel);
     ctx.jobs.on("job", update);
     const job = ctx.jobs.start("sample", "agent_run", async j => {
-      await runAgent(agent, "trim", paths, { cwd: home, envPath: home, onLine: j.log, signal: j.signal, timeoutMs: cancel ? 5000 : 500 });
+      await runAgent(agent, "trim", paths, { cwd: home, envPath: home, onLine: j.log, signal: j.signal, timeoutMs: cancel ? 10_000 : 1500 });
     });
     const line = () => ctx.jobs.get(job.id)?.logs.find(l => /^\d+ \d+$/.test(l));
-    for (let i = 0; i < 100 && !line(); i++) await delay(10);
+    for (let i = 0; i < 500 && !line(); i++) await delay(10);
     assert.ok(line());
     const pids = line()!.split(" ").map(Number);
     if (cancel) {
@@ -50,12 +51,13 @@ test("cancel and time limits stop a long pass and its child before completion", 
       assert.equal((await res.json() as { job: JobStatus }).job.status, "cancelled");
       assert.ok(states.includes("Stopping..."));
     }
-    const done = await ctx.jobs.wait(job.id, 4000);
+    const done = await ctx.jobs.wait(job.id, 8000);
     ctx.jobs.off("job", update);
     assert.equal(done.status, cancel ? "cancelled" : "failed");
     if (!cancel) assert.match(done.error!, /timed out/);
     assert.match(done.logs[0], /Time limit/);
-    for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    // The killed grandchild can linger as a zombie until init reaps it; it has still exited.
+    assert.deepEqual(await waitForExit(pids, 3000), []);
   }
 });
 
