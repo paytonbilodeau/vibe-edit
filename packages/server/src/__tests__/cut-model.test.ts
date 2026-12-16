@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -203,5 +203,71 @@ describe("routes", () => {
     const s = (await snapped.json()) as { project: ProjectState };
     const gap = s.project.cutRanges.find((x) => !x.kept && x.srcStart > 1)!;
     assert.ok(gap.srcStart > WORDS[2].end && gap.srcEnd < WORDS[5].start, JSON.stringify(gap));
+  });
+});
+
+describe("span route", () => {
+  let tmp: string;
+  let ctx: AppContext;
+  let app: ReturnType<typeof createApp>;
+  let clip: string;
+  const send = (method: string, p: string, body?: unknown) =>
+    app.request(p, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+  before(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-span-route-"));
+    const paths = resolvePaths({ home: path.join(tmp, ".vibe-edit"), userHome: path.join(tmp, "home") });
+    mkdirSync(paths.userHome, { recursive: true });
+    ctx = createContext(paths, 0);
+    app = createApp(ctx);
+    clip = path.join(tmp, "talk.mp4");
+    const res = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=4",
+      "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)':s=48000:d=4",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip]);
+    assert.equal(res.status, 0, res.stderr?.toString());
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  test("a span that changes nothing leaves the lock, the pending state and the log alone", async () => {
+    const created = await send("POST", "/api/projects", { name: "Same", sourceVideoPath: clip });
+    const { project } = (await created.json()) as { project: ProjectState };
+    await ctx.store.update(project.id, (p) => {
+      p.cutRanges = [r("a", 0, 1, true), r("b", 1, 2, false), r("c", 2, 4, true)];
+      p.cutLocked = true;
+      p.cutsPending = false;
+    });
+    const before = await ctx.store.get(project.id);
+    const logFile = path.join(ctx.store.dir(project.id), "review-decisions.md");
+    const logBefore = existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
+
+    const res = await send("POST", `/api/projects/${project.id}/cuts/span`, { srcStart: 0.2, srcEnd: 0.8, kept: true });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = (await res.json()) as { project: ProjectState; unchanged?: boolean };
+    assert.equal(body.unchanged, true);
+    assert.equal(body.project.cutLocked, true);
+    assert.equal(body.project.cutsPending, false);
+    const now = (await ctx.store.get(project.id))!;
+    assert.equal(now.updatedAt, before!.updatedAt);
+    assert.equal(now.cutLocked, true);
+    assert.equal(existsSync(logFile) ? readFileSync(logFile, "utf8") : "", logBefore);
+    assert.ok(!existsSync(path.join(ctx.store.dir(project.id), "pending-base.json")));
+  });
+
+  test("the route snaps to the source frame rate, so a thin keep beside a kept range survives", async () => {
+    const created = await send("POST", "/api/projects", { name: "Frames", sourceVideoPath: clip });
+    const { project } = (await created.json()) as { project: ProjectState };
+    assert.ok(Math.abs((project.sourceFps ?? 0) - 30) < 0.01);
+    await ctx.store.update(project.id, (p) => {
+      p.cutRanges = [r("a", 0, 1, true), r("b", 1, 2, false), r("c", 2, 4, true)];
+    });
+    const res = await send("POST", `/api/projects/${project.id}/cuts/span`, { srcStart: 1, srcEnd: 1.02, kept: true });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = (await res.json()) as { project: ProjectState };
+    assert.deepEqual(spans(body.project.cutRanges).map(([s, e, k]) => [+Number(s).toFixed(4), +Number(e).toFixed(4), k]).slice(0, 3),
+      [[0, 1, true], [1, 1.0333, true], [1.0333, 2, false]]);
+    const lone = await send("POST", `/api/projects/${project.id}/cuts/span`, { srcStart: 1.51, srcEnd: 1.53, kept: false });
+    assert.equal(lone.status, 400);
+    assert.match(await lone.text(), /at least one frame \(33 ms at 30 fps\)/);
   });
 });

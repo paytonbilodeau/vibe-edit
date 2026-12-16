@@ -1,7 +1,21 @@
 import type { CutRange, WordTiming } from "@vibe-edit/shared";
 
-/** The shortest span the Studio can mark: a little under one frame at 60 fps. */
+/** The shortest span when the frame rate is unknown: a little under one frame at 60 fps. */
 export const MIN_SPAN_SEC = 0.015;
+
+/** True when two cuts keep and remove exactly the same source time. */
+export function sameCut(a: CutRange[], b: CutRange[]): boolean {
+  const key = (rs: CutRange[]) => {
+    const runs: Array<[number, number, boolean]> = [];
+    for (const r of [...rs].sort((x, y) => x.srcStart - y.srcStart)) {
+      const last = runs[runs.length - 1];
+      if (last && last[2] === r.kept && Math.abs(last[1] - r.srcStart) <= 1e-6) last[1] = r.srcEnd;
+      else runs.push([r.srcStart, r.srcEnd, r.kept]);
+    }
+    return runs.map(([s, e, k]) => `${s.toFixed(6)}-${e.toFixed(6)}-${k}`).join("|");
+  };
+  return key(a) === key(b);
+}
 
 /** Removed ranges that carry a decision of their own: a take, a marker, a filler or a hand trim. */
 const DECISION_REASONS = new Set(["retake", "mistake", "command", "filler", "trim"]);
@@ -146,19 +160,39 @@ function textsFor(words: WordTiming[], start: number, end: number) {
  * Cut or keep any span of the source, even one inside a single range. Ranges that cross the
  * span edges are split, so the rest of each range keeps its state. Ranges stay contiguous and
  * in source order; durations and output starts are recomputed.
+ *
+ * With the source frame rate, the span edges move onto whole frames in the direction that keeps
+ * more picture (a keep grows outward, a cut shrinks inward), a piece of a split range shorter than
+ * one frame joins the span instead of being left behind, and a kept piece that would still be
+ * shorter than one frame after touching kept pieces merge is refused: the render would drop it.
  */
 export function applySpan(
   ranges: CutRange[],
   span: { srcStart: number; srcEnd: number; kept: boolean },
   words: WordTiming[] = [],
+  opts: { fps?: number } = {},
 ): CutRange[] {
   if (!ranges.length) throw new Error("This project has no cut yet. Make the first cut first.");
   const list = [...ranges].sort((a, b) => a.srcStart - b.srcStart);
   const lo = list[0].srcStart;
   const hi = list[list.length - 1].srcEnd;
-  const start = Math.max(lo, Math.min(span.srcStart, span.srcEnd));
-  const end = Math.min(hi, Math.max(span.srcStart, span.srcEnd));
-  if (end - start < MIN_SPAN_SEC) throw new Error("Select a longer span. It must be at least one frame.");
+  const fps = opts.fps && Number.isFinite(opts.fps) && opts.fps > 1 ? opts.fps : 0;
+  const frame = fps ? 1 / fps : MIN_SPAN_SEC;
+  const frameText = fps ? `one frame (${Math.round(frame * 1000)} ms at ${Number(fps.toFixed(3))} fps)` : "one frame";
+  let start = Math.max(lo, Math.min(span.srcStart, span.srcEnd));
+  let end = Math.min(hi, Math.max(span.srcStart, span.srcEnd));
+  if (fps) {
+    const outward = span.kept;
+    start = Math.max(lo, (outward ? Math.floor(start * fps + 1e-6) : Math.ceil(start * fps - 1e-6)) / fps);
+    end = Math.min(hi, (outward ? Math.ceil(end * fps - 1e-6) : Math.floor(end * fps + 1e-6)) / fps);
+    // A split that would leave less than a frame of a changing range joins that sliver to the span.
+    for (const r of list) {
+      if (r.kept === span.kept) continue;
+      if (r.srcStart < start && start < r.srcEnd && start - r.srcStart < frame - 1e-6) start = r.srcStart;
+      if (r.srcStart < end && end < r.srcEnd && r.srcEnd - end < frame - 1e-6) end = r.srcEnd;
+    }
+  }
+  if (end - start < frame - 1e-6) throw new Error(`Select a longer span. It must be at least ${frameText}.`);
   const used = new Set(list.map((r) => r.id));
   const fresh = (base: string) => {
     let n = 1;
@@ -211,6 +245,29 @@ export function applySpan(
   }
   const cleaned = out.filter((x) => x.srcEnd - x.srcStart > 1e-4);
   if (!cleaned.some((r) => r.kept)) throw new Error("Keep at least one range.");
+  if (fps) {
+    // Touching kept pieces play as one; a kept run shorter than a frame would vanish at render.
+    let runStart: number | null = null;
+    let runEnd = 0;
+    const check = () => {
+      if (runStart !== null && runEnd - runStart < frame - 1e-6) {
+        throw new Error(`That leaves a kept piece shorter than ${frameText}, which the render drops. Select a span that reaches the kept footage next to it.`);
+      }
+    };
+    for (const x of cleaned) {
+      if (x.kept && runStart !== null && Math.abs(x.srcStart - runEnd) <= 1e-4) {
+        runEnd = x.srcEnd;
+      } else if (x.kept) {
+        check();
+        runStart = x.srcStart;
+        runEnd = x.srcEnd;
+      } else {
+        check();
+        runStart = null;
+      }
+    }
+    check();
+  }
   let rec = 0;
   for (const x of cleaned) {
     x.srcStart = Number(x.srcStart.toFixed(6));

@@ -17,7 +17,7 @@ import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
-import { applySpan, snapSpanToWords, wordSpanFor } from "./cut-span.js";
+import { applySpan, sameCut, snapSpanToWords, wordSpanFor } from "./cut-span.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -333,6 +333,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/cuts/span", async (c) => {
     const id = c.req.param("id");
     const span = S.cutSpan.parse(await body(c));
+    const noChange = new Error("no change");
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
@@ -340,17 +341,23 @@ export function createApp(ctx: AppContext): Hono {
       let ranges;
       try {
         const edges = span.snap === "words" ? snapSpanToWords(span, proj.words ?? []) : span;
-        ranges = applySpan(proj.cutRanges, { ...edges, kept: span.kept }, proj.words);
+        ranges = applySpan(proj.cutRanges, { ...edges, kept: span.kept }, proj.words, { fps: proj.sourceFps });
       } catch (e) {
         throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
       }
+      // A selection that keeps and removes the same time as now changes nothing: no lock, no log.
+      if (sameCut(ranges, proj.cutRanges)) throw noChange;
       if (!proj.cutsPending) {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
       proj.cutRanges = ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
+    }).catch((e) => {
+      if (e === noChange) return null;
+      throw e;
     });
+    if (!updated) return c.json({ project: await store.get(id), unchanged: true });
     await store.logDecision(id, `Span ${span.srcStart.toFixed(3)}-${span.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
     return c.json({ project: updated });
   });
