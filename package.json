@@ -22,6 +22,7 @@
     "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp",
     "test:python": "python3 -m unittest discover -s engine/tests -v",
     "test:e2e": "python3 scripts/smoke_e2e.py",
+    "test:tools": "node scripts/smoke_all_tools.mjs",
     "start": "node packages/server/dist/cli.js"
   },
   "engines": {

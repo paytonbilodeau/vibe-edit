@@ -2,7 +2,8 @@ import type { Server } from "node:http";
 import { serve } from "@hono/node-server";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { WebSocketServer, type WebSocket } from "ws";
-import { createApp, createContext, isAllowedLoopbackOrigin, type AppContext } from "./app.js";
+import { createApp, createContext, isAllowedLoopbackOrigin, VERSION, type AppContext } from "./app.js";
+import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
 
 export interface RunningServer {
@@ -12,8 +13,12 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
-/** Start HTTP + WebSocket (/ws) on 127.0.0.1. Port 0 picks a free port. */
-export async function startServer(opts: { port?: number; host?: string; paths?: Paths } = {}): Promise<RunningServer> {
+/**
+ * Start HTTP + WebSocket (/ws) on 127.0.0.1. Port 0 picks a free port.
+ * The server announces itself in <home>/server.json so the CLI and MCP clients attach to it,
+ * and watches the library so changes made by other processes reach open Studios.
+ */
+export async function startServer(opts: { port?: number; host?: string; paths?: Paths; announce?: boolean; watchMs?: number } = {}): Promise<RunningServer> {
   const paths = opts.paths ?? resolvePaths();
   const host = opts.host ?? "127.0.0.1";
   const ctx = createContext(paths, opts.port ?? 4173);
@@ -42,22 +47,50 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   };
   const onJob = (job: JobStatus) => broadcast({ type: "job:update", job });
   const onProject = (project: ProjectState) => broadcast({ type: "project:update", project });
+  const onDelete = (id: string) => broadcast({ type: "project:delete", id });
   ctx.jobs.on("job", onJob);
   ctx.store.on("project", onProject);
-  wss.on("connection", (ws) => ws.send(JSON.stringify({ type: "hello", version: "1.0.0" })));
+  ctx.store.on("delete", onDelete);
+  wss.on("connection", (ws) => ws.send(JSON.stringify({ type: "hello", version: VERSION })));
+
+  // Pick up edits made by another process sharing this library (CLI in-process, a second server).
+  await ctx.store.refresh(false).catch(() => undefined);
+  let refreshing = false;
+  const watcher = setInterval(() => {
+    if (refreshing) return;
+    refreshing = true;
+    ctx.store.refresh().catch(() => undefined).finally(() => (refreshing = false));
+  }, opts.watchMs ?? 1500);
+  watcher.unref();
+
+  const announce = opts.announce ?? true;
+  const info = { port, pid: process.pid, version: VERSION, startedAt: new Date().toISOString() };
+  if (announce) await writeServerInfo(paths.home, info).catch(() => undefined);
+  // If the announced server goes away (for example a desktop app quits), claim server.json again.
+  const heartbeat = setInterval(async () => {
+    const cur = await readServerInfo(paths.home);
+    if (!cur || (cur.pid !== process.pid && !pidAlive(cur.pid))) await writeServerInfo(paths.home, info).catch(() => undefined);
+  }, 5000);
+  heartbeat.unref();
+  if (!announce) clearInterval(heartbeat);
 
   return {
     ctx,
     port,
     url: `http://${host}:${port}`,
-    close: () =>
-      new Promise<void>((resolve) => {
-        ctx.jobs.off("job", onJob);
-        ctx.store.off("project", onProject);
+    close: async () => {
+      clearInterval(watcher);
+      clearInterval(heartbeat);
+      ctx.jobs.off("job", onJob);
+      ctx.store.off("project", onProject);
+      ctx.store.off("delete", onDelete);
+      if (announce) await removeServerInfo(paths.home);
+      await new Promise<void>((resolve) => {
         for (const c of wss.clients) c.terminate();
         wss.close();
         server.close(() => resolve());
         server.closeAllConnections?.();
-      }),
+      });
+    },
   };
 }

@@ -61,6 +61,14 @@ function useStudioState() {
       return [p, ...old.filter((x) => x.id !== p.id)];
     });
   }
+  function drop(projectId: string) {
+    setProjects((old) => old.filter((x) => x.id !== projectId));
+    if (currentId.current === projectId) {
+      currentId.current = "";
+      setId("");
+      setTab("submit");
+    }
+  }
   function select(p: ProjectState) {
     merge(p);
     currentId.current = p.id;
@@ -85,7 +93,10 @@ function useStudioState() {
       .then(({ projects: list }) => {
         if (!active) return;
         setProjects(list);
+        // ?project=<id> (from vibe_open_studio) wins over the last project opened here.
+        const wanted = new URLSearchParams(location.search).get("project");
         const first =
+          list.find((p) => p.id === wanted) ||
           list.find((p) => p.id === localStorage.getItem("vibe.project")) ||
           list[0];
         if (first) select(first);
@@ -111,7 +122,9 @@ function useStudioState() {
       socket.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data);
+          // Edits from any AI client or the CLI arrive here; local drafts are separate state.
           if (msg.type === "project:update") merge(msg.project);
+          if (msg.type === "project:delete") drop(msg.id);
           if (msg.type === "job:update")
             setJob((old) => (old?.id === msg.job.id ? msg.job : old));
         } catch {
@@ -210,6 +223,7 @@ function useStudioState() {
     setTab,
     select,
     merge,
+    drop,
     run,
     patch,
     launch,

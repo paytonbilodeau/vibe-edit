@@ -73,7 +73,7 @@ const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).conten
 describe("tool registry", () => {
   test("every tool, including the 18 core tools, is registered once with annotations and object schemas", async () => {
     const n = TOOLS.length;
-    assert.ok(n >= 70, `expected at least 70 tools, got ${n}`);
+    assert.ok(n >= 72, `expected at least 72 tools, got ${n}`);
     assert.equal(TOOL_NAMES.length, n);
     assert.equal(new Set(TOOL_NAMES).size, n, "duplicate tool names");
     for (const core of CORE_18) assert.ok(TOOL_NAMES.includes(core), `missing core tool ${core}`);

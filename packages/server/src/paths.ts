@@ -31,9 +31,26 @@ export function findRepoRoot(start = here): string {
   return path.resolve(here, "..", "..", "..");
 }
 
+/**
+ * The per-user library shared by the CLI, every MCP client and the desktop app.
+ * macOS: ~/Library/Application Support/Vibe Edit, Windows: %LOCALAPPDATA%\Vibe Edit,
+ * Linux: ${XDG_DATA_HOME:-~/.local/share}/vibe-edit. VIBE_EDIT_HOME overrides it.
+ */
+export function defaultHome(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, userHome = os.homedir()): string {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  if (platform === "darwin") return p.join(userHome, "Library", "Application Support", "Vibe Edit");
+  if (platform === "win32") return p.join(env.LOCALAPPDATA || p.join(userHome, "AppData", "Local"), "Vibe Edit");
+  return p.join(env.XDG_DATA_HOME || p.join(userHome, ".local", "share"), "vibe-edit");
+}
+
+/** VIBE_EDIT_HOME when set, otherwise the per-user default. Never depends on the working folder. */
+export function resolveHome(env: NodeJS.ProcessEnv = process.env, userHome = env.VIBE_EDIT_USER_HOME || os.homedir()): string {
+  return path.resolve(env.VIBE_EDIT_HOME || defaultHome(process.platform, env, userHome));
+}
+
 export function resolvePaths(opts: { home?: string; repoRoot?: string; userHome?: string } = {}): Paths {
   const repoRoot = opts.repoRoot ?? findRepoRoot();
-  const home = path.resolve(opts.home ?? process.env.VIBE_EDIT_HOME ?? path.join(process.cwd(), ".vibe-edit"));
+  const home = path.resolve(opts.home ?? resolveHome());
   return {
     repoRoot,
     engineDir: path.join(repoRoot, "engine"),

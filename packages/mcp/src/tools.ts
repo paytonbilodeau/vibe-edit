@@ -260,7 +260,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_promote_rule",
-    description: "Promote a note to a durable dated rule (saved to the project and .vibe-edit/rules.md) so future edits follow it. Optional rule text replaces the note text.",
+    description: "Promote a note to a durable dated rule (saved to the project and to rules.md in the library folder) so future edits follow it. Optional rule text replaces the note text.",
     inputSchema: { projectId: id, noteId: z.string(), rule: z.string().optional() },
     annotations: write("Promote rule", true),
     handler: async (api, a) => {
@@ -373,15 +373,22 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
   {
     name: "vibe_status",
-    description: "Check Vibe Edit server health, version, workspace path, and total project count.",
+    description: "Check the Vibe Edit server: version, the shared library folder (home), the server URL this client is attached to and how it was found, and the project count. Call it first if tools fail.",
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
-      const [health, list] = await Promise.all([
+      const [health, list, conn] = await Promise.all([
         api.request<Record<string, unknown>>("GET", "/api/health"),
         api.request<{ projects: ProjectState[] }>("GET", "/api/projects"),
+        api.connection?.(),
       ]);
-      return { ...health, projectCount: list.projects.length };
+      return {
+        ...health,
+        home: health.workspaceRoot,
+        attachedUrl: conn?.url ?? null,
+        attachedVia: conn?.source ?? null,
+        projectCount: list.projects.length,
+      };
     },
   },
   {
@@ -489,7 +496,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions.",
+    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions. Returns how many words changed; read the result with vibe_get_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
@@ -503,7 +510,21 @@ const CORE_TOOLS: ToolDef[] = [
       ).min(1),
     },
     annotations: write("Fix transcript", true),
-    handler: async (api, a) => api.request("PATCH", `/api/projects/${enc(String(a.projectId))}/transcript`, { replacements: a.replacements }),
+    handler: async (api, a) => {
+      const res = await api.request<{ project: ProjectState; changed: number }>(
+        "PATCH",
+        `/api/projects/${enc(String(a.projectId))}/transcript`,
+        { replacements: a.replacements },
+      );
+      return {
+        projectId: res.project.id,
+        changed: res.changed,
+        wordCount: res.project.words.length,
+        next: res.changed
+          ? "Check the words with vibe_get_transcript, then burn or export captions."
+          : "No words matched. Use vibe_search_transcript or vibe_get_transcript to find the right index or spelling.",
+      };
+    },
   },
   {
     name: "vibe_get_waveform",

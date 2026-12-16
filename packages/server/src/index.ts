@@ -2,7 +2,11 @@ export { createApp, createContext, VERSION, type AppContext } from "./app.js";
 export { JobRunner } from "./jobs.js";
 export { Library, skillMarkdown } from "./library.js";
 export { extractWaveform, probeMedia, serveFile } from "./media.js";
-export { findRepoRoot, resolvePaths, type Paths } from "./paths.js";
+export { defaultHome, findRepoRoot, resolveHome, resolvePaths, type Paths } from "./paths.js";
+export { createCliApi, type ConnectedApi } from "./connect.js";
+export * as live from "./live.js";
+export { migrateHome, type MigrateReport } from "./migrate.js";
+export { collectDiagnostics, shortenHome } from "./wf-ops.js";
 export {
   connectMcp,
   detectAgents,

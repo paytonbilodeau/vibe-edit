@@ -1,5 +1,6 @@
 import { DIALOGUE_COMMANDS } from "./cli-dialogue.js";
 import type { Paths } from "./paths.js";
+import { OPS_COMMANDS } from "./cli-ops.js";
 
 export interface CliApi {
   request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
@@ -45,6 +46,7 @@ export function outJson(data: unknown): void {
 /** Feature modules add commands here (one import and one spread per module). */
 export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...DIALOGUE_COMMANDS,
+  ...OPS_COMMANDS,
 };
 
 export function extensionHelp(): string {

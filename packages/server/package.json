@@ -14,6 +14,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./live": {
+      "types": "./dist/live.d.ts",
+      "import": "./dist/live.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -23,7 +27,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "tsc -p tsconfig.json && node dist/cli.js serve --no-open --port 4174",
-    "test": "tsc -p tsconfig.json && node --test dist/__tests__/server.test.js dist/__tests__/versions-exports.test.js dist/__tests__/v2-suite.test.js dist/__tests__/dialogue.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist/__tests__/server.test.js dist/__tests__/versions-exports.test.js dist/__tests__/v2-suite.test.js dist/__tests__/dialogue.test.js dist/__tests__/ops.test.js"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.3",
