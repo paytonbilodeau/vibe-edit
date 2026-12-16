@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -219,6 +220,173 @@ class DesktopRelease(unittest.TestCase):
             self.assertEqual(config["version"], self.version)
             self.assertEqual(json.loads(pkg.read_text())["version"], self.version)
             self.assertEqual(config["bundle"]["windows"]["wix"]["version"], "3.1.0.12")
+
+
+class FakeGitHub:
+    """An edge release in memory. Records what clients would read after every change."""
+
+    def __init__(self, version=None, sha=None):
+        self.assets, self.next_id, self.tag, self.draft = {}, 1, sha, version is None
+        self.status, self.finished, self.feeds, self.on_rename = "ahead", None, [], None
+        if version:
+            for name in [f"Vibe.Edit_{version}.dmg", f"Vibe.Edit_{version}.tar.gz"]:
+                self.put(name, name.encode())
+            self.put("latest.json", json.dumps({"version": version, "platforms": {
+                "darwin": {"url": f"https://example.invalid/edge/Vibe.Edit_{version}.tar.gz"}}}).encode())
+        self.feeds.clear()
+
+    def put(self, name, data):
+        for asset_id, asset in list(self.assets.items()):
+            if asset["name"] == name:
+                del self.assets[asset_id]
+        self.assets[self.next_id] = {"id": self.next_id, "name": name, "state": "uploaded", "size": len(data),
+                                     "digest": "sha256:" + hashlib.sha256(data).hexdigest(), "data": data}
+        self.next_id += 1
+        self.record()
+
+    def record(self):
+        names = {a["name"]: a for a in self.assets.values()}
+        feed = names.get("latest.json")
+        if not feed:
+            self.feeds.append(None)
+            return
+        data = json.loads(feed["data"])
+        files = [b["url"].split("/")[-1] for b in data["platforms"].values()]
+        self.feeds.append((data["version"], all(f in names for f in files)))
+
+    def release(self):
+        assets = [{k: v for k, v in a.items() if k != "data"} for a in self.assets.values()]
+        return {"tag_name": "edge", "draft": self.draft, "prerelease": True, "assets": assets}
+
+    def upload(self, path):
+        self.put(path.name, path.read_bytes())
+
+    def download(self, asset_id):
+        return self.assets[asset_id]["data"]
+
+    def rename(self, asset_id, name):
+        if any(a["name"] == name for a in self.assets.values()):
+            raise ValueError("name taken")
+        self.assets[asset_id]["name"] = name
+        if self.on_rename:
+            self.on_rename(asset_id, name)
+        self.record()
+
+    def delete(self, asset_id):
+        del self.assets[asset_id]
+        self.record()
+
+    def tag_sha(self):
+        return self.tag
+
+    def move_tag(self, sha):
+        self.tag = sha
+
+    def compare(self, base, head):
+        return self.status
+
+    def finish(self, version, sha, notes):
+        self.draft, self.finished = False, (version, sha)
+
+    def names(self):
+        return sorted(a["name"] for a in self.assets.values())
+
+    def live(self):
+        feed = next((a for a in self.assets.values() if a["name"] == "latest.json"), None)
+        return json.loads(feed["data"])["version"] if feed else None
+
+
+class EdgePublishing(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.assets = Path(folder.name)
+
+    def build(self, version):
+        for f in self.assets.iterdir():
+            f.unlink()
+        for suffix in [".dmg", ".tar.gz"]:
+            (self.assets / f"Vibe.Edit_{version}{suffix}").write_bytes(f"Vibe.Edit_{version}{suffix}".encode())
+        (self.assets / "latest.json").write_text(json.dumps({"version": version, "platforms": {
+            "darwin": {"url": f"https://example.invalid/edge/Vibe.Edit_{version}.tar.gz"}}}))
+
+    def publish(self, gh, version, sha, rollback=False):
+        self.build(version)
+        release.publish_edge(gh, version, sha, self.assets / "notes", self.assets, rollback)
+
+    def test_new_build_replaces_the_feed_without_a_gap_or_a_dangling_file(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual(gh.live(), "3.1.0-edge.11")
+        self.assertEqual(gh.tag, "b")
+        self.assertEqual(gh.finished, ("3.1.0-edge.11", "b"))
+        self.assertEqual(gh.names(), ["Vibe.Edit_3.1.0-edge.11.dmg", "Vibe.Edit_3.1.0-edge.11.tar.gz", "latest.json"])
+        # Every state a client could read: the old complete feed, one swap, then the new complete feed.
+        served = [f for f in gh.feeds if f is not None]
+        self.assertTrue(all(complete for _, complete in served))
+        self.assertLessEqual(gh.feeds.count(None), 1)
+        old_until = max(i for i, f in enumerate(gh.feeds) if f and f[0] == "3.1.0-edge.10")
+        self.assertTrue(all(f is None or f[0] == "3.1.0-edge.11" for f in gh.feeds[old_until + 1:]))
+
+    def test_first_edge_build_is_published(self):
+        gh = FakeGitHub()
+        self.publish(gh, "3.1.0-edge.1", "a")
+        self.assertEqual((gh.live(), gh.tag, gh.draft), ("3.1.0-edge.1", "a", False))
+
+    def test_rerunning_an_older_run_cannot_move_the_feed_backward(self):
+        for version in ["3.1.0-edge.9", "3.1.0-edge.10"]:
+            gh = FakeGitHub("3.1.0-edge.10", "b")
+            before = gh.names()
+            with self.subTest(version), self.assertRaisesRegex(ValueError, "backward"):
+                self.publish(gh, version, "a")
+            self.assertEqual((gh.names(), gh.live(), gh.tag, gh.finished), (before, "3.1.0-edge.10", "b", None))
+
+    def test_an_older_commit_needs_an_explicit_rollback(self):
+        gh = FakeGitHub("3.1.0-edge.10", "b")
+        gh.status = "behind"
+        with self.assertRaisesRegex(ValueError, "rollback"):
+            self.publish(gh, "3.1.0-edge.11", "a")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.10", "b"))
+        self.publish(gh, "3.1.0-edge.11", "a", rollback=True)
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.11", "a"))
+
+    def test_a_newer_build_published_meanwhile_wins(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        upload = gh.upload
+
+        def race(path):
+            upload(path)
+            if path.name.startswith("latest-"):
+                gh.put("latest.json", json.dumps({"version": "3.1.0-edge.12", "platforms": {}}).encode())
+        gh.upload = race
+        with self.assertRaisesRegex(ValueError, "backward"):
+            self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual(gh.live(), "3.1.0-edge.12")
+
+    def test_a_bad_upload_leaves_the_old_feed_and_files(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        upload = gh.upload
+        gh.upload = lambda path: gh.put(path.name, path.read_bytes() + b"x") if path.suffix == ".dmg" else upload(path)
+        with self.assertRaisesRegex(ValueError, "Missing or incomplete|checksum"):
+            self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.10", "a"))
+        self.assertIn("Vibe.Edit_3.1.0-edge.10.tar.gz", gh.names())
+        self.assertTrue(all(f is None or f[1] for f in gh.feeds))
+
+    def test_a_feed_that_does_not_verify_is_rolled_back(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        download = gh.download
+        gh.download = lambda asset_id: b'{"version": "garbled"}' if gh.tag == "b" else download(asset_id)
+        with self.assertRaisesRegex(ValueError, "previous feed is live again"):
+            self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag, gh.finished), ("3.1.0-edge.10", "a", None))
+        self.assertIn("Vibe.Edit_3.1.0-edge.10.tar.gz", gh.names())
+
+    def test_cancelling_during_the_swap_does_not_stop_it(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        gh.on_rename = lambda *_: os.kill(os.getpid(), signal.SIGINT)
+        self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.11", "b"))
 
 
 if __name__ == "__main__":

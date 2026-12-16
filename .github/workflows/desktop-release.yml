@@ -9,6 +9,9 @@ on:
       edge:
         type: boolean
         default: false
+      rollback:
+        type: boolean
+        default: false
     secrets:
       TAURI_SIGNING_PRIVATE_KEY:
         required: true
@@ -129,6 +132,10 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    # One publisher per feed at a time.
+    concurrency:
+      group: desktop-publish-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -147,6 +154,7 @@ jobs:
       - name: Publish only a complete signed set
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ROLLBACK: ${{ inputs.rollback }}
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
@@ -159,35 +167,20 @@ jobs:
             else
               grep -qx true "$RUNNER_TEMP/prerelease"
             fi
+            python3 apps/desktop/release.py manifest "$notes"
+            # Refuses an older build, uploads and checks the new files, then swaps the feed and checks it.
+            python3 apps/desktop/release.py publish-edge "$notes"
           else
             if ! gh release view "$TAG" --json isDraft,body > "$RUNNER_TEMP/draft.json"; then
               gh release create "$TAG" --draft --verify-tag --generate-notes --title "Vibe Edit $TAG"
               gh release view "$TAG" --json isDraft,body > "$RUNNER_TEMP/draft.json"
             fi
             jq -er 'select(.isDraft) | .body' "$RUNNER_TEMP/draft.json" > "$notes"
-          fi
-          python3 apps/desktop/release.py manifest "$notes"
-          # Upload the versioned assets first. An existing edge feed still points at its previous build.
-          gh release upload "$TAG" dist/desktop/Vibe.Edit_* --clobber
-          if [[ "$TAG" == edge ]]; then
-            if gh api "$repo/git/ref/tags/edge" --silent; then
-              gh api "$repo/git/refs/tags/edge" --method PATCH -f sha="$GITHUB_SHA" -F force=true --silent
-            else
-              gh api "$repo/git/refs" --method POST -f ref=refs/tags/edge -f sha="$GITHUB_SHA" --silent
-            fi
-          fi
-          gh release upload "$TAG" dist/desktop/latest.json --clobber
-          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
-          gh api "$repo/releases/$id" > "$RUNNER_TEMP/release.json"
-          python3 apps/desktop/release.py verify "$notes" < "$RUNNER_TEMP/release.json"
-          if [[ "$TAG" == edge ]]; then
-            gh release edit edge --title "Vibe Edit $VERSION" --notes-file "$notes" \
-              --target "$GITHUB_SHA" --prerelease --latest=false --draft=false
-            jq -r '.assets[].name' "$RUNNER_TEMP/release.json" | while IFS= read -r file; do
-              if [[ ! -f "dist/desktop/$file" ]]; then
-                gh release delete-asset edge "$file" --yes
-              fi
-            done
-          else
+            python3 apps/desktop/release.py manifest "$notes"
+            # A draft is not served to anyone until every file on it has been checked.
+            gh release upload "$TAG" dist/desktop/* --clobber
+            id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+            gh api "$repo/releases/$id" > "$RUNNER_TEMP/release.json"
+            python3 apps/desktop/release.py verify "$notes" < "$RUNNER_TEMP/release.json"
             gh release edit "$TAG" --draft=false
           fi

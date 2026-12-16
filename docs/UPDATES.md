@@ -23,7 +23,9 @@ A normal local build has no update feed. Settings shows **Updates are off in thi
 
 The desktop workflows add [the updater configuration](../apps/desktop/src-tauri/tauri.updates.conf.json) at build time. Tagged releases use the latest release feed. Pushes to `main` that change more than documentation and manual runs on `main` build `<package version>-edge.<run number>`. The rolling `edge` tag points to a prerelease and stays out of the latest release feed.
 
-Both workflows build for Apple silicon and Intel Macs, Windows x64 and Linux x64. Windows uses a numeric MSI package version. The running app, server and signed update use the full version. The workflow publishes one `latest.json` per channel with a matching signature and URL for each package.
+Both workflows build for Apple silicon and Intel Macs, Windows x64 and Linux x64. Windows uses a numeric MSI package version. The running app, server and signed update use the full version. The workflow publishes one `latest.json` per channel with a matching signature and URL for each package. Before anything is uploaded, it checks every signature against its package, the updater public key and the version.
+
+The edge feed never moves backward. A rerun of an older run, or a commit that `main` has moved past, stops before it changes anything. To go back on purpose, run **Desktop every update** from the Actions tab with **rollback** turned on. Edge publishing uploads and checks the new packages first, then swaps `latest.json` and checks it. The previous feed stays until the new one passes, and comes back if it does not. A running edge build is never cancelled by a newer push.
 
 Run the publishing checks from the repository root and the native tests from the desktop crate.
 
