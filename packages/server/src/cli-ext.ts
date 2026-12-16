@@ -1,3 +1,4 @@
+import { DIALOGUE_COMMANDS } from "./cli-dialogue.js";
 import type { Paths } from "./paths.js";
 
 export interface CliApi {
@@ -42,7 +43,9 @@ export function outJson(data: unknown): void {
 }
 
 /** Feature modules add commands here (one import and one spread per module). */
-export const EXTENSION_COMMANDS: Record<string, CliCommand> = {};
+export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
+  ...DIALOGUE_COMMANDS,
+};
 
 export function extensionHelp(): string {
   const names = Object.keys(EXTENSION_COMMANDS).sort();

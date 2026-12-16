@@ -1449,6 +1449,83 @@ def render_ranges(src: Path, ranges_path: Path, out_dir: Path, fade_ms: float = 
     return result
 
 
+def _analysis(src: Path) -> tuple[list[float], list[float], float, dict[str, Any], float]:
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="vibe-review-") as tmpd:
+        full_wav, hf_wav = extract_analysis(src, Path(tmpd))
+        raw, sr = sounddet.read_wav_int16(full_wav)
+        full_db = sounddet.window_db(raw, sr)
+        raw_h, _ = sounddet.read_wav_int16(hf_wav)
+        hf_db = sounddet.window_db(raw_h, sr)
+    win = sounddet.WINDOW_MS / 1000.0
+    levels = sounddet.analyze_levels(full_db, win)
+    return full_db, hf_db, win, levels, len(full_db) * win
+
+
+def review_ranges(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Pre-export review of the current cut (including hand edits) against the source audio."""
+    full_db, _, win, levels, duration = _analysis(src)
+    return dialogue.review_cut(ranges, words, full_db, win, levels["roomToneP99Dbfs"], levels["soundLineDbfs"], duration)
+
+
+def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None,
+                  start: float, end: float, max_pause: float = 0.15) -> dict[str, Any]:
+    """Shorten pauses inside kept speech between `start` and `end` (source seconds).
+
+    Every pause there that runs past `max_pause` is cut down, keeping the word decay before it
+    and the onset after it. Ranges outside the window are returned untouched.
+    """
+    full_db, hf_db, win, levels, duration = _analysis(src)
+    words = words or []
+    tail_pad, head_pad = 0.085, 0.06
+    keep_air = max(max_pause, tail_pad + head_pad)
+    quiet_max = min(levels["roomToneP99Dbfs"] + 15.0, sounddet.percentile(full_db, 90) - 10.0)
+    mids = [(w["start"] + w["end"]) / 2 for w in words]
+    runs = [q for q in levels["quietRuns"] if q["end"] - q["start"] > keep_air + 0.02]
+    pauses = [q for q in dialogue.split_at_pauses([[0.0, duration, False, False]], runs, 0.0,
+                                                  full_db, win, quiet_max, mids)]
+    gaps = [(a[1], b[0]) for a, b in zip(pauses, pauses[1:])]
+    out: list[dict[str, Any]] = []
+    cuts = 0
+    for r in sorted(ranges, key=lambda x: x["srcStart"]):
+        if not r["kept"] or r["srcEnd"] <= start or r["srcStart"] >= end:
+            out.append(dict(r))
+            continue
+        pieces = [[r["srcStart"], r["srcEnd"]]]
+        for g0, g1 in gaps:
+            lo, hi = max(g0, start, r["srcStart"]), min(g1, end, r["srcEnd"])
+            if hi - lo <= keep_air:
+                continue
+            c0, c1 = lo + tail_pad, hi - head_pad
+            c0 += max(0.0, (keep_air - tail_pad - head_pad) / 2)
+            c1 -= max(0.0, (keep_air - tail_pad - head_pad) / 2)
+            if c1 - c0 < 0.04:
+                continue
+            last = pieces[-1]
+            if c0 <= last[0] or c1 >= last[1]:
+                continue
+            pieces[-1:] = [[last[0], c0], [c1, last[1]]]
+            cuts += 1
+        kept_pieces, _, _ = check_edges([p for p in pieces], full_db, hf_db, win, levels["soundLineDbfs"], duration)
+        kept_pieces, undone = dialogue.merge_small_gaps(kept_pieces, 0.12, [])
+        cuts -= undone
+        prev_end = None
+        for n, (ps, pe) in enumerate(kept_pieces):
+            if prev_end is not None and ps > prev_end:
+                out.append({"id": f"{r['id']}p{n}", "srcStart": prev_end, "srcEnd": ps, "kept": False, "reason": "silence"})
+            item = dict(r)
+            item.update({"srcStart": ps, "srcEnd": pe})
+            if n:
+                item["id"] = f"{r['id']}k{n}"
+            out.append(item)
+            prev_end = pe
+    ranges_out = finalize_ranges(out, words if words else None)
+    removed_sec = sum(r["srcEnd"] - r["srcStart"] for r in ranges if r["kept"]) - \
+        sum(r["duration"] for r in ranges_out if r["kept"])
+    return {"cutRanges": ranges_out, "pausesShortened": cuts, "removedSec": round(removed_sec, 3),
+            "window": {"startSec": start, "endSec": end}, "maxPauseSec": keep_air}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1479,8 +1556,28 @@ def main() -> None:
     cr.add_argument("--min-silence", type=float, default=1.5)
     cr.add_argument("--min-clip", type=float, default=0.45)
 
+    rv = sub.add_parser("review")
+    rv.add_argument("input")
+    rv.add_argument("--ranges", required=True)
+
+    tg = sub.add_parser("tighten")
+    tg.add_argument("input")
+    tg.add_argument("--ranges", required=True)
+    tg.add_argument("--start", type=float, default=0.0)
+    tg.add_argument("--end", type=float, default=1e9)
+    tg.add_argument("--max-pause", type=float, default=0.15)
+
     args = ap.parse_args()
     try:
+        if args.cmd in ("review", "tighten"):
+            data = json.loads(Path(args.ranges).read_text())
+            ranges = data["cutRanges"] if isinstance(data, dict) else data
+            words = data.get("words") if isinstance(data, dict) else None
+            if args.cmd == "review":
+                emit(review_ranges(Path(args.input), ranges, words))
+            else:
+                emit(tighten_range(Path(args.input), ranges, words, args.start, args.end, args.max_pause))
+            return
         if args.cmd == "cut":
             markers = [m.strip() for m in args.markers.split(",") if m.strip()]
             auto_retakes = False if args.no_auto_retakes else None

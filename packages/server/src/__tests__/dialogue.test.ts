@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
+import { createApp, createContext, type AppContext } from "../app.js";
+import { resolvePaths } from "../paths.js";
+
+process.env.VIBE_EDIT_TRANSCRIBER = "none";
+
+let tmp: string;
+let ctx: AppContext;
+let app: ReturnType<typeof createApp>;
+let clip: string;
+let projectId: string;
+
+const send = (method: string, p: string, body?: unknown) =>
+  app.request(p, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+const json = async <T>(r: Response): Promise<T> => {
+  assert.ok(r.ok, `${r.status} ${await r.clone().text()}`);
+  return (await r.json()) as T;
+};
+
+// Three spoken lines with long pauses: 0.5-2.5, 3.6-5.6 (pause 1.1 s inside 4.4-4.9), 6.8-8.8
+const LINES = [
+  { t: 0.5, text: "Most editors lose 10 hours a week to this mistake." },
+  { t: 3.6, text: "Basically I think it kind of works, you know, whatever." },
+  { t: 6.8, text: "Try it on your next video today." },
+];
+
+function words(): WordTiming[] {
+  const out: WordTiming[] = [];
+  for (const line of LINES) {
+    const toks = line.text.split(" ");
+    const step = 2.0 / toks.length;
+    toks.forEach((w, i) => out.push({ word: w, start: +(line.t + i * step).toFixed(3), end: +(line.t + (i + 0.8) * step).toFixed(3) }));
+  }
+  return out;
+}
+
+function range(id: string, s: number, e: number, kept: boolean): CutRange {
+  return { id, srcStart: s, srcEnd: e, recStart: 0, duration: e - s, kept, reason: kept ? "speech" : "silence" };
+}
+
+before(() => {
+  tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-dialogue-test-"));
+  const paths = resolvePaths({ home: path.join(tmp, ".vibe-edit"), userHome: path.join(tmp, "home") });
+  mkdirSync(paths.userHome, { recursive: true });
+  ctx = createContext(paths, 0);
+  app = createApp(ctx);
+  clip = path.join(tmp, "talk.mp4");
+  const speech = "0.25*sin(2*PI*220*t)*(between(t,0.5,2.5)+between(t,3.6,4.4)+between(t,4.9,5.6)+between(t,6.8,8.8))+0.0005*(random(0)-0.5)";
+  const r = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+    "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=9.5",
+    "-f", "lavfi", "-i", `aevalsrc='${speech}':s=48000:d=9.5`,
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip]);
+  assert.equal(r.status, 0, r.stderr?.toString());
+});
+
+after(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe("dialogue and story routes", () => {
+  test("review, tighten, fit, hooks and sponsor on a seeded cut", async () => {
+    const created = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Dialogue", sourceVideoPath: clip }));
+    projectId = created.project.id;
+    await ctx.store.update(projectId, (p) => {
+      p.words = words();
+      p.cutRanges = [range("r0000", 0, 0.45, false), range("r0001", 0.45, 8.9, true), range("r0002", 8.9, 9.5, false)];
+    });
+
+    const review = await json<{ items: Array<{ kind: string }>; counts: Record<string, number> }>(
+      await send("POST", `/api/projects/${projectId}/cuts/review`, {}));
+    assert.ok(review.items.some((i) => i.kind === "long_pause_kept"), JSON.stringify(review));
+
+    const preview = await json<{ pausesShortened: number; applied: boolean; cutRanges: CutRange[] }>(
+      await send("POST", `/api/projects/${projectId}/cuts/tighten`, { startSec: 3, endSec: 6, apply: false }));
+    assert.equal(preview.applied, false);
+    assert.ok(preview.pausesShortened >= 1);
+    const untouched = preview.cutRanges.filter((r) => r.kept && r.srcStart < 2.6);
+    assert.equal(untouched[0].srcStart, 0.45, "ranges outside the window stay put");
+
+    const fit = await json<{ drops: Array<{ text: string }>; applied: boolean; project: ProjectState; predictedSec: number }>(
+      await send("POST", `/api/projects/${projectId}/story/fit`, { targetSec: 6.5, keepFirst: 1, keepLast: 1, apply: true }));
+    assert.equal(fit.applied, true);
+    assert.match(fit.drops[0].text, /Basically/);
+    assert.equal(fit.project.cutsPending, true);
+    assert.ok(fit.project.cutRanges.some((r) => r.reason === "trim"));
+
+    const reset = await send("POST", `/api/projects/${projectId}/reset-cuts`, {});
+    assert.equal(reset.status, 200);
+
+    const hooks = await json<{ hooks: Array<{ text: string }> }>(await send("POST", `/api/projects/${projectId}/story/hooks`, { count: 3 }));
+    assert.ok(Array.isArray(hooks.hooks));
+
+    const sponsor = await json<{ count: number }>(await send("POST", `/api/projects/${projectId}/story/sponsor`, {}));
+    assert.equal(sponsor.count, 0);
+  });
+});

@@ -36,7 +36,7 @@ export interface CutRange {
   recStart: number;
   duration: number;
   kept: boolean;
-  reason?: "speech" | "silence" | "breath" | "mistake" | "command" | "retake" | "filler" | "protected_media";
+  reason?: "speech" | "silence" | "breath" | "mistake" | "command" | "retake" | "filler" | "protected_media" | "trim";
   beforeText?: string;
   text?: string;
   afterText?: string;
