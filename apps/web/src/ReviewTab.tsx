@@ -7,6 +7,7 @@ import { Player } from "./Player";
 import { Feedback } from "./Feedback";
 import { Waveform } from "./Waveform";
 import { TranscriptPanel } from "./TranscriptPanel";
+import { CutChecks } from "./CutChecks";
 import { Empty } from "./components";
 import { sourceTime, recordTime } from "./timeline";
 export function ReviewTab() {
@@ -31,7 +32,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     [anchor, setAnchor] = useState(0),
     [selected, setSelected] = useState(p.cutRanges.find(c => !c.kept)?.id ?? ""),
     [all, setAll] = useState(false),
-    [sideMode, setSideMode] = useState<"audit" | "takes" | "transcript">("audit"),
+    [sideMode, setSideMode] = useState<"audit" | "takes" | "transcript" | "checks">("audit"),
     [joinAudit, setJoinAudit] = useState<{ joinsTotal: number; flaggedCount: number } | null>(null);
   const takeGroups = p.takeGroups ?? [];
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -317,13 +318,15 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           <header>
             {sideMode === "audit" ? (
               <Scissors size={16} />
+            ) : sideMode === "checks" ? (
+              <ShieldCheck size={16} />
             ) : sideMode === "takes" ? (
               <Layers size={16} />
             ) : (
               <FileText size={16} />
             )}
             <h2 title="Q / W: previous or next span. S: toggle the selected cut.">
-              {sideMode === "audit" ? "Review" : sideMode === "takes" ? "Best Takes" : "Find a line"}
+              {sideMode === "audit" ? "Review" : sideMode === "checks" ? "Checks" : sideMode === "takes" ? "Best Takes" : "Find a line"}
             </h2>
             <div className="segments" style={{ marginLeft: "auto" }}>
               <button
@@ -346,6 +349,14 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               )}
               <button
                 type="button"
+                aria-pressed={sideMode === "checks"}
+                onClick={() => setSideMode("checks")}
+                style={{ padding: "4px 8px", fontSize: 11 }}
+              >
+                Checks
+              </button>
+              <button
+                type="button"
                 aria-pressed={sideMode === "transcript"}
                 onClick={() => setSideMode("transcript")}
                 style={{ padding: "4px 8px", fontSize: 11 }}
@@ -355,7 +366,9 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
             </div>
           </header>
           <audio ref={audio} src={p.sourceVideoUrl} preload="none" />
-          {sideMode === "transcript" ? (
+          {sideMode === "checks" ? (
+            <CutChecks p={p} sourceTime={currentSource} seek={(srcSec) => seek(srcSec)} />
+          ) : sideMode === "transcript" ? (
             <TranscriptPanel
               project={p}
               version={version}

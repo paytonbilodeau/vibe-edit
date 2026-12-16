@@ -1615,3 +1615,59 @@ html[data-keyboard="true"] *::before {
   .finish-layout { grid-template-columns: minmax(0, 1fr); }
   .finish-tools .toolbar { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Cut checks panel */
+.checks {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.checks-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 15px 20px;
+  border-top: 1px solid var(--line);
+}
+.checks-block .inset {
+  padding: 4px 0;
+  margin: 0;
+}
+.checks-block strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.check-item {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 8px;
+  align-items: start;
+  text-align: left;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+.check-item code {
+  color: var(--muted);
+}
+.check-item.fix svg {
+  color: var(--warn);
+}
+.check-item.check svg,
+.check-item.info svg {
+  color: var(--subtle);
+}
+.check-item small {
+  color: var(--muted);
+}
+.ok-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+.checks-block .toolbar {
+  padding: 0;
+  margin: 0;
+}
