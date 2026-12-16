@@ -55,6 +55,11 @@ async function writeAtomic(file: string, data: string): Promise<void> {
   await fs.rename(tmp, file);
 }
 
+/** Only the server needs the render inputs behind a version. Restores copy this with the video. */
+export type StoredVersion = VersionRecord & {
+  renderedPlan?: { mixId: string; revision: string; laterEffects: boolean; problems?: string[] };
+};
+
 type VersionSnapshot = Pick<ProjectState, "words" | "cutRanges" | "takeGroups" | "joinMetrics" | "audioMetrics" | "colorMetrics"> & {
   beats?: ProjectState["beats"];
   activeStyleId?: string;
@@ -294,6 +299,7 @@ export class ProjectStore extends EventEmitter {
       };
       beats?: ProjectState["beats"];
       source?: ProjectState;
+      renderedPlan?: StoredVersion["renderedPlan"];
       assertCurrent?: (project: ProjectState) => void;
       onCommit?: (project: ProjectState, version: VersionRecord) => Promise<void>;
     },
@@ -303,18 +309,23 @@ export class ProjectStore extends EventEmitter {
     await fs.mkdir(objDir, { recursive: true });
     const objPath = path.join(objDir, `${sha}${path.extname(input.filePath) || ".mp4"}`);
     const info = await probeMedia(input.filePath);
-    let version!: VersionRecord;
+    let version!: StoredVersion;
     const project = await this.update(id, async (p) => {
       if (input.source) assertEditCurrent(p, input.source);
       input.assertCurrent?.(p);
       const versionId = `v${p.versions.length + 1}`;
       const isCut = input.stage === "first_cut" || input.stage === "raw";
       const isMaster = input.stage === "locked_master";
+      const active: StoredVersion | undefined = p.versions.find(v => v.id === p.activeVersionId);
+      // Motion uses the locked master directly. Chained effects and re-mastering use the active file.
+      const base: StoredVersion | undefined = input.stage === "motion_draft" ? lockedMaster(p) : active;
+      const inherited = isCut ? undefined : base?.renderedPlan;
       if (isMaster && p.cutsPending) throw new Error("Render the current cut before locking it.");
       version = {
         id: versionId,
         baseMasterId: isCut ? undefined : isMaster ? versionId : lockedMaster(p).id,
         parentId: p.activeVersionId,
+        renderedPlan: input.renderedPlan ?? (inherited && { ...inherited, laterEffects: true }),
         stage: input.stage,
         title: input.title,
         prompt: input.prompt ?? "",
@@ -325,7 +336,7 @@ export class ProjectStore extends EventEmitter {
         width: info.width,
         height: info.height,
         sha256: sha,
-        cutMap: input.cutMap ?? (isCut ? undefined : p.versions.find((v) => v.id === p.activeVersionId)?.cutMap),
+        cutMap: input.cutMap ?? (isCut ? undefined : active?.cutMap),
         resolvesNoteIds: input.resolvesNoteIds ?? [],
         qa: input.qa,
         ...(input.qa && !input.qa.passed ? { nextStep: nextStep(input.qa), needsFix: input.qa.failures?.length ? input.qa.failures : ["QA check failed"] } : {}),

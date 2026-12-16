@@ -154,6 +154,9 @@ test("skipped kept edits flag both the version and job", async () => {
   assert.match(result.needsFix!.join(" "), /missing/);
   assert.deepEqual(version.needsFix, result.needsFix);
   assert.deepEqual(version.qa, result.qa);
+  const exported = await finish(id, "export", { format: "mp4" });
+  assert.match(exported.needsFix?.join(" ") ?? "", /missing/);
+  assert.equal(exported.qa.safeZonesChecked, true);
 });
 
 test("a locked plan carries measured voice and target loudness", async () => {
@@ -181,4 +184,55 @@ test("silent and short plan finals return JSON with a measurement reason", async
     assert.equal(result.qa.audioMetrics!.integratedLufs, null);
     assert.match(result.qa.audioMetrics!.unavailableReason ?? "", sound ? /short/ : /silent/);
   }
+});
+
+const videoInfo = (file: string) => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
+  "-show_entries", "stream=width,height,duration", "-of", "json", file], { encoding: "utf8" })).streams[0];
+
+test("MP4 retains effects after the plan and asks when the plan also changes", async () => {
+  const id = await project();
+  await post(id, "plan/edits", { kind: "speed", srcStart: 0, srcEnd: 2, status: "kept", params: { speed: 0.5 } }, 201);
+  await finish(id, "plan/render", { mode: "final" });
+  const portrait = await finish(id, "ops/punch-in", { autoFace: false, aspect: "9:16" });
+  const exportVideo = async (source?: string) => videoInfo((await finish(id, "export", { format: "mp4", source })).outputPath);
+  const info = await exportVideo();
+  assert.ok(info.width < info.height, JSON.stringify(info));
+  assert.ok(Math.abs(Number(info.duration) - 4) < 0.1);
+  await store.restore(id, portrait.versionId!);
+  assert.deepEqual(await exportVideo(), info);
+  await store.update(id, p => { p.mixes![0].plan.edits[0].params.speed = 1; });
+  const conflict = await run(id, "export", { format: "mp4" });
+  assert.match(conflict.error ?? "", /active.*plan/i);
+  assert.deepEqual(await exportVideo("active"), info);
+  const plan = await exportVideo("plan");
+  assert.ok(plan.width > plan.height && Math.abs(Number(plan.duration) - 2) < 0.1, JSON.stringify(plan));
+});
+
+test("the first kept edit invalidates an MP4 already staging", async () => {
+  const id = await project();
+  let change;
+  const duringCopy = (job: JobStatus) => {
+    if (job.projectId !== id || job.stageLabel !== "Staging MP4") return;
+    jobs.off("job", duringCopy);
+    change = post(id, "plan/edits", { kind: "speed", srcStart: 0, srcEnd: 2, status: "kept", params: { speed: 0.5 } }, 201);
+  };
+  jobs.on("job", duringCopy);
+  const done = await run(id, "export", { format: "mp4" });
+  assert.ok(change);
+  await change;
+  assert.match(done.error ?? "", /stale|changed/i);
+  assert.deepEqual(readdirSync(path.join(store.dir(id), "exports")), []);
+});
+
+test("only a changed plan renders again when no effect follows it", async () => {
+  const id = await project();
+  await post(id, "plan/edits", { kind: "speed", srcStart: 0, srcEnd: 2, status: "kept", params: { speed: 0.5 } }, 201);
+  await finish(id, "plan/render", { mode: "final" });
+  await post(id, "plan/edits", { kind: "zoom", srcStart: 0, srcEnd: 1, status: "proposed", params: { scale: 1.1 } }, 201);
+  const unchanged = await run(id, "export", { format: "mp4" });
+  assert.equal(unchanged.status, "succeeded", unchanged.error);
+  assert.equal(unchanged.stageLabel, "MP4 saved");
+  await store.update(id, p => { p.mixes![0].plan.edits[0].status = "rejected"; });
+  const fresh = await finish(id, "export", { format: "mp4" });
+  assert.ok(Math.abs(Number(videoInfo(fresh.outputPath).duration) - 2) < 0.1);
 });

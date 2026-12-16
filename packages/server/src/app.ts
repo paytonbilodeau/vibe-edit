@@ -4,7 +4,7 @@ import path from "node:path";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { JobStatus, ProjectConfig } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
@@ -802,11 +802,13 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ ok: true });
   });
 
+  const exportRequest = S.exportBody.safeExtend({ source: z.enum(["active", "plan"]).optional() })
+    .refine(b => !b.source || b.format === "mp4", "Choose MP4 to select the active version or the plan.");
   app.post("/api/projects/:id/export", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const { format, channels, preset } = S.exportBody.parse(await body(c));
-    return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format, { channels, preset }))) }, 202);
+    const { format, ...options } = exportRequest.parse(await body(c));
+    return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format, options))) }, 202);
   });
 
   app.get("/api/projects/:id/exports", async (c) => {

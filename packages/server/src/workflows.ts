@@ -51,9 +51,9 @@ const lastQA = new WeakMap<ProjectStore, {
 }>();
 
 /** The cached verdict includes a join audit on the source, transcript and cut. */
-function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string): string {
+function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string, layoutHash?: string): string {
   return createHash("sha256").update(JSON.stringify([
-    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges,
+    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash,
   ])).digest("hex");
 }
 
@@ -754,11 +754,12 @@ export async function inspectDeliverable(file: string) {
   return stat;
 }
 
-/** Feature modules may produce an export themselves (the edit plan does). Return null to pass. */
+/** A hook may render the file or just guard the normal export against stale inputs. */
 export type ExportHook = (
-  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo",
+  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo", source?: "active" | "plan",
 ) => Promise<{
-  label: string; warning?: string; qa?: QAReport; loudness?: unknown;
+  label?: string; warning?: string; qa?: QAReport; loudness?: unknown;
+  layout?: string; problems?: string[];
   assertCurrent?: (current: ProjectState) => void;
 } | null>;
 export const EXPORT_HOOKS: ExportHook[] = [];
@@ -768,7 +769,7 @@ export async function exportDeliverable(
   id: string,
   job: JobContext,
   format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem",
-  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone" } = {},
+  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone"; source?: "active" | "plan" } = {},
 ): Promise<string> {
   const { signal } = job;
   signal.throwIfAborted();
@@ -794,8 +795,8 @@ export async function exportDeliverable(
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
   try {
     let hooked: Awaited<ReturnType<ExportHook>> = null;
-    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels))) break;
-    if (hooked) {
+    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels, opts.source))) break;
+    if (hooked?.label) {
       label = hooked.label;
       qaReport = hooked.qa;
       loudness = hooked.loudness;
@@ -814,20 +815,22 @@ export async function exportDeliverable(
       signal.throwIfAborted();
       const profile = p.audioMetrics?.profile;
       const denoiser = p.audioMetrics?.denoiser ?? "bypass";
-      const settings = qaSettings(p, profile, denoiser);
+      const layout = hooked?.layout;
+      const settings = qaSettings(p, profile, denoiser, layout ? await sha256File(layout) : undefined);
       let checked = lastQA.get(ctx.store);
       if (checked?.sha256 === sha256 && checked.settings === settings) {
         job.log("Reused QA for identical MP4, audio settings, words and cuts");
       } else {
         job.progress(60, "Checking picture and sound");
         const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [
-          output, ...(profile ? ["--mic", profile, "--denoiser", denoiser, ...qaTarget(p)] : ["--skip-loudness"]),
+          output, ...(layout ? ["--layout", layout] : []), ...(profile ? ["--mic", profile, "--denoiser", denoiser, ...qaTarget(p)] : ["--skip-loudness"]),
         ], undefined, {}, signal);
         foldJoinContacts(report, await joinContacts(ctx, p, signal));
         checked = { sha256, settings, report, filename: path.basename(output) };
         lastQA.set(ctx.store, checked);
       }
-      const { report: qa, filename } = checked;
+      const { report, filename } = checked;
+      const qa = withPlanProblems(report, hooked?.problems);
       qaReport = qa;
       const blank = qa.blankFirstFrames.map((note) => note.replace(`${filename}: `, ""));
       const issues = [...qa.notes, ...blank, ...qa.safeZoneViolations];
@@ -1203,6 +1206,12 @@ export async function reframePunchIn(
   job.job.result = { ...res, ...saved };
   job.log(`OUTPUT ${res.outputPath}`);
   job.progress(100, versionId ? `Reframe ready as ${versionId}` : "Reframe ready");
+}
+
+/** Skipped edits and caption errors cannot be detected by measuring the encoded MP4. */
+export function withPlanProblems(qa: QAReport, problems?: string[]): QAReport {
+  if (!problems?.length) return qa;
+  return { ...qa, passed: false, failures: [...new Set([...(qa.failures ?? []), ...problems])], notes: [...qa.notes, ...problems] };
 }
 
 /** Measure the encoded file, even when the master already has a report. */

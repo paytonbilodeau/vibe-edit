@@ -7,8 +7,8 @@ import type { z } from "zod";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
-import { assertEditCurrent, lockedMaster, nextStep, sha256File } from "./store.js";
-import { EXPORT_HOOKS, checkFinal, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
+import { assertEditCurrent, lockedMaster, nextStep, sha256File, type StoredVersion } from "./store.js";
+import { EXPORT_HOOKS, checkFinal, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, withPlanProblems, workDir, type Ctx } from "./workflows.js";
 
 export const MAIN_MIX_ID = "main";
 const HISTORY_FILE = "plan-history.json";
@@ -616,6 +616,17 @@ function editStarts(res: Pick<ComposeResult, "edits" | "range" | "videoDurationS
   return out;
 }
 
+/** The picture and sound a plan describes, independent of the playhead and review metadata. */
+function planRevision(p: ProjectState, mix: Mix, opts?: RenderPlanOptions): string {
+  const edits = mix.plan.edits.filter(e => e.status === "kept" || (opts?.includeProposed && e.status === "proposed"))
+    .map(({ id, kind, srcStart, srcEnd, params }) => ({ id, kind, srcStart, srcEnd, params }));
+  return createHash("sha256").update(JSON.stringify({
+    mixId: mix.id, width: mix.width, height: mix.height, reframe: mix.reframe, platform: mix.platform,
+    edits, words: edits.some(e => e.kind === "captions") ? p.words : undefined,
+    target: p.config.targetLufs ?? -16, preview: opts?.mode === "preview" ? opts.previewHeight : undefined,
+  })).digest("hex");
+}
+
 function renderInputs(p: ProjectState, mix: Mix, channels?: RenderPlanOptions["channels"]) {
   const { doc, media } = planDoc(p, mix, { channels });
   const digest = createHash("sha256").update(JSON.stringify({
@@ -658,11 +669,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
       if (required.some((edit) => edit.id === skip.id)) problems.push(`Skipped ${skip.kind} ${skip.id}: ${skip.reason}`);
     }
     if (res.captionTiming?.passed === false) problems.push("Caption timing failed. Align the words with the voice and render again.");
-    if (problems.length) {
-      qa.passed = false;
-      qa.failures = [...new Set([...(qa.failures ?? []), ...problems])];
-      qa.notes.push(...problems);
-    }
+    qa = withPlanProblems(qa, problems);
     job.log(qa.passed ? "QA passed" : `QA needs a fix: ${(qa.failures ?? []).join("; ") || "see the report"}`);
   }
   function assertCurrent(current: ProjectState) {
@@ -673,7 +680,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
       throw new Error("The plan changed during rendering. This render is stale. Render the current plan again.");
     }
   }
-  return { res, qa, media, assertCurrent };
+  return { res, qa, media, problems, assertCurrent };
 }
 
 export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
@@ -693,7 +700,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
   const layout = layoutPathFor(out);
   let exportFile: string | undefined;
   try {
-    const { res, qa, media, assertCurrent } = await composePlan(ctx, p, mix, job, opts, work, out, wav);
+    const { res, qa, media, problems, assertCurrent } = await composePlan(ctx, p, mix, job, opts, work, out, wav);
     let filePath = out;
     let url = renderUrl(ctx, id, out);
     let versionId: string | undefined;
@@ -725,6 +732,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
       job.progress(94, "Saving version");
       await ctx.store.addVersion(id, {
         filePath: out, stage: "final", title: `Plan render: ${mix.name}`,
+        renderedPlan: { mixId: mix.id, revision: planRevision(p, mix, opts), laterEffects: false, problems },
         prompt: `${res.rendered.length} edits rendered in one pass`, move: true, qa, assertCurrent, onCommit: publish,
       });
     } else {
@@ -822,11 +830,32 @@ export async function previewEdit(
 
 const PLAN_EXPORTS = new Set(["mp4", "fcpxml", "otio", "srt", "vtt"]);
 
-EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels) => {
-  if (!PLAN_EXPORTS.has(format)) return null;
-  const mix = mixesOf(p).find((m) => m.id === MAIN_MIX_ID);
-  const kept = mix?.plan.edits.filter((e) => e.status === "kept").length ?? 0;
-  if (!mix || !kept) return null;
+EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels, source) => {
+  const mix = findMix(mixesOf(p));
+  const revision = planRevision(p, mix);
+  const assertCurrent = (current: ProjectState) => {
+    if (planRevision(current, findMix(mixesOf(current))) !== revision) {
+      throw new Error("The plan changed during export. Export the current cut again.");
+    }
+  };
+  const kept = mix.plan.edits.some(e => e.status === "kept");
+  if (format === "mp4") {
+    const active: StoredVersion | undefined = p.versions.find(v => v.id === p.activeVersionId);
+    const saved = active?.renderedPlan;
+    if (source === "active" || (!source && saved?.revision === revision)) {
+      const layout = active && saved && !saved.laterEffects ? layoutPathFor(active.videoPath) : undefined;
+      return { assertCurrent, problems: saved?.problems, layout: layout && existsSync(layout) ? layout : undefined };
+    }
+    if (!source) {
+      if (!saved && !kept) return { assertCurrent };
+      // Older finals have no plan history. Never replace their effects on a guess.
+      const hasEffects = saved ? saved.laterEffects || saved.mixId !== mix.id :
+        active?.stage === "final" || active?.stage === "motion_draft";
+      if (hasEffects) {
+        throw new Error('The active version has effects outside the current plan. Choose source "active" to keep them or "plan" to render from the master.');
+      }
+    }
+  } else if (!PLAN_EXPORTS.has(format) || !kept) return { assertCurrent };
   const work = await workDir(ctx, p.id, "plan-export");
   const log = engineLogger(job, 0, 90);
   try {
@@ -844,14 +873,14 @@ EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels) => {
       const res = await runEngine<{ cues: number }>(ctx.paths, "compose", ["captions", await writeDoc(work, doc), "--format", format, "--out", output],
         log, {}, job.signal);
       if (!res.cues) throw new Error("No timed words in this cut. Keep a spoken range or rerun the first cut with transcription.");
-      return { label: `Exported ${format.toUpperCase()} on the plan timeline` };
+      return { label: `Exported ${format.toUpperCase()} on the plan timeline`, assertCurrent };
     }
     const { doc } = planDoc(p, mix, { media: "source" });
     const res = await runEngine<{ markers: number; verification?: { ok: boolean; clips: number }; clips: number }>(ctx.paths, "compose",
       ["export", await writeDoc(work, doc), "--format", format, "--out", output, "--source", p.sourceVideoPath], log, {}, job.signal);
     if (format === "fcpxml" && (!res.verification?.ok || !res.verification.clips)) throw new Error("FCPXML timeline check failed.");
     if (!res.clips) throw new Error("The timeline has no clips.");
-    return { label: `Exported ${format.toUpperCase()} with ${res.markers} plan markers` };
+    return { label: `Exported ${format.toUpperCase()} with ${res.markers} plan markers`, assertCurrent };
   } finally {
     await fs.rm(work, { recursive: true, force: true });
   }
