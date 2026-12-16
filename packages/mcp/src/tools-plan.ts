@@ -40,7 +40,7 @@ const PARAMS_HELP = [
   "audio_fx (needs srcEnd): gainDb or mute, rampSec.",
 ].join(" ");
 
-const editShape = z.object({
+const editShape = z.strictObject({
   id: z.string().regex(/^[\w-]{1,64}$/).optional().describe("Optional stable id, useful for linking in the same call"),
   kind: z.enum(KINDS),
   srcStart: z.number().min(0).describe("Start in seconds (source time unless timeBase is output)"),

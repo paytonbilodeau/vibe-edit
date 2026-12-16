@@ -7,6 +7,7 @@ import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
 import type { JobStatus, ProjectConfig } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
+import { exportNotes, importFeedback } from "./feedback.js";
 import { JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
 import { extractWaveform, safeJoinReal, serveFile } from "./media.js";
@@ -426,6 +427,11 @@ export function createApp(ctx: AppContext): Hono {
 
   // ------------------------------------------------------------------ notes and versions
   app.get("/api/projects/:id/notes", async (c) => c.json({ notes: (await project(c.req.param("id"))).notes }));
+
+  app.post("/api/projects/:id/notes/import", bodyLimit({ maxSize: 128 * 1024 * 1024 }), async c =>
+    c.json(await importFeedback(store, c.req.param("id"), await body(c))));
+  app.get("/api/projects/:id/notes/export", async c =>
+    c.json(await exportNotes(store, await project(c.req.param("id")))));
 
   app.post("/api/projects/:id/notes", async (c) => {
     const id = c.req.param("id");

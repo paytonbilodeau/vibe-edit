@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./notesImport.js";
 
 import type { ProjectState, FeedbackNote } from "./types.js";
 

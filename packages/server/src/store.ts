@@ -214,11 +214,12 @@ export class ProjectStore extends EventEmitter {
     if (!existsSync(source)) throw new Error(`source file does not exist: ${source}`);
     const info = await probeMedia(source);
     if (!info.hasAudio && !info.hasVideo) throw new Error("source has no audio or video streams");
-    const id = `${(input.name || "project").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "project"}-${randomUUID().slice(0, 8)}`;
+    const name = (input.name || path.basename(source)).replace(/\.(mp4|m4v|mov|mkv|webm|avi|mxf|mts|m2ts|mpg|mpeg|ogv|wav|m4a|mp3|aac|flac|ogg|opus)$/i, "") || "Project";
+    const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "project"}-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const project: ProjectState = {
       id,
-      name: input.name || path.basename(source),
+      name,
       workspaceDir: this.dir(id),
       sourceVideoPath: source,
       sourceVideoUrl: `/api/projects/${id}/media/source`,
@@ -409,13 +410,16 @@ export class ProjectStore extends EventEmitter {
     return project;
   }
 
-  async saveAnnotation(id: string, noteId: string, dataUrl: string): Promise<{ filePath: string; url: string }> {
-    const m = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
-    if (!m) throw new Error("annotatedPngDataUrl must be a base64 PNG data URL");
-    const bytes = Buffer.from(m[1], "base64");
-    if (bytes.length > 25 * 1024 * 1024) throw new Error("annotation PNG too large");
-    if (bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("not a PNG");
-    const filePath = path.join(this.dir(id), "annotations", `${noteId}.png`);
+  async saveAnnotation(id: string, noteId: string, dataUrl: string, allowPhotos = false): Promise<{ filePath: string; url: string }> {
+    const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+    if (!m || (!allowPhotos && m[1] !== "png")) throw new Error("annotatedPngDataUrl must be a base64 PNG data URL");
+    const bytes = Buffer.from(m[2], "base64");
+    if (bytes.length > 25 * 1024 * 1024) throw new Error("Annotation image too large");
+    if (m[1] === "png" && bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("not a PNG");
+    if (m[1] === "jpeg" && bytes.subarray(0, 3).toString("hex") !== "ffd8ff") throw new Error("Invalid JPEG frame.");
+    if (m[1] === "webp" && (bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WEBP"))
+      throw new Error("Invalid WebP frame.");
+    const filePath = path.join(this.dir(id), "annotations", `${noteId}.${m[1]}`);
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, bytes);
     return { filePath, url: this.mediaUrl(id, filePath) };

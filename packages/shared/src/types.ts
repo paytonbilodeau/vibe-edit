@@ -135,6 +135,13 @@ export interface FrameMark {
 }
 
 export interface FeedbackNote {
+  sourceCut?: string;
+  compare?: import("./notesImport.js").NoteMedia;
+  markedAtSec?: number;
+  frame?: number;
+  frameImage?: string;
+  rule?: Record<string, unknown>;
+  author?: string;
   id: string;
   versionId: string;
   tab: "review" | "motion";

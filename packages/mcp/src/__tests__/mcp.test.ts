@@ -21,6 +21,7 @@ const CORE_18 = [
 ];
 
 const READ_ONLY = new Set([
+  "vibe_list_tools", "vibe_export_notes",
   "vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library",
   "vibe_status", "vibe_get_transcript", "vibe_search_transcript", "vibe_check_transcript", "vibe_get_waveform",
   "vibe_audit_joins", "vibe_check_repeats",
@@ -33,9 +34,10 @@ const READ_ONLY = new Set([
   "vibe_plan_get", "vibe_edits_list", "vibe_mix_list",
 ]);
 const OPEN_WORLD = new Set([
+  "vibe_call",
   "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip",
 ]);
-const DESTRUCTIVE = new Set(["vibe_delete_project", "vibe_asset_remove", "vibe_mix_delete"]);
+const DESTRUCTIVE = new Set(["vibe_call", "vibe_delete_project", "vibe_asset_remove", "vibe_mix_delete"]);
 
 type Call = { method: string; path: string; body?: unknown };
 
@@ -71,9 +73,9 @@ class StubApi implements VibeApi {
   }
 }
 
-async function connect(api: VibeApi): Promise<Client> {
+async function connect(api: VibeApi, profile = "full"): Promise<Client> {
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
-  const server = createMcpServer(api);
+  const server = createMcpServer(api, profile);
   const client = new Client({ name: "test", version: "2.0.0" });
   await Promise.all([server.connect(serverT), client.connect(clientT)]);
   return client;
@@ -254,4 +256,39 @@ describe("live server round trip", () => {
     const del = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id } })));
     assert.equal(del.ok, true);
   });
+});
+
+test("lean discovery leaves the full catalog callable with the same validation", async () => {
+  const api = new StubApi();
+  const client = await connect(api, "lean");
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 22);
+  for (const name of ["vibe_cut_words", "vibe_cut_span", "vibe_list_tools"]) assert.ok(tools.some(t => t.name === name));
+  const call = tools.find(t => t.name === "vibe_call")!;
+  const hidden = TOOLS.filter(t => !tools.some(v => v.name === t.name));
+  for (const t of hidden) assert.ok(call.description?.split(/\s+/).includes(t.name), t.name);
+  const list = JSON.parse(text(await client.callTool({ name: "vibe_list_tools", arguments: {} })));
+  assert.equal(list.count, TOOLS.length);
+  const name = "vibe_search_transcript";
+  const schema = JSON.parse(text(await client.callTool({ name: "vibe_list_tools", arguments: { name } })));
+  assert.equal(schema.inputSchema.additionalProperties, false);
+  const args = { projectId: "p1", query: "Vibe Edit" };
+  const direct = await client.callTool({ name, arguments: args });
+  const nested = await client.callTool({ name: "vibe_call", arguments: { name, arguments: args } });
+  assert.ok(!direct.isError);
+  assert.deepEqual(direct, nested);
+  api.calls.length = 0;
+  for (const target of ["vibe_get_transcript", "vibe_sound_picture", "vibe_mix_create", "vibe_edit_review"]) {
+    const bad = { projectId: "p1", typo: true };
+    for (const input of [{ name: target, arguments: bad }, { name: "vibe_call", arguments: { name: target, arguments: bad } }]) {
+      const error = await client.callTool(input);
+      assert.ok(error.isError);
+      assert.match(text(error), /typo.*Accepted.*projectId/);
+    }
+  }
+  for (const invalid of ["vibe_call", "missing"]) {
+    assert.ok((await client.callTool({ name: "vibe_call", arguments: { name: invalid } })).isError);
+  }
+  assert.equal(api.calls.length, 0);
+  await client.close();
 });

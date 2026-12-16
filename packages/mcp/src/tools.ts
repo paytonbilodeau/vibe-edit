@@ -1,6 +1,8 @@
+import { promises as fs } from "node:fs";
 import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
+import { catalog } from "./catalog.js";
 import { EXTENSION_TOOLS } from "./tools-ext.js";
 import { AS_PLAN_EDIT, opAsPlanEdit } from "./tools-plan.js";
 
@@ -27,7 +29,7 @@ const colorPreset = z.enum([
   "clean_rec709", "warm_editorial", "crisp_studio", "film_matte", "teal_orange", "moody_dark", "high_contrast_mono",
 ]);
 const colorLook = z
-  .object({
+  .strictObject({
     exposure: z.number().min(-3).max(3).optional(),
     contrast: z.number().min(-1).max(1).optional(),
     warmth: z.number().min(-1).max(1).optional(),
@@ -217,6 +219,25 @@ const CORE_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "vibe_import_feedback",
+    description: "Place feedback on the active cut by quote, then time. Give a local JSON path or the notes document.",
+    inputSchema: { projectId: id, path: z.string().min(1).optional(), document: z.record(z.string(), z.unknown()).optional() },
+    annotations: write("Import feedback"),
+    handler: async (api, a) => {
+      if (Boolean(a.path) === Boolean(a.document)) throw new Error("Give either path or document.");
+      const doc = a.path ? JSON.parse(await fs.readFile(String(a.path), "utf8")) : a.document;
+      const { project, ...report } = await api.request<Record<string, unknown>>("POST", `/api/projects/${enc(String(a.projectId))}/notes/import`, doc);
+      return report;
+    },
+  },
+  {
+    name: "vibe_export_notes",
+    description: "Return active version notes as a vibe-note JSON document with time ranges, drawings and marked frames.",
+    inputSchema: { projectId: id },
+    annotations: read("Export notes"),
+    handler: async (api, a) => api.request("GET", `/api/projects/${enc(String(a.projectId))}/notes/export`),
+  },
+  {
     name: "vibe_add_note",
     description: "Add a timestamped feedback note on a version (output time in seconds). Optional what-failed / why / rule breakdown.",
     inputSchema: {
@@ -326,17 +347,17 @@ const CORE_TOOLS: ToolDef[] = [
     name: "vibe_save_style_pack",
     description: "Lock a style: saves style tokens and generates a portable SKILL.md any agent can load. Returns the folder path.",
     inputSchema: {
-      style: z.object({
+      style: z.strictObject({
         id: z.string().regex(/^[\w-]+$/),
         name: z.string(),
         mode: z.enum(["dark", "light"]),
-        palette: z.object({ bg: z.string(), surface: z.string(), ink: z.string(), muted: z.string(), accent: z.string(), accentDeep: z.string() }),
-        fonts: z.object({ display: z.string(), body: z.string(), mono: z.string() }),
+        palette: z.strictObject({ bg: z.string(), surface: z.string(), ink: z.string(), muted: z.string(), accent: z.string(), accentDeep: z.string() }),
+        fonts: z.strictObject({ display: z.string(), body: z.string(), mono: z.string() }),
         cardStyle: z.enum(["none", "flat", "lifted", "accent-line", "lit-edge"]),
         backgroundTexture: z.enum(["flat", "centre-glow", "floor-wash", "grain"]),
         faceCamSlot: z.boolean(),
         neverList: z.array(z.string()),
-        pacingRules: z.object({
+        pacingRules: z.strictObject({
           maxConsecutiveAnimations: z.number().int().min(1),
           minHoldSec: z.number().min(0),
           maxSfxPer30s: z.number().min(0),
@@ -511,7 +532,7 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       projectId: id,
       replacements: z.array(
-        z.object({
+        z.strictObject({
           op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional()
             .describe("replace (default); delete; insert text before/after index; merge count words; split a token with spaces"),
           index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
@@ -583,7 +604,7 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       projectId: id,
       edits: z.array(
-        z.object({
+        z.strictObject({
           rangeId: z.string().min(1),
           kept: z.boolean().optional(),
           srcStart: z.number().min(0).optional(),
@@ -1070,6 +1091,6 @@ const CORE_TOOLS: ToolDef[] = [
   },
 ];
 
-export const TOOLS: ToolDef[] = [...CORE_TOOLS, ...EXTENSION_TOOLS];
+export const TOOLS: ToolDef[] = catalog([...CORE_TOOLS, ...EXTENSION_TOOLS]);
 
 export const TOOL_NAMES = TOOLS.map((t) => t.name);
