@@ -6,6 +6,7 @@ import { createApp, createContext, isLoopbackHost, isAllowedLoopbackOrigin, VERS
 import { runServerStartHooks } from "./extensions.js";
 import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
+import { stopAllPasses } from "./runners.js";
 
 export interface RunningServer {
   ctx: AppContext;
@@ -76,30 +77,37 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   heartbeat.unref();
   if (!announce) clearInterval(heartbeat);
 
-  return {
-    ctx,
-    port,
-    url: `http://${host}:${port}`,
-    close: async () => {
-      clearInterval(watcher);
-      clearInterval(heartbeat);
-      // Engine jobs run in their own process group, so a terminal Ctrl-C does not reach them.
-      // Cancel them here: the abort stops each job's whole process tree along with the server.
-      await Promise.all(ctx.jobs.list().filter(j => j.status === "running" || j.status === "queued").map(j => {
-        ctx.jobs.cancel(j.id);
-        return ctx.jobs.wait(j.id, 5000).catch(() => undefined);
-      }));
-      await stopHooks();
-      ctx.jobs.off("job", onJob);
-      ctx.store.off("project", onProject);
-      ctx.store.off("delete", onDelete);
-      if (announce) await removeServerInfo(paths.home);
-      await new Promise<void>((resolve) => {
-        for (const c of wss.clients) c.terminate();
-        wss.close();
-        server.close(() => resolve());
-        server.closeAllConnections?.();
-      });
-    },
-  };
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= (async () => {
+    clearInterval(watcher);
+    clearInterval(heartbeat);
+    // Engine jobs run in their own process group, so a terminal Ctrl-C does not reach them.
+    // Cancel them here: the abort stops each job's whole process tree along with the server.
+    await Promise.all(ctx.jobs.list().filter(j => j.status === "running" || j.status === "queued").map(j => {
+      ctx.jobs.cancel(j.id);
+      return ctx.jobs.wait(j.id, 5000).catch(() => undefined);
+    }));
+    // Then end any AI pass still running, including one that outlived its job.
+    await stopAllPasses();
+    await stopHooks();
+    ctx.jobs.off("job", onJob);
+    ctx.store.off("project", onProject);
+    ctx.store.off("delete", onDelete);
+    if (announce) await removeServerInfo(paths.home);
+    await new Promise<void>((resolve) => {
+      for (const c of wss.clients) c.terminate();
+      wss.close();
+      server.close(() => resolve());
+      server.closeAllConnections?.();
+    });
+  })());
+
+  // The desktop app holds this server's stdin open. When the app quits, restarts for an update or
+  // crashes, the pipe closes: shut down like Ctrl-C so jobs and their workers stop first.
+  if (process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE === "1") {
+    const exit = () => void close().finally(() => process.exit(0));
+    process.stdin.once("end", exit).once("close", exit).once("error", exit).resume();
+  }
+
+  return { ctx, port, url: `http://${host}:${port}`, close };
 }

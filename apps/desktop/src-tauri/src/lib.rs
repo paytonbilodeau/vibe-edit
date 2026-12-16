@@ -10,8 +10,18 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
-struct ServerProcess(Mutex<Option<Child>>);
+struct ServerProcess(Mutex<Option<OwnedServer>>);
 struct StudioOrigin(String);
+
+/// A server this app started. Its stdin stays open while the app runs; see `shutdown`.
+struct OwnedServer {
+    child: Child,
+    /// Worker groups the server still has running, written by the server (VIBE_EDIT_WORKERS_FILE).
+    workers: PathBuf,
+}
+
+/// How long the server gets to cancel jobs and stop their workers before the app ends it.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "mkv", "mxf", "webm"];
 
@@ -144,7 +154,7 @@ fn resolve_server_entry(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
     cli.is_file().then_some((root, cli))
 }
 
-fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) -> Option<(u16, Option<Child>)> {
+fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) -> Option<(u16, Option<OwnedServer>)> {
     // Attach only to a server announced in this library's server.json that reports the same
     // library and version; never to an arbitrary listener on 4173.
     let (root, cli_path) = resolve_server_entry(app)?;
@@ -159,9 +169,13 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
         .and_then(|v| v.parse().ok()).filter(|port| *port > 0).unwrap_or(4173);
     let port = find_free_port(preferred);
     let mut server = Command::new(node_bin);
+    let data_dir = app.path().app_local_data_dir().ok()?;
     // GUI launches do not inherit a shell's activated Python environment.
-    let interpreter = app.path().app_local_data_dir().ok()?.join("python-env")
+    let interpreter = data_dir.join("python-env")
         .join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python3" });
+    let _ = std::fs::create_dir_all(&data_dir);
+    let workers = data_dir.join("server-workers.json");
+    let _ = std::fs::remove_file(&workers);
     if std::env::var_os("VIBE_EDIT_PYTHON").is_none() && interpreter.is_file() {
         server.env("VIBE_EDIT_PYTHON", interpreter);
     }
@@ -175,7 +189,10 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
         .env("PATH", path_env)
         .env("VIBE_EDIT_HOME", home)
         .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("VIBE_EDIT_EXIT_ON_STDIN_CLOSE", "1")
+        .env("VIBE_EDIT_WORKERS_FILE", &workers)
         .env_remove("VIBE_EDIT_REPO")
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -185,7 +202,7 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
     while Instant::now() < deadline {
         if child.try_wait().ok()?.is_some() { return None; }
         if is_vibe_edit_server(port) {
-            return Some((port, Some(child)));
+            return Some((port, Some(OwnedServer { child, workers })));
         }
         std::thread::sleep(Duration::from_millis(80));
     }
@@ -195,12 +212,54 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
     None
 }
 
+/// End the worker groups a server listed, for a server that did not shut down by itself.
+fn stop_worker_groups(file: &Path) {
+    let groups = std::fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|info| info.get("groups")?.as_array().cloned())
+        .unwrap_or_default();
+    // Never 0 or 1: as process groups those mean this app's own group and every process.
+    for id in groups.iter().filter_map(|g| g.as_u64()).filter(|id| *id > 1 && *id <= i32::MAX as u64) {
+        #[cfg(unix)]
+        let mut kill = {
+            let mut kill = Command::new("/bin/kill");
+            kill.args(["-KILL", "--", &format!("-{id}")]);
+            kill
+        };
+        #[cfg(windows)]
+        let mut kill = {
+            use std::os::windows::process::CommandExt;
+            let mut kill = Command::new("taskkill");
+            kill.args(["/T", "/F", "/PID", &id.to_string()]).creation_flags(0x0800_0000);
+            kill
+        };
+        let _ = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    let _ = std::fs::remove_file(file);
+}
+
+/// Closing the server's stdin starts the same shutdown as Ctrl-C: it cancels jobs and stops their
+/// workers. If it is still running after `grace`, end it and any worker groups it listed.
+fn shutdown(mut server: OwnedServer, grace: Duration) -> Option<std::process::ExitStatus> {
+    drop(server.child.stdin.take());
+    let deadline = Instant::now() + grace;
+    while matches!(server.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if matches!(server.child.try_wait(), Ok(None)) {
+        let _ = server.child.kill();
+    }
+    let status = server.child.wait().ok();
+    stop_worker_groups(&server.workers);
+    status
+}
+
+/// Used on quit and before an update restarts the app.
 fn stop_server(app: &tauri::AppHandle) {
-    if let Ok(mut guard) = app.state::<ServerProcess>().0.lock() {
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+    let server = app.state::<ServerProcess>().0.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(server) = server {
+        shutdown(server, SHUTDOWN_GRACE);
     }
 }
 
@@ -247,9 +306,9 @@ pub fn run() {
                     .remote(format!("http://127.0.0.1:{port}/*"))
                     .permission("studio-updates")
                     .permission("core:window:allow-start-dragging"))?;
-                if let Some(child) = maybe_child {
+                if let Some(server) = maybe_child {
                     if let Ok(mut guard) = app.state::<ServerProcess>().0.lock() {
-                        *guard = Some(child);
+                        *guard = Some(server);
                     }
                 }
                 // In release builds, point the window at the same-origin local studio server
@@ -315,4 +374,64 @@ pub fn run() {
             stop_server(app_handle);
         }
     });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("vibe-shutdown-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn server(script: &str, workers: PathBuf) -> OwnedServer {
+        let child = Command::new("/bin/sh").args(["-c", script]).stdin(Stdio::piped()).spawn().unwrap();
+        OwnedServer { child, workers }
+    }
+
+    fn wait_for(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
+
+    #[test]
+    fn shutdown_lets_the_server_stop_on_its_own() {
+        let workers = scratch("graceful").join("workers.json");
+        std::fs::write(&workers, r#"{"pid":1,"groups":[]}"#).unwrap();
+        let started = Instant::now();
+        // Like the server: finish when stdin closes, with a status a kill could not produce.
+        let status = shutdown(server("cat >/dev/null; exit 3", workers.clone()), Duration::from_secs(10)).unwrap();
+        assert_eq!(status.code(), Some(3));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!workers.exists());
+        let _ = std::fs::remove_dir(workers.parent().unwrap());
+    }
+
+    #[test]
+    fn shutdown_ends_a_stuck_server_and_the_worker_groups_it_listed() {
+        let workers = scratch("stuck").join("workers.json");
+        let mut worker = Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+        let mut unlisted = Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
+        std::fs::write(&workers, format!(r#"{{"pid":1,"groups":[{}]}}"#, worker.id())).unwrap();
+        let status = shutdown(server("trap '' TERM; while :; do sleep 1; done", workers.clone()), Duration::from_millis(300)).unwrap();
+        assert_eq!(status.signal(), Some(9));
+        let ended = wait_for(&mut worker, Duration::from_secs(5)).expect("the listed worker group kept running");
+        assert_eq!(ended.signal(), Some(9));
+        assert!(unlisted.try_wait().unwrap().is_none(), "a group the server did not list was stopped");
+        let _ = unlisted.kill();
+        let _ = unlisted.wait();
+        assert!(!workers.exists());
+        let _ = std::fs::remove_dir(workers.parent().unwrap());
+    }
 }

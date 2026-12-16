@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync, promises as fs } from "node:fs";
+import { accessSync, constants, existsSync, promises as fs, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentConnectionStatus, AgentRuntimeId } from "@vibe-edit/shared";
 import type { Paths } from "./paths.js";
@@ -315,6 +315,37 @@ function stopTree(child: ChildProcess) {
   }
 }
 
+/** Running passes in this process, each with the function that stops its worker group. */
+const passes = new Map<ChildProcess, (err: Error) => void>();
+
+/**
+ * A host that starts the server (the desktop app) can set VIBE_EDIT_WORKERS_FILE. The file lists
+ * the worker groups still running, so the host can end them if the server stops responding.
+ */
+function recordWorkers() {
+  const file = process.env.VIBE_EDIT_WORKERS_FILE;
+  if (!file) return;
+  try {
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ pid: process.pid, groups: [...passes.keys()].map((c) => c.pid).filter(Boolean) }));
+    renameSync(tmp, file);
+  } catch {
+    /* The host can still stop the server itself. */
+  }
+}
+
+/** Stop every running pass and wait for its worker group to exit. Used when the server shuts down. */
+export async function stopAllPasses(timeoutMs = 3000): Promise<void> {
+  await Promise.all([...passes].map(([child, stop]) => new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, timeoutMs);
+    child.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    stop(new Error("Vibe Edit closed during the AI pass. Run it again after reopening."));
+  })));
+}
+
 /** Bound both streaming and session-based passes, even if the runner prints nothing. */
 function watchPass(child: ChildProcess, opts: RunOptions) {
   const started = Date.now();
@@ -325,6 +356,10 @@ function watchPass(child: ChildProcess, opts: RunOptions) {
     failure = err;
     stopTree(child);
   };
+  if (child.pid) {
+    passes.set(child, stop);
+    recordWorkers();
+  }
   const abort = () => stop(new Error("AI pass cancelled."));
   opts.signal?.addEventListener("abort", abort, { once: true });
   const timeout = setTimeout(() => stop(new Error(`AI pass timed out after ${limit / 1000}s. Try fewer notes at once.`)), limit);
@@ -336,6 +371,10 @@ function watchPass(child: ChildProcess, opts: RunOptions) {
       clearTimeout(timeout);
       clearInterval(pulse);
       opts.signal?.removeEventListener("abort", abort);
+      // The runner has exited. Anything it left in its group (a helper, a background server) goes too.
+      if (detached) stopTree(child);
+      passes.delete(child);
+      recordWorkers();
       if (failure) reject(failure);
       else resolve(code);
     });
