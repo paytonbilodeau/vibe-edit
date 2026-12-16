@@ -50,6 +50,14 @@ export const zoomParams = z.object({
   }).strict()).min(1).max(64),
 }).partial().strict();
 
+/** Keep the speaker on screen as a rounded inset over full-frame B-roll. The whole frame shrinks; nothing is cropped. */
+export const speakerInset = z.object({
+  position: z.enum(["corner_br", "corner_bl", "corner_tr", "corner_tl"]),
+  scale: z.number().min(0.1).max(0.6),
+  margin: z.number().min(0).max(0.3),
+  radius: z.number().min(0).max(1000),
+}).partial().strict();
+
 export const overlayParams = z.object({
   path: filePath,
   ...placement,
@@ -57,6 +65,7 @@ export const overlayParams = z.object({
   audio: z.enum(["mute", "mix", "replace"]),
   gainDb,
   hold: z.boolean(),
+  speakerInset: z.union([z.boolean(), speakerInset]),
 }).partial().required({ path: true }).strict();
 
 export const graphicParams = z.object({

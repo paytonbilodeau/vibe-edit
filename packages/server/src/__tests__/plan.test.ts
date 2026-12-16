@@ -7,6 +7,7 @@ import { after, before, describe, test } from "node:test";
 import type { JobStatus, Mix, PlanEdit, ProjectState } from "@vibe-edit/shared";
 import { createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths, type Paths } from "../paths.js";
+import { PARAMS_BY_KIND } from "../schemas-plan.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none";
 
@@ -109,6 +110,14 @@ describe("edit plan routes", () => {
       { editIds: ["push-1"], decision: "keep", note: "Looks right" });
     assert.equal(kept.edits.every((e) => e.status === "kept" && e.reviewNote === "Looks right"), true);
     assert.equal(readFileSync(path.join(ctx.store.dir(pid), "review-decisions.md"), "utf8").includes("Plan keep"), true);
+  });
+
+  test("B-roll can keep the speaker in a corner inset", () => {
+    const ok = PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", mode: "full", speakerInset: { position: "corner_tr", scale: 0.25 } });
+    assert.equal(ok.success, true);
+    assert.equal(PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", speakerInset: true }).success, true);
+    assert.equal(PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", speakerInset: { scale: 0.9 } }).success, false);
+    assert.equal(PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", speakerInset: { position: "center" } }).success, false);
   });
 
   test("updates map output time to source time and undo/redo walk the history", async () => {

@@ -230,6 +230,35 @@ class ComposeRenderTests(unittest.TestCase):
         self.assertTrue(red_at(73))
         self.assertFalse(red_at(76))
 
+    def test_speaker_inset_over_full_frame_broll(self) -> None:
+        # The speaker clip has a white square in the middle: the whole frame shrinks into the inset.
+        doc = {"source": str(self.square), "mix": {"width": W, "height": H, "platform": "youtube"},
+               "edits": [edit("o", "overlay", 1.0, 2.0, path=str(self.red), mode="full", fadeSec=0,
+                              speakerInset={"position": "corner_br", "scale": 0.4, "radius": 0})]}
+        res = self.render("inset", doc)
+        self.assertIn("o", res["rendered"])
+        out = Path(res["outputPath"])
+        data, w, h = frame(out, 45, "rgb24")
+        px = lambda x, y: data[(y * w + x) * 3:(y * w + x) * 3 + 3]
+        r, g, b = px(20, 20)
+        self.assertTrue(r > 160 and g < 90 and b < 90, "B-roll fills the frame")
+        iw, ih = 128, 72  # 40 % of 320 x 180
+        x0, y0 = W - round(W * 0.05) - iw, H - round(H * 0.08) - ih
+        cx, cy = x0 + iw // 2, y0 + ih // 2
+        self.assertGreater(min(px(cx, cy)), 200, "the square sits in the middle of the inset")
+        self.assertLess(max(px(x0 + 6, y0 + 6)), 60, "the inset shows the speaker frame, not B-roll")
+        self.assertLess(max(px(cx + 16, cy)), 60, "the square is scaled with the frame, not cropped")
+        before = frame(out, 15, "rgb24")[0]
+        self.assertLess(before[(20 * w + 20) * 3], 60, "no B-roll before the edit")
+
+        # Default corners are rounded: the very corner of the inset shows the B-roll behind it.
+        doc["edits"][0]["params"]["speakerInset"] = {"position": "corner_br", "scale": 0.4}
+        rounded = Path(self.render("inset_round", doc)["outputPath"])
+        data = frame(rounded, 45, "rgb24")[0]
+        r, g, b = data[(y0 * w + x0) * 3:(y0 * w + x0) * 3 + 3]
+        self.assertTrue(r > 160 and g < 90, "rounded corner lets the B-roll through")
+        self.assertLess(max(data[((y0 + 10) * w + x0 + 10) * 3:((y0 + 10) * w + x0 + 10) * 3 + 3]), 60)
+
     def test_captions_burn_in(self) -> None:
         words = [{"word": w, "start": 0.3 + i * 0.4, "end": 0.6 + i * 0.4} for i, w in enumerate(
             "these words should burn into the picture".split())]

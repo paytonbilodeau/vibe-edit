@@ -989,6 +989,38 @@ def _overlay_box(ctx: Ctx, params: dict[str, Any], src_w: int, src_h: int, defau
     return ow, oh, x, y, "cover"
 
 
+INSET_CORNERS = ("corner_br", "corner_bl", "corner_tr", "corner_tl")
+
+
+def _speaker_inset(ctx: Ctx, params: dict[str, Any]) -> tuple[int, int, int, int, float] | None:
+    """Box for the speaker inset an overlay asks for: (w, h, x, y, corner radius px), or None.
+
+    The whole speaker frame is scaled down, never cropped, and the box sits inside the platform's
+    safe zone. Vertical video defaults to the top right corner so the inset stays clear of captions.
+    """
+    spec = params.get("speakerInset")
+    if spec is None or spec is False:
+        return None
+    spec = spec if isinstance(spec, dict) else {}
+    W, H = ctx.width, ctx.height
+    scale = max(0.1, min(0.6, _num(spec.get("scale"), 0.3)))
+    iw, ih = _even(W * scale), _even(H * scale)
+    top, bottom, left, right = SAFE_ZONES[ctx.platform]
+    extra = int(round(min(W, H) * max(0.0, min(0.3, _num(spec.get("margin"), 0.0)))))
+    x0, x1 = int(round(W * left)) + extra, W - int(round(W * right)) - extra - iw
+    y0, y1 = int(round(H * top)) + extra, H - int(round(H * bottom)) - extra - ih
+    default = "corner_tr" if ctx.platform in VERTICAL_ZONES else "corner_br"
+    pos = str(spec.get("position") or default)
+    if pos not in INSET_CORNERS:
+        pos = default
+    x = x1 if pos.endswith("r") else x0
+    y = y0 if pos in ("corner_tr", "corner_tl") else y1
+    x, y = max(0, min(W - iw, x)), max(0, min(H - ih, y))
+    radius = max(0.0, _num(spec.get("radius"), 0.08))
+    r_px = radius * ih if radius <= 0.5 else radius
+    return iw, ih, x, y, min(r_px, min(iw, ih) / 2)
+
+
 def _asset_dims(path: Path) -> tuple[int, int, bool, float]:
     info = probe(path)
     if not info["hasVideo"]:
@@ -1777,9 +1809,28 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     extra_audio.append(la)
                     if mode == "replace":
                         mutes.append(w)
+            inset = _speaker_inset(ctx, params) if e["kind"] == "overlay" else None
+            if inset:
+                lb, ls = g.label("vb"), g.label("vs")
+                g.add(f"[{v}]split=2[{lb}][{ls}]")
+                v = lb
             lv2 = g.label("vo")
             g.add(f"[{v}][{lo}]overlay=x={ox}:y={oy}:eof_action=pass:enable='{_between(ctx, w.f0, w.f1)}'[{lv2}]")
             v = lv2
+            if inset:
+                # The speaker stays on screen as a rounded inset over the B-roll for this window.
+                iw, ih, ix, iy, r_px = inset
+                chain = f"[{ls}]scale={iw}:{ih},setsar=1,format=yuva420p"
+                if r_px >= 1:
+                    km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(_rounded_mask(ctx, iw, ih, r_px))])
+                    lm, lsc = g.label("mk"), g.label("sc")
+                    g.add(f"[{km}:v:0]format=gray,trim=end_frame={end_frame - base}[{lm}]")
+                    g.add(chain + f"[{lsc}]")
+                    chain = f"[{lsc}][{lm}]alphamerge"
+                li, lv3 = g.label("si"), g.label("vo")
+                g.add(chain + f"[{li}]")
+                g.add(f"[{v}][{li}]overlay=x={ix}:y={iy}:eof_action=pass:enable='{_between(ctx, w.f0, w.f1)}'[{lv3}]")
+                v = lv3
             used.append(e)
         except (EngineError, OSError) as exc:
             fail(e, exc)
