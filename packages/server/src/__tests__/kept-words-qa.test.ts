@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import type { ProjectState } from "@vibe-edit/shared";
 import { qaTarget, rangeForWord } from "../workflows.js";
 
-describe("field-test fixes", () => {
+describe("kept words and QA target", () => {
   test("a word whose Whisper start bleeds before a trimmed range start stays in that range", () => {
     const kept = [{ srcStart: 152.7, srcEnd: 157.1 }];
     assert.equal(rangeForWord(kept, { start: 152.32, end: 152.84 }), kept[0]);

@@ -1,5 +1,4 @@
-"""Field-test fixes (Dec 2026): caption lines with multi-word tokens, caption offset, trimmed-word
-mapping, QA target notes. Run: python3 -m unittest engine.tests.test_field_fixes -v"""
+"""Caption lines with multi-word tokens, caption offset, kept words at trimmed joins, preview caption scale, QA target notes."""
 
 from __future__ import annotations
 
