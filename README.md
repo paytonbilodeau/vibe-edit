@@ -142,7 +142,7 @@ Set `VIBE_EDIT_HOME` to use another folder. When no server is running, the MCP s
 
 ## Works with Vibe Feedback and Vibe Package
 
-[Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) is for watching a cut, drawing on the frame and talking your notes. [Vibe Package](https://github.com/paytonbilodeau/vibe-package) is for testing thumbnails and titles side by side. Both are free and open source, and both can be tried as a page with nothing to install.
+[Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) is for watching a cut, drawing on the frame and talking your notes. [Vibe Package](https://github.com/paytonbilodeau/vibe-package) is for testing thumbnails and titles side by side. Both are free and open source, and both can be tried as a page with nothing to install: [Vibe Feedback page](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a) and [Vibe Package page](https://claude.ai/artifact/98WuK2yd9jo1yGYh1XohER).
 
 Notes move between them in one shared format, [vibe-note](docs/vibe-note-format.md). To bring notes into Vibe Edit:
 
