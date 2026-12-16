@@ -1,0 +1,46 @@
+/* Edits view in Finish: one list of reviewable plan edits beside the plan render. */
+.edits-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.edits-bar .wrap button { font-size: 12px; padding: 7px 11px; }
+.edits-note { margin: 10px 0 14px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.edits-note strong { color: var(--warn); font-weight: 550; }
+.edits-grid { grid-template-columns: minmax(0, 1fr) clamp(320px, 30vw, 430px); gap: 14px; }
+.edits-grid .panel > header code:last-child { margin-left: auto; }
+.edits-grid .panel > header .segments { margin-left: auto; }
+.edits-screen { place-items: center; min-height: 200px; }
+.edits-screen video { display: block; width: 100%; max-height: clamp(220px, calc(100vh - 380px), 64vh); object-fit: contain; background: #000; }
+.edits-screen .inset { color: #abaeab; }
+.edits-hint { color: var(--muted); font-size: 12px; }
+.review-grid.edits-grid .edits-list { max-height: max(480px, calc(100vh - 230px)); scrollbar-width: thin; }
+.edits-list header { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.edits-empty code { font-size: 12px; }
+.edit-group > summary {
+  display: flex; align-items: center; gap: 8px; padding: 11px 16px; border-top: 1px solid var(--line);
+  color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase;
+  list-style: none;
+}
+.edit-group > summary::-webkit-details-marker { display: none; }
+.edit-group > summary::after { content: "+"; margin-left: auto; font-size: 14px; }
+.edit-group[open] > summary::after { content: "−"; }
+.edit-group > summary span { font-family: "JetBrains Mono Variable", ui-monospace, monospace; letter-spacing: 0; }
+.edit-group[data-group="needs"] > summary { color: var(--warn); }
+.edit-row { padding: 12px 16px; border-left: 3px solid transparent; }
+.edit-row.selected { border-left-color: var(--accent); }
+.edit-row[data-status="kept"] .tag { color: var(--accent); border-color: currentColor; }
+.edit-row[data-status="rejected"] .edit-label { color: var(--muted); text-decoration: line-through; }
+.edit-row .edit-label { margin: 6px 0 2px; font-weight: 560; overflow-wrap: anywhere; }
+.edit-row .edit-reason { margin: 2px 0; color: var(--muted); font-size: 12px; display: flex; gap: 5px; align-items: center; }
+.edit-row .edit-issue { margin: 4px 0; color: var(--warn); font-size: 12px; }
+.edit-row .toolbar { padding: 6px 0 0; gap: 6px; }
+.edit-row .toolbar button { padding: 6px 9px; font-size: 12px; gap: 5px; }
+.new-mix .toolbar { padding: 4px 16px 14px; }
+@media (max-width: 900px) {
+  .edits-grid { grid-template-columns: minmax(0, 1fr); }
+  .review-grid.edits-grid .edits-list { max-height: none; overflow: visible; }
+  .edits-list header { position: static; }
+  .edits-screen video { max-height: 52vh; }
+}
+@media (max-width: 570px) {
+  .edits-bar { align-items: stretch; }
+  .edits-bar .wrap { width: 100%; }
+  .edits-bar .wrap button { flex: 1 1 auto; }
+}

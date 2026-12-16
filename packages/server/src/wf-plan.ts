@@ -595,6 +595,17 @@ function recordRenderIssues(m: Mix, res: Pick<ComposeResult, "skipped">): void {
   }
 }
 
+/** Where each rendered edit starts in the output file, so the Studio can jump straight to it. */
+function editStarts(res: Pick<ComposeResult, "edits" | "range" | "videoDurationSec">): Record<string, number> {
+  const offset = res.range?.[0] ?? 0;
+  const out: Record<string, number> = {};
+  for (const e of res.edits) {
+    const at = (e.windows[0]?.[0] ?? -1) - offset;
+    if (at >= 0 && at <= res.videoDurationSec) out[e.id] = Math.round(at * 1000) / 1000;
+  }
+  return out;
+}
+
 export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
   const { signal } = job;
   const p = await mustGet(ctx, id);
@@ -635,7 +646,10 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
     await mutatePlan(ctx, id, (mixes) => {
       const m = mixes.find((x) => x.id === mix.id);
       if (!m) return;
-      m.lastRender = { url, path: filePath, mode: opts.mode, renderedAt: new Date().toISOString(), edits: res.rendered.length };
+      m.lastRender = {
+        url, path: filePath, mode: opts.mode, renderedAt: new Date().toISOString(), edits: res.rendered.length,
+        editsAt: editStarts(res),
+      };
       recordRenderIssues(m, res);
     }, false);
     if (previous?.mode === "preview" && previous.path !== filePath) {

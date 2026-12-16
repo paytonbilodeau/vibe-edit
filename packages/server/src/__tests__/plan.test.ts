@@ -178,6 +178,9 @@ describe("edit plan routes", () => {
     assert.equal(media.headers.get("content-type"), "video/mp4");
     const latest = (await plan()).mix.lastRender;
     assert.equal(latest?.url, result.url);
+    // Each rendered edit records where it starts in the file, for jump-to in the Studio.
+    assert.equal(latest?.editsAt?.bed, 0);
+    assert.ok((latest?.editsAt?.fade ?? -1) > 0 && (latest?.editsAt?.fade ?? 9) < 81 / 30);
     assert.equal((await app.request(`/api/projects/${pid}/renders/..%2Fproject.json`)).status, 403);
     assert.equal((await app.request(`/api/projects/${pid}/renders/cache/faces.json`)).status, 403);
   });
@@ -208,6 +211,9 @@ describe("edit plan routes", () => {
       { mixId: "short", mode: "preview", range: "0.5-1.5", previewHeight: 360 }, 202);
     const result = (await finish(job)).result as { width: number; height: number; frames: number };
     assert.deepEqual([result.width, result.height, result.frames], [180, 320, 30]);
+    const short = await call<{ mix: Mix }>("GET", `/api/projects/${pid}/plan?mixId=short`);
+    const starts = Object.values(short.mix.lastRender?.editsAt ?? {});
+    assert.ok(starts.every((t) => t >= 0 && t <= 1), "range render times are relative to the range start");
 
     const listed = await call<{ mixes: Array<{ id: string }> }>("GET", `/api/projects/${pid}/mixes`);
     assert.deepEqual(listed.mixes.map((m) => m.id), ["main", "short"]);

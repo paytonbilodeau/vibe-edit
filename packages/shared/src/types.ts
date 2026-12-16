@@ -407,7 +407,15 @@ export interface Mix {
   platform?: "generic" | "youtube" | "shorts" | "tiktok" | "reels";
   plan: EditPlan;
   /** Latest full render of this mix. */
-  lastRender?: { url: string; path: string; mode: "preview" | "final"; renderedAt: string; edits: number };
+  lastRender?: {
+    url: string;
+    path: string;
+    mode: "preview" | "final";
+    renderedAt: string;
+    edits: number;
+    /** Second in this file where each rendered edit starts, by edit id. */
+    editsAt?: Record<string, number>;
+  };
   createdAt: string;
   updatedAt: string;
 }
