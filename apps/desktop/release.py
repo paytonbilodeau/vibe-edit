@@ -53,10 +53,105 @@ def collect(version, target, out):
             shutil.copyfile(str(files[0]) + ".sig", str(dest) + ".sig")
 
 
-def manifest(version, repo, tag, notes, assets):
-    config = json.loads((TAURI / "tauri.updates.conf.json").read_text())
-    public_key = base64.b64decode(config["plugins"]["updater"]["pubkey"]).splitlines()[1]
-    key_id = base64.b64decode(public_key, validate=True)[2:10]
+# Ed25519 (RFC 8032) verification, enough to check updater signatures with no extra packages.
+_P = 2**255 - 19
+_L = 2**252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _add(a, b):
+    k1 = (a[1] - a[0]) * (b[1] - b[0]) % _P
+    k2 = (a[1] + a[0]) * (b[1] + b[0]) % _P
+    k3 = 2 * a[3] * b[3] * _D % _P
+    k4 = 2 * a[2] * b[2] % _P
+    e, f, g, h = k2 - k1, k4 - k3, k4 + k3, k2 + k1
+    return (e * f % _P, g * h % _P, f * g % _P, e * h % _P)
+
+
+def _mul(scalar, point):
+    result = (0, 1, 1, 0)
+    while scalar:
+        if scalar & 1:
+            result = _add(result, point)
+        point = _add(point, point)
+        scalar >>= 1
+    return result
+
+
+def _point(data):
+    """Decode a 32-byte point, or None if it is not on the curve."""
+    y = int.from_bytes(data, "little")
+    sign, y = y >> 255, y & ((1 << 255) - 1)
+    if y >= _P:
+        return None
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P) % _P
+    if x2 == 0:
+        return None if sign else (0, y, 1, 0)
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _SQRT_M1 % _P
+    if (x * x - x2) % _P:
+        return None
+    if (x & 1) != sign:
+        x = _P - x
+    return (x, y, 1, x * y % _P)
+
+
+_BASE = _point((4 * pow(5, _P - 2, _P) % _P).to_bytes(32, "little"))
+
+
+def ed25519_verify(public, message, signature):
+    if len(public) != 32 or len(signature) != 64:
+        return False
+    key, r = _point(public), _point(signature[:32])
+    s = int.from_bytes(signature[32:], "little")
+    if key is None or r is None or s >= _L:
+        return False
+    h = int.from_bytes(hashlib.sha512(signature[:32] + public + message).digest(), "little") % _L
+    left, right = _mul(s, _BASE), _add(r, _mul(h, key))
+    return (left[0] * right[2] - right[0] * left[2]) % _P == 0 and (left[1] * right[2] - right[1] * left[2]) % _P == 0
+
+
+def updater_key(pubkey=None):
+    """Key ID and Ed25519 key from the updater configuration (a base64 minisign public key)."""
+    if pubkey is None:
+        config = json.loads((TAURI / "tauri.updates.conf.json").read_text())
+        pubkey = config["plugins"]["updater"]["pubkey"]
+    raw = base64.b64decode(base64.b64decode(pubkey).splitlines()[1], validate=True)
+    if len(raw) != 42 or raw[:2] != b"Ed":
+        raise ValueError("The updater public key is not an Ed25519 minisign key")
+    return raw[2:10], raw[10:]
+
+
+def verify_signature(path, signature, key, version):
+    """Check a bundle against its .sig the way the app does: signed bytes, trusted comment, key and version."""
+    key_id, public = key
+    try:
+        lines = base64.b64decode(signature, validate=True).decode().splitlines()
+        signed = base64.b64decode(lines[1], validate=True)
+        trusted = lines[2]
+        comment_signature = base64.b64decode(lines[3], validate=True)
+    except (ValueError, UnicodeDecodeError, IndexError):
+        raise ValueError(f"Malformed signature: {path.name}") from None
+    if len(signed) != 74 or signed[:2] not in (b"Ed", b"ED") or len(comment_signature) != 64 \
+            or not trusted.startswith("trusted comment: "):
+        raise ValueError(f"Malformed signature: {path.name}")
+    if signed[2:10] != key_id:
+        raise ValueError(f"Wrong signing key: {path.name}")
+    trusted = trusted[len("trusted comment: "):]
+    if f"version:{version}" not in trusted.split("\t"):
+        raise ValueError(f"Missing signature or wrong version: {path.name}")
+    data = path.read_bytes()
+    # "ED" signs the BLAKE2b-512 hash of the file; the older "Ed" form signs the bytes themselves.
+    message = hashlib.blake2b(data, digest_size=64).digest() if signed[:2] == b"ED" else data
+    if not ed25519_verify(public, message, signed[10:]) \
+            or not ed25519_verify(public, signed[10:] + trusted.encode(), comment_signature):
+        raise ValueError(f"Signature does not match the bundle: {path.name}")
+
+
+def manifest(version, repo, tag, notes, assets, pubkey=None):
+    key = updater_key(pubkey)
     platforms = {}
     for _, _, suffix, platform in BUNDLES:
         path = assets / f"Vibe.Edit_{version}{suffix}"
@@ -64,12 +159,7 @@ def manifest(version, repo, tag, notes, assets):
             raise ValueError(f"Missing bundle: {path.name}")
         if platform:
             signature = (assets / (path.name + ".sig")).read_text().strip()
-            decoded = base64.b64decode(signature, validate=True).decode().splitlines()
-            if len(decoded) != 4 or f"version:{version}" not in decoded[2].split("\t"):
-                raise ValueError(f"Missing signature or wrong version: {path.name}")
-            signed = base64.b64decode(decoded[1], validate=True)
-            if len(signed) != 74 or signed[2:10] != key_id or len(base64.b64decode(decoded[3], validate=True)) != 64:
-                raise ValueError(f"Wrong signing key or malformed signature: {path.name}")
+            verify_signature(path, signature, key, version)
             platforms[platform] = {
                 "signature": signature,
                 "url": f"https://github.com/{repo}/releases/download/{tag}/{path.name}",
