@@ -63,3 +63,10 @@ test("the sound picker returns a file the edit plan can use", async () => {
   assert.ok(sounds.length);
   for (const sound of sounds) assert.ok(existsSync(sfxParams.parse({ path: sound.path }).path));
 });
+
+test("setup rejects a misspelled option before starting a job", async () => {
+  const res = await app.request("/api/setup/run", { method: "POST", body: JSON.stringify({ confrim: true }) });
+  assert.equal(res.status, 400);
+  assert.match((await res.json() as { error: string }).error, /confrim.*Accepted: confirm, installs/);
+  assert.equal(ctx.jobs.list("setup").length, 0);
+});

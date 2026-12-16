@@ -205,9 +205,9 @@ describe("v2 pro editing server suite", () => {
     const one = await json<{ skill: { name: string; content: string } }>(await req("/api/skills/vibe-edit-creative-stack"));
     assert.match(one.skill.content, /Remotion/);
 
-    const inst = await json<{ ok: boolean; installedCount: number }>(await send("POST", "/api/setup/skills/claude/install", {}));
+    const inst = await json<{ ok: boolean; installedCount: number }>(await send("POST", "/api/setup/skills/claude/install", { skills: "all" }));
     assert.equal(inst.ok, true);
-    assert.ok(inst.installedCount >= 25);
+    assert.equal(inst.installedCount, skills.skills.length);
     assert.ok(existsSync(path.join(paths.userHome, ".claude", "skills", "vibe-edit-dialogue-pass", "SKILL.md")));
 
     // Reset pending cuts so EDL export is allowed

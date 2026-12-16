@@ -3,6 +3,7 @@ import path from "node:path";
 import type { JobStatus } from "@vibe-edit/shared";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { requestObject } from "./schemas.js";
 import type { RouteModule } from "./extensions.js";
 import { detectAgents, getSkill, listSkills } from "./runners.js";
 import { connectClients, genericEntry, installClientSkills, listClients, repairClients, setupPrompt } from "./setup-clients.js";
@@ -11,13 +12,13 @@ import * as SW from "./wf-setup.js";
 
 const TOOL_ID = /^[\w-]+$/;
 
-const installBody = z.object({
+const installBody = requestObject({
   confirm: z.boolean().optional(),
   method: z.enum(SW.INSTALL_METHODS).optional(),
   rebuild: z.boolean().optional(),
 });
 
-const fullSetupBody = z.object({
+const fullSetupBody = requestObject({
   confirm: z.boolean().optional(),
   installs: z.boolean().optional(),
   clients: z.boolean().optional(),
@@ -28,27 +29,27 @@ const fullSetupBody = z.object({
   method: z.enum(SW.INSTALL_METHODS).optional(),
 });
 
-const scaffoldBody = z.object({
+const scaffoldBody = requestObject({
   template: z.enum(SW.STARTER_TEMPLATES),
   outDir: z.string().min(1).optional(),
   render: z.boolean().optional(),
   projectId: z.string().min(1).optional(),
 });
 
-const renderBody = z.object({
+const renderBody = requestObject({
   dir: z.string().min(1),
   projectId: z.string().min(1).optional(),
 });
 
-const connectBody = z.object({
+const connectBody = requestObject({
   dryRun: z.boolean().optional(),
   skills: z.boolean().optional(),
   skillSet: z.enum(["core", "all"]).optional(),
 });
 
-const repairBody = z.object({ dryRun: z.boolean().optional() });
+const repairBody = requestObject({ dryRun: z.boolean().optional() });
 
-const skillsBody = z.object({
+const skillsBody = requestObject({
   skills: z.enum(["core", "all"]).optional(),
   dryRun: z.boolean().optional(),
 });
