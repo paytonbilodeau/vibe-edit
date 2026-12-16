@@ -633,6 +633,20 @@ class NarrationTests(unittest.TestCase):
         md = "# Title\n\n- First **point** with [a link](https://x.y)\n[music swells]\nLast line.\n"
         self.assertEqual(narration.clean_script(md, markdown=True), "Title\n\nFirst point with a link\n\nLast line.")
 
+    def test_powershell_override_is_final(self) -> None:
+        # A pwsh on PATH (as on Linux CI runners) must not stand in for a VIBE_POWERSHELL that points nowhere.
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        pwsh = bindir / "pwsh"
+        pwsh.write_text("#!/bin/sh\nexit 0\n")
+        pwsh.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            self.assertIsNone(narration.powershell_bin())
+            self.assertNotIn("sapi", narration.available_engines())
+            os.environ.pop("VIBE_POWERSHELL")
+            with mock.patch.object(narration.sys, "platform", "linux"):
+                self.assertIsNone(narration.powershell_bin())
+
     def test_voices_local_only_without_key(self) -> None:
         res = narration.list_voices(include_cloud=True)
         self.assertEqual(res["engines"], ["say"])

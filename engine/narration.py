@@ -50,9 +50,13 @@ def espeak_bin() -> str | None:
 
 
 def powershell_bin() -> str | None:
-    if sys.platform != "win32" and not os.environ.get("VIBE_POWERSHELL"):
+    # An explicit VIBE_POWERSHELL is final: a missing path means no SAPI, never a fallback to pwsh on PATH.
+    env = os.environ.get("VIBE_POWERSHELL")
+    if env:
+        return env if (Path(env).exists() or shutil.which(env)) else None
+    if sys.platform != "win32":
         return None
-    return _bin("powershell") or _bin("pwsh")
+    return shutil.which("powershell") or shutil.which("pwsh")
 
 
 def piper_dirs(extra: str | None = None) -> list[Path]:
