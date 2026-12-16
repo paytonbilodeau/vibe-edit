@@ -157,7 +157,9 @@ export const exportBody = requestObject({
   format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
   /** Audio channels for MP4 and WAV exports. Leave out to keep the version's own (mono for single-mic speech). */
   channels: z.enum(["mono", "stereo"]).optional(),
-});
+  preset: z.enum(["review", "phone"]).optional(),
+}).refine(a => !a.preset || a.format === "mp4", "Choose MP4 for a review or phone copy.")
+  .refine(a => !a.preset || a.channels !== "stereo", "Review and phone copies use mono. Omit channels or choose mono.");
 
 export const cutSpan = requestObject({
   srcStart: z.number().min(0),

@@ -52,6 +52,8 @@ test("bad fields list accepted names and impossible times fail before a job star
   await send("ops/speed-ramp", { startSec: 7, endSec: 1 }, /later than/);
   await send("inspect/sheet", { count: 0 }, /count/);
   await send("apply-cut-feedback", { timeoutMs: -1 }, /timeoutMs/);
+  await send("export", { format: "srt", preset: "phone" }, /Choose MP4/);
+  await send("export", { format: "mp4", preset: "review", channels: "stereo" }, /use mono/);
   assert.equal(ctx.jobs.list(id).length, 0);
 });
 

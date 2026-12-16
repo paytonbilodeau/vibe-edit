@@ -797,8 +797,8 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/export", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const { format, channels } = S.exportBody.parse(await body(c));
-    return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format, { channels }))) }, 202);
+    const { format, channels, preset } = S.exportBody.parse(await body(c));
+    return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format, { channels, preset }))) }, 202);
   });
 
   app.get("/api/projects/:id/exports", async (c) => {

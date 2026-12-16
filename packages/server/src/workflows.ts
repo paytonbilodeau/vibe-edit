@@ -760,7 +760,7 @@ export async function exportDeliverable(
   id: string,
   job: JobContext,
   format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem",
-  opts: { channels?: "mono" | "stereo" } = {},
+  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone" } = {},
 ): Promise<string> {
   const { signal } = job;
   signal.throwIfAborted();
@@ -773,13 +773,14 @@ export async function exportDeliverable(
   // Outside the project's media routes, on the same volume as the final destination.
   const stage = await fs.mkdtemp(path.join(ctx.paths.home, ".export-"));
   const base = `${p.id}-${stamp()}-${path.basename(stage).slice(-6)}`;
-  const suffix = format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
+  const suffix = opts.preset ? `-${opts.preset}.mp4` : format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
   const dest = path.join(dir, base + suffix);
   const output = path.join(stage, base + suffix);
   let label = EXPORT_LABELS[format];
   let qaReport: QAReport | undefined;
   let loudness: unknown;
   let channelCount: number | undefined;
+  let copy: { audioOnly: boolean; channelCount: number; width: number | null; height: number | null; fps: number | null } | undefined;
   const runExport = (...args: string[]) => runEngine<{
     channels?: number; cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
@@ -855,6 +856,16 @@ export async function exportDeliverable(
       if (format === "fcpxml" && (!result.verification?.ok || !result.verification.clips)) throw new Error("FCPXML timeline check failed.");
       if ((format === "otio" || format === "edl") && !result.clips) throw new Error("The timeline has no clips.");
     }
+    if (opts.preset) {
+      const original = path.join(stage, "original.mp4");
+      await fs.rename(output, original);
+      const name = opts.preset === "review" ? "Review copy" : "Phone copy";
+      job.progress(95, name);
+      copy = await runEngine<NonNullable<typeof copy>>(ctx.paths, "review_copy",
+        [original, "--out", output, "--preset", opts.preset], line => job.log(line), {}, signal);
+      channelCount = copy.channelCount;
+      label = name + (copy.audioOnly ? " (audio only)" : "") + (qaReport?.passed === false ? " needs a fix" : " saved");
+    }
     if (format !== "prores_alpha_plates" && !await inspectDeliverable(output)) throw new Error("The export was empty.");
     channelCount ??= qaReport?.audioMetrics?.channels;
     await ctx.store.withProjectLock(id, async (current) => {
@@ -873,6 +884,7 @@ export async function exportDeliverable(
   const size = await fs.stat(dest).then((st) => (st.isFile() ? st.size : null)).catch(() => null);
   job.job.result = {
     outputPath: dest, filename: path.basename(dest), format, label, sizeBytes: size,
+    ...(copy ? { ...copy, preset: opts.preset, qaScope: "original" } : {}),
     ...(channelCount !== undefined ? { channelCount } : {}),
     ...(channelCount === 1 || channelCount === 2 ? { channels: channelCount === 1 ? "mono" : "stereo" }
       : opts.channels && channelCount === undefined ? { channels: opts.channels } : {}),

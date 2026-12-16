@@ -20,7 +20,7 @@ const flags: Record<string, string> = {
   clips: "out-dir cut count min-sec max-sec aspect / burn-subs",
   "render-html": "out width height fps duration / opaque",
   "render-blender": "out blend script start-frame end-frame fps / alpha",
-  qa: "mic",
+  qa: "mic", export: "preset",
   levels: "version", "even-levels": "out max-boost max-cut strength version",
   review: "ranges", "cut-words": "occurrence near words / keep", "cut-span": "from to / keep snap-words",
   tighten: "from to max-pause ranges / preview", fit: "seconds keep-first keep-last ranges / apply",
