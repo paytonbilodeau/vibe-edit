@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Info, Timer, Wind } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, SlidersHorizontal, Timer, Wind } from "lucide-react";
 import type { ProjectState } from "@vibe-edit/shared";
 import { api, timecode, useStudio } from "./studio";
 
@@ -32,11 +32,19 @@ interface FitResult {
   project?: ProjectState;
 }
 
+interface Levels {
+  phrases: number;
+  rangeP10P90Db: number;
+  stdevDb: number;
+  quietest: { start: number; levelDb: number }[];
+}
+
 const ICON = { fix: AlertTriangle, check: Info, info: Info } as const;
 
 /** Pre-export checks for the current cut: review list, tighten pauses near the playhead, fit to length. */
 export function CutChecks({ p, sourceTime, seek }: { p: ProjectState; sourceTime: number; seek: (srcSec: number) => void }) {
-  const { endpoint, run, busy, merge } = useStudio();
+  const { endpoint, run, busy, merge, launch } = useStudio();
+  const [levels, setLevels] = useState<Levels | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [tightened, setTightened] = useState<string>("");
   const [target, setTarget] = useState<string>("");
@@ -58,6 +66,9 @@ export function CutChecks({ p, sourceTime, seek }: { p: ProjectState; sourceTime
       if (res.project) merge(res.project);
       setFit(res);
     });
+
+  const measureLevels = () => run(async () => setLevels(await api<Levels>(endpoint("audio/levels"), "POST", {})));
+  const spreadNote = (db: number) => (db < 2 ? "already even" : db < 4 ? "worth evening" : "uneven, even it before the master");
 
   return (
     <div className="checks">
@@ -94,6 +105,31 @@ export function CutChecks({ p, sourceTime, seek }: { p: ProjectState; sourceTime
           <button type="button" disabled={busy || !p.cutRanges.length} onClick={() => void tightenHere(null)}>Whole cut</button>
         </div>
         {tightened && <p className="inset" role="status">{tightened}</p>}
+      </section>
+
+      <section className="checks-block">
+        <div className="between">
+          <strong><SlidersHorizontal size={13} /> Even levels</strong>
+          {levels && <small className="tag">spread {levels.rangeP10P90Db.toFixed(1)} dB</small>}
+        </div>
+        <div className="toolbar">
+          <button type="button" disabled={busy || !p.cutRanges.length} onClick={() => void measureLevels()}>Measure</button>
+          <button type="button" disabled={busy || !p.cutRanges.length} title="Ride each phrase toward one level; writes a new file to exports"
+            onClick={() => void run(() => launch(endpoint("audio/even-levels"), {}))}>Even levels</button>
+        </div>
+        {levels ? (
+          <>
+            <p className="inset" role="status">{levels.phrases} phrases, {spreadNote(levels.rangeP10P90Db)}.</p>
+            {levels.quietest.slice(0, 3).map((q, i) => (
+              <div key={i} className="check-item info">
+                <code>{timecode(q.start)}</code>
+                <span>Quiet phrase at {q.levelDb.toFixed(1)} dB (cut time)</span>
+              </div>
+            ))}
+          </>
+        ) : (
+          <p className="inset">Brings quiet asides up and loud bursts down, with each move in a pause. Run it before the master.</p>
+        )}
       </section>
 
       <section className="checks-block">

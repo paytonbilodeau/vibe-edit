@@ -1648,6 +1648,9 @@ html[data-keyboard="true"] *::before {
   padding: 6px 8px;
   border-radius: 6px;
 }
+div.check-item {
+  grid-template-columns: auto 1fr;
+}
 .check-item code {
   color: var(--muted);
 }
