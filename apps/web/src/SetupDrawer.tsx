@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Copy, Download, ExternalLink, FolderPlus, Play, Plug, RefreshCw, Wrench } from "lucide-react";
 import type { AiClientStatus, SetupReport, ToolCheckResult, ToolInstallPlan, ToolStatus } from "@vibe-edit/shared";
 import { JobBar, Sheet } from "./components";
 import { api, useStudio } from "./studio";
 import { installActivity } from "./format";
+import { atLogEnd, setupPreview, type SetupPlan } from "./setup";
 
 const WAIT = "Waiting for the current install to finish";
 
-export type SetupData = SetupReport;
+export type SetupData = SetupReport & { summary: { state?: "ready" | "sound_only" | "not_ready" } };
 
 const TABS = [
   { id: "core", label: "Core" },
@@ -40,6 +41,7 @@ interface Pending {
   key: string;
   title: string;
   lines: string[];
+  files?: string[];
   notes: string[];
   confirmLabel: string;
   run: () => Promise<unknown>;
@@ -77,22 +79,32 @@ function StatusPill({ status, label }: { status: string; label: string }) {
   return <span className={"setup-pill " + status}>{label}</span>;
 }
 
+function InstallLog({ lines }: { lines: string[] }) {
+  const ref = useRef<HTMLPreElement>(null);
+  // Keep the lines under the reader even when the server rotates its log.
+  const [paused, setPaused] = useState<string[] | null>(null);
+  useLayoutEffect(() => {
+    if (!paused && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [lines, paused]);
+  return (
+    <pre className="setup-log" ref={ref} aria-label="Install log" tabIndex={0}
+      onScroll={(e) => setPaused(atLogEnd(e.currentTarget) ? null : paused ?? lines)}>
+      {(paused ?? lines).join("\n")}
+    </pre>
+  );
+}
+
 export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v: boolean) => void }) {
   // Installs run as their own background job: they never block projects, and projects never block them.
   const { run, launch, setupJob, setupBusy: busy, id: projectId, error: actionError } = useStudio(),
     [report, setReport] = useState<SetupData>(),
     [tab, setTab] = useState<TabId>("core"),
     [pending, setPending] = useState<Pending | null>(null),
+    [planning, setPlanning] = useState(false),
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
     [starter, setStarter] = useState<{ dir: string; template: string; warnings: string[] } | null>(null),
     [revision, setRevision] = useState(0);
-  const logRef = useRef<HTMLPreElement>(null);
-  const logCount = setupJob?.logs.length ?? 0;
-  useEffect(() => {
-    const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [logCount]);
 
   useEffect(() => {
     let live = true;
@@ -107,7 +119,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
     return () => {
       live = false;
     };
-  }, [setupJob?.status, revision, onReady]);
+  }, [setupJob?.finishedAt, revision, onReady]);
 
   async function copy(text: string, what = "Copied") {
     await navigator.clipboard.writeText(text);
@@ -128,6 +140,27 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
       confirmLabel: "Run these commands",
       run: () => launch(`setup/tools/${t.id}/install`, { confirm: true, ...(method ? { method } : {}) }),
     });
+  }
+
+  async function askSetup() {
+    setPlanning(true);
+    setPending(null);
+    setMessage("");
+    setError("");
+    try {
+      const { plan } = await api<{ plan: SetupPlan }>("setup/run", "POST", {});
+      setPending({
+        key: "full",
+        title: "Setup preview",
+        ...setupPreview(plan),
+        confirmLabel: "Run setup",
+        run: () => launch("setup/run", { confirm: true }),
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPlanning(false);
+    }
   }
 
   async function askRecommended() {
@@ -174,17 +207,16 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
     return (
       <div className="setup-confirm" role="group" aria-label={pending.title}>
         <strong>{pending.title}</strong>
-        {pending.lines.map((l) => (
-          <code key={l}>{l}</code>
-        ))}
+        {pending.lines.map((l, i) => <code key={i}>{l}</code>)}
+        {pending.files?.map((file) => <code key={file}>{file}</code>)}
         {pending.notes.filter(Boolean).map((n) => (
           <small key={n}>{n}</small>
         ))}
         <div className="toolbar">
           <button
             className="primary"
-            disabled={busy && !pending.key.startsWith("connect-")}
-            title={busy && !pending.key.startsWith("connect-") ? WAIT : undefined}
+            disabled={busy || planning}
+            title={busy ? WAIT : undefined}
             onClick={() =>
               void run(async () => {
                 const p = pending;
@@ -288,7 +320,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
         {c.skillsDir && <small>Skills: {c.skillsInstalled ? "installed" : "not installed"} in {c.skillsDir}</small>}
         {!c.current && (
           <div className="toolbar">
-            <button onClick={() => void run(() => askConnect(c.id, c.name))}>
+            <button disabled={busy} title={busy ? WAIT : undefined} onClick={() => void run(() => askConnect(c.id, c.name))}>
               <Plug size={14} /> {c.configured ? "Update" : "Connect"}
             </button>
           </div>
@@ -303,8 +335,11 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
   const missingCore = report?.recommended.missing ?? [];
   const clients = [...(report?.clients ?? [])].sort((a, b) => Number(b.detected) - Number(a.detected));
   const detectedOpen = clients.filter((c) => c.detected && !c.current).length;
-  const starterResult =
-    setupJob?.status === "succeeded" ? (setupJob.result as { outputPath?: string; importedPath?: string } | undefined) : undefined;
+  const result = setupJob?.status === "succeeded" ? setupJob.result as {
+    outputPath?: string; importedPath?: string;
+    summary?: unknown; message?: string; sample?: { ok: boolean; message: string };
+  } | undefined : undefined;
+  const activity = busy && setupJob && installActivity(setupJob.logs);
 
   return (
     <Sheet title="Setup" close={close}>
@@ -312,7 +347,8 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
         <div className="between setup-summary">
           <span>
             <i className={"dot " + (report?.summary.ready ? "ready" : "")} />
-            {report ? (report.summary.ready ? "Ready to edit" : "Core tools missing") : "Checking this computer"}
+            {!report ? "Checking this computer" : report.summary.ready ? "Ready to edit"
+              : report.summary.state === "sound_only" ? "Sound only" : "Core tools missing"}
             {report && <small> {report.summary.ok} ready, {report.summary.missing} not installed</small>}
           </span>
           <button className="icon-button" aria-label="Check again" title="Check again" onClick={() => setRevision((v) => v + 1)}>
@@ -328,21 +364,18 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
         </div>
         {(error || actionError) && <p role="alert">{error || actionError}</p>}
         {message && <p role="status">{message}</p>}
-        {setupJob && setupJob.status !== "succeeded" && <JobBar job={setupJob} />}
-        {setupJob && busy && installActivity(setupJob.logs) && (
-          <small className="setup-activity" role="status">
-            {installActivity(setupJob.logs)}
-          </small>
-        )}
+        {setupJob && setupJob.status !== "succeeded" && <JobBar job={setupJob} compact />}
+        {activity && <small className="setup-activity" role="status">{activity}</small>}
         {setupJob && (busy || setupJob.status === "failed") && setupJob.logs.length > 0 && (
-          <pre className="setup-log" ref={logRef} aria-label="Install log">
-            {setupJob.logs.slice(-60).join("\n")}
-          </pre>
+          <InstallLog key={setupJob.id} lines={setupJob.logs} />
         )}
-        {busy && <small className="setup-wait">{WAIT}. Other installs unlock when it ends. You can close Setup and keep editing; the install keeps going.</small>}
-        {starterResult?.outputPath && (
+        {busy && <small className="setup-wait">Setup continues in the background. Close this panel to switch projects or keep editing.</small>}
+        {result?.summary != null && (
+          <p role="status">{result.sample?.ok === false ? result.sample.message : result.message}</p>
+        )}
+        {result?.outputPath && (
           <p role="status">
-            Plate ready: <code>{starterResult.importedPath ?? starterResult.outputPath}</code>
+            Plate ready: <code>{result.importedPath ?? result.outputPath}</code>
           </p>
         )}
         {!report && !error && <p>Checking installed tools...</p>}
@@ -354,13 +387,18 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
               <StatusPill status={missingCore.length ? "missing" : "ok"} label={missingCore.length ? `${missingCore.length} to install` : "Installed"} />
             </div>
             <p>{report.recommended.ids.map((i) => byId.get(i)?.name ?? i).join(", ")}</p>
-            {missingCore.length > 0 && (
-              <div className="toolbar">
-                <button className="primary" disabled={busy} title={busy ? WAIT : undefined} onClick={() => void run(askRecommended)}>
-                  <Download size={14} /> Install recommended
+            <p>Install missing tools, connect detected AI apps, add the core skills and try a sample cut.</p>
+            <div className="toolbar">
+              <button className="primary" disabled={busy || planning} title={busy ? WAIT : undefined} onClick={() => void askSetup()}>
+                <Wrench size={14} /> {planning ? "Checking setup..." : "Preview setup"}
+              </button>
+              {missingCore.length > 0 && (
+                <button disabled={busy || planning} title={busy ? WAIT : undefined} onClick={() => void run(askRecommended)}>
+                  <Download size={14} /> Install tools only
                 </button>
-              </div>
-            )}
+              )}
+            </div>
+            {confirmBox("full")}
             {confirmBox("recommended")}
           </article>
         )}
@@ -434,8 +472,8 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
               <div className="toolbar">
                 <button
                   className="primary"
-                  disabled={!detectedOpen}
-                  title={detectedOpen ? undefined : "Every app found on this computer is already connected"}
+                  disabled={busy || !detectedOpen}
+                  title={busy ? WAIT : detectedOpen ? undefined : "Every app found on this computer is already connected"}
                   onClick={() => void run(() => askConnect("detected", "every detected app"))}>
                   <Plug size={14} /> Connect detected ({detectedOpen})
                 </button>

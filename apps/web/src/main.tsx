@@ -97,15 +97,13 @@ function App() {
     }
   }, []);
   useEffect(() => {
+    if (setupBusy) return;
+    let live = true;
     api<SetupData>("setup/tools")
-      .then((d) =>
-        setReady(
-          d.tools.length > 0 &&
-            d.tools.filter((t) => t.required).every((t) => t.installed),
-        ),
-      )
-      .catch(() => setReady(false));
-  }, []);
+      .then((d) => live && setReady(d.summary.ready))
+      .catch(() => live && setReady(false));
+    return () => { live = false; };
+  }, [setupBusy]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -212,7 +210,7 @@ function App() {
             title={setupBusy ? (setupJob?.stageLabel || "Installing") : ready ? "All required tools are installed" : "Some required tools are missing"}
           >
             <i className={"dot " + (ready ? "ready" : "") + (setupBusy ? " working" : "")} />
-            <span>{setupBusy && setupJob ? `Installing ${Math.round(setupJob.progressPct)}%` : "Setup"}</span>
+            <span>{setupBusy && setupJob && sheet !== "setup" && sheet !== "history" ? `Setup ${Math.round(setupJob.progressPct)}%` : "Setup"}</span>
             <SlidersHorizontal size={14} />
           </button>
           <button

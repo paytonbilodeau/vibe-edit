@@ -117,7 +117,11 @@ function useStudioState() {
     setJobs((old) => {
       const key = jobKey(j);
       const prev = old[key];
-      if (prev?.id === j.id) return { ...old, [key]: j };
+      if (prev?.id === j.id) {
+        // A poll can arrive after the socket has already reported a later step.
+        if (key === SETUP_JOB && jobActive(j) && (!jobActive(prev) || j.progressPct < prev.progressPct)) return old;
+        return { ...old, [key]: j };
+      }
       if (!adopt && !(jobActive(j) && !jobActive(prev))) return old;
       return { ...old, [key]: j };
     });

@@ -387,6 +387,30 @@ describe("managed python environment", () => {
 });
 
 describe("setup routes", () => {
+  test("setup previews without a job and a second confirmation follows the same job", async () => {
+    const opts = { installs: false, clients: false, skills: false, sample: false };
+    const plan = await json<{ dryRun: boolean; plan: { launcher: string }; job?: unknown }>(
+      await send("POST", "/api/setup/run", opts),
+    );
+    assert.equal(plan.dryRun, true);
+    assert.equal(plan.job, undefined);
+    assert.ok(plan.plan.launcher.startsWith(paths.home));
+    const start = () => send("POST", "/api/setup/run", { ...opts, confirm: true });
+    const first = await start();
+    const second = await start();
+    assert.equal(first.status, 202);
+    assert.equal(second.status, 200);
+    const { job } = await json<{ job: JobStatus }>(first);
+    const duplicate = await json<{ job: JobStatus; alreadyRunning: boolean }>(second);
+    assert.equal(duplicate.alreadyRunning, true);
+    assert.equal(duplicate.job.id, job.id);
+    assert.equal(job.kind, "setup_tool");
+    assert.equal(job.projectId, "setup");
+    const done = await ctx.jobs.wait(job.id, 30_000);
+    assert.equal(done.progressPct, 100);
+    assert.equal(done.status, "succeeded", done.error);
+  });
+
   test("doctor report with groups, encoders, clients and prompt", async () => {
     const r = await json<{
       tools: Array<{ id: string; status: string; unlocks: string; group: string }>;
