@@ -6,6 +6,10 @@
  * table form used by Codex and Grok Build.
  */
 
+import { parseToml, TomlDate, tomlClone, tomlEqual, TomlError, type TomlDoc, type TomlTable } from "./setup-toml.js";
+
+export { TomlError };
+
 // ------------------------------------------------------------------------------------- JSONC
 
 export type JsonNode =
@@ -244,116 +248,107 @@ function tomlValue(v: string | boolean | string[]): string {
   return typeof v === "boolean" ? String(v) : tomlString(v);
 }
 
-function headerRe(table: string, name: string): RegExp {
-  const n = name.replace(/[-.]/g, (c) => `\\${c}`);
-  return new RegExp(`^\\s*\\[\\s*${table}\\s*\\.\\s*(?:"${n}"|'${n}'|${n})\\s*\\]\\s*(?:#.*)?$`);
+const isTable = (v: unknown): v is TomlTable =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof TomlDate);
+
+function entryOf(doc: TomlDoc, table: string, name: string): unknown {
+  const t = doc.value[table];
+  return isTable(t) ? t[name] : undefined;
 }
 
-/** Read `command` and `args` from an existing `[table.name]` block (single or multi-line values). */
-export function readTomlEntry(text: string, table: string, name: string): { command?: string; args?: string[]; enabled?: boolean } | null {
-  const lines = text.split(/\r?\n/);
-  const start = lines.findIndex((l) => headerRe(table, name).test(l));
-  if (start < 0) return null;
+function ownHeader(doc: TomlDoc, table: string, name: string) {
+  return doc.headers.find((h) => !h.array && h.path.length === 2 && h.path[0] === table && h.path[1] === name);
+}
+
+function pick(entry: unknown): { command?: string; args?: string[]; enabled?: boolean } {
+  if (!isTable(entry)) return {};
   const out: { command?: string; args?: string[]; enabled?: boolean } = {};
-  for (let k = start + 1; k < lines.length && !/^\s*\[/.test(lines[k]); k++) {
-    const m = /^\s*(command|args|enabled)\s*=\s*(.*)$/.exec(lines[k]);
-    if (!m) continue;
-    let raw = m[2];
-    if (m[1] === "args") {
-      while (!balanced(raw) && k + 1 < lines.length) raw += `\n${lines[++k]}`;
-    }
-    raw = stripTomlComment(raw);
-    try {
-      if (m[1] === "command") out.command = JSON.parse(raw.replace(/^'(.*)'$/, (_s, x: string) => JSON.stringify(x)));
-      else if (m[1] === "enabled") out.enabled = raw.trim() === "true";
-      else out.args = JSON.parse(raw.replace(/,\s*\]/, "]").replace(/'([^']*)'/g, (_s, x: string) => JSON.stringify(x)));
-    } catch {
-      /* leave unknown */
-    }
-  }
+  if (typeof entry.command === "string") out.command = entry.command;
+  if (Array.isArray(entry.args) && entry.args.every((a) => typeof a === "string")) out.args = entry.args as string[];
+  if (typeof entry.enabled === "boolean") out.enabled = entry.enabled;
   return out;
 }
 
-function balanced(s: string): boolean {
-  let depth = 0;
-  let inStr: string | null = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (inStr) {
-      if (c === "\\" && inStr === '"') i++;
-      else if (c === inStr) inStr = null;
-    } else if (c === '"' || c === "'") inStr = c;
-    else if (c === "#") break;
-    else if (c === "[") depth++;
-    else if (c === "]") depth--;
-  }
-  return depth <= 0;
-}
-
-function stripTomlComment(s: string): string {
-  let inStr: string | null = null;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (inStr) {
-      if (c === "\\" && inStr === '"') i++;
-      else if (c === inStr) inStr = null;
-    } else if (c === '"' || c === "'") inStr = c;
-    else if (c === "#") return s.slice(0, i).trim();
-  }
-  return s.trim();
+/** `command`, `args` and `enabled` of `[table.name]`, or null when there is no entry. Throws TomlError on invalid TOML. */
+export function readTomlEntry(text: string, table: string, name: string): { command?: string; args?: string[]; enabled?: boolean } | null {
+  const entry = entryOf(parseToml(text), table, name);
+  return entry === undefined ? null : pick(entry);
 }
 
 /**
- * Create or update `[table.name]` with command and args. Other keys in the table (env subtables,
- * timeouts) and every other table are kept. A disabled entry is switched back on.
+ * Create or update `[table.name]` with command and args. Only those values change, in place: other keys in the
+ * table (env subtables, timeouts), comments and every other table stay byte for byte. A disabled entry is switched
+ * back on. The result is parsed again and compared with the original; any other difference, an invalid file or a
+ * form this editor does not change (an inline or dotted entry) throws TomlError and nothing should be written.
  */
 export function upsertTomlTable(text: string, table: string, name: string, entry: TomlEntry): UpsertResult {
-  const previous = readTomlEntry(text, table, name);
+  const doc = parseToml(text);
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const lines = text.length ? text.split(/\r?\n/) : [];
-  const start = lines.findIndex((l) => headerRe(table, name).test(l));
-  if (start < 0) {
+  const current = entryOf(doc, table, name);
+  const previous = current === undefined ? null : pick(current);
+  let next: string;
+  if (current === undefined) {
+    const parent = doc.value[table];
+    if (parent !== undefined && !isTable(parent)) throw new TomlError(`${table} is not a table, so ${name} cannot be added`);
     const n = /^[A-Za-z0-9_-]+$/.test(name) ? name : tomlString(name);
     const block = [`[${table}.${n}]`, `command = ${tomlValue(entry.command)}`, `args = ${tomlValue(entry.args)}`,
       ...Object.entries(entry.extra ?? {}).map(([k, v]) => `${k} = ${tomlValue(v)}`)];
     const body = text.replace(/\s+$/, "");
-    const next = `${body}${body ? `${eol}${eol}` : ""}${block.join(eol)}${eol}`;
-    return { text: next, changed: true, previous: null };
-  }
-  const same = previous?.command === entry.command && JSON.stringify(previous?.args) === JSON.stringify(entry.args) &&
-    previous?.enabled !== false;
-  if (same) return { text, changed: false, previous };
-  let end = start + 1;
-  while (end < lines.length && !/^\s*\[/.test(lines[end])) end++;
-  const section = lines.slice(start + 1, end);
-  const kept: string[] = [];
-  for (let k = 0; k < section.length; k++) {
-    const m = /^\s*(command|args|enabled)\s*=\s*(.*)$/.exec(section[k]);
-    if (!m) {
-      kept.push(section[k]);
-      continue;
+    next = `${body}${body ? `${eol}${eol}` : ""}${block.join(eol)}${eol}`;
+  } else {
+    const header = ownHeader(doc, table, name);
+    if (!header || !isTable(current)) {
+      throw new TomlError(`${name} is defined inline or with dotted keys, which this editor cannot change`);
     }
-    if (m[1] === "args") {
-      let raw = m[2];
-      while (!balanced(raw) && k + 1 < section.length) raw += section[++k];
+    if (("command" in current && typeof current.command !== "string") || ("args" in current && !Array.isArray(current.args))) {
+      throw new TomlError(`${name} has a command or args this editor cannot change`);
     }
-    if (m[1] === "enabled") kept.push(section[k].replace(/=\s*false/, "= true"));
+    const own = doc.pairs.filter((p) => p.header === header && p.key.length === 1);
+    const find = (k: string) => own.find((p) => p.key[0] === k);
+    const edits: Array<{ start: number; end: number; text: string }> = [];
+    const insert: string[] = [];
+    const set = (k: "command" | "args", want: string | string[]) => {
+      const pair = find(k);
+      if (!pair) insert.push(`${k} = ${tomlValue(want)}`);
+      else if (!tomlEqual(current[k], want)) edits.push({ start: pair.valueStart, end: pair.valueEnd, text: tomlValue(want) });
+    };
+    set("command", entry.command);
+    set("args", entry.args);
+    const enabled = find("enabled");
+    if (enabled && current.enabled !== true) edits.push({ start: enabled.valueStart, end: enabled.valueEnd, text: "true" });
+    if (insert.length) {
+      const lead = text.slice(0, header.end).endsWith("\n") ? "" : eol;
+      edits.push({ start: header.end, end: header.end, text: `${lead}${insert.join(eol)}${eol}` });
+    }
+    if (!edits.length) return { text, changed: false, previous };
+    next = text;
+    for (const e of edits.sort((a, b) => b.start - a.start)) next = next.slice(0, e.start) + e.text + next.slice(e.end);
   }
-  const fresh = [`command = ${tomlValue(entry.command)}`, `args = ${tomlValue(entry.args)}`];
-  const next = [...lines.slice(0, start + 1), ...fresh, ...kept, ...lines.slice(end)];
-  return { text: next.join(eol), changed: true, previous };
+  // Prove that only our values changed.
+  let check: TomlDoc;
+  try {
+    check = parseToml(next);
+  } catch (err) {
+    throw new TomlError(`the edited file would not be valid TOML (${(err as Error).message})`);
+  }
+  const expected = tomlClone(doc.value);
+  const parent = (expected[table] ??= {}) as TomlTable;
+  const ours = (parent[name] ??= {}) as TomlTable;
+  ours.command = entry.command;
+  ours.args = [...entry.args];
+  if (current === undefined) for (const [k, v] of Object.entries(entry.extra ?? {})) ours[k] = v;
+  else if ("enabled" in ours) ours.enabled = true;
+  if (!tomlEqual(check.value, expected)) throw new TomlError("the edit would change other settings");
+  return { text: next, changed: true, previous };
 }
 
-/** True when `[table]` holds an inline `name = { ... }` definition we cannot edit safely. */
+/** True when `[table]` holds `name` in a form other than its own `[table.name]` table (inline or dotted keys). */
 export function hasInlineTomlEntry(text: string, table: string, name: string): boolean {
-  const lines = text.split(/\r?\n/);
-  const n = name.replace(/[-.]/g, (c) => `\\${c}`);
-  const dotted = new RegExp(`^\\s*${table}\\s*\\.\\s*(?:"${n}"|${n})\\s*=`);
-  if (lines.some((l) => dotted.test(l))) return true;
-  const tableStart = lines.findIndex((l) => new RegExp(`^\\s*\\[\\s*${table}\\s*\\]`).test(l));
-  if (tableStart < 0) return false;
-  const key = new RegExp(`^\\s*(?:"${n}"|${n})\\s*=`);
-  for (let k = tableStart + 1; k < lines.length && !/^\s*\[/.test(lines[k]); k++) if (key.test(lines[k])) return true;
-  return false;
+  let doc: TomlDoc;
+  try {
+    doc = parseToml(text);
+  } catch {
+    return false;
+  }
+  return entryOf(doc, table, name) !== undefined && !ownHeader(doc, table, name);
 }
-
