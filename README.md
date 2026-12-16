@@ -28,7 +28,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/studio-hero.png" width="100%" alt="Vibe Edit Studio with the video player, safe-zone guides, waveform timeline and cut list." />
+  <img src="assets/readme/studio-hero.png" width="100%" alt="Vibe Edit Studio reviewing a cut: the player, the cut list with play and put back controls, and the source waveform with each cut marked." />
 </p>
 
 ## Three ways to use it
