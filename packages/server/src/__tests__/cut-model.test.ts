@@ -182,16 +182,20 @@ describe("routes", () => {
     });
     const cut = await send("POST", `/api/projects/${project.id}/cuts/words`, { phrase: "the long pause" });
     assert.equal(cut.status, 200, await cut.clone().text());
-    const body = (await cut.json()) as { project: ProjectState; span: { text: string } };
+    const body = (await cut.json()) as { project: ProjectState; span: { text: string; srcStart: number; srcEnd: number } };
     assert.equal(body.span.text, "the long pause");
     const kept = body.project.cutRanges.filter((x) => x.kept);
     assert.equal(kept.length, 2);
     assert.ok(body.project.cutsPending);
     const removed = body.project.cutRanges.find((x) => !x.kept && x.reason === "trim")!;
     assert.match(removed.text ?? "", /the long pause/);
+    // The quiet midpoints (1.65 and 2.85) land halfway between frames at 30 fps.
+    assert.deepEqual([removed.srcStart, removed.srcEnd], [1.666667, 2.833333]);
+    assert.deepEqual([body.span.srcStart, body.span.srcEnd], [removed.srcStart, removed.srcEnd]);
 
     const back = await send("POST", `/api/projects/${project.id}/cuts/words`, { startWord: 3, endWord: 5, keep: true });
-    const after = (await back.json()) as { project: ProjectState };
+    const after = (await back.json()) as { project: ProjectState; span: typeof body.span };
+    assert.deepEqual([after.span.srcStart, after.span.srcEnd], [1.633333, 2.866667]);
     const total = after.project.cutRanges.filter((x) => x.kept).reduce((s, x) => s + x.duration, 0);
     assert.ok(Math.abs(total - 4.45) < 1e-6);
 

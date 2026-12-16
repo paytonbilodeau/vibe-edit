@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { WordTiming } from "@vibe-edit/shared";
-import { dropTarget, findQuote, importSummary, markedAt, parseNotesFile, placeNote, previewReason, splitByCut, versionNames } from "../src/notesImport.ts";
+import { dropTarget, findQuote, importSummary, levelsLock, markedAt, parseNotesFile, placeNote, previewReason, splitByCut, versionNames } from "../src/notesImport.ts";
 
 const vibeNote = {
   format: "vibe-note",
@@ -98,6 +98,11 @@ test("a file made on a different video warns about its name and length before pl
   const { mine, warnings } = splitByCut(parsed, { names: ["Other-v1.mp4"], label: "v1", durationSec: 20 });
   assert.equal(mine.length, 1);
   assert.deepEqual(warnings, ["These notes name Talk-v3.mp4. The open cut is v1.", "The notes cover 40s. This cut lasts 20s."]);
+});
+
+test("Even levels is available only for the active version", () => {
+  assert.equal(levelsLock("v3", "v3"), undefined);
+  assert.equal(levelsLock("v1", "v3"), "Previewing v1. Even levels uses the active version v3. Go back to v3 first.");
 });
 
 test("while an older version is previewed, a dropped notes file is refused with one line", () => {

@@ -48,6 +48,10 @@ export function previewReason(shownId: string, activeId: string, what: string): 
   return `Previewing ${shownId}. ${what} the active version ${activeId}. Go back to ${activeId} first.`;
 }
 
+export function levelsLock(shownId: string, activeId: string): string | undefined {
+  return shownId === activeId ? undefined : previewReason(shownId, activeId, "Even levels uses");
+}
+
 /** Which version a dropped notes file attaches to, or why it cannot attach right now. */
 export function dropTarget(
   p: Pick<ProjectState, "activeVersionId" | "versions">,

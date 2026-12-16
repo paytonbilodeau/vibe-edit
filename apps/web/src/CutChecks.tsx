@@ -36,7 +36,7 @@ interface FitResult {
 const ICON = { fix: AlertTriangle, check: Info, info: Info } as const;
 
 /** Pre-export checks for the current cut: review list, tighten pauses near the playhead, fit to length. */
-export function CutChecks({ p, sourceTime, seek }: { p: ProjectState; sourceTime: number; seek: (srcSec: number) => void }) {
+export function CutChecks({ p, sourceTime, seek, levelsReason }: { p: ProjectState; levelsReason?: string; sourceTime: number; seek: (srcSec: number) => void }) {
   const { endpoint, run, busy, merge, launch } = useStudio();
   const [levels, setLevels] = useState<LevelsReport | null>(null);
   const [review, setReview] = useState<Review | null>(null);
@@ -104,18 +104,18 @@ export function CutChecks({ p, sourceTime, seek }: { p: ProjectState; sourceTime
       <section className="checks-block">
         <div className="between">
           <strong><SlidersHorizontal size={13} /> Even levels</strong>
-          {levels && levelView && (
+          {!levelsReason && levels && levelView && (
             <small className={"tag" + (levelView.even ? "" : " warn-tag")}>
               {levelView.even ? "even" : `${levels.rangeP10P90Db.toFixed(1)} dB apart`}
             </small>
           )}
         </div>
         <div className="toolbar">
-          <button type="button" disabled={busy || !p.cutRanges.length} onClick={() => void measureLevels()}>Measure</button>
-          <button type="button" disabled={busy || !p.cutRanges.length} title="Ride each phrase toward one level; writes a new file to exports"
+          <button type="button" disabled={busy || !p.cutRanges.length || !!levelsReason} title={levelsReason} onClick={() => void measureLevels()}>Measure</button>
+          <button type="button" disabled={busy || !p.cutRanges.length || !!levelsReason} title={levelsReason ?? "Save a copy with even phrase levels in exports"}
             onClick={() => void run(() => launch(endpoint("audio/even-levels"), {}))}>Even levels</button>
         </div>
-        {levelView ? (
+        {levelsReason ? <p className="inset" role="status">{levelsReason}</p> : levelView ? (
           <>
             <p className={"inset" + (levelView.even ? " ok-line" : "")} role="status">
               {levelView.even && <CheckCircle2 size={14} />} {levelView.summary}

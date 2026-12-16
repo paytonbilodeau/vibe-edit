@@ -172,6 +172,16 @@ export function applySpan(
   words: WordTiming[] = [],
   opts: { fps?: number } = {},
 ): CutRange[] {
+  return applySpanWithBounds(ranges, span, words, opts).ranges;
+}
+
+/** Include the actual frame edges so a caller can report the exact span it applied. */
+export function applySpanWithBounds(
+  ranges: CutRange[],
+  span: { srcStart: number; srcEnd: number; kept: boolean },
+  words: WordTiming[] = [],
+  opts: { fps?: number } = {},
+) {
   if (!ranges.length) throw new Error("This project has no cut yet. Make the first cut first.");
   const list = [...ranges].sort((a, b) => a.srcStart - b.srcStart);
   const lo = list[0].srcStart;
@@ -276,7 +286,7 @@ export function applySpan(
     x.recStart = Number(rec.toFixed(6));
     if (x.kept) rec += x.duration;
   }
-  return assignDecisions(cleaned);
+  return { ranges: assignDecisions(cleaned), srcStart: Number(start.toFixed(6)), srcEnd: Number(end.toFixed(6)) };
 }
 
 /**

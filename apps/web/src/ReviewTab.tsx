@@ -14,7 +14,7 @@ import { ignoreShortcut } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
 import { frameTimecode, levelText, versionTitle } from "./format";
 import { captionTimingText, qaFix } from "./finish";
-import { previewReason } from "./notesImport";
+import { levelsLock, previewReason } from "./notesImport";
 
 /** What the join check returns for each place two kept pieces meet. */
 interface JoinCheck {
@@ -476,7 +476,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           </header>
           <div className="side-scroll">
             {sideMode === "checks" ? (
-              <CutChecks p={p} sourceTime={currentSource} seek={(srcSec) => seek(srcSec)} />
+              <CutChecks p={p} levelsReason={levelsLock(shown.id, version.id)} sourceTime={currentSource} seek={(srcSec) => seek(srcSec)} />
             ) : sideMode === "transcript" ? (
               <TranscriptPanel
                 project={p}

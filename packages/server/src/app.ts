@@ -17,7 +17,7 @@ import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
-import { applySpan, sameCut, snapSpanToWords, wordSpanFor } from "./cut-span.js";
+import { applySpan, applySpanWithBounds, sameCut, snapSpanToWords, wordSpanFor } from "./cut-span.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -374,7 +374,9 @@ export function createApp(ctx: AppContext): Hono {
       let ranges;
       try {
         picked = wordSpanFor(proj.words ?? [], q);
-        ranges = applySpan(proj.cutRanges, { srcStart: picked.srcStart, srcEnd: picked.srcEnd, kept: q.keep ?? false }, proj.words);
+        const applied = applySpanWithBounds(proj.cutRanges, { ...picked, kept: q.keep ?? false }, proj.words, { fps: proj.sourceFps });
+        ranges = applied.ranges;
+        picked = { ...picked, srcStart: applied.srcStart, srcEnd: applied.srcEnd };
       } catch (e) {
         throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
       }
