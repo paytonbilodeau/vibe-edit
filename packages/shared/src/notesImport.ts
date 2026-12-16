@@ -175,15 +175,14 @@ export interface Placement {
 }
 
 /**
- * Where a note lands on the active version: at its quote when the transcript has it (the
- * match closest to the note's time wins), otherwise at its time, clamped to the video.
+ * Keep the marked time on the same timeline. After a recut, prefer the nearest matching quote.
  */
 export function placeNote(
   note: ParsedNote,
-  opts: { words: WordTiming[]; durationSec: number; toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
+  opts: { words: WordTiming[]; durationSec: number; sameTimeline?: boolean; toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
 ): Placement {
   const span = note.endSec !== undefined ? note.endSec - note.atSec : undefined;
-  if (note.quote && opts.words.length) {
+  if (!opts.sameTimeline && note.quote && opts.words.length) {
     const hits = findQuote(opts.words, note.quote).filter(opts.isKept).filter(s => opts.toOutput(s) <= opts.durationSec);
     if (hits.length) {
       const best = hits.map(opts.toOutput).sort((a, b) => Math.abs(a - note.atSec) - Math.abs(b - note.atSec))[0];

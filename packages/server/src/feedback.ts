@@ -28,8 +28,10 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
     const compared = parsed.compare?.name && names.has(parsed.compare.name) && !names.has(parsed.mediaName ?? "");
     const name = compared ? parsed.compare?.name : parsed.mediaName;
     const duration = compared ? parsed.compare?.durationSec : parsed.durationSec;
-    if (name && !names.has(name)) warnings.push(`These notes name ${name}. The open cut is ${media(p, v).name}.`);
-    if (duration !== undefined && Math.abs(duration - v.durationSec) > 0.05)
+    const differentName = !!name && !names.has(name);
+    const differentLength = duration !== undefined && Math.abs(duration - v.durationSec) > 0.05;
+    if (differentName) warnings.push(`These notes name ${name}. The open cut is ${media(p, v).name}.`);
+    if (differentLength)
       warnings.push(`The notes cover ${duration}s. This cut lasts ${v.durationSec}s.`);
     const cuts = v.cutMap?.removedSpans ?? [];
     for (const n of parsed.notes) {
@@ -39,12 +41,12 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
         continue;
       }
       const at = placeNote(n, {
-        durationSec: v.durationSec, words: p.words,
+        durationSec: v.durationSec, words: p.words, sameTimeline: !differentName && !differentLength,
         isKept: s => !cuts.some(c => s >= c.atOriginalSec && s < c.atOriginalSec + c.removedSec),
         toOutput: s => s - cuts.reduce((total, c) => total + Math.max(0, Math.min(c.removedSec, s - c.atOriginalSec)), 0),
       });
       const markedAtSec = n.markedAtSec === undefined ? undefined :
-        Math.max(0, Math.min(v.durationSec, n.markedAtSec + at.atSec - n.atSec));
+        Math.max(0, Math.min(v.durationSec, n.markedAtSec + (at.atSec - n.atSec)));
       const note: FeedbackNote = {
         id: `n-${randomUUID().slice(0, 8)}`, versionId: v.id, tab: p.cutLocked ? "motion" : "review",
         createdAt: new Date().toISOString(), timestampSec: at.atSec,
@@ -86,11 +88,13 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
     }
     rows.push({
       id: n.id, atSec: n.timestampSec, endSec: n.endTimestampSec, markedAtSec: n.markedAtSec,
-      frame: n.frame, sourceCut: n.sourceCut, category: n.category, text: n.text, quote: n.spokenQuote,
+      frame: n.frame, category: n.category, text: n.text, quote: n.spokenQuote,
       resolved: Boolean(n.resolvedInVersion), author: n.author, rule: n.rule ?? n.bikeMethod, frameImage,
       marks: n.marks.map(({ kind, points, color }) => ({ kind, points, color })),
     });
   }
+  // All exported rows use this version's clock. Only a different cut can remain the comparison.
+  const compare = notes.find(n => n.compare && (!n.sourceCut || n.sourceCut !== n.compare.name))?.compare;
   return { format: "vibe-note", version: 1, source: { app: "Vibe Edit", exportedAt: new Date().toISOString() },
-    media: media(p, v), compare: notes.find(n => n.compare)?.compare, notes: rows };
+    media: media(p, v), compare, notes: rows };
 }

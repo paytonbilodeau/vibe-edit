@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import type { AudioMetrics, MotionBeat } from "@vibe-edit/shared";
 import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
+import { exportNotes, importFeedback } from "../feedback.js";
 import { exportDeliverable, renderMotion } from "../workflows.js";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-version-test-"));
@@ -222,4 +223,40 @@ test("re-export checks the staged bytes, keeps warnings and rejects a changed ob
   assert.equal(invalid.status, "failed");
   assert.match(invalid.error ?? "", /checksum mismatch/);
   assert.equal(readdirSync(path.join(store.dir(id), "exports")).length, 3);
+});
+
+test("a comparison note returns on the exported primary timeline", async () => {
+  const id = await project();
+  await store.addVersion(id, { filePath: a, stage: "locked_master", title: "Master" });
+  const imported = await importFeedback(store, id, {
+    format: "vibe-note", version: 1, media: { name: "old.mp4" }, compare: { name: "Master", durationSec: 1 },
+    notes: [{ text: "Check this", sourceCut: "Master", atSec: 0.55, markedAtSec: 0.57 }],
+  });
+  assert.equal(imported.added, 1);
+  const doc = await exportNotes(store, imported.project);
+  const reimported = await importFeedback(store, id, doc);
+  assert.equal(reimported.added, 1);
+  assert.equal(reimported.otherCut.length, 0);
+  assert.equal(doc.compare, undefined);
+  assert.ok(!("sourceCut" in doc.notes[0]));
+  assert.equal(reimported.project.notes.at(-1)?.markedAtSec, 0.57);
+});
+
+test("matching media keeps the marked frame and a recut follows the quote", async () => {
+  const id = await project();
+  await store.addVersion(id, { filePath: a, stage: "locked_master", title: "Master" });
+  await store.update(id, p => {
+    p.words = [{ word: "hello", start: 0.25, end: 0.4 }, { word: "world", start: 0.4, end: 0.7 }];
+  });
+  for (const durationSec of [1, 1.5]) {
+    const result = await importFeedback(store, id, {
+      format: "vibe-note", version: 1, media: { name: "Master", durationSec },
+      notes: [{ text: "Move this", quote: "hello world", atSec: 0.55, markedAtSec: 0.57, endSec: 0.7 }],
+    });
+    const n = result.project.notes.at(-1)!;
+    const same = durationSec === 1;
+    assert.deepEqual([result.byQuote, n.timestampSec, n.frame], same ? [0, 0.55, 17] : [1, 0.25, 8]);
+    assert.ok(Math.abs(n.markedAtSec! - (same ? 0.57 : 0.27)) < 1e-9);
+    assert.ok(Math.abs(n.endTimestampSec! - (same ? 0.7 : 0.4)) < 1e-9);
+  }
 });
