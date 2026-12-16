@@ -1079,20 +1079,28 @@ class BrandIconTests(unittest.TestCase):
                 b'<link rel="apple-touch-icon" href="/touch.png" sizes="192x192">'
                 b'<link rel="icon" type="image/svg+xml" href="/logo.svg"></head></html>')
         plain = b'<html><head><link rel="shortcut icon" href="/favicon-32.png"></head></html>'
-        cls.server = Server({
-            "/icons/nodedotjs.svg": lambda h: send(h, cls.SVG, "image/svg+xml"),
-            "/vector/": lambda h: send(h, page, "text/html"),
-            "/logo.svg": lambda h: send(h, cls.SVG, "image/svg+xml"),
-            "/touch.png": lambda h: send(h, big, "image/png"),
-            "/favicon-32.png": lambda h: send(h, small, "image/png"),
-            "/plain/": lambda h: send(h, plain, "text/html"),
-        })
-        os.environ["VIBE_SIMPLE_ICONS_URLS"] = f"{cls.server.url}/icons/{{slug}}.svg"
+        fixtures = {
+            "/nodedotjs/3c873a": (cls.SVG, "image/svg+xml"),
+            "/vector/": (page, "text/html"),
+            "/logo.svg": (cls.SVG, "image/svg+xml"),
+            "/touch.png": (big, "image/png"),
+            "/favicon-32.png": (small, "image/png"),
+            "/plain/": (plain, "text/html"),
+        }
+
+        def fetch(url, *args):
+            item = fixtures.get(urlparse(url).path)
+            if not item:
+                raise EngineError("No icon")
+            return item[0], url, item[1]
+
+        cls.site = "https://example.org"
+        icons = mock.patch.object(sources, "_fetch", side_effect=fetch)
+        icons.start()
+        cls.addClassCleanup(icons.stop)
 
     @classmethod
     def tearDownClass(cls) -> None:
-        os.environ.pop("VIBE_SIMPLE_ICONS_URLS", None)
-        cls.server.close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_slug_rules(self) -> None:
@@ -1111,14 +1119,14 @@ class BrandIconTests(unittest.TestCase):
         self.assertFalse(res["needsReview"])
 
     def test_falls_back_to_the_sites_vector_icon(self) -> None:
-        res = sources.brand_icon("Unknown Brand", self.tmp / "b", site=f"{self.server.url}/vector/")
+        res = sources.brand_icon("Unknown Brand", self.tmp / "b", site=f"{self.site}/vector/")
         self.assertEqual(res["source"], "site-icon")
         self.assertTrue(res["vector"], res)
         self.assertTrue(res["path"].endswith(".svg"))
         self.assertTrue(res["needsReview"])
 
     def test_small_site_icon_is_flagged(self) -> None:
-        res = sources.brand_icon("Unknown Brand", self.tmp / "c", site=f"{self.server.url}/plain/")
+        res = sources.brand_icon("Unknown Brand", self.tmp / "c", site=f"{self.site}/plain/")
         self.assertFalse(res["vector"])
         self.assertTrue(res["lowResolution"])
         self.assertIn("32x32", res["note"])

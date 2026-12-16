@@ -88,9 +88,6 @@ before(async () => {
     } else if (u.pathname === "/photo.png" || u.pathname === "/thumb.png") {
       rs.writeHead(200, { "Content-Type": "image/png", "Content-Length": pngBytes.length });
       rs.end(pngBytes);
-    } else if (u.pathname === "/icons/nodedotjs.svg") {
-      rs.writeHead(200, { "Content-Type": "image/svg+xml" });
-      rs.end('<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h24v24H0z"/></svg>');
     } else if (u.pathname === "/page") {
       rs.writeHead(200, { "Content-Type": "text/html" });
       rs.end("<!DOCTYPE html><html><head><title>Test Page</title></head><body>Hi</body></html>");
@@ -117,7 +114,6 @@ before(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.env.VIBE_YTDLP = path.join(tmp, "no-yt-dlp");
   process.env.VIBE_COMMONS_API = `${base}/w/api.php`;
-  process.env.VIBE_SIMPLE_ICONS_URLS = `${base}/icons/{slug}.svg`;
 
   const created = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Sources", sourceVideoPath: clip }));
   projectId = created.project.id;
@@ -213,7 +209,19 @@ describe("links", () => {
   });
 
   test("brand icon comes back as a vector with its license", async () => {
-    const res = await send("POST", `/api/projects/${projectId}/assets/brand-icon`, { name: "Node.js", color: "#3c873a" });
+    const python = script("icon-fixture", [
+      "import os, sys",
+      "if sys.argv[1:3] != ['-m', 'engine.sources']:",
+      "    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])",
+      "from engine import sources",
+      "sources._fetch = lambda url: (b'<svg viewBox=\"0 0 24 24\"><path d=\"M0 0h24v24H0z\"/></svg>', url, 'image/svg+xml')",
+      "sys.argv = sys.argv[2:]",
+      "sources.main()",
+    ].join("\n"));
+    const icons = createApp(createContext({ ...paths, python }, 4323));
+    const res = await icons.request(`/api/projects/${projectId}/assets/brand-icon`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Node.js", color: "#3c873a" }),
+    });
     assert.equal(res.status, 201);
     const { asset, vector } = await json<{ asset: Asset; vector: boolean }>(res);
     assert.equal(vector, true);

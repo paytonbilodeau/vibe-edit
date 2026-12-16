@@ -403,6 +403,9 @@ export async function downloadBrandIcon(
       attributionPath: string; needsReview: boolean; note?: string; width?: number | null; height?: number | null;
       lowResolution?: boolean;
     }>(ctx.paths, "sources", args);
+    if (!res.vector && ((res.width ?? 0) <= 0 || (res.height ?? 0) <= 0)) {
+      throw new Error("The icon has no readable size. Choose another image.");
+    }
     const { asset } = await addAsset(ctx, id, {
       path: res.path, mode: "move", kind: "image", source: "brand-icon", sourceUrl: res.sourceUrl, license: res.license,
       attribution: res.attribution, needsReview: res.needsReview, note: res.note,

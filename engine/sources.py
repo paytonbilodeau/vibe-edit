@@ -19,12 +19,15 @@ from __future__ import annotations
 import argparse
 import email.message
 import html
+import http.client
 import http.cookiejar
+import ipaddress
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -33,6 +36,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -99,6 +103,8 @@ def sniff(path: Path) -> tuple[str | None, str | None]:
         return "image", ".png"
     if head.startswith(b"\xff\xd8\xff"):
         return "image", ".jpg"
+    if head[:4] == b"\x00\x00\x01\x00":
+        return "image", ".ico"
     if head[:6] in (b"GIF87a", b"GIF89a"):
         return "image", ".gif"
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
@@ -163,6 +169,8 @@ def probe_asset(path: Path, kind_hint: str | None = None) -> dict[str, Any]:
             info = probe(path)
         except EngineError as exc:
             raise EngineError(f"FFmpeg cannot read this {kind} file: {str(exc).splitlines()[0]}") from exc
+        if kind == "image" and (not info.get("width") or not info.get("height")):
+            raise EngineError("The image has no readable size. Choose another file.")
         if kind == "video" and not info.get("hasVideo"):
             kind = "audio" if info.get("hasAudio") else kind
         if kind in ("video", "audio") and not (info.get("hasVideo") or info.get("hasAudio")):
@@ -957,17 +965,83 @@ def simple_icons_slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", s)
 
 
+def _public_address(address: str) -> None:
+    ip = ipaddress.ip_address(address)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local:
+        raise EngineError("Icons need a public web address. Choose a public site.")
+
+
+def _icon_url(url: str) -> urllib.parse.SplitResult:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").rstrip(".")
+        if (parsed.scheme not in ("http", "https") or not host or parsed.username is not None
+                or parsed.port == 0 or "%" in host or "\\" in host or _host_is(host, "localhost", "local")):
+            raise ValueError
+    except ValueError as exc:
+        raise EngineError("Use a public HTTP or HTTPS site for the icon.") from exc
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass  # Hostnames are checked when the socket connects.
+    else:
+        _public_address(host)
+    return parsed
+
+
+def _icon_socket(address: tuple[str, int], timeout: float, source_address: Any = None) -> socket.socket:
+    # Connect to the exact address checked here. The original host stays in the HTTP and TLS handshake.
+    addresses = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+    for *_, target in addresses:
+        _public_address(target[0])
+    error = OSError("No address for this site")
+    for family, kind, proto, _, target in addresses:
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(timeout)
+            sock.connect(target)
+            return sock
+        except OSError as exc:
+            sock.close()
+            error = exc
+    raise error
+
+
 def _fetch(url: str, max_bytes: int = ICON_MAX_BYTES, timeout: float = 20.0) -> tuple[bytes, str, str]:
-    with _open(_opener(), url, timeout) as resp:
-        data = resp.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise EngineError(f"{urllib.parse.urlparse(url).hostname} sent a file over {max_bytes // 1024 // 1024} MB")
-        return data, resp.geturl(), (resp.headers.get("Content-Type") or "").lower()
+    for _ in range(6):
+        parsed = _icon_url(url)
+        connection = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+        conn = connection(parsed.hostname, parsed.port, timeout=timeout)
+        conn._create_connection = _icon_socket
+        try:
+            resource = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+            conn.request("GET", resource, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
+            response = conn.getresponse()
+            if response.status in (301, 302, 303, 307, 308) and (location := response.getheader("Location")):
+                url = urllib.parse.urljoin(url, location)
+                continue
+            if response.status != 200:
+                raise EngineError(f"Icon download failed with HTTP {response.status}.")
+            data = response.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise EngineError(f"{parsed.hostname} sent a file over {max_bytes // 1024 // 1024} MB")
+            return data, url, (response.getheader("Content-Type") or "").lower()
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise EngineError(f"Could not read the icon from {parsed.hostname}. Try another site.") from exc
+        finally:
+            conn.close()
+    raise EngineError("Too many icon redirects. Try another site.")
 
 
 def _is_svg(data: bytes) -> bool:
-    head = data[:4096].lstrip().lower()
-    return head.startswith((b"<svg", b"<?xml", b"<!--", b"<!doctype svg")) and b"<svg" in head
+    if b"<svg" not in data[:4096].lower():
+        return False
+    try:
+        return ET.fromstring(data).tag in ("svg", "{http://www.w3.org/2000/svg}svg")
+    except (ET.ParseError, ValueError, LookupError):
+        return False
 
 
 def _hex_color(color: str | None) -> str:
@@ -1042,24 +1116,31 @@ def _icon_score(link: dict[str, str]) -> float:
     return 180 if "apple-touch-icon" in rel else 32
 
 
-def _raster_size(path: Path) -> tuple[int, int] | None:
-    try:
-        if path.suffix.lower() == ".png":
-            return png_size(path)
-        info = probe(path)
-        return int(info.get("width") or 0), int(info.get("height") or 0)
-    except Exception:  # noqa: BLE001
-        return None
+def _raster_icon(data: bytes) -> tuple[str, tuple[int, int]] | None:
+    with tempfile.TemporaryDirectory(prefix="vibe-icon-") as tmp:
+        file = Path(tmp) / "candidate"
+        file.write_bytes(data)
+        kind, ext = sniff(file)
+        if kind != "image" or not ext or ext == ".svg":
+            return None
+        try:
+            info = probe(file)
+            size = int(info.get("width") or 0), int(info.get("height") or 0)
+            if min(size) <= 0:
+                return None
+            ffmpeg(["-v", "error", "-xerror", "-abort_on", "empty_output", "-protocol_whitelist", "file", "-i", str(file),
+                    "-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"])
+            return ext, size
+        except EngineError:
+            return None
 
 
 def site_icon(site: str, out_dir: Path, name: str | None = None) -> dict[str, Any]:
     """The site's own icon: an SVG when it has one, else its largest listed icon, else /favicon.ico."""
     url = site.strip()
-    if not re.match(r"(?i)^https?://", url):
+    if not re.match(r"(?i)^[a-z][a-z0-9+.-]*:(?![0-9]+(?:/|$))", url):
         url = "https://" + url
-    host = urllib.parse.urlparse(url).hostname
-    if not host:
-        raise EngineError(f"Use a site such as example.com, not {site!r}")
+    host = _icon_url(url).hostname
     candidates: list[str] = []
     try:
         page, final_url, ctype = _fetch(url, 2 * 1024 * 1024)
@@ -1067,7 +1148,10 @@ def site_icon(site: str, out_dir: Path, name: str | None = None) -> dict[str, An
             parser = _IconLinks()
             parser.feed(page.decode("utf-8", "replace"))
             for link in sorted(parser.links, key=_icon_score, reverse=True):
-                candidates.append(urllib.parse.urljoin(final_url, link["href"]))
+                try:
+                    candidates.append(urllib.parse.urljoin(final_url, link["href"]))
+                except ValueError:
+                    continue
         base = final_url
     except EngineError as exc:
         log(f"Site icon: {exc}")
@@ -1079,21 +1163,23 @@ def site_icon(site: str, out_dir: Path, name: str | None = None) -> dict[str, An
             continue
         seen.add(icon_url)
         try:
+            _icon_url(icon_url)
             data, final_icon, ctype = _fetch(icon_url)
         except EngineError as exc:
             log(f"Site icon: {exc}")
             continue
         vector = _is_svg(data)
-        if not vector and (b"<html" in data[:512].lower() or not data):
-            continue
-        ext = ".svg" if vector else (Path(urllib.parse.urlparse(final_icon).path).suffix.lower() or ".png")
-        if ext not in IMAGE_EXTS and ext != ".ico":
-            ext = ".png"
+        if vector:
+            ext, size = ".svg", None
+        else:
+            raster = _raster_icon(data)
+            if not raster:
+                continue
+            ext, size = raster
         out_dir.mkdir(parents=True, exist_ok=True)
         stem = simple_icons_slug(name or host) or "site-icon"
         path = unique_path(out_dir, f"{stem}-icon{ext}")
         path.write_bytes(data)
-        size = None if vector else _raster_size(path)
         low = bool(size and max(size) < LOW_RES_ICON_PX)
         attribution = f"{name or host} icon from {host}"
         sidecar = _icon_sidecar(path, [attribution, "License: belongs to the site owner, check before you publish",
