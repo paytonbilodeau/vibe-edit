@@ -24,7 +24,7 @@ const READ_ONLY = new Set([
   "vibe_analyze_color",
   "vibe_contact_sheet", "vibe_extract_frame", "vibe_sound_picture", "vibe_detect_faces", "vibe_detect_screen_activity", "vibe_check_lip_sync", "vibe_run_qa",
   "vibe_setup_check", "vibe_list_skills", "vibe_get_skill",
-  "vibe_review_cut", "vibe_find_hooks", "vibe_find_sponsor_segments",
+  "vibe_review_cut", "vibe_find_hooks", "vibe_find_sponsor_segments", "vibe_measure_levels",
 ]);
 
 type Call = { method: string; path: string; body?: unknown };
@@ -73,7 +73,7 @@ const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).conten
 describe("tool registry", () => {
   test("every tool, including the 18 core tools, is registered once with annotations and object schemas", async () => {
     const n = TOOLS.length;
-    assert.ok(n >= 72, `expected at least 72 tools, got ${n}`);
+    assert.ok(n >= 74, `expected at least 74 tools, got ${n}`);
     assert.equal(TOOL_NAMES.length, n);
     assert.equal(new Set(TOOL_NAMES).size, n, "duplicate tool names");
     for (const core of CORE_18) assert.ok(TOOL_NAMES.includes(core), `missing core tool ${core}`);

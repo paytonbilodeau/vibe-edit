@@ -1,9 +1,13 @@
 import { DIALOGUE_COMMANDS } from "./cli-dialogue.js";
+import type { JobStatus } from "@vibe-edit/shared";
 import type { Paths } from "./paths.js";
 import { OPS_COMMANDS } from "./cli-ops.js";
+import { AUDIO_COMMANDS } from "./cli-audio.js";
 
 export interface CliApi {
   request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
+  /** Present when no server is running and jobs run in this process. */
+  waitForJob?: (jobId: string) => Promise<JobStatus>;
 }
 
 export interface CliContext {
@@ -47,6 +51,7 @@ export function outJson(data: unknown): void {
 export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...DIALOGUE_COMMANDS,
   ...OPS_COMMANDS,
+  ...AUDIO_COMMANDS,
 };
 
 export function extensionHelp(): string {

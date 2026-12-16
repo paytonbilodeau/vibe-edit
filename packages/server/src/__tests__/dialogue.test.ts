@@ -98,3 +98,27 @@ describe("dialogue and story routes", () => {
     assert.equal(sponsor.count, 0);
   });
 });
+
+describe("even levels", () => {
+  test("measures the spread and rides phrases closer together in a background job", async () => {
+    const uneven = path.join(tmp, "uneven.mp4");
+    const amp = "(0.25*between(t,0.5,1.7)+0.04*between(t,2.2,3.4)+0.25*between(t,3.9,5.1)+0.7*between(t,5.6,6.8)+0.25*between(t,7.3,8.5))";
+    const r = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=9",
+      "-f", "lavfi", "-i", `aevalsrc='${amp}*sin(2*PI*220*t)+0.0005*(random(0)-0.5)':s=48000:d=9`,
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", uneven]);
+    assert.equal(r.status, 0, r.stderr?.toString());
+    const { project } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Levels", sourceVideoPath: uneven }));
+    const before = await json<{ phrases: number; rangeP10P90Db: number }>(await send("POST", `/api/projects/${project.id}/audio/levels`, {}));
+    assert.equal(before.phrases, 5);
+    assert.ok(before.rangeP10P90Db > 10, `spread ${before.rangeP10P90Db}`);
+    const started = await send("POST", `/api/projects/${project.id}/audio/even-levels`, { strength: 1 });
+    assert.equal(started.status, 202);
+    const { job } = (await started.json()) as { job: { id: string } };
+    const done = await ctx.jobs.wait(job.id, 120_000);
+    assert.equal(done.status, "succeeded", done.error ?? done.logs.slice(-3).join(" | "));
+    const res = done.result as { outputPath: string; before: { rangeP10P90Db: number }; after: { rangeP10P90Db: number } };
+    assert.ok(res.outputPath.includes(path.join(project.id, "exports")) || res.outputPath.includes("exports"), res.outputPath);
+    assert.ok(res.after.rangeP10P90Db < res.before.rangeP10P90Db - 6, `${res.before.rangeP10P90Db} -> ${res.after.rangeP10P90Db}`);
+  });
+});

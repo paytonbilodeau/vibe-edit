@@ -249,6 +249,27 @@ const CASES = [
     const r = await call("vibe_audit_joins", { projectId: M() });
     return JSON.stringify(r.summary ?? r).slice(0, 90);
   }],
+  ["vibe_review_cut", async () => {
+    const r = await call("vibe_review_cut", { projectId: M() });
+    if (!Array.isArray(r.items)) throw new Error(`no review items list: ${JSON.stringify(r).slice(0, 90)}`);
+    return `${r.joins} joins, ${r.items.length} item(s)`;
+  }],
+  ["vibe_tighten_range", async () => {
+    const r = await call("vibe_tighten_range", { projectId: M(), startSec: 0, endSec: 20, maxPauseSec: 0.15, apply: false });
+    if (r.applied !== false || typeof r.removedSec !== "number") throw new Error(`unexpected ${JSON.stringify(r).slice(0, 90)}`);
+    return `${r.pausesShortened} pause(s), ${r.removedSec}s in preview`;
+  }],
+  ["vibe_fit_length", async () => {
+    if (!state.words?.length) skip("no transcript words (Whisper not installed or --fast)");
+    const r = await call("vibe_fit_length", { projectId: M(), targetSec: 8 });
+    if (r.applied !== false || !Array.isArray(r.drops)) throw new Error(`unexpected ${JSON.stringify(r).slice(0, 90)}`);
+    return `${r.currentSec}s -> ${r.predictedSec}s with ${r.drops.length} drop(s), preview`;
+  }],
+  ["vibe_find_hooks", async () => {
+    if (!state.words?.length) skip("no transcript words (Whisper not installed or --fast)");
+    return `${(await call("vibe_find_hooks", { projectId: M(), count: 3 })).hooks.length} hook(s)`;
+  }],
+  ["vibe_find_sponsor_segments", async () => `${(await call("vibe_find_sponsor_segments", { projectId: M() })).count} segment(s)`],
   ["vibe_check_repeats", async () => {
     const r = await call("vibe_check_repeats", { projectId: M() });
     return JSON.stringify(r.summary ?? r).slice(0, 90);
@@ -362,6 +383,15 @@ const CASES = [
   }],
   ["vibe_apply_grade", async () => fileOk(latestJobPath(await call("vibe_apply_grade", { projectId: M(), level: "light", preset: "warm_editorial" })))],
   ["vibe_duck_music", async () => fileOk(latestJobPath(await call("vibe_duck_music", { projectId: M(), musicPath: music })))],
+  ["vibe_measure_levels", async () => {
+    const r = await call("vibe_measure_levels", { projectId: M() });
+    return `${r.phrases} phrase(s), spread ${r.rangeP10P90Db} dB`;
+  }],
+  ["vibe_even_levels", async () => {
+    const r = await call("vibe_even_levels", { projectId: M() });
+    const res = r.finished?.result ?? {};
+    return `${fileOk(latestJobPath(r))}, spread ${res.before?.rangeP10P90Db} -> ${res.after?.rangeP10P90Db} dB`;
+  }],
   ["vibe_reframe_punch_in", async () => fileOk(latestJobPath(await call("vibe_reframe_punch_in", { projectId: M(), aspect: "9:16", zoom: 1.1 })))],
   ["vibe_compose_pip", async () => fileOk(latestJobPath(await call("vibe_compose_pip", { projectId: M(), overlayPath: cam2, endSec: 6 })))],
   ["vibe_apply_transition", async () => fileOk(latestJobPath(await call("vibe_apply_transition", { projectId: M(), secondClipPath: cam2, kind: "dissolve" })))],

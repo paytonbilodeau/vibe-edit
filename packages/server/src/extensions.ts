@@ -5,6 +5,7 @@ import type { JobRunner } from "./jobs.js";
 import type * as W from "./workflows.js";
 import { registerDialogueRoutes } from "./routes-dialogue.js";
 import { register as registerOps } from "./routes-ops.js";
+import { registerAudioRoutes } from "./routes-audio.js";
 
 /**
  * Feature modules add HTTP routes without editing app.ts. Each module exports
@@ -23,6 +24,7 @@ export type RouteModule = (app: Hono, deps: RouteDeps) => void;
 const ROUTE_MODULES: RouteModule[] = [
   registerDialogueRoutes,
   registerOps,
+  registerAudioRoutes,
 ];
 
 export function registerExtensionRoutes(app: Hono, deps: RouteDeps): void {
