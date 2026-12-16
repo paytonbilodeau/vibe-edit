@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from engine import dialogue
+from engine import cut_engine, dialogue
 from engine.common import emit
 
 HEAD_PAD = 0.04
@@ -127,10 +127,11 @@ def output_time(ranges: list[dict[str, Any]], t0: float, t1: float) -> float:
     return sum(max(0.0, min(r["srcEnd"], t1) - max(r["srcStart"], t0)) for r in ranges if r["kept"])
 
 
-def remove_spans(ranges: list[dict[str, Any]], spans: list[tuple[float, float]], reason: str
-                 ) -> list[dict[str, Any]]:
+def remove_spans(ranges: list[dict[str, Any]], spans: list[tuple[float, float]], reason: str,
+                 words: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Mark source spans as removed; ranges stay contiguous and keep their ids where unsplit."""
     out: list[dict[str, Any]] = []
+    used = {r["id"] for r in ranges}
     for r in sorted(ranges, key=lambda x: x["srcStart"]):
         pieces = [(r["srcStart"], r["srcEnd"], r["kept"], r.get("reason"))]
         if r["kept"]:
@@ -152,15 +153,12 @@ def remove_spans(ranges: list[dict[str, Any]], spans: list[tuple[float, float]],
             item = {key: val for key, val in r.items() if key not in ("recStart", "duration")}
             item.update({"srcStart": round(a, 6), "srcEnd": round(b, 6), "kept": k, "reason": why})
             if n:
+                while f"{r['id']}s{n}" in used:
+                    n += 1
                 item["id"] = f"{r['id']}s{n}"
+                used.add(item["id"])
             out.append(item)
-    rec = 0.0
-    for item in out:
-        item["duration"] = round(item["srcEnd"] - item["srcStart"], 6)
-        item["recStart"] = round(rec, 6)
-        if item["kept"]:
-            rec += item["duration"]
-    return out
+    return cut_engine.finalize_ranges(out, words)
 
 
 # --------------------------------------------------------------------------- fit to length
@@ -221,19 +219,24 @@ def fit_length(ranges: list[dict[str, Any]], words: list[dict[str, Any]], target
     openers = {i for a, b in blocks for i in range(a, b + 1) if opens_list_item(sents[i])}
     units: list[tuple[int, int]] = list(blocks) + [(i, i) for i in range(n) if i not in openers]
     candidates = []
+    overlap = False
     for a, b in units:
         if a < keep_first or b >= n - keep_last:
             continue
         nxt_start = sents[b + 1]["start"] if b + 1 < n else sents[b]["end"] + TAIL_PAD
-        # from the start of the first sentence to the start of the next one: never mid-sentence
-        span = (sents[a]["start"] - HEAD_PAD, nxt_start - HEAD_PAD)
+        prev_end = sents[a - 1]["end"] if a else 0.0
+        if prev_end > sents[a]["start"] or sents[b]["end"] > nxt_start:
+            overlap = True
+            continue
+        # Leave room before the next line only where the transcript has a gap.
+        span = (max(prev_end, sents[a]["start"] - HEAD_PAD), max(sents[b]["end"], nxt_start - HEAD_PAD))
         saves = output_time(ranges, *span)
         values = [sentence_value(sents[k], k / max(1, n - 1)) for k in range(a, b + 1)]
         value = sum(v for v, _ in values) / len(values)
         why = sorted({w for _, ws in values for w in ws})
         if b > a:
             why.append(f"a list of {sum(1 for k in range(a, b + 1) if k in openers)} items, kept or dropped together")
-        candidates.append({"index": a, "start": round(span[0], 3), "end": round(span[1], 3),
+        candidates.append({"index": a, "start": round(span[0], 6), "end": round(span[1], 6),
                            "text": " ".join(sents[k]["text"] for k in range(a, b + 1)),
                            "value": round(value, 1), "savesSec": round(saves, 3), "why": why})
     # drop the least informative lines first; between equals, the one that saves more
@@ -248,11 +251,12 @@ def fit_length(ranges: list[dict[str, Any]], words: list[dict[str, Any]], target
         drops.append(c)
         over -= c["savesSec"]
     drops.sort(key=lambda c: c["start"])
-    new_ranges = remove_spans(ranges, [(c["start"], c["end"]) for c in drops], "trim")
+    new_ranges = remove_spans(ranges, [(c["start"], c["end"]) for c in drops], "trim", words)
     predicted = sum(r["duration"] for r in new_ranges if r["kept"])
     return {"currentSec": round(current, 3), "targetSec": target_sec, "predictedSec": round(predicted, 3),
             "fits": predicted <= target_sec + 0.5, "drops": drops, "cutRanges": new_ranges,
-            "note": "" if predicted <= target_sec + 0.5 else
+            "note": "Word times overlap. Review those boundaries manually." if overlap else
+            "" if predicted <= target_sec + 0.5 else
             "Protected opening and closing lines leave the cut over target; lower keep-first or keep-last."}
 
 

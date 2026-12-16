@@ -36,6 +36,16 @@ class FitTest(unittest.TestCase):
         self.assertAlmostEqual(sum(r["duration"] for r in kept), res["predictedSec"], places=3)
         self.assertTrue(any(r["reason"] == "trim" for r in res["cutRanges"]))
 
+    def test_padding_stops_at_speech_and_overlaps_require_review(self):
+        ws = [{"word": token, "start": i * 0.75, "end": (i + 1) * 0.75}
+              for i, token in enumerate(["Hello.", "Keep.", "Basically.", "End."])]
+        result = story.fit_length(one_range(3), ws, 2.5)
+        self.assertEqual([(d["start"], d["end"]) for d in result["drops"]], [(1.5, 2.25)])
+        ws[1]["end"] = 1.6
+        conflict = story.fit_length(one_range(3), ws, 2.5)
+        self.assertFalse(conflict["drops"])
+        self.assertIn("overlap", conflict["note"].lower())
+
     def test_already_short_enough(self):
         words, end = words_from(self.LINES)
         res = story.fit_length(one_range(end), words, end + 10)
