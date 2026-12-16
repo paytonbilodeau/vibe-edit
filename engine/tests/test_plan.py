@@ -461,6 +461,25 @@ class ComposeRenderTests(unittest.TestCase):
                               str(self.tmp / "x.mp4"), "--range", "5-4"], cwd=ROOT, capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
 
+    def test_edits_across_small_cuts_are_not_flagged(self) -> None:
+        # A zoom over 0.5-3.5 s spans a removed 0.2 s pause, with both ends on kept speech: no warning.
+        doc = {"source": str(self.black), "cutRanges": cuts((0, 1.5, True), (1.5, 1.7, False), (1.7, 4, True)),
+               "edits": [edit("z", "zoom", 0.5, 3.5, scale=1.2), edit("t", "title", 1.0, 1.6, text="Cut end")]}
+        report = compose.timeline_report(doc)
+        notes = {n["id"]: n["note"] for n in report["notes"] if n.get("id")}
+        self.assertNotIn("z", notes)
+        self.assertEqual(notes.get("t"), "Part of its range was removed by the cut.")
+
+    def test_preview_scales_an_explicit_caption_size(self) -> None:
+        doc = {"source": str(self.black), "mix": {"width": 1920, "height": 1080}}
+        full = compose.make_ctx(doc, None, self.cache, self.tmp)
+        half = compose.make_ctx(doc, None, self.cache, self.tmp)
+        half.px = 0.5
+        style = {"size": 80, "outline": 4}
+        self.assertEqual(compose._caption_style(full, style)["size"], 80)
+        self.assertEqual(compose._caption_style(half, style)["size"], 40)
+        self.assertAlmostEqual(compose._caption_style(half, style)["outline"], 2.0)
+
     def test_errors_are_plain(self) -> None:
         with self.assertRaises(EngineError):
             compose.render_plan({"source": str(self.black)}, self.black, quiet=True)
