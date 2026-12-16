@@ -48,6 +48,8 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/audio/duck` -> `{ musicPath, depthDb?, fadeDownSec?, fadeUpSec?, minGapSec?, musicGainDb?, versionId? }` -> `202 { job }`
 - `POST /api/projects/:id/audio/beats` -> `{ audioPath?, minBpm?, maxBpm? }` -> BPM, beat times, downbeats, energy curve
 - `POST /api/projects/:id/audio/clip` -> `{ startSec, endSec, versionId? }` -> Extracts 48 kHz mono WAV clip
+- `POST /api/projects/:id/audio/levels` -> `{ versionId? }` -> `{ phrases, stdevDb, rangeP10P90Db, quietest, loudest }` (phrase-level spread; times are in the measured file's timeline)
+- `POST /api/projects/:id/audio/even-levels` -> `{ versionId?, maxBoostDb?, maxCutDb?, strength? }` -> `202 { job }`; result `{ outputPath, phrases, phrasesChanged, referenceDb, before, after, largestMoves, integratedLufs, truePeakDbtp }` (each phrase ridden toward the typical level, gain moves placed in pauses, video stream copied)
 
 ## 5. Visual Inspection (AI Eyes) & QA
 - `POST /api/projects/:id/inspect/sheet` -> `{ startSec?, endSec?, count?, mode?, focusSec?, columns?, versionId?, includeBase64? }`
