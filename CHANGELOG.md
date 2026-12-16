@@ -2,6 +2,66 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.2.0] - 2026-12-16
+
+### Changes in behavior
+- **A shorter tool list by default.** The MCP server lists the core editing tools plus `vibe_list_tools` and `vibe_call`. Every other tool still works: call it through `vibe_call`, or by name from the CLI. Set `VIBE_EDIT_MCP=full` to list every tool as before.
+- **Unknown options are refused.** Tool inputs are checked strictly. A misspelled or extra key returns an error that lists the accepted keys, instead of being ignored. Impossible times are refused before any work starts.
+- **Local requests only.** The server answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`, and only from local pages or the desktop app.
+- **Node.js 22.6 or newer** is required by the installers, the launcher, the CLI and the desktop app.
+
+### Editing quality
+- **Pacing levels you can tell apart.** Tight cuts every pause of 0.15 s or more and the breaths between phrases. Balanced keeps pauses under 0.3 s and turns longer ones into a short beat. Conservative removes only mistakes and keeps breaths. Each level's description now matches what the engine does.
+- **Takes and fillers wait for you.** False starts and stutters are still removed. A complete line said twice and isolated fillers stay in the cut as proposals for you to approve or reject.
+- **Cut exact words or any span.** `vibe_cut_words` cuts a phrase as spoken, even inside one kept range, and `vibe_cut_span` cuts or restores any source span. Both are in the CLI as `cut-words` and `cut-span`. Span edits snap to source frames and the quiet between words.
+- **Joins inside sound fail the final check.** A cut that starts or ends inside a word or a sound now fails the final check and flags the export. Air at a join does not.
+- **A clearer cut review.** Join audits flag only real problems and rank them. The review lists short wordless pieces, sounds the transcript has no words for, and a complete line that is said twice.
+- **Framing.** The face crop follows a speaker who really moves. Punch-in strength follows the frame and lands on cuts. Portrait and landscape clips join with matching pixel shapes. B-roll can keep the speaker in a corner inset inside the safe zone.
+- **Finals are checked before they ship.** Every final carries a QA result. A failing final is saved and marked with what to fix. QA also fails a file that would ship blank or silent.
+
+### Captions
+- Captions start on the spoken sound and stop at every cut join. Only words a cut clipped leave the captions.
+- Vertical videos get one-line captions centered in measured 9:16 safe zones. New settings cover word count, offset, margins and snapping to word onsets.
+- Final renders check caption timing against the voice and list caption problems with a one-line fix each. Caption files survive a round trip through SRT and VTT.
+- When the FFmpeg build cannot draw captions, the result says so and names the fix.
+
+### Audio
+- **One loudness target.** Finals land at -16 LUFS integrated with a true peak at or below -1 dBTP, measured on the encoded mix and corrected after music and effects are added. The QA check uses the project's own target.
+- **Mono speech stays mono** through the mix and every export.
+- **Music and effects sit under the voice.** With no level set, they default to 27 LU under the voice without ducking. Short effects are measured over a loudness window with a peak ceiling.
+- Speech detection handles quiet recordings and recordings with no pauses. Stereo WAV files keep their channels.
+- Even levels saves a new version, and its summary lists the phrases it moved.
+
+### Exports
+- `preset: "review"` (or `vibe-edit export <projectId> --preset review`) makes a fast mono review copy. `preset: "phone"` keeps a copy under 30 MB.
+- Exports return their file path. The FCPXML export is named by its format and still opens in DaVinci Resolve and Final Cut Pro.
+
+### Studio
+- A simpler review flow: one Run button, grouped cuts, span edits and safe previews of older versions.
+- Finish shows plain export names, more scopes, music and speaker inset pickers, caption timing and what to fix on a final.
+- Frame labels read correctly at fractional frame rates, loudness readouts never show a blank number, and the pacing text uses the engine's numbers.
+
+### Setup
+- **One command.** `vibe-edit setup` installs the free core (an FFmpeg that draws captions, a managed Python 3.12 or 3.11 and the speech model for this computer), connects the AI apps it finds, installs the core skills and runs a first cut on the sample. It shows the plan and asks first; `--confirm` skips the question.
+- **Ready means ready.** The doctor says ready only with a speech model and an FFmpeg that can draw captions. When something is missing it prints one `Fix:` line with the command.
+- Setup never installs into an active Python virtual environment, and misspelled setup options are refused.
+- The installers stop with the exact command to run when Git, Node.js, Python, FFmpeg or ffprobe is missing.
+- On macOS, a file in a protected folder fails within two seconds with the setting to turn on, instead of waiting on a timeout.
+- `vibe-edit serve` opens the Studio that is already running instead of failing on a busy port.
+
+### AI connections
+- **A launcher that survives Node updates.** Every AI app entry runs one launcher in the Vibe Edit home `bin/` folder, which finds Node each time it starts.
+- **Repair.** The doctor marks an entry that will not start and prints `Repair: vibe-edit setup-mcp --repair`, which rewrites every stale `vibe-edit` entry after a backup and leaves other servers alone.
+- Config locations were checked for every supported client, and `vibe-edit install-skills` adds the six core skills. `install-skills all` adds every skill.
+- The skills now carry a full edit loop, a twelve-point final review mapped to the tools, and recipes for shorts, talking-head videos and tutorials that end at that review.
+
+### Desktop updates
+- The desktop app checks for signed updates at launch and every six hours, verifies each download, and asks before a restart would interrupt running work. Choose **Releases** (default) or **Every update** in Settings. See [docs/UPDATES.md](docs/UPDATES.md).
+
+### Notes import
+- Review notes use the shared vibe-note format. Drop a notes `.json` file on the Studio, or call `vibe_import_feedback { projectId, path }`. Notes are placed on the active cut by their quote first, then their time, and they keep their cut and marked frame.
+- `vibe_export_notes` returns the active version's notes in the same format, with drawings and marked frames.
+
 ## [3.1.0] - 2026-12-16
 
 ### Check a graphic before rendering it
