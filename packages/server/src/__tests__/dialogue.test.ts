@@ -120,5 +120,22 @@ describe("even levels", () => {
     const res = done.result as { outputPath: string; before: { rangeP10P90Db: number }; after: { rangeP10P90Db: number } };
     assert.ok(res.outputPath.includes(path.join(project.id, "exports")) || res.outputPath.includes("exports"), res.outputPath);
     assert.ok(res.after.rangeP10P90Db < res.before.rangeP10P90Db - 6, `${res.before.rangeP10P90Db} -> ${res.after.rangeP10P90Db}`);
+    assert.match((done.result as { message: string }).message, /Levels evened/);
+
+    // On a cut, the evened file becomes the next version and keeps the cut, so the master uses it.
+    const words = [{ word: "One", start: 0.5, end: 1.7 }];
+    const cutRanges = [{ id: "r1", srcStart: 0, srcEnd: 9, recStart: 0, duration: 9, kept: true }];
+    await ctx.store.addVersion(project.id, { filePath: uneven, stage: "first_cut", title: "Cut", cut: { words, cutRanges } });
+    const again = await send("POST", `/api/projects/${project.id}/audio/even-levels`, { strength: 1 });
+    const second = await ctx.jobs.wait(((await again.json()) as { job: { id: string } }).job.id, 120_000);
+    assert.equal(second.status, "succeeded", second.error ?? "");
+    const out = second.result as { versionId: string; message: string };
+    assert.ok(out.versionId, "saved as a version");
+    assert.match(out.message, new RegExp(`saved as ${out.versionId}`));
+    const after = (await ctx.store.get(project.id))!;
+    assert.equal(after.activeVersionId, out.versionId);
+    assert.equal(after.versions.at(-1)?.stage, "first_cut");
+    assert.deepEqual(after.words.map((w) => w.word), ["One"]);
+    assert.equal(after.cutRanges.length, 1);
   });
 });

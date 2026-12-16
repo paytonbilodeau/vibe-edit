@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { runEngine } from "./engine.js";
@@ -39,10 +40,26 @@ export function registerAudioRoutes(app: Hono, deps: RouteDeps): void {
       if (opts.maxBoostDb !== undefined) args.push("--max-boost", String(opts.maxBoostDb));
       if (opts.maxCutDb !== undefined) args.push("--max-cut", String(opts.maxCutDb));
       if (opts.strength !== undefined) args.push("--strength", String(opts.strength));
-      const res = await runEngine<{ outputPath: string }>(wf.paths, "levels", args, engineLogger(j, 0, 98), {}, j.signal);
-      j.job.result = res;
+      const res = await runEngine<{ outputPath: string; phrasesChanged: number }>(wf.paths, "levels", args, engineLogger(j, 0, 92), {}, j.signal);
+      // The evened file becomes the next version, so the master and every later step use it.
+      const base = p.versions.find((v) => v.id === (opts.versionId ?? p.activeVersionId));
+      let versionId: string | null = null;
+      if (base && opts.versionId === undefined) {
+        j.progress(95, "Saving version");
+        const cutStage = base.stage === "first_cut" || base.stage === "raw";
+        const { version } = await wf.store.addVersion(id, {
+          source: p, filePath: res.outputPath, stage: cutStage ? "first_cut" : "final", title: "Levels evened",
+          prompt: `Even levels: ${res.phrasesChanged} phrase(s) moved`, cutMap: base.cutMap,
+          ...(cutStage ? { cut: { words: p.words, cutRanges: p.cutRanges, takeGroups: p.takeGroups, joinMetrics: p.joinMetrics } } : {}),
+        });
+        versionId = version.id;
+      }
+      const message = versionId
+        ? `Levels evened: saved as ${versionId}${base?.stage === "first_cut" ? "; Lock cut & master will use it" : ""}.`
+        : `Levels evened: saved to exports as ${path.basename(res.outputPath)}.`;
+      j.job.result = { ...res, versionId, message };
       j.log(`OUTPUT ${res.outputPath}`);
-      j.progress(100, "Levels evened");
+      j.progress(100, message);
     });
     return c.json({ job }, 202);
   });
