@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { defaultPython } from "./python-env.js";
 
 export interface Paths {
   repoRoot: string;
@@ -44,7 +45,8 @@ export function resolvePaths(opts: { home?: string; repoRoot?: string; userHome?
     projectsDir: path.join(home, "projects"),
     sfxDir: path.join(home, "sfx"),
     stylesDir: path.join(home, "styles"),
-    python: process.env.VIBE_EDIT_PYTHON ?? (process.platform === "win32" ? "python" : "python3"),
+    // VIBE_EDIT_PYTHON, else the managed python-env the desktop app also uses, else python3.
+    python: defaultPython(),
     userHome: opts.userHome ?? process.env.VIBE_EDIT_USER_HOME ?? os.homedir(),
     cliPath: path.join(repoRoot, "packages", "server", "dist", "cli.js"),
   };

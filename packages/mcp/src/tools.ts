@@ -981,30 +981,6 @@ const CORE_TOOLS: ToolDef[] = [
 
   // ------------------------------------------------------------------ Creative Stack Setup, Skills & Agent Wiring
   {
-    name: "vibe_setup_check",
-    description: "Check all 18 local Creative Stack tools (FFmpeg, Python, Node, Whisper, Silero VAD, DeepFilterNet3, Earshot, HyperFrames, Remotion, Three.js, Blender, Playwright, Chromium, OpenCV, Pillow, yt-dlp, DaVinci Resolve) and return grouped categories + AI setup prompts.",
-    inputSchema: {},
-    annotations: read("Check creative stack tools"),
-    handler: async (api) => api.request("GET", "/api/setup/tools"),
-  },
-  {
-    name: "vibe_setup_install",
-    description: "Install a Creative Stack tool safely without sudo (whisper, silero-vad, deep-filter, earshot, hyperframes, remotion, threejs, playwright, chromium, opencv, pillow, yt-dlp, ffmpeg, blender).",
-    inputSchema: { toolId: z.string().min(1) },
-    annotations: write("Install creative stack tool", false, true),
-    handler: async (api, a) => jobReply(await api.request("POST", `/api/setup/tools/${enc(String(a.toolId))}/install`, {})),
-  },
-  {
-    name: "vibe_scaffold_starter",
-    description: "Generate a ready-to-render starter project for HTML motion graphics, Three.js 3D WebGL, Blender Python 3D, HyperFrames, or Remotion.",
-    inputSchema: {
-      template: z.enum(["html", "threejs", "blender", "hyperframes", "remotion"]),
-      outDir: z.string().optional(),
-    },
-    annotations: write("Scaffold creative starter"),
-    handler: async (api, a) => api.request("POST", "/api/setup/scaffold", compact({ template: a.template, outDir: a.outDir })),
-  },
-  {
     name: "vibe_list_skills",
     description: "List all 28 portable Vibe Edit workflow skills bundled with this installation.",
     inputSchema: {},
@@ -1017,20 +993,6 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: { name: z.string().min(1) },
     annotations: read("Read Vibe Edit skill"),
     handler: async (api, a) => api.request("GET", `/api/skills/${enc(String(a.name))}`),
-  },
-  {
-    name: "vibe_connect_agent",
-    description: "Write the Vibe Edit MCP server configuration into Claude, Claude Desktop, Codex, Antigravity, Cursor, OpenCode, Grok, or all clients (backs up existing file as .bak).",
-    inputSchema: { target: z.enum(["claude", "claude-desktop", "codex", "antigravity", "cursor", "opencode", "grok", "all"]) },
-    annotations: write("Connect MCP to AI client", true),
-    handler: async (api, a) => api.request("POST", `/api/setup/agents/${enc(String(a.target))}/connect-mcp`, {}),
-  },
-  {
-    name: "vibe_install_skills",
-    description: "Install all bundled Vibe Edit workflow skills into Claude, ~/.agents, Codex, Cursor, OpenCode, Antigravity, or all clients.",
-    inputSchema: { target: z.enum(["claude", "agents", "codex", "cursor", "opencode", "antigravity", "all"]) },
-    annotations: write("Install portable skills", true),
-    handler: async (api, a) => api.request("POST", `/api/setup/skills/${enc(String(a.target))}/install`, {}),
   },
 ];
 

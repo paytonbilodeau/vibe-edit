@@ -3,6 +3,7 @@ import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import type { AppContext } from "./app.js";
 import type { JobRunner } from "./jobs.js";
 import type * as W from "./workflows.js";
+import { register as registerSetup } from "./routes-setup.js";
 
 /**
  * Feature modules add HTTP routes without editing app.ts. Each module exports
@@ -18,7 +19,7 @@ export interface RouteDeps {
 
 export type RouteModule = (app: Hono, deps: RouteDeps) => void;
 
-const ROUTE_MODULES: RouteModule[] = [];
+const ROUTE_MODULES: RouteModule[] = [registerSetup];
 
 export function registerExtensionRoutes(app: Hono, deps: RouteDeps): void {
   for (const register of ROUTE_MODULES) register(app, deps);

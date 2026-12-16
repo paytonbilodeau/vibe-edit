@@ -16,6 +16,7 @@ const CORE_18 = [
   "vibe_save_style_pack", "vibe_plan_beats", "vibe_render_motion", "vibe_export_deliverable",
 ];
 
+const OPEN_WORLD = new Set(["vibe_setup_install", "vibe_render_starter"]);
 const READ_ONLY = new Set([
   "vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library",
   "vibe_status", "vibe_get_transcript", "vibe_search_transcript", "vibe_get_waveform",
@@ -70,19 +71,19 @@ async function connect(api: VibeApi): Promise<Client> {
 const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).content[0].text);
 
 describe("tool registry", () => {
-  test("all 65 tools including the 18 core tools are registered with annotations and object schemas", async () => {
-    assert.equal(TOOLS.length, 65);
-    assert.equal(TOOL_NAMES.length, 65);
-    assert.equal(new Set(TOOL_NAMES).size, 65, "duplicate tool names");
+  test("all 66 tools including the 18 core tools are registered with annotations and object schemas", async () => {
+    assert.equal(TOOLS.length, 66);
+    assert.equal(TOOL_NAMES.length, 66);
+    assert.equal(new Set(TOOL_NAMES).size, 66, "duplicate tool names");
     for (const core of CORE_18) assert.ok(TOOL_NAMES.includes(core), `missing core tool ${core}`);
     const client = await connect(new StubApi());
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 65);
+    assert.equal(tools.length, 66);
     for (const t of tools) {
       assert.equal(t.inputSchema.type, "object", t.name);
       assert.ok(t.description && t.description.length > 20, t.name);
       assert.equal(t.annotations?.readOnlyHint, READ_ONLY.has(t.name), `${t.name} readOnlyHint`);
-      assert.equal(t.annotations?.openWorldHint, t.name === "vibe_setup_install", `${t.name} openWorldHint`);
+      assert.equal(t.annotations?.openWorldHint, OPEN_WORLD.has(t.name), `${t.name} openWorldHint`);
       assert.equal(t.annotations?.destructiveHint, t.name === "vibe_delete_project", `${t.name} destructiveHint`);
     }
     const note = tools.find((t) => t.name === "vibe_add_note")!;
@@ -199,8 +200,31 @@ describe("live server round trip", () => {
     const skills = JSON.parse(text(await client.callTool({ name: "vibe_list_skills", arguments: {} })));
     assert.ok(skills.skills.length >= 25);
     const setup = JSON.parse(text(await client.callTool({ name: "vibe_setup_check", arguments: {} })));
-    assert.ok(setup.tools.length >= 16);
-    assert.ok(setup.categories.length >= 4);
+    assert.deepEqual(setup.groups.map((g: { title: string }) => g.title), ["Core", "Speech and audio", "Motion and 3D", "Framing and sources"]);
+    assert.ok(setup.groups.flatMap((g: { tools: unknown[] }) => g.tools).length >= 20);
+    const full = JSON.parse(text(await client.callTool({ name: "vibe_setup_check", arguments: { detail: true } })));
+    assert.ok(full.tools.length >= 20);
+    assert.equal(full.categories.length, 4);
+    const one = JSON.parse(text(await client.callTool({ name: "vibe_setup_check", arguments: { toolId: "ffprobe" } })));
+    assert.equal(one.tool.id, "ffprobe");
+    const plan = JSON.parse(text(await client.callTool({ name: "vibe_setup_install", arguments: { toolId: "blender" } })));
+    assert.equal(plan.dryRun, true);
+    assert.equal(plan.manual, true);
+    const starter = JSON.parse(text(await client.callTool({ name: "vibe_scaffold_starter", arguments: { template: "html", outDir: path.join(tmp, "mcp-starter") } })));
+    assert.equal(starter.ok, true);
+    assert.match(starter.next, /vibe_render_starter/);
+    const render = JSON.parse(text(await client.callTool({ name: "vibe_render_starter", arguments: { dir: starter.outDir } })));
+    assert.ok(render.job.id);
+    let jobRead = JSON.parse(text(await client.callTool({ name: "vibe_setup_check", arguments: { jobId: render.job.id } })));
+    assert.equal(jobRead.job.id, render.job.id);
+    for (let i = 0; i < 600 && ["queued", "running"].includes(jobRead.job.status); i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      jobRead = JSON.parse(text(await client.callTool({ name: "vibe_setup_check", arguments: { jobId: render.job.id } })));
+    }
+    assert.ok(["succeeded", "failed"].includes(jobRead.job.status), jobRead.job.status);
+    const dry = JSON.parse(text(await client.callTool({ name: "vibe_connect_agent", arguments: { target: "zed", dryRun: true } })));
+    assert.equal(dry.ok, true);
+    assert.equal(dry.dryRun, true);
     const lib = JSON.parse(text(await client.callTool({ name: "vibe_list_motion_library", arguments: { kind: "sfx" } })));
     assert.equal(lib.sfx.length, 5);
     const del = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id } })));

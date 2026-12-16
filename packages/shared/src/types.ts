@@ -287,6 +287,78 @@ export interface ToolCheckResult {
   required: boolean;
   installHint: string;
   license: string;
+  /** Setup report fields (vibe-edit doctor). */
+  group?: string;
+  status?: ToolStatus;
+  detail?: string;
+  recommended?: boolean;
+  unlocks?: string;
+  docsUrl?: string;
+  usedBy?: string[];
+  large?: boolean;
+  action?: "none" | "install" | "repair";
+  install?: ToolInstallPlan | null;
+  packageManagerInstall?: ToolInstallPlan | null;
+  extras?: string[];
+  verify?: string | null;
+}
+
+export type ToolStatus = "ok" | "missing" | "outdated" | "broken" | "inactive" | "not_applicable";
+
+/** Dry-run install plan for this computer. Nothing runs until it is confirmed. */
+export interface ToolInstallPlan {
+  method: string;
+  manager?: string | null;
+  available?: boolean;
+  needsSudo?: boolean;
+  downloadUrl?: string;
+  notes: string[];
+  commandLines: string[];
+  steps?: Array<{ label: string; command: string; sudo?: boolean }>;
+}
+
+export interface EncoderFamily {
+  id: string;
+  name: string;
+  compiled: string[];
+  usable: boolean;
+  usedByEngine?: boolean;
+  detail?: string;
+}
+
+/** An AI app that can load the Vibe Edit MCP server. */
+export interface AiClientStatus {
+  id: string;
+  name: string;
+  detected: boolean;
+  evidence: string[];
+  configPath: string;
+  configExists: boolean;
+  format: "json" | "jsonc" | "toml";
+  configured: boolean;
+  current: boolean;
+  configError?: string;
+  skillsDir: string | null;
+  skillsInstalled: boolean;
+  docsUrl: string;
+  restart: string;
+}
+
+export interface SetupReport {
+  platform: Record<string, unknown>;
+  tools: ToolCheckResult[];
+  groups: ToolCategory[];
+  categories: ToolCategory[];
+  encoders: EncoderFamily[];
+  folders: Record<string, unknown>;
+  recommended: { ids: string[]; missing: string[] };
+  summary: { ready: boolean; requiredMissing: string[]; ok: number; missing: number; needsAttention: string[] };
+  aiPrompts: Record<string, string>;
+  computeTips: Record<string, string>;
+  clients: AiClientStatus[];
+  setupPrompt: string;
+  python: string;
+  error?: string;
 }
 
 export interface ToolCategory {
