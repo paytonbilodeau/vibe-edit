@@ -1,0 +1,913 @@
+"""Bring footage, images and references into a project.
+
+Covers direct http(s) files, Google Drive and Dropbox share links, public video pages through
+yt-dlp, web page captures through Playwright, Wikimedia Commons images and public video clips.
+Every command prints one JSON object as the last stdout line and progress on stderr.
+
+Usage:
+  python3 -m engine.sources probe <file>
+  python3 -m engine.sources import-url <url> --out-dir DIR [--max-bytes N] [--name NAME]
+  python3 -m engine.sources capture-web <url> --out shot.png [--width 1920] [--height 1080]
+                                        [--scale 1] [--full-page] [--selector CSS] [--wait-ms 0]
+  python3 -m engine.sources commons-search <query> [--limit 12] [--type photo|any]
+  python3 -m engine.sources commons-download <title-or-url> --out-dir DIR [--max-width 3840]
+  python3 -m engine.sources fetch-clip <url> --start SEC --end SEC --out-dir DIR [--max-height 1080]
+"""
+
+from __future__ import annotations
+
+import argparse
+import email.message
+import html
+import http.cookiejar
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any, Callable
+
+from engine.common import EngineError, emit, log, probe, progress
+
+REPO_URL = "https://github.com/paytonbilodeau/vibe-edit"
+USER_AGENT = f"VibeEdit/2.0 (+{REPO_URL})"
+COMMONS_API = "https://commons.wikimedia.org/w/api.php"
+DEFAULT_MAX_BYTES = 50 * 1024 ** 3
+DISK_MARGIN = 256 * 1024 * 1024
+MAX_8K_WIDTH, MAX_8K_HEIGHT = 7680, 4320
+RIGHTS_NOTE = ("Check that you have the rights to use this media. Public pages are not automatically free to "
+               "reuse; credit the source and keep clips short when relying on fair use.")
+
+VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".mxf", ".mts", ".m2ts", ".mpg", ".mpeg",
+              ".ogv", ".3gp", ".ts", ".wmv", ".flv"}
+AUDIO_EXTS = {".wav", ".m4a", ".mp3", ".aac", ".flac", ".ogg", ".opus", ".aif", ".aiff", ".caf", ".wma"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff", ".bmp", ".heic", ".heif", ".svg", ".avif"}
+LUT_EXTS = {".cube", ".3dl"}
+FONT_EXTS = {".ttf", ".otf", ".woff", ".woff2", ".ttc"}
+DOC_EXTS = {".txt", ".md", ".srt", ".vtt", ".json", ".pdf", ".html", ".htm", ".csv", ".rtf", ".docx", ".fountain"}
+MEDIA_EXTS = VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS
+VIDEO_PAGE_HOSTS = ("youtube.com", "youtu.be", "vimeo.com", "tiktok.com", "instagram.com", "x.com", "twitter.com",
+                    "twitch.tv", "facebook.com", "fb.watch", "dailymotion.com", "loom.com", "streamable.com",
+                    "reddit.com", "bilibili.com", "rumble.com", "archive.org", "soundcloud.com")
+
+
+# --------------------------------------------------------------------------- cancellation
+
+class _Stop(SystemExit):
+    pass
+
+
+def _on_term(_sig: int, _frame: Any) -> None:
+    raise _Stop(143)
+
+
+def _install_term_handler() -> None:
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except (ValueError, OSError):
+        pass
+
+
+# --------------------------------------------------------------------------- kinds and probing
+
+def kind_for_ext(name: str) -> str | None:
+    ext = Path(name).suffix.lower()
+    for kind, exts in (("video", VIDEO_EXTS), ("audio", AUDIO_EXTS), ("image", IMAGE_EXTS),
+                       ("lut", LUT_EXTS), ("font", FONT_EXTS), ("doc", DOC_EXTS)):
+        if ext in exts:
+            return kind
+    return None
+
+
+def sniff(path: Path) -> tuple[str | None, str | None]:
+    """(kind, extension) from the first bytes, or (None, None) when unknown."""
+    with path.open("rb") as fh:
+        head = fh.read(512)
+    low = head.lstrip().lower()
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image", ".png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image", ".jpg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image", ".gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image", ".webp"
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return "image", ".tif"
+    if head[:2] == b"BM" and len(head) > 14:
+        return "image", ".bmp"
+    if head[4:12] in (b"ftypheic", b"ftypheix", b"ftypmif1", b"ftypavif"):
+        return "image", ".avif" if head[8:12] == b"avif" else ".heic"
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "audio", ".wav"
+    if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
+        return "video", ".avi"
+    if head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+        return "audio", ".aiff"
+    if head[:4] == b"fLaC":
+        return "audio", ".flac"
+    if head[:4] == b"OggS":
+        return ("video", ".ogv") if b"theora" in head.lower() else ("audio", ".ogg")
+    if head[:3] == b"ID3" or (len(head) > 1 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0 and head[1] & 0x06):
+        return "audio", ".mp3"
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in (b"M4A ", b"M4B "):
+            return "audio", ".m4a"
+        return "video", ".mov" if brand == b"qt  " else ".mp4"
+    if head[4:8] in (b"moov", b"mdat", b"wide", b"free", b"skip"):
+        return "video", ".mov"
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return "video", ".webm" if b"webm" in head else ".mkv"
+    if len(head) > 188 and head[0] == 0x47 and head[188] == 0x47:
+        return "video", ".ts"
+    if head[:4] == b"%PDF":
+        return "doc", ".pdf"
+    if head[:4] in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+        return "font", ".otf" if head[:4] == b"OTTO" else ".ttf"
+    if head[:4] in (b"wOFF", b"wOF2"):
+        return "font", ".woff2" if head[:4] == b"wOF2" else ".woff"
+    if low.startswith((b"<!doctype html", b"<html", b"<head", b"<body")):
+        return "html", ".html"
+    if low.startswith(b"<svg") or (low.startswith(b"<?xml") and b"<svg" in low):
+        return "image", ".svg"
+    return None, None
+
+
+def probe_asset(path: Path, kind_hint: str | None = None) -> dict[str, Any]:
+    """Kind, size and timing for a file about to become a project asset."""
+    path = Path(path)
+    if not path.is_file():
+        raise EngineError(f"File not found: {path}")
+    size = path.stat().st_size
+    if size == 0:
+        raise EngineError("The file is empty")
+    sniffed, _ = sniff(path)
+    kind = kind_hint or kind_for_ext(path.name) or sniffed
+    if sniffed == "html" and kind in ("video", "audio", "image"):
+        raise EngineError("This file is a web page, not media")
+    out: dict[str, Any] = {"path": str(path), "name": path.name, "bytes": size, "kind": kind}
+    if kind in ("video", "audio", "image") and path.suffix.lower() != ".svg":
+        try:
+            info = probe(path)
+        except EngineError as exc:
+            raise EngineError(f"FFmpeg cannot read this {kind} file: {str(exc).splitlines()[0]}") from exc
+        if kind == "video" and not info.get("hasVideo"):
+            kind = "audio" if info.get("hasAudio") else kind
+        if kind in ("video", "audio") and not (info.get("hasVideo") or info.get("hasAudio")):
+            raise EngineError("The file has no audio or video streams")
+        out["kind"] = kind
+        if info.get("hasVideo"):
+            out["width"], out["height"] = info.get("width"), info.get("height")
+        if kind in ("video", "audio") and info.get("durationSec"):
+            out["durationSec"] = round(float(info["durationSec"]), 3)
+        if kind == "video":
+            out["fps"] = info.get("fps")
+        out["hasAudio"] = bool(info.get("hasAudio"))
+        out["hasVideo"] = bool(info.get("hasVideo")) and kind != "image"
+    if kind is None:
+        raise EngineError(f"Unsupported file type: {path.suffix or 'no extension'}")
+    return out
+
+
+# --------------------------------------------------------------------------- HTTP
+
+def _opener(jar: http.cookiejar.CookieJar | None = None) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar or http.cookiejar.CookieJar()))
+
+
+def _open(opener: urllib.request.OpenerDirector, url: str, timeout: float = 30.0,
+          headers: dict[str, str] | None = None):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*", **(headers or {})})
+    try:
+        return opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        if code in (401, 403):
+            raise EngineError(f"The link needs a sign-in or is private (HTTP {code}). Share it publicly or download it yourself.") from exc
+        if code == 404:
+            raise EngineError("Nothing found at that link (HTTP 404)") from exc
+        if code == 429:
+            raise EngineError("The site is rate limiting downloads (HTTP 429). Try again later.") from exc
+        raise EngineError(f"Download failed with HTTP {code}") from exc
+    except urllib.error.URLError as exc:
+        raise EngineError(f"Could not reach {urllib.parse.urlparse(url).hostname}: {exc.reason}") from exc
+
+
+def get_json(url: str, params: dict[str, Any], timeout: float = 20.0) -> Any:
+    full = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
+    with _open(_opener(), full, timeout, {"Accept": "application/json"}) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _host_is(host: str, *domains: str) -> bool:
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def drive_file_id(url: str) -> str | None:
+    u = urllib.parse.urlparse(url)
+    m = re.search(r"/d/([A-Za-z0-9_-]{10,})", u.path)
+    if m:
+        return m.group(1)
+    q = urllib.parse.parse_qs(u.query)
+    ids = q.get("id")
+    return ids[0] if ids and re.fullmatch(r"[A-Za-z0-9_-]{10,}", ids[0]) else None
+
+
+def classify_url(url: str) -> dict[str, Any]:
+    """Decide how to fetch a link: direct file, Google Drive, Dropbox or a video page."""
+    u = urllib.parse.urlparse(url.strip())
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise EngineError("Use an http or https link")
+    host = u.hostname.lower()
+    if _host_is(host, "drive.google.com", "docs.google.com", "drive.usercontent.google.com"):
+        if "/folders/" in u.path or "/drive/folders" in u.path:
+            raise EngineError("Google Drive folder links are not supported. Share a single file instead.")
+        if host == "docs.google.com" and re.match(r"^/(document|spreadsheets|presentation|forms)/", u.path):
+            raise EngineError("Google Docs, Sheets and Slides links are not media files")
+        fid = drive_file_id(url)
+        if not fid:
+            raise EngineError("Could not find the file id in this Google Drive link")
+        return {"via": "drive", "url": f"https://drive.usercontent.google.com/download?id={fid}&export=download",
+                "fileId": fid}
+    if _host_is(host, "dropbox.com", "dropboxusercontent.com"):
+        if re.match(r"^/(sh|scl/fo)/", u.path):
+            raise EngineError("Dropbox folder links are not supported. Share a single file instead.")
+        if _host_is(host, "dropboxusercontent.com"):
+            return {"via": "dropbox", "url": url}
+        q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if k not in ("dl", "raw")]
+        q.append(("dl", "1"))
+        return {"via": "dropbox", "url": urllib.parse.urlunparse(u._replace(query=urllib.parse.urlencode(q)))}
+    if _host_is(host, *VIDEO_PAGE_HOSTS) and Path(u.path).suffix.lower() not in MEDIA_EXTS:
+        return {"via": "page", "url": url}
+    return {"via": "direct", "url": url}
+
+
+class _FormParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.forms: list[dict[str, Any]] = []
+        self.links: list[str] = []
+        self.title = ""
+        self._in_title = False
+        self._form: dict[str, Any] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "form":
+            self._form = {"id": a.get("id", ""), "action": a.get("action", ""), "method": a.get("method", "get"), "inputs": []}
+            self.forms.append(self._form)
+        elif tag == "input" and self._form is not None and a.get("name"):
+            self._form["inputs"].append((a["name"], a.get("value", "")))
+        elif tag == "a" and a.get("href"):
+            self.links.append(a["href"])
+        elif tag == "title":
+            self._in_title = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self._form = None
+        elif tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+
+
+def drive_confirm_url(page: str, base_url: str, jar: http.cookiejar.CookieJar | None = None) -> str | None:
+    """The next URL behind a Google Drive "can't scan this file for viruses" page, if any."""
+    parser = _FormParser()
+    try:
+        parser.feed(page)
+    except Exception:  # noqa: BLE001 - malformed markup still has the parts we read
+        pass
+    for form in parser.forms:
+        action = form["action"]
+        if form["id"] == "download-form" or "download" in action or "/uc" in action:
+            names = {k for k, _ in form["inputs"]}
+            if "confirm" in names or "id" in names or form["id"] == "download-form":
+                target = urllib.parse.urljoin(base_url, action or base_url)
+                sep = "&" if "?" in target else "?"
+                return target + sep + urllib.parse.urlencode(form["inputs"])
+    for href in parser.links:
+        if "confirm=" in href and ("export=download" in href or "/uc" in href or "download" in href):
+            return urllib.parse.urljoin(base_url, html.unescape(href))
+    if jar is not None:
+        for cookie in jar:
+            if cookie.name.startswith("download_warning"):
+                sep = "&" if "?" in base_url else "?"
+                return f"{base_url}{sep}confirm={urllib.parse.quote(cookie.value)}"
+    return None
+
+
+def _drive_page_error(page: str) -> str:
+    low = page.lower()
+    if "quota" in low or "too many users" in low:
+        return "Google Drive says this file was downloaded too often today. Try again later or copy it to your own Drive."
+    if "accounts.google.com" in low or "servicelogin" in low or "request access" in low or "you need access" in low:
+        return "This Google Drive file is private. Set sharing to Anyone with the link, then try again."
+    return "Google Drive returned a page instead of the file. Check that the link shares a single file with Anyone with the link."
+
+
+def _filename_from_headers(headers: Any) -> str | None:
+    cd = headers.get("Content-Disposition") if headers else None
+    if not cd:
+        return None
+    msg = email.message.Message()
+    msg["content-disposition"] = cd
+    name = msg.get_filename()
+    return name or None
+
+
+def safe_name(name: str, fallback: str = "download") -> str:
+    base = Path(urllib.parse.unquote(name or "")).name
+    base = re.sub(r"[\x00-\x1f<>:\"/\\|?*]+", "_", base).strip().lstrip(".")
+    base = re.sub(r"\s+", " ", base)
+    if len(base) > 120:
+        stem, ext = os.path.splitext(base)
+        base = stem[: 120 - len(ext)] + ext
+    return base or fallback
+
+
+def unique_path(directory: Path, name: str) -> Path:
+    candidate = directory / name
+    stem, ext = os.path.splitext(name)
+    i = 2
+    while candidate.exists():
+        candidate = directory / f"{stem} ({i}){ext}"
+        i += 1
+    return candidate
+
+
+def _check_disk(directory: Path, need: int) -> None:
+    try:
+        free = shutil.disk_usage(directory).free
+    except OSError:
+        return
+    if need and free < need + DISK_MARGIN:
+        raise EngineError(f"Not enough free disk space: the file needs {need / 1e9:.2f} GB and "
+                          f"{free / 1e9:.2f} GB is free")
+
+
+def _stream_to(resp: Any, dest: Path, total: int | None, max_bytes: int, report: Callable[[float, str], None]) -> int:
+    got = 0
+    last = 0.0
+    with dest.open("wb") as fh:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            got += len(chunk)
+            if got > max_bytes:
+                raise EngineError(f"The file is larger than the {max_bytes / 1e9:.1f} GB limit")
+            fh.write(chunk)
+            now = time.monotonic()
+            if now - last > 0.5:
+                last = now
+                if total:
+                    report(min(99.0, 100.0 * got / total), f"Downloading {got / 1e6:.0f} of {total / 1e6:.0f} MB")
+                else:
+                    report(0.0, f"Downloading {got / 1e6:.0f} MB")
+    if total and got < total:
+        raise EngineError("The download stopped early. Try again.")
+    return got
+
+
+def _finish_media(part: Path, out_dir: Path, name: str, allowed: set[str] | None = None) -> dict[str, Any]:
+    kind, ext = sniff(part)
+    if kind == "html":
+        raise EngineError("The link returned a web page, not a media file")
+    stated = kind_for_ext(name)
+    if kind is None and stated in ("video", "audio"):
+        kind = stated  # Some containers (MXF, MPEG-PS) have no simple signature; FFmpeg decides below.
+    if kind is None:
+        raise EngineError("The download is not a video, audio or image file this editor can use")
+    if allowed and kind not in allowed:
+        raise EngineError(f"The download is {kind}, not {' or '.join(sorted(allowed))}")
+    if Path(name).suffix.lower() not in (VIDEO_EXTS | AUDIO_EXTS | IMAGE_EXTS) or (stated and stated != kind):
+        name = Path(name).stem + (ext or ".bin")
+    final = unique_path(out_dir, safe_name(name))
+    part.rename(final)
+    try:
+        info = probe_asset(final, kind)
+    except EngineError:
+        final.unlink(missing_ok=True)
+        raise
+    return info
+
+
+def download(url: str, out_dir: Path, *, max_bytes: int = DEFAULT_MAX_BYTES, name: str | None = None,
+             allowed: set[str] | None = None, report: Callable[[float, str], None] | None = None) -> dict[str, Any]:
+    """Fetch a direct, Drive or Dropbox link into out_dir. Video pages go through yt-dlp."""
+    report = report or (lambda pct, label: progress(pct, label))
+    info = classify_url(url)
+    if info["via"] == "page":
+        return ytdlp_download(url, out_dir, max_bytes=max_bytes, report=report)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jar = http.cookiejar.CookieJar()
+    opener = _opener(jar)
+    target = info["url"]
+    report(1, "Connecting")
+    for hop in range(5):
+        resp = _open(opener, target, timeout=60)
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text/html" in ctype:
+            page = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+            resp.close()
+            nxt = drive_confirm_url(page, resp.geturl(), jar) if hop < 3 else None
+            if nxt and nxt != target:
+                report(2, "Confirming large Google Drive file")
+                target = nxt
+                continue
+            if info["via"] == "drive":
+                raise EngineError(_drive_page_error(page))
+            if info["via"] == "direct" and ytdlp_bin():
+                return ytdlp_download(url, out_dir, max_bytes=max_bytes, report=report)
+            raise EngineError("This link opens a web page, not a media file. Use a direct file link, or install "
+                              "yt-dlp to import from video pages.")
+        break
+    else:
+        raise EngineError("Too many redirects while following the link")
+    total = int(resp.headers.get("Content-Length") or 0) or None
+    if total and total > max_bytes:
+        resp.close()
+        raise EngineError(f"The file is {total / 1e9:.2f} GB, over the {max_bytes / 1e9:.1f} GB limit")
+    _check_disk(out_dir, total or 0)
+    final_url = resp.geturl()
+    fname = name or _filename_from_headers(resp.headers) or Path(urllib.parse.urlparse(final_url).path).name \
+        or Path(urllib.parse.urlparse(url).path).name or "download"
+    if name and not Path(name).suffix:
+        header_name = _filename_from_headers(resp.headers) or Path(urllib.parse.urlparse(final_url).path).name
+        fname = name + Path(header_name or "").suffix
+    part = out_dir / f".vibe-download-{os.getpid()}.part"
+    try:
+        with resp:
+            got = _stream_to(resp, part, total, max_bytes, report)
+        report(99, "Checking the file")
+        media = _finish_media(part, out_dir, safe_name(fname), allowed)
+    finally:
+        part.unlink(missing_ok=True)
+    return {**media, "sourceUrl": url, "resolvedUrl": final_url, "via": info["via"], "bytes": got,
+            "contentType": ctype or None, "needsReview": False}
+
+
+# --------------------------------------------------------------------------- yt-dlp
+
+def ytdlp_bin() -> str | None:
+    env = os.environ.get("VIBE_YTDLP")
+    if env:
+        return env if Path(env).exists() or shutil.which(env) else None
+    return shutil.which("yt-dlp")
+
+
+def _ytdlp_run(args: list[str], out_dir: Path, report: Callable[[float, str], None]) -> dict[str, str]:
+    exe = ytdlp_bin()
+    if not exe:
+        raise EngineError("yt-dlp is not installed. Install it with `vibe-edit setup yt-dlp` "
+                          "(or pip install yt-dlp), then try again.")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [exe, *args]
+    meta: dict[str, str] = {}
+    tail: list[str] = []
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.rstrip("\n")
+            m = re.match(r"^VIBE_PROGRESS\s+([\d.]+)%", line.strip())
+            if m:
+                report(min(97.0, float(m.group(1)) * 0.97), "Downloading with yt-dlp")
+                continue
+            m = re.match(r"^VIBE_(FILE|TITLE|UPLOADER|PAGE|LICENSE|DURATION|ID)\s(.*)$", line)
+            if m:
+                meta[m.group(1).lower()] = m.group(2).strip()
+                continue
+            if line.strip():
+                tail = [*tail[-20:], line]
+        code = proc.wait()
+    except BaseException:
+        proc.terminate()
+        try:
+            proc.wait(timeout=1.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        raise
+    finally:
+        if proc.stdout:
+            proc.stdout.close()
+    if code != 0:
+        msg = next((t for t in reversed(tail) if "ERROR" in t), tail[-1] if tail else f"exit {code}")
+        raise EngineError(f"yt-dlp could not download this link: {msg.replace('ERROR: ', '')[:400]}")
+    if any("larger than max-filesize" in t for t in tail):
+        raise EngineError("The video is larger than the size limit")
+    return meta
+
+
+def _ytdlp_common(max_bytes: int, max_height: int, out_dir: Path) -> list[str]:
+    return [
+        "--no-playlist", "--no-mtime", "--windows-filenames", "--no-part",
+        "-f", f"bv*[height<={max_height}]+ba/b[height<={max_height}]/bv*+ba/b",
+        "--merge-output-format", "mp4",
+        "--max-filesize", str(max_bytes),
+        "--progress", "--newline", "--progress-template", "download:VIBE_PROGRESS %(progress._percent_str)s",
+        "-o", str(out_dir / "%(title).80B [%(id)s].%(ext)s"),
+        "--print", "after_move:VIBE_FILE %(filepath)s",
+        "--print", "after_move:VIBE_TITLE %(title)s",
+        "--print", "after_move:VIBE_UPLOADER %(uploader)s",
+        "--print", "after_move:VIBE_PAGE %(webpage_url)s",
+        "--print", "after_move:VIBE_LICENSE %(license)s",
+        "--print", "after_move:VIBE_DURATION %(duration)s",
+    ]
+
+
+def _ytdlp_result(meta: dict[str, str], out_dir: Path, url: str) -> dict[str, Any]:
+    path = Path(meta["file"]) if meta.get("file") else None
+    if path is None or not path.is_file():
+        files = sorted((p for p in out_dir.iterdir() if p.is_file() and not p.name.startswith(".")
+                        and p.suffix.lower() in MEDIA_EXTS), key=lambda p: p.stat().st_mtime)
+        path = files[-1] if files else None
+    if path is None:
+        raise EngineError("yt-dlp finished without a file. The video may be larger than the size limit.")
+    info = probe_asset(path)
+    clean = {k: v for k, v in meta.items() if v and v != "NA"}
+    return {**info, "sourceUrl": clean.get("page", url), "via": "page", "title": clean.get("title"),
+            "uploader": clean.get("uploader"), "license": clean.get("license"), "needsReview": True,
+            "rightsNote": RIGHTS_NOTE}
+
+
+def ytdlp_download(url: str, out_dir: Path, *, max_bytes: int = DEFAULT_MAX_BYTES, max_height: int = 2160,
+                   report: Callable[[float, str], None] | None = None) -> dict[str, Any]:
+    report = report or (lambda pct, label: progress(pct, label))
+    report(1, "Reading the video page")
+    meta = _ytdlp_run([*_ytdlp_common(max_bytes, max_height, out_dir), url], out_dir, report)
+    return _ytdlp_result(meta, out_dir, url)
+
+
+def parse_time(value: str | float) -> float:
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        return float(text)
+    parts = text.split(":")
+    if not 2 <= len(parts) <= 3 or not all(re.fullmatch(r"\d+(\.\d+)?", p) for p in parts):
+        raise EngineError(f"Not a time: {value}. Use seconds or h:mm:ss.")
+    total = 0.0
+    for p in parts:
+        total = total * 60 + float(p)
+    return total
+
+
+def fetch_clip(url: str, start: float, end: float, out_dir: Path, *, max_height: int = 1080,
+               max_bytes: int = 4 * 1024 ** 3) -> dict[str, Any]:
+    """Download only [start, end] of a public video through yt-dlp --download-sections."""
+    classify_url(url)
+    if start < 0 or end <= start:
+        raise EngineError("The clip end must be after its start")
+    if end - start > 1800:
+        raise EngineError("Clips are limited to 30 minutes. Import the whole video instead.")
+    report = lambda pct, label: progress(pct, label)  # noqa: E731
+    report(1, "Reading the video page")
+    args = [*_ytdlp_common(max_bytes, max_height, out_dir),
+            "--download-sections", f"*{start:.3f}-{end:.3f}", "--force-keyframes-at-cuts", url]
+    meta = _ytdlp_run(args, out_dir, report)
+    res = _ytdlp_result(meta, out_dir, url)
+    got = float(res.get("durationSec") or 0.0)
+    want = end - start
+    res.update({"startSec": start, "endSec": end, "requestedSec": round(want, 3)})
+    if got and abs(got - want) > max(1.0, want * 0.1):
+        res["warning"] = f"The clip is {got:.1f} s long; {want:.1f} s was requested. Check the in and out points."
+    return res
+
+
+# --------------------------------------------------------------------------- web capture
+
+def find_playwright() -> str | None:
+    """Package directory of playwright or playwright-core, as the Creative Stack check finds it."""
+    env = os.environ.get("VIBE_PLAYWRIGHT_DIR")
+    if env and (Path(env) / "package.json").exists():
+        return env
+    from engine.setup_tools import _node_pkg
+    for pkg in ("playwright", "playwright-core"):
+        found, _ = _node_pkg(pkg)
+        if found:
+            return found
+    return None
+
+
+_CAPTURE_DRIVER = r"""
+const [pwDir, url, outPng, wStr, hStr, scaleStr, full, selector, waitStr, timeoutStr, chromePath] = process.argv.slice(2);
+const pw = require(pwDir);
+const timeout = Number(timeoutStr);
+(async () => {
+  let browser;
+  try {
+    browser = await pw.chromium.launch({ headless: true });
+  } catch (err) {
+    if (!chromePath) throw err;
+    browser = await pw.chromium.launch({ headless: true, executablePath: chromePath });
+  }
+  try {
+    const context = await browser.newContext({
+      viewport: { width: Number(wStr), height: Number(hStr) }, deviceScaleFactor: Number(scaleStr),
+    });
+    const page = await context.newPage();
+    let status = null;
+    try {
+      const resp = await page.goto(url, { waitUntil: 'networkidle', timeout });
+      status = resp ? resp.status() : null;
+    } catch (err) {
+      if (page.url() === 'about:blank') throw err;
+    }
+    const waitMs = Number(waitStr);
+    if (waitMs > 0) await page.waitForTimeout(waitMs);
+    if (selector) {
+      const el = page.locator(selector).first();
+      await el.waitFor({ state: 'visible', timeout });
+      await el.screenshot({ path: outPng, timeout });
+    } else {
+      await page.screenshot({ path: outPng, fullPage: full === '1', timeout });
+    }
+    const title = await page.title();
+    process.stdout.write(JSON.stringify({ title, finalUrl: page.url(), status }) + '\n');
+  } finally {
+    await browser.close();
+  }
+})().catch((err) => {
+  process.stderr.write(String((err && err.message) || err).split('\n')[0] + '\n');
+  process.exit(1);
+});
+"""
+
+
+def png_size(path: Path) -> tuple[int, int]:
+    with path.open("rb") as fh:
+        head = fh.read(24)
+    if head[:8] != b"\x89PNG\r\n\x1a\n":
+        raise EngineError("The capture is not a PNG")
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
+def capture_web(url: str, out: Path, *, width: int = 1920, height: int = 1080, scale: float = 1.0,
+                full_page: bool = False, selector: str | None = None, wait_ms: int = 0,
+                timeout_sec: float = 45.0) -> dict[str, Any]:
+    u = urllib.parse.urlparse(url)
+    if u.scheme not in ("http", "https", "file"):
+        raise EngineError("Capture an http, https or file link")
+    if not (200 <= width <= MAX_8K_WIDTH and 200 <= height <= MAX_8K_HEIGHT):
+        raise EngineError(f"Viewport must be 200 to {MAX_8K_WIDTH} wide and 200 to {MAX_8K_HEIGHT} high")
+    if not 0.5 <= scale <= 8:
+        raise EngineError("Device scale must be between 0.5 and 8")
+    if width * scale > MAX_8K_WIDTH + 0.5 or (not full_page and height * scale > MAX_8K_HEIGHT + 0.5):
+        raise EngineError(f"Captures are limited to 8K ({MAX_8K_WIDTH}x{MAX_8K_HEIGHT}). Lower the scale or the viewport.")
+    node = shutil.which("node")
+    if not node:
+        raise EngineError("Node.js is required for web captures")
+    pw_dir = find_playwright()
+    if not pw_dir:
+        raise EngineError("Web capture needs Playwright. Install it with `vibe-edit setup playwright` "
+                          "(npm install -g playwright && npx playwright install chromium).")
+    from engine.setup_tools import _chromium
+    chrome = _chromium() or ""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    progress(10, "Opening the page")
+    with tempfile.TemporaryDirectory(prefix="vibe-capture-") as tmpd:
+        driver = Path(tmpd) / "capture.cjs"
+        driver.write_text(_CAPTURE_DRIVER)
+        cmd = [node, str(driver), pw_dir, url, str(out), str(int(width)), str(int(height)), str(scale),
+               "1" if full_page else "0", selector or "", str(max(0, int(wait_ms))),
+               str(int(timeout_sec * 1000)), chrome]
+        try:
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  timeout=timeout_sec * 2 + 30)
+        except subprocess.TimeoutExpired as exc:
+            raise EngineError("The page took too long to capture") from exc
+    if proc.returncode != 0 or not out.is_file():
+        msg = (proc.stderr or "").strip().splitlines()
+        hint = msg[-1] if msg else "unknown error"
+        if "Executable doesn't exist" in hint or "browserType.launch" in hint:
+            hint = "No Chromium found. Run `npx playwright install chromium` or install Google Chrome."
+        raise EngineError(f"Web capture failed: {hint[:300]}")
+    meta = json.loads((proc.stdout or "{}").strip().splitlines()[-1] or "{}")
+    w, h = png_size(out)
+    captured_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    record = {"url": url, "finalUrl": meta.get("finalUrl") or url, "title": (meta.get("title") or "").strip(),
+              "capturedAt": captured_at, "httpStatus": meta.get("status"), "viewport": {"width": width, "height": height},
+              "deviceScale": scale, "fullPage": full_page, "selector": selector or None}
+    sidecar = out.with_suffix(".json")
+    sidecar.write_text(json.dumps(record, indent=2))
+    progress(100, "Captured")
+    return {"outputPath": str(out), "metadataPath": str(sidecar), "kind": "image", "width": w, "height": h,
+            "bytes": out.stat().st_size, **record}
+
+
+# --------------------------------------------------------------------------- Wikimedia Commons
+
+class _Text(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def plain(value: Any) -> str:
+    if not value:
+        return ""
+    p = _Text()
+    try:
+        p.feed(str(value))
+    except Exception:  # noqa: BLE001
+        return re.sub(r"<[^>]+>", "", str(value)).strip()
+    return re.sub(r"\s+", " ", "".join(p.parts)).strip()
+
+
+def _meta(ext: dict[str, Any], key: str) -> str:
+    v = ext.get(key)
+    return plain(v.get("value")) if isinstance(v, dict) else ""
+
+
+FREE_LICENSE = re.compile(r"(?i)\b(cc0|public domain|pd\b|pd-|cc[ -]by|cc[ -]by-sa|gfdl|free art|attribution)")
+
+
+def commons_entry(page: dict[str, Any]) -> dict[str, Any] | None:
+    infos = page.get("imageinfo") or []
+    if not infos:
+        return None
+    ii = infos[0]
+    ext = ii.get("extmetadata") or {}
+    title = page.get("title", "")
+    license_name = _meta(ext, "LicenseShortName") or _meta(ext, "UsageTerms")
+    artist = _meta(ext, "Artist") or _meta(ext, "Credit")
+    required = _meta(ext, "AttributionRequired").lower() not in ("false", "0", "no")
+    label = _meta(ext, "ObjectName") or re.sub(r"^File:", "", Path(title).stem)
+    page_url = ii.get("descriptionurl") or ""
+    parts = [f'"{label}"']
+    if artist:
+        parts.append(f"by {artist}")
+    attribution = " ".join(parts) + (f", {license_name}" if license_name else "") + f", via Wikimedia Commons ({page_url})"
+    return {
+        "title": title, "label": label, "pageUrl": page_url, "url": ii.get("url"),
+        "thumbUrl": ii.get("thumburl") or ii.get("url"), "width": ii.get("width"), "height": ii.get("height"),
+        "thumbWidth": ii.get("thumbwidth"), "thumbHeight": ii.get("thumbheight"),
+        "mime": ii.get("mime"), "bytes": ii.get("size"), "license": license_name or None,
+        "licenseUrl": _meta(ext, "LicenseUrl") or None, "artist": artist or None,
+        "attributionRequired": required, "attribution": attribution,
+        "description": _meta(ext, "ImageDescription")[:400] or None,
+        "freeLicense": bool(license_name and FREE_LICENSE.search(license_name)),
+    }
+
+
+_EXTMETA = "LicenseShortName|Artist|Credit|AttributionRequired|ObjectName|ImageDescription|LicenseUrl|UsageTerms"
+
+
+def commons_search(query: str, limit: int = 12, kind: str = "photo", thumb_width: int = 640) -> dict[str, Any]:
+    q = query.strip()
+    if not q:
+        raise EngineError("Search for something, such as 'harbor at night'")
+    limit = max(1, min(int(limit), 50))
+    search = f"{q} filetype:bitmap" if kind == "photo" else q
+    api = os.environ.get("VIBE_COMMONS_API", COMMONS_API)
+    data = get_json(api, {
+        "action": "query", "format": "json", "formatversion": "2", "generator": "search", "gsrsearch": search,
+        "gsrnamespace": "6", "gsrlimit": str(limit), "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
+        "iiurlwidth": str(thumb_width), "iiextmetadatafilter": _EXTMETA, "maxlag": "5",
+    })
+    if isinstance(data, dict) and data.get("error"):
+        raise EngineError(f"Wikimedia Commons error: {data['error'].get('info', 'unknown')}")
+    pages = sorted((data.get("query") or {}).get("pages") or [], key=lambda p: p.get("index", 0))
+    results = [e for e in (commons_entry(p) for p in pages) if e]
+    return {"query": q, "count": len(results), "results": results, "source": "Wikimedia Commons"}
+
+
+def commons_title(value: str) -> str:
+    v = value.strip()
+    if v.startswith(("http://", "https://")):
+        u = urllib.parse.urlparse(v)
+        path = urllib.parse.unquote(u.path)
+        if "/wiki/" in path:
+            v = path.split("/wiki/", 1)[1]
+        elif u.hostname and u.hostname.endswith("upload.wikimedia.org"):
+            parts = path.strip("/").split("/")
+            v = parts[-2] if "thumb" in parts and len(parts) >= 2 else parts[-1]
+        else:
+            raise EngineError("Use a Wikimedia Commons file title or link")
+    v = v.replace("_", " ")
+    if not re.match(r"(?i)^(file|image):", v):
+        v = "File:" + v
+    return "File:" + v.split(":", 1)[1]
+
+
+def commons_download(value: str, out_dir: Path, max_width: int | None = 3840) -> dict[str, Any]:
+    title = commons_title(value)
+    api = os.environ.get("VIBE_COMMONS_API", COMMONS_API)
+    params = {"action": "query", "format": "json", "formatversion": "2", "titles": title, "prop": "imageinfo",
+              "iiprop": "url|size|mime|extmetadata", "iiextmetadatafilter": _EXTMETA, "maxlag": "5"}
+    if max_width:
+        params["iiurlwidth"] = str(int(max_width))
+    data = get_json(api, params)
+    pages = (data.get("query") or {}).get("pages") or []
+    if not pages or pages[0].get("missing") or not pages[0].get("imageinfo"):
+        raise EngineError(f"{title} was not found on Wikimedia Commons")
+    entry = commons_entry(pages[0])
+    assert entry is not None
+    is_svg = (entry.get("mime") or "").endswith("svg+xml")
+    use_thumb = bool(max_width and pages[0]["imageinfo"][0].get("thumburl") and
+                     (is_svg or (entry.get("width") or 0) > max_width))
+    file_url = pages[0]["imageinfo"][0]["thumburl"] if use_thumb else entry["url"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = safe_name(Path(urllib.parse.unquote(urllib.parse.urlparse(file_url).path)).name)
+    res = download(file_url, out_dir, max_bytes=500 * 1024 ** 2, name=name, allowed={"image"},
+                   report=lambda pct, label: progress(pct, label))
+    path = Path(res["path"])
+    sidecar = path.with_name(path.name + ".attribution.txt")
+    sidecar.write_text(
+        f"{entry['attribution']}\n"
+        f"License: {entry.get('license') or 'see the file page'}"
+        f"{' (' + entry['licenseUrl'] + ')' if entry.get('licenseUrl') else ''}\n"
+        f"Author: {entry.get('artist') or 'see the file page'}\n"
+        f"Source: {entry['pageUrl']}\n")
+    return {**res, "kind": "image", "source": "commons", "title": entry["title"], "license": entry.get("license"),
+            "licenseUrl": entry.get("licenseUrl"), "artist": entry.get("artist"),
+            "attribution": entry["attribution"], "attributionRequired": entry["attributionRequired"],
+            "sourceUrl": entry["pageUrl"], "fileUrl": file_url, "attributionPath": str(sidecar),
+            "needsReview": not entry["freeLicense"], "originalWidth": entry.get("width"),
+            "originalHeight": entry.get("height")}
+
+
+# --------------------------------------------------------------------------- CLI
+
+def main() -> None:
+    _install_term_handler()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("probe")
+    p.add_argument("path")
+    p.add_argument("--kind")
+    i = sub.add_parser("import-url")
+    i.add_argument("url")
+    i.add_argument("--out-dir", required=True)
+    i.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+    i.add_argument("--name")
+    i.add_argument("--media-only", action="store_true", help="refuse images (project sources)")
+    c = sub.add_parser("capture-web")
+    c.add_argument("url")
+    c.add_argument("--out", required=True)
+    c.add_argument("--width", type=int, default=1920)
+    c.add_argument("--height", type=int, default=1080)
+    c.add_argument("--scale", type=float, default=1.0)
+    c.add_argument("--full-page", action="store_true")
+    c.add_argument("--selector")
+    c.add_argument("--wait-ms", type=int, default=0)
+    c.add_argument("--timeout", type=float, default=45.0)
+    s = sub.add_parser("commons-search")
+    s.add_argument("query")
+    s.add_argument("--limit", type=int, default=12)
+    s.add_argument("--type", choices=["photo", "any"], default="photo")
+    d = sub.add_parser("commons-download")
+    d.add_argument("title")
+    d.add_argument("--out-dir", required=True)
+    d.add_argument("--max-width", type=int, default=3840)
+    f = sub.add_parser("fetch-clip")
+    f.add_argument("url")
+    f.add_argument("--start", required=True)
+    f.add_argument("--end", required=True)
+    f.add_argument("--out-dir", required=True)
+    f.add_argument("--max-height", type=int, default=1080)
+    args = ap.parse_args()
+    try:
+        if args.cmd == "probe":
+            emit(probe_asset(Path(args.path), args.kind))
+        elif args.cmd == "import-url":
+            allowed = {"video", "audio"} if args.media_only else None
+            emit(download(args.url, Path(args.out_dir), max_bytes=args.max_bytes, name=args.name, allowed=allowed))
+        elif args.cmd == "capture-web":
+            emit(capture_web(args.url, Path(args.out), width=args.width, height=args.height, scale=args.scale,
+                             full_page=args.full_page, selector=args.selector, wait_ms=args.wait_ms,
+                             timeout_sec=args.timeout))
+        elif args.cmd == "commons-search":
+            emit(commons_search(args.query, args.limit, args.type))
+        elif args.cmd == "commons-download":
+            emit(commons_download(args.title, Path(args.out_dir), args.max_width or None))
+        elif args.cmd == "fetch-clip":
+            emit(fetch_clip(args.url, parse_time(args.start), parse_time(args.end), Path(args.out_dir),
+                            max_height=args.max_height))
+    except EngineError as exc:
+        log(f"ERROR {exc}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
