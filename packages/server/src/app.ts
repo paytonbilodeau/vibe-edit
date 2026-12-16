@@ -5,13 +5,13 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { ZodError } from "zod";
-import type { JobStatus, ProjectConfig, ToolCheckResult } from "@vibe-edit/shared";
+import type { JobStatus, ProjectConfig, ToolCategory, ToolCheckResult } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
 import { extractWaveform, safeJoinReal, serveFile } from "./media.js";
 import type { Paths } from "./paths.js";
-import { connectMcp, detectAgents } from "./runners.js";
+import { connectMcp, detectAgents, getSkill, installSkills, listSkills } from "./runners.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
@@ -183,6 +183,16 @@ export function createApp(ctx: AppContext): Hono {
 
   app.get("/api/projects/:id", async (c) => c.json({ project: await project(c.req.param("id")) }));
 
+  app.delete("/api/projects/:id", async (c) => {
+    const id = c.req.param("id");
+    if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+      throw new HTTPException(409, { message: "Cancel or wait for active jobs before deleting this project." });
+    }
+    const ok = await store.delete(id);
+    if (!ok) throw new HTTPException(404, { message: `project ${id} not found` });
+    return c.json({ ok: true, id });
+  });
+
   app.patch("/api/projects/:id/config", async (c) => {
     const patch = S.projectConfigPatch.parse(await body(c));
     await project(c.req.param("id"));
@@ -190,6 +200,35 @@ export function createApp(ctx: AppContext): Hono {
       proj.config = { ...proj.config, ...(patch as Partial<ProjectConfig>) };
     });
     return c.json({ project: p });
+  });
+
+  app.patch("/api/projects/:id/transcript", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const { replacements } = S.transcriptFixBody.parse(await body(c));
+    let changed = 0;
+    const updated = await store.update(id, (proj) => {
+      for (const rep of replacements) {
+        if (rep.index !== undefined) {
+          const w = proj.words[rep.index];
+          if (w) {
+            w.word = rep.replace;
+            changed++;
+          }
+        } else if (rep.find) {
+          for (const w of proj.words) {
+            if (rep.startSec !== undefined && w.end < rep.startSec) continue;
+            if (rep.endSec !== undefined && w.start > rep.endSec) continue;
+            if (w.word.toLowerCase() === rep.find.toLowerCase() || w.word.replace(/[.,!?;:]+$/, "").toLowerCase() === rep.find.toLowerCase()) {
+              w.word = rep.replace;
+              changed++;
+            }
+          }
+        }
+      }
+    });
+    await store.logDecision(id, `Transcript updated (${changed} word(s) fixed)`);
+    return c.json({ project: updated, changed });
   });
 
   app.get("/api/projects/:id/media/*", async (c) => {
@@ -255,6 +294,57 @@ export function createApp(ctx: AppContext): Hono {
     });
     await store.logDecision(id, `Range ${c.req.param("rangeId")} edited: ${JSON.stringify(patch)}`);
     return c.json({ project: updated });
+  });
+
+  app.post("/api/projects/:id/cuts/batch", async (c) => {
+    const id = c.req.param("id");
+    const { edits } = S.batchCutEdits.parse(await body(c));
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+        throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
+      }
+      let ranges = proj.cutRanges;
+      for (const { rangeId, ...patch } of edits) {
+        ranges = W.applyRangePatch(ranges, rangeId, patch);
+      }
+      if (!ranges.some((r) => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
+      if (!proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
+      proj.cutRanges = ranges;
+      proj.cutsPending = true;
+      proj.cutLocked = false;
+    });
+    await store.logDecision(id, `Batch edited ${edits.length} cut range(s)`);
+    return c.json({ project: updated, editedCount: edits.length });
+  });
+
+  app.post("/api/projects/:id/takes/:groupId/select", async (c) => {
+    const id = c.req.param("id");
+    const groupId = c.req.param("groupId");
+    const { takeIndex } = S.selectTakeBody.parse(await body(c));
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+        throw new HTTPException(409, { message: "Wait for the current job before swapping takes." });
+      }
+      const next = W.selectTakeInState(proj, groupId, takeIndex);
+      if (!proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
+      proj.cutRanges = next.cutRanges;
+      proj.takeGroups = next.takeGroups;
+      proj.cutsPending = true;
+      proj.cutLocked = false;
+    });
+    await store.logDecision(id, `Take group ${groupId}: selected take ${takeIndex}`);
+    return c.json({ project: updated });
+  });
+
+  app.post("/api/projects/:id/audit-joins", async (c) => c.json(await W.auditJoins(wf, c.req.param("id"))));
+
+  app.post("/api/projects/:id/check-repeats", async (c) => {
+    const b = (await body(c)) as { minSilence?: number; minClip?: number };
+    return c.json(await W.checkRepeats(wf, c.req.param("id"), b.minSilence, b.minClip));
   });
 
   app.post("/api/projects/:id/reset-cuts", async (c) => {
@@ -377,9 +467,164 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/render-motion", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { beatIds?: string[]; engine?: "hyperframes" | "remotion" | "canvas" };
+    const b = (await body(c)) as { beatIds?: string[]; engine?: "hyperframes" | "remotion" | "canvas" | "threejs" | "blender" };
     if (b.engine) S.renderEngine.parse(b.engine);
     return c.json({ job: startJob(id, "render_motion", (j) => W.renderMotion(wf, id, j, b)) }, 202);
+  });
+
+  // ------------------------------------------------------------------ v2 Pro Editing Suite routes (color, audio, inspection, ops, 3D)
+  app.post("/api/projects/:id/color/analyze", async (c) => {
+    const opts = S.colorAnalyzeBody.parse(await body(c));
+    return c.json(await W.analyzeColor(wf, c.req.param("id"), opts));
+  });
+
+  app.post("/api/projects/:id/color/match", async (c) => {
+    const opts = S.colorMatchBody.parse(await body(c));
+    return c.json(await W.matchColor(wf, c.req.param("id"), opts));
+  });
+
+  app.post("/api/projects/:id/color/create-lut", async (c) => {
+    const opts = S.createLutBody.parse(await body(c));
+    return c.json(await W.createLut(wf, c.req.param("id"), opts), 201);
+  });
+
+  app.post("/api/projects/:id/color/grade", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.applyGradeBody.parse(await body(c));
+    return c.json({ job: startJob(id, "color_op", (j) => W.applyGrade(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/audio/loudness", async (c) => {
+    const b = (await body(c)) as { versionId?: string };
+    return c.json(await W.analyzeLoudness(wf, c.req.param("id"), b.versionId));
+  });
+
+  app.post("/api/projects/:id/audio/sync", async (c) => {
+    const { secondaryPath, referencePath } = S.audioSyncBody.parse(await body(c));
+    return c.json(await W.syncAudio(wf, c.req.param("id"), secondaryPath, referencePath));
+  });
+
+  app.post("/api/projects/:id/audio/duck", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.duckMusicBody.parse(await body(c));
+    return c.json({ job: startJob(id, "audio_op", (j) => W.duckMusic(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/audio/beats", async (c) => {
+    const opts = S.audioBeatsBody.parse(await body(c));
+    return c.json(await W.detectBeats(wf, c.req.param("id"), opts));
+  });
+
+  app.post("/api/projects/:id/audio/clip", async (c) => {
+    const opts = S.audioClipBody.parse(await body(c));
+    return c.json(await W.extractAudioClip(wf, c.req.param("id"), opts));
+  });
+
+  app.post("/api/projects/:id/inspect/sheet", async (c) => {
+    const opts = S.inspectSheetBody.parse(await body(c));
+    return c.json(await W.contactSheet(wf, c.req.param("id"), opts));
+  });
+
+  app.post("/api/projects/:id/inspect/frame", async (c) => {
+    const opts = S.inspectFrameBody.parse(await body(c));
+    return c.json(await W.extractFrame(wf, c.req.param("id"), opts));
+  });
+
+  app.post("/api/projects/:id/inspect/sound-picture", async (c) => {
+    const opts = S.inspectSoundPictureBody.parse(await body(c));
+    return c.json(await W.soundPicture(wf, c.req.param("id"), opts));
+  });
+
+  app.post("/api/projects/:id/inspect/faces", async (c) => {
+    const b = (await body(c)) as { atSec?: number; versionId?: string };
+    return c.json(await W.detectFaces(wf, c.req.param("id"), b.atSec, b.versionId));
+  });
+
+  app.post("/api/projects/:id/inspect/screen-activity", async (c) => {
+    const b = (await body(c)) as { startSec?: number; endSec?: number; threshold?: number; versionId?: string };
+    return c.json(await W.detectScreenActivity(wf, c.req.param("id"), b));
+  });
+
+  app.post("/api/projects/:id/inspect/lip-sync", async (c) => {
+    const b = (await body(c)) as { versionId?: string };
+    return c.json(await W.checkLipSync(wf, c.req.param("id"), b.versionId));
+  });
+
+  app.post("/api/projects/:id/qa", async (c) => {
+    const b = (await body(c)) as { versionId?: string };
+    return c.json({ qa: await W.runQa(wf, c.req.param("id"), b.versionId) });
+  });
+
+  app.post("/api/projects/:id/ops/punch-in", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.punchInBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.reframePunchIn(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/ops/pip", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.pipBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.composePip(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/ops/transition", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.transitionBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.applyTransition(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/ops/speed-ramp", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.speedRampBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.speedRamp(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/ops/split-edit", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.splitEditBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.splitEdit(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/ops/multicam", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.multicamBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.multicamSwitch(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/ops/captions", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.burnCaptionsBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.burnCaptions(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/ops/clips", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.extractClipsBody.parse(await body(c));
+    return c.json({ job: startJob(id, "video_op", (j) => W.extractClips(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/render-html", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.renderHtmlGraphicBody.parse(await body(c));
+    return c.json({ job: startJob(id, "render_motion", (j) => W.renderHtmlGraphic(wf, id, j, opts)) }, 202);
+  });
+
+  app.post("/api/projects/:id/render-blender", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const opts = S.renderBlenderBody.parse(await body(c));
+    return c.json({ job: startJob(id, "render_motion", (j) => W.renderBlenderScene(wf, id, j, opts)) }, 202);
   });
 
   app.post("/api/projects/:id/apply-motion-feedback", async (c) => {
@@ -516,11 +761,52 @@ export function createApp(ctx: AppContext): Hono {
     });
   });
 
-  // ------------------------------------------------------------------ setup, agents, jobs
+  // ------------------------------------------------------------------ setup, skills, agents, jobs
+  const CATEGORY_META: Array<{ id: string; title: string; description: string }> = [
+    { id: "core", title: "Core Engine", description: "Required local media and runtime tools (FFmpeg, FFprobe, Python 3, Node.js)." },
+    { id: "audio_speech", title: "Speech & Audio AI", description: "Local transcription, voice activity detection, neural denoising, and SFX." },
+    { id: "motion_3d", title: "Motion Graphics & 3D", description: "Code-driven video and 3D stack: HyperFrames, Remotion, Three.js, Blender, Playwright, and Chromium." },
+    { id: "pro_media", title: "Pro Framing & NLE Handoff", description: "Eye-line face detection, imaging utilities, reference downloads, and DaVinci Resolve." },
+  ];
+
   app.get("/api/setup/tools", async (c) => {
-    const res = await runEngine<{ tools: ToolCheckResult[] }>(paths, "setup_tools", ["check"]);
-    return c.json({ tools: res.tools, computeTips: COMPUTE_TIPS });
+    const res = await runEngine<{
+      tools: ToolCheckResult[];
+      categories?: Record<string, string> | ToolCategory[];
+      aiPrompts?: Record<string, string>;
+    }>(paths, "setup_tools", ["check", "--grouped"]);
+    let categories: ToolCategory[] = [];
+    if (Array.isArray(res.categories)) {
+      categories = res.categories;
+    } else {
+      const map = res.categories ?? {};
+      categories = CATEGORY_META.map((m) => ({
+        ...m,
+        tools: res.tools.filter((t) => (map[t.id] ?? "core") === m.id).map((t) => t.id),
+      })).filter((g) => g.tools.length > 0);
+    }
+    return c.json({
+      tools: res.tools,
+      categories,
+      aiPrompts: res.aiPrompts ?? {},
+      computeTips: COMPUTE_TIPS,
+    });
   });
+
+  app.post("/api/setup/scaffold", async (c) => {
+    const { template, outDir } = S.scaffoldBody.parse(await body(c));
+    return c.json(await W.scaffoldTool(paths, template, outDir), 201);
+  });
+
+  app.get("/api/skills", async (c) => c.json({ skills: await listSkills(paths) }));
+
+  app.get("/api/skills/:name", async (c) => {
+    const skill = await getSkill(paths, c.req.param("name"));
+    if (!skill) throw new HTTPException(404, { message: `skill ${c.req.param("name")} not found` });
+    return c.json({ skill });
+  });
+
+  app.post("/api/setup/skills/:target/install", async (c) => c.json(await installSkills(c.req.param("target"), paths)));
 
   app.post("/api/setup/tools/:toolId/install", async (c) => {
     const toolId = c.req.param("toolId");

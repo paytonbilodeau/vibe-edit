@@ -13,6 +13,13 @@ export const DEFAULT_CONFIG: ProjectConfig = {
   colorGrade: "light",
   aspectRatio: "16:9",
   customLutPath: null,
+  colorPreset: null,
+  colorLook: null,
+  fromLog: null,
+  targetLufs: -16,
+  autoRetakes: true,
+  removeFillers: false,
+  joinFadeMs: 5,
   useAuphonicIfConfigured: false,
   preferredEngine: "hyperframes",
   preferredAgent: "claude",
@@ -35,14 +42,14 @@ async function writeAtomic(file: string, data: string): Promise<void> {
   await fs.rename(tmp, file);
 }
 
-type VersionSnapshot = Pick<ProjectState, "words" | "cutRanges" | "joinMetrics" | "audioMetrics" | "colorMetrics"> & {
+type VersionSnapshot = Pick<ProjectState, "words" | "cutRanges" | "takeGroups" | "joinMetrics" | "audioMetrics" | "colorMetrics"> & {
   beats?: ProjectState["beats"];
   activeStyleId?: string;
 };
 
 function snapshotOf(p: ProjectState): VersionSnapshot {
-  const { words, cutRanges, joinMetrics, audioMetrics, colorMetrics, beats } = p;
-  return { words, cutRanges, joinMetrics, audioMetrics, colorMetrics, beats, activeStyleId: p.config.activeStyleId };
+  const { words, cutRanges, takeGroups, joinMetrics, audioMetrics, colorMetrics, beats } = p;
+  return { words, cutRanges, takeGroups, joinMetrics, audioMetrics, colorMetrics, beats, activeStyleId: p.config.activeStyleId };
 }
 
 /** Older restores copied the title and hash but pointed parentId at the version they replaced. */
@@ -173,6 +180,7 @@ export class ProjectStore extends EventEmitter {
       cutLocked: false,
       words: [],
       cutRanges: [],
+      takeGroups: [],
       versions: [],
       activeVersionId: null,
       notes: [],
@@ -189,6 +197,16 @@ export class ProjectStore extends EventEmitter {
     return project;
   }
 
+  async delete(id: string): Promise<boolean> {
+    if (!/^[\w-]+$/.test(id)) return false;
+    const p = await this.get(id);
+    if (!p) return false;
+    await fs.rm(this.dir(id), { recursive: true, force: true });
+    this.cache.delete(id);
+    this.locks.delete(id);
+    return true;
+  }
+
   /** Store a render content-addressed and append a version record. */
   async addVersion(
     id: string,
@@ -201,10 +219,10 @@ export class ProjectStore extends EventEmitter {
       resolvesNoteIds?: string[];
       qa?: QAReport;
       move?: boolean;
-      cut?: Pick<ProjectState, "words" | "cutRanges" | "joinMetrics">;
+      cut?: Pick<ProjectState, "words" | "cutRanges" | "takeGroups" | "joinMetrics">;
       stem?: string;
       master?: Pick<ProjectState, "audioMetrics" | "colorMetrics"> & {
-        config?: Partial<Pick<ProjectConfig, "micProfile" | "colorGrade" | "customLutPath">>;
+        config?: Partial<Pick<ProjectConfig, "micProfile" | "colorGrade" | "customLutPath" | "colorPreset" | "colorLook" | "fromLog" | "targetLufs">>;
       };
       beats?: ProjectState["beats"];
       source?: ProjectState;
@@ -248,6 +266,7 @@ export class ProjectStore extends EventEmitter {
       if (isCut) {
         p.words = input.cut?.words ?? [];
         p.cutRanges = input.cut?.cutRanges ?? [];
+        p.takeGroups = input.cut?.takeGroups ?? [];
         p.joinMetrics = input.cut?.joinMetrics;
         p.audioMetrics = undefined;
         p.colorMetrics = undefined;
@@ -256,7 +275,7 @@ export class ProjectStore extends EventEmitter {
         p.cutLocked = false;
         p.currentTab = input.stage === "raw" ? "submit" : "review";
         await this.writeSide(id, "cut_result.json", {
-          words: p.words, cutRanges: p.cutRanges, removedSpans: version.cutMap?.removedSpans ?? [],
+          words: p.words, cutRanges: p.cutRanges, takeGroups: p.takeGroups, removedSpans: version.cutMap?.removedSpans ?? [],
         });
         if (input.stem) {
           const stems = await this.readSide<Record<string, string>>(id, "stems.json", {});
@@ -307,6 +326,7 @@ export class ProjectStore extends EventEmitter {
       // Legacy snapshots omitted motion and mastering. Never borrow them from the version being left.
       proj.words = snapshot?.words ?? [];
       proj.cutRanges = snapshot?.cutRanges ?? [];
+      proj.takeGroups = snapshot?.takeGroups ?? [];
       proj.joinMetrics = snapshot?.joinMetrics;
       proj.audioMetrics = snapshot?.audioMetrics ?? v.qa?.audioMetrics;
       proj.colorMetrics = snapshot?.colorMetrics;

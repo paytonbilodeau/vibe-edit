@@ -1,24 +1,25 @@
-"""First-cut engine: analyze, plan cuts at one of three levels, check boundaries, render in one pass.
+"""First-cut engine: analyze, detect retakes/mistakes, pick best takes, protect articulations, render in one pass.
 
 Pipeline
   1. ffprobe the source and extract two analysis WAVs in one decode: 24 kHz mono, and the same
-     signal high-passed at 5 kHz (energy above 5 kHz drives the breath and fricative checks).
+     signal high-passed at 5 kHz (energy above 5 kHz drives breath, fricative, and release checks).
   2. Transcribe with the first installed backend (mlx-whisper, faster-whisper, whisper-cli).
      With none installed the engine runs purely acoustic on sounddet, so it always works.
-  3. Plan kept speech, drop silences over the level's threshold, remove spoken filming markers
-     ("cut cut", "full stop restart", "command ... command"), protect sustained non-speech media,
-     and (tight only) remove inter-phrase breaths.
-  4. Boundary safety: any kept edge still touching sound (> -30 dBFS, or > 60 % of its energy
-     above 5 kHz, i.e. a fricative) is pushed outward until clear, so word ends never clip.
-  5. Snap every kept range outward to the frame grid. On render, drop any kept piece
-     shorter than one frame (a 1 ms sliver has no picture, and concat fails the whole
-     export on it). Then render with ONE filter_complex pass (trim/atrim + concat of
-     decoded streams), so audio and video share identical segment lengths and no
-     per-cut AAC priming drift can accumulate.
+  3. Realign mis-timed short/numeric words to real acoustic speech islands.
+  4. Detect spoken filming markers ("cut cut", "full stop restart", "command ... command"),
+     automatic repeated takes & false starts (grouping takes and selecting the highest-scoring
+     cleanest take), stutters, isolated verbal fillers, protected non-speech media, and breaths.
+  5. Articulation-safe boundary padding & stop-closure lookahead: protects soft word onsets,
+     trailing consonant releases (/t/, /k/, /p/, /s/, /sh/, /ch/, /d/), and natural decay using
+     room-tone-adaptive level thresholds so Tight pacing never clips word endings.
+  6. Snap every kept range outward to the frame grid, drop sub-frame slivers, and render with ONE
+     filter_complex pass so audio and video share identical segment lengths with zero drift.
 
 Usage
   python3 -m engine.cut_engine cut INPUT --level tight --out DIR [--no-render]
   python3 -m engine.cut_engine render INPUT --ranges ranges.json --out DIR
+  python3 -m engine.cut_engine audit INPUT --ranges ranges.json
+  python3 -m engine.cut_engine check-repeats --ranges ranges.json
 """
 
 from __future__ import annotations
@@ -39,21 +40,61 @@ from engine.common import (FFMPEG, EngineError, audio_encoder_args, emit, ffmpeg
                            video_encoder_args, which, write_json)
 
 LEVELS: dict[str, dict[str, Any]] = {
-    # short-form: every pause over 0.15 s goes, edges hug the words, breaths go too
-    "tight": {"min_silence": 0.15, "head": 0.010, "head_h": 0.040, "tail": 0.010, "remove_breaths": True},
-    # long-form: pauses over 0.35 s go, but pads leave a natural beat (~0.2 s) at each join
-    "balanced": {"min_silence": 0.35, "head": 0.060, "head_h": 0.080, "tail": 0.120, "remove_breaths": False},
-    # mistakes, markers and pauses over 0.80 s only; breaths and rhythm stay
-    "conservative": {"min_silence": 0.80, "head": 0.120, "head_h": 0.150, "tail": 0.250, "remove_breaths": False},
+    # short-form: tight dead-air cuts and breath removal, with articulation-safe onset & tail protection
+    "tight": {
+        "min_silence": 0.18,
+        "head": 0.035,
+        "head_h": 0.060,
+        "tail": 0.055,
+        "tail_articulation": 0.085,
+        "remove_breaths": True,
+        "auto_retakes": True,
+        "remove_fillers": True,
+    },
+    # long-form: pauses over 0.35 s go, natural beat at each join, automatic retake cleanup
+    "balanced": {
+        "min_silence": 0.35,
+        "head": 0.060,
+        "head_h": 0.085,
+        "tail": 0.120,
+        "tail_articulation": 0.145,
+        "remove_breaths": False,
+        "auto_retakes": True,
+        "remove_fillers": False,
+    },
+    # mistakes, markers and pauses over 0.80 s only; breaths and natural rhythm stay
+    "conservative": {
+        "min_silence": 0.80,
+        "head": 0.120,
+        "head_h": 0.150,
+        "tail": 0.250,
+        "tail_articulation": 0.270,
+        "remove_breaths": False,
+        "auto_retakes": True,
+        "remove_fillers": False,
+    },
 }
 
 DEFAULT_MARKERS = ["cut cut", "full stop restart"]
 TAIL_CONTACT_DBFS = -30.0
-FRICATIVE_RATIO = 0.60
+ARTICULATION_FLOOR_DBFS = -43.0
+FRICATIVE_RATIO = 0.48
 BREATH_RATIO = 0.50  # energy share above 5 kHz below this ~ spectral centroid under 5 kHz
-MAX_EDGE_EXTEND = 0.25
+MAX_EDGE_EXTEND = 0.30
+STOP_CLOSURE_LOOKAHEAD = 0.095  # look past brief stop-consonant closure for /t/, /k/, /p/, /s/ release
 PROTECT_MIN_SEC = 2.0
-_PUNCT = string.punctuation + "“”‘’…"
+_PUNCT = string.punctuation + "“”‘’…—–"
+
+_SOFT_ONSETS = ("wh", "sh", "th", "ch", "ph", "h", "s", "f", "p", "t", "k", "c")
+_ARTICULATION_TAILS = (
+    "sh", "ch", "th", "ng", "ce", "se", "ze", "te", "de", "ke", "pe", "ed", "ts", "ds", "ks", "ps",
+    "t", "d", "k", "g", "p", "b", "s", "z", "x", "f", "v",
+)
+_FILLER_WORDS = {"um", "uh", "erm", "er", "ah", "uhh", "umm", "hmm"}
+_STOPWORDS = {
+    "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "is", "it",
+    "that", "this", "so", "be", "are", "was", "were", "i", "we", "you", "they", "he", "she",
+}
 
 
 # --------------------------------------------------------------------------- analysis
@@ -102,8 +143,6 @@ def trim_unsupported_tail(words: list[dict[str, Any]], sounds: list[dict[str, An
             break
         if sum(w["confidence"] for w in timed) / len(timed) > 0.15:
             continue
-        # Allow only tiny isolated clicks. Keep quiet speech, music and
-        # any other sustained sound even if the model is uncertain.
         spans = [s["end"] - max(start - 0.15, s["start"]) for s in sounds if s["end"] > start - 0.15]
         if sum(spans) > 0.15 or max(spans, default=0) >= 0.09:
             break
@@ -163,6 +202,78 @@ def _norm(word: str) -> str:
     return word.lower().strip(_PUNCT)
 
 
+def _has_soft_onset(word: str) -> bool:
+    n = _norm(word)
+    return bool(n) and n.startswith(_SOFT_ONSETS)
+
+
+def _has_articulation_tail(word: str) -> bool:
+    n = _norm(word)
+    return bool(n) and n.endswith(_ARTICULATION_TAILS)
+
+
+def _spoken_syllables(word: str) -> int:
+    t = re.sub(r"[^a-z0-9.%$]", "", word.lower()).rstrip(".")
+    digits = len(re.findall(r"[0-9]", t)) + len(re.findall(r"[0-9]\.[0-9]", t)) + 2 * len(re.findall(r"[%$]", t))
+    letters = re.sub(r"[^a-z]", "", t)
+    if letters.endswith("e") and len(letters) > 2:
+        letters = letters[:-1]
+    vowels = len(re.findall(r"[aeiouy]+", letters))
+    return max(1, digits + vowels)
+
+
+def align_words_to_sound(words: list[dict[str, Any]], sounds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Realign words whose ASR timing collapsed onto a neighbor beside an unexplained speech run."""
+    if len(words) < 2 or not sounds:
+        return words
+    placed = [dict(w) for w in words]
+
+    def run_of(t: float) -> int:
+        for idx, s in enumerate(sounds):
+            if s["start"] - 0.02 <= t <= s["end"] + 0.02:
+                return idx
+        return -1
+
+    for i, w in enumerate(words):
+        syllables = _spoken_syllables(w["word"])
+        if w["end"] - w["start"] >= syllables * 0.055:
+            continue
+        mid = (w["start"] + w["end"]) / 2.0
+        r_idx = run_of(mid)
+        if r_idx < 0:
+            continue
+        prev_w = words[i - 1] if i > 0 else None
+        next_w = words[i + 1] if i + 1 < len(words) else None
+        cur_run = sounds[r_idx]
+        shares_prev = bool(prev_w and cur_run["start"] <= (prev_w["start"] + prev_w["end"]) / 2 <= cur_run["end"])
+        shares_next = bool(next_w and cur_run["start"] <= (next_w["start"] + next_w["end"]) / 2 <= cur_run["end"])
+        toward = -1 if shares_next and not shares_prev else (1 if shares_prev and not shares_next else 0)
+        if not toward:
+            continue
+        target_idx = r_idx + toward
+        if target_idx < 0 or target_idx >= len(sounds):
+            continue
+        beside = sounds[target_idx]
+        # Ensure the neighboring sound island has no other words inside it
+        occupied = any(
+            j != i and _overlap(words[j]["start"], words[j]["end"], beside["start"], beside["end"]) > 0.04
+            for j in range(max(0, i - 6), min(len(words), i + 7))
+        )
+        if occupied:
+            continue
+        if toward < 0 and prev_w and prev_w["end"] > beside["start"] + 0.05:
+            continue
+        if toward > 0 and next_w and next_w["start"] < beside["end"] - 0.05:
+            continue
+        length = beside["end"] - beside["start"]
+        if syllables * 0.055 <= length <= syllables * 0.48 + 0.12:
+            placed[i]["timedStart"] = w["start"]
+            placed[i]["timedEnd"] = w["end"]
+            placed[i]["start"] = round(beside["start"], 3)
+            placed[i]["end"] = round(beside["end"], 3)
+    return placed
+
+
 def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[str, Any]]:
     """Spoken filming markers. Returns removal spans with reason and optional instruction."""
     toks = [_norm(w["word"]) for w in words]
@@ -193,7 +304,6 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
             n = len(phrase)
             if toks[i:i + n] != phrase or any(used[i:i + n]):
                 continue
-            # walk back to the start of the take: sentence punctuation, a long pause, or a previous marker
             k = i
             while k - 1 > last_end_idx and not used[k - 1]:
                 k -= 1
@@ -214,6 +324,332 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
     return sorted(spans, key=lambda s: s["start"])
 
 
+def _content_tokens(toks: list[str]) -> list[str]:
+    return [t for t in toks if t and t not in _FILLER_WORDS and t not in _STOPWORDS]
+
+
+def _jaccard(a: list[str], b: list[str]) -> float:
+    sa, sb = set(a), set(b)
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def _split_utterances(words: list[dict[str, Any]], blocked: set[int]) -> list[list[int]]:
+    """Group non-marker word indices into spoken clauses/sentences."""
+    utterances: list[list[int]] = []
+    cur: list[int] = []
+    for i, w in enumerate(words):
+        if i in blocked:
+            if cur:
+                utterances.append(cur)
+                cur = []
+            continue
+        if cur:
+            prev = words[cur[-1]]
+            gap = w["start"] - prev["end"]
+            ends_sentence = prev["word"].rstrip()[-1:] in ".?!"
+            if ends_sentence or gap >= 0.45:
+                utterances.append(cur)
+                cur = []
+        cur.append(i)
+    if cur:
+        utterances.append(cur)
+    return utterances
+
+
+def _score_take(indices: list[int], words: list[dict[str, Any]], full_db: list[float], win: float,
+                speech_p80: float, sibling_max_words: int, take_pos: int, total_takes: int) -> tuple[float, list[str]]:
+    """Score a candidate take (0..100) for completeness, fluency, articulation clarity, and energy."""
+    if not indices:
+        return 0.0, ["empty"]
+    reasons: list[str] = []
+    toks = [_norm(words[i]["word"]) for i in indices]
+    non_fillers = [t for t in toks if t and t not in _FILLER_WORDS]
+    n_words = len(non_fillers)
+
+    # 1. Completeness (0..38): terminal punctuation + relative completeness
+    last_text = words[indices[-1]]["word"].rstrip()
+    ends_clean = last_text[-1:] in ".?!"
+    completeness = (18.0 if ends_clean else 0.0) + 20.0 * min(1.0, n_words / max(1, sibling_max_words))
+    if ends_clean:
+        reasons.append("complete sentence")
+    elif n_words < max(3, sibling_max_words * 0.6):
+        reasons.append("aborted early")
+
+    # 2. Fluency (0..26): penalize fillers, internal pauses, stutters
+    filler_count = sum(1 for t in toks if t in _FILLER_WORDS)
+    stutter_count = sum(1 for a, b in zip(toks, toks[1:]) if a and a == b)
+    long_pauses = sum(
+        1 for a, b in zip(indices, indices[1:])
+        if words[b]["start"] - words[a]["end"] >= 0.40
+    )
+    fluency = max(0.0, 26.0 - 8.0 * filler_count - 8.0 * stutter_count - 7.0 * long_pauses)
+    if filler_count:
+        reasons.append(f"{filler_count} filler(s)")
+    if stutter_count:
+        reasons.append("word stutter")
+    if long_pauses:
+        reasons.append("mid-line hesitation")
+
+    # 3. ASR confidence / articulation clarity (0..20)
+    confs = [float(words[i].get("confidence", 1.0)) for i in indices]
+    conf_score = 20.0 * (sum(confs) / len(confs))
+
+    # 4. Vocal energy steadiness (0..8)
+    s0, e0 = words[indices[0]]["start"], words[indices[-1]]["end"]
+    energy_score = 4.0
+    if full_db and win > 0:
+        lvl = sounddet.level_between(full_db, win, s0, e0, "mean")
+        diff = abs(lvl - speech_p80)
+        energy_score = max(0.0, 8.0 - diff * 0.6)
+
+    # 5. Recency tie-breaker (0..8): creators typically redo until they nail the delivery
+    recency = 8.0 * (take_pos / max(1, total_takes - 1)) if total_takes > 1 else 0.0
+    if take_pos == total_takes - 1 and total_takes > 1:
+        reasons.append("latest take")
+
+    total = round(min(100.0, completeness + fluency + conf_score + energy_score + recency), 1)
+    return total, reasons
+
+
+def _competing_takes(a_idx: list[int], b_idx: list[int], words: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Decide whether utterances A and B are competing takes (false start or full retake)."""
+    if not a_idx or not b_idx:
+        return False, ""
+    if words[b_idx[0]]["start"] - words[a_idx[-1]]["end"] > 45.0:
+        return False, ""
+    a_toks = [_norm(words[i]["word"]) for i in a_idx if _norm(words[i]["word"]) not in _FILLER_WORDS]
+    b_toks = [_norm(words[i]["word"]) for i in b_idx if _norm(words[i]["word"]) not in _FILLER_WORDS]
+    if not a_toks or not b_toks:
+        return False, ""
+
+    # Count shared leading tokens (allowing 1 skipped/substituted contraction in window)
+    prefix = 0
+    while prefix < len(a_toks) and prefix < len(b_toks) and a_toks[prefix] == b_toks[prefix]:
+        prefix += 1
+
+    a_content = _content_tokens(a_toks)
+    b_content = _content_tokens(b_toks)
+    full_jaccard = _jaccard(a_toks, b_toks)
+    content_jaccard = _jaccard(a_content, b_content)
+    a_ends_punct = words[a_idx[-1]]["word"].rstrip()[-1:] in ".?!"
+
+    # Case 1: Full-sentence retake (high content overlap across the whole thought)
+    if len(a_toks) >= 2 and len(b_toks) >= 2 and (full_jaccard >= 0.62 or (prefix >= 2 and content_jaccard >= 0.55)):
+        return True, "retake"
+
+    # Case 2: Aborted false start followed by clean restart sharing the opening phrase
+    if prefix >= 2 and len(set(a_toks[:prefix])) >= 2:
+        # Protect deliberate rhetorical anaphora where BOTH are complete long sentences that diverge
+        if a_ends_punct and len(a_toks) >= 8 and len(b_toks) >= 8 and content_jaccard < 0.45:
+            return False, ""
+        if not a_ends_punct or len(a_toks) <= prefix + 3 or len(b_toks) > len(a_toks) + 1:
+            return True, "mistake"
+
+    # Case 3: Short 1-4 word abandoned fragment whose opening content word repeats right away
+    gap = words[b_idx[0]]["start"] - words[a_idx[-1]]["end"]
+    if (not a_ends_punct and len(a_toks) <= 4 and gap <= 3.5 and prefix >= 1
+            and len(a_toks[0]) >= 4 and a_toks[0] not in _STOPWORDS and len(b_toks) > len(a_toks)):
+        return True, "mistake"
+
+    # Case 4: Prefix similarity with minor contraction/wording tweak (e.g. "we're gonna" vs "we are going to")
+    if len(a_toks) >= 3 and len(b_toks) >= 3:
+        head_a = a_toks[:min(6, len(a_toks))]
+        head_b = b_toks[:min(6, len(b_toks))]
+        if head_a[0] == head_b[0] and _jaccard(head_a, head_b) >= 0.55:
+            if not a_ends_punct or content_jaccard >= 0.50:
+                return True, "retake" if content_jaccard >= 0.50 else "mistake"
+
+    return False, ""
+
+
+def detect_retakes_and_mistakes(
+    words: list[dict[str, Any]],
+    full_db: list[float],
+    win: float,
+    blocked_spans: list[dict[str, Any]],
+    *,
+    auto_retakes: bool = True,
+    remove_fillers: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Detect unmarked false starts, repeated takes (picking the best take), stutters, and isolated fillers.
+
+    Returns (removal_spans, take_groups).
+    """
+    if not words:
+        return [], []
+    blocked: set[int] = set()
+    for i, w in enumerate(words):
+        mid = (w["start"] + w["end"]) / 2.0
+        if any(s["start"] <= mid <= s["end"] for s in blocked_spans):
+            blocked.add(i)
+
+    speech_p80 = sounddet.percentile(full_db, 80) if full_db else -20.0
+    spans: list[dict[str, Any]] = []
+    take_groups: list[dict[str, Any]] = []
+    claimed: set[int] = set(blocked)
+
+    if auto_retakes:
+        # Step A: Mid-utterance immediate phrase restarts (no pause required, e.g., "and all of this makes and all of this lets")
+        toks = [_norm(w["word"]) for w in words]
+        utterances = _split_utterances(words, blocked)
+        split_utterances: list[list[int]] = []
+        for utt in utterances:
+            cut_at = 0
+            u_len = len(utt)
+            idx = 0
+            while idx < u_len:
+                found_restart = False
+                for nxt in range(idx + 2, min(u_len, idx + 10)):
+                    if toks[utt[idx]] in _FILLER_WORDS or not toks[utt[idx]]:
+                        break
+                    if toks[utt[idx]] != toks[utt[nxt]]:
+                        continue
+                    match_len = 0
+                    while (idx + match_len < nxt and nxt + match_len < u_len
+                           and toks[utt[idx + match_len]] == toks[utt[nxt + match_len]]):
+                        match_len += 1
+                    if match_len >= 2 and len({toks[utt[idx + k]] for k in range(match_len)}) >= 2:
+                        # Split this utterance right before the restart so Step B groups and scores both takes
+                        if nxt > cut_at:
+                            split_utterances.append(utt[cut_at:nxt])
+                            cut_at = nxt
+                            idx = nxt
+                            found_restart = True
+                            break
+                if not found_restart:
+                    idx += 1
+            if cut_at < u_len:
+                split_utterances.append(utt[cut_at:])
+
+        # Step B: Chain competing adjacent/nearby utterances into Take Groups
+        n_utt = len(split_utterances)
+        group_ids = list(range(n_utt))
+        pair_reasons: dict[tuple[int, int], str] = {}
+
+        def find_root(x: int) -> int:
+            while group_ids[x] != x:
+                group_ids[x] = group_ids[group_ids[x]]
+                x = group_ids[x]
+            return x
+
+        for i in range(n_utt):
+            for j in range(i + 1, min(n_utt, i + 5)):
+                is_comp, why = _competing_takes(split_utterances[i], split_utterances[j], words)
+                if is_comp:
+                    ri, rj = find_root(i), find_root(j)
+                    if ri != rj:
+                        group_ids[rj] = ri
+                    pair_reasons[(i, j)] = why
+
+        grouped: dict[int, list[int]] = {}
+        for i in range(n_utt):
+            grouped.setdefault(find_root(i), []).append(i)
+
+        tg_num = 0
+        for members in grouped.values():
+            if len(members) < 2:
+                continue
+            members.sort()
+            tg_num += 1
+            tg_id = f"tg{tg_num:03d}"
+            utts = [split_utterances[m] for m in members]
+            max_words = max(len([t for t in (_norm(words[k]["word"]) for k in u) if t not in _FILLER_WORDS]) for u in utts)
+            scored = []
+            for pos, (m_idx, u) in enumerate(zip(members, utts)):
+                score, notes = _score_take(u, words, full_db, win, speech_p80, max_words, pos, len(utts))
+                text = " ".join(words[k]["word"] for k in u).strip()
+                scored.append({
+                    "memberIdx": m_idx,
+                    "indices": u,
+                    "takeIndex": pos + 1,
+                    "start": words[u[0]]["start"],
+                    "end": words[u[-1]]["end"],
+                    "text": text,
+                    "score": score,
+                    "notes": notes,
+                })
+            # Pick highest-scoring take (ties favor the later take)
+            winner = max(scored, key=lambda x: (x["score"], x["takeIndex"]))
+            phrase_preview = " ".join(winner["text"].split()[:6])
+            group_record = {
+                "id": tg_id,
+                "phrase": phrase_preview,
+                "selectedTake": winner["takeIndex"],
+                "takes": [],
+            }
+            for item in scored:
+                selected = item["takeIndex"] == winner["takeIndex"]
+                group_record["takes"].append({
+                    "takeIndex": item["takeIndex"],
+                    "start": item["start"],
+                    "end": item["end"],
+                    "text": item["text"],
+                    "score": item["score"],
+                    "selected": selected,
+                    "notes": item["notes"],
+                })
+                if not selected:
+                    kind = next(
+                        (why for (a, b), why in pair_reasons.items() if a == item["memberIdx"] or b == item["memberIdx"]),
+                        "retake",
+                    )
+                    spans.append({
+                        "start": item["start"],
+                        "end": item["end"],
+                        "reason": kind,
+                        "instruction": "",
+                        "takeGroupId": tg_id,
+                        "takeIndex": item["takeIndex"],
+                        "takeCount": len(scored),
+                        "takeScore": item["score"],
+                        "takeReason": f"Take {item['takeIndex']}/{len(scored)} (score {item['score']} vs best Take {winner['takeIndex']}: {winner['score']})",
+                    })
+                    for k in item["indices"]:
+                        claimed.add(k)
+            take_groups.append(group_record)
+
+        # Step C: Immediate identical single-word stutters ("the the", "I I", "we we") with clear gap
+        for i in range(len(words) - 1):
+            if i in claimed or (i + 1) in claimed:
+                continue
+            a, b = _norm(words[i]["word"]), _norm(words[i + 1]["word"])
+            if a and a == b and a not in ("very", "really", "so", "no", "yes", "ha", "bye"):
+                gap = words[i + 1]["start"] - words[i]["end"]
+                if 0.02 <= gap <= 0.85 and words[i]["word"].rstrip()[-1:] not in ".?!":
+                    spans.append({
+                        "start": words[i]["start"],
+                        "end": words[i]["end"],
+                        "reason": "mistake",
+                        "instruction": "",
+                        "takeReason": f"Word stutter ('{a} {b}')",
+                    })
+                    claimed.add(i)
+
+    if remove_fillers:
+        for i, w in enumerate(words):
+            if i in claimed:
+                continue
+            tok = _norm(w["word"])
+            if tok not in _FILLER_WORDS:
+                continue
+            prev_gap = w["start"] - words[i - 1]["end"] if i > 0 else 1.0
+            next_gap = words[i + 1]["start"] - w["end"] if i + 1 < len(words) else 1.0
+            # Only remove isolated fillers with breathing room on at least one side so connected speech never clips
+            if prev_gap >= 0.06 and next_gap >= 0.06:
+                spans.append({
+                    "start": w["start"],
+                    "end": w["end"],
+                    "reason": "filler",
+                    "instruction": "",
+                    "takeReason": f"Isolated filler ('{w['word'].strip()}')",
+                })
+                claimed.add(i)
+
+    return sorted(spans, key=lambda s: s["start"]), take_groups
+
+
 def _overlap(a0: float, a1: float, b0: float, b1: float) -> float:
     return max(0.0, min(a1, b1) - max(a0, b0))
 
@@ -229,7 +665,6 @@ def _merge(intervals: list[list[float]], gap: float = 0.0) -> list[list[float]]:
 
 
 def _words_in(words: list[dict[str, Any]], s: float, e: float, pad: float = 5.0) -> list[dict[str, Any]]:
-    """Words overlapping [s, e] (words are sorted by start; no word is longer than `pad`)."""
     lo = bisect.bisect_left(_starts(words), s - pad)
     out = []
     for w in words[lo:]:
@@ -244,7 +679,6 @@ _STARTS_CACHE: dict[int, tuple[list[dict[str, Any]], list[float]]] = {}
 
 
 def _starts(items: list[dict[str, Any]]) -> list[float]:
-    """Sorted start times, cached per list (the cache holds the list, so its id stays unique)."""
     hit = _STARTS_CACHE.get(id(items))
     if hit is None or hit[0] is not items or len(hit[1]) != len(items):
         hit = (items, [x["start"] for x in items])
@@ -253,7 +687,6 @@ def _starts(items: list[dict[str, Any]]) -> list[float]:
 
 
 def _sound_at(sounds: list[dict[str, Any]], t: float, slack: float = 0.05) -> dict[str, Any] | None:
-    """The sound segment containing t (with a little slack), if any."""
     i = bisect.bisect_right(_starts(sounds), t + slack) - 1
     if i >= 0 and sounds[i]["start"] - slack <= t <= sounds[i]["end"] + slack:
         return sounds[i]
@@ -304,34 +737,85 @@ def protected_media(sounds: list[dict[str, Any]], words: list[dict[str, Any]] | 
     return out
 
 
+def compute_level_bars(full_db: list[float], line: float) -> dict[str, float]:
+    """Room-tone-adaptive acoustic thresholds for articulation and onset safety."""
+    if not full_db:
+        return {"roomP99": -60.0, "speechP85": -18.0, "articulation": ARTICULATION_FLOOR_DBFS, "fricativeFloor": -50.0}
+    _, room_p99 = sounddet.room_tone(full_db)
+    speech_p85 = sounddet.percentile(full_db, 85)
+    # Catch soft consonant tails (~24 dB below speech, at least 6.5 dB above room tone p99)
+    articulation = max(room_p99 + 6.5, min(TAIL_CONTACT_DBFS, max(ARTICULATION_FLOOR_DBFS, speech_p85 - 24.0)))
+    articulation = min(articulation, max(line, room_p99 + 8.0))
+    fricative_floor = max(room_p99 + 4.5, min(line, articulation - 4.0))
+    return {
+        "roomP99": round(room_p99, 2),
+        "speechP85": round(speech_p85, 2),
+        "articulation": round(articulation, 2),
+        "fricativeFloor": round(fricative_floor, 2),
+    }
+
+
 def check_edges(kept: list[list[float]], full_db: list[float], hf_db: list[float], win: float, line: float,
                 duration: float) -> tuple[list[list[float]], int, int]:
-    """Push kept edges outward while they still touch sound. Returns (kept, fixed, residual)."""
-    threshold = max(TAIL_CONTACT_DBFS, line)
+    """Push kept edges outward past word decays, fricatives, and stop-consonant releases.
+
+    Returns (kept, fixed, residual).
+    """
+    bars = compute_level_bars(full_db, line)
+    threshold = bars["articulation"]
+    fric_floor = bars["fricativeFloor"]
 
     def touching(t0: float, t1: float) -> bool:
         lvl = sounddet.level_between(full_db, win, t0, t1, "max")
         if lvl > threshold:
             return True
-        return lvl > line and _hf_ratio(full_db, hf_db, win, t0, t1) > FRICATIVE_RATIO
+        return lvl > fric_floor and _hf_ratio(full_db, hf_db, win, t0, t1) > FRICATIVE_RATIO
+
+    def find_stop_release(end_t: float, limit: float) -> float | None:
+        """Look ahead past a brief stop-consonant closure for a /t/, /k/, /p/, or /s/ burst."""
+        scan_hi = min(limit, end_t + STOP_CLOSURE_LOOKAHEAD)
+        t = end_t + win
+        burst_end: float | None = None
+        while t < scan_hi:
+            if touching(t - win, t + win):
+                # Follow the burst until it drops back to quiet (max 95 ms burst so we never swallow the next phrase)
+                b_end = t + win
+                burst_limit = min(limit, t + 0.095)
+                while b_end < burst_limit and touching(b_end - win, b_end + win):
+                    b_end = min(burst_limit, b_end + win)
+                # Confirm it settles into quiet after the burst (otherwise it's the next full word)
+                if b_end + 0.025 <= limit and not touching(b_end + 0.005, b_end + 0.025):
+                    burst_end = min(limit, b_end + 0.020)
+                break
+            t += win
+        return burst_end
 
     fixed = residual = 0
     for idx, rng in enumerate(kept):
         lo = kept[idx - 1][1] if idx > 0 else 0.0
         hi = kept[idx + 1][0] if idx + 1 < len(kept) else duration
-        # tail contact
-        if touching(rng[1] - 0.010, rng[1]):
+        # Tail contact + stop-consonant release protection
+        if touching(rng[1] - 0.015, rng[1]):
             end, limit = rng[1], min(hi, rng[1] + MAX_EDGE_EXTEND)
-            while end < limit and touching(end - 0.010, end):
+            while end < limit and touching(end - 0.015, end):
                 end = min(limit, end + win)
+            if end + 0.015 <= limit and not touching(end, end + 0.015):
+                end = min(limit, end + 0.015)
             fixed += 1
             residual += int(touching(end - 0.010, end) and end < duration)
             rng[1] = end
-        # head contact
-        if rng[0] > 0 and touching(rng[0], rng[0] + 0.010):
+        # Always look ahead past any brief stop closure for /t/, /k/, /p/, /s/ release bursts
+        release = find_stop_release(rng[1], min(hi, rng[1] + MAX_EDGE_EXTEND))
+        if release is not None and release > rng[1]:
+            rng[1] = release
+            fixed += 1
+        # Head contact protection (soft attacks & plosive pre-voice puffs)
+        if rng[0] > 0 and touching(rng[0], rng[0] + 0.015):
             start, limit = rng[0], max(lo, rng[0] - MAX_EDGE_EXTEND)
-            while start > limit and touching(start, start + 0.010):
+            while start > limit and touching(start, start + 0.015):
                 start = max(limit, start - win)
+            if start - 0.015 >= limit and not touching(start - 0.015, start):
+                start = max(limit, start - 0.015)
             fixed += 1
             residual += int(touching(start, start + 0.010) and start > 0)
             rng[0] = start
@@ -339,19 +823,12 @@ def check_edges(kept: list[list[float]], full_db: list[float], hf_db: list[float
 
 
 def min_keep_sec(fps: float) -> float:
-    """Shortest piece that still holds one picture frame. Unknown rate uses 24 fps."""
     if fps and fps > 1:
         return 1.0 / fps
     return 1.0 / 24.0
 
 
 def drop_subframe_keeps(ranges: list[dict[str, Any]], fps: float) -> tuple[list[dict[str, Any]], int]:
-    """Un-keep pieces shorter than one frame.
-
-    A kept sliver between two cuts produces an empty concat input and FFmpeg
-    fails the whole export. The piece stays on the timeline as a removed span
-    so the review still covers the source.
-    """
     floor = min_keep_sec(fps)
     dropped = 0
     out: list[dict[str, Any]] = []
@@ -379,7 +856,7 @@ def snap_to_frames(kept: list[list[float]], fps: float, duration: float) -> list
     return _merge(out)
 
 
-# --------------------------------------------------------------------------- ranges and metrics
+# --------------------------------------------------------------------------- ranges, audit and metrics
 
 def _texts(words: list[dict[str, Any]] | None, s: float, e: float) -> tuple[str, str, str]:
     if not words:
@@ -396,8 +873,9 @@ def _texts(words: list[dict[str, Any]] | None, s: float, e: float) -> tuple[str,
 
 
 def build_ranges(kept: list[list[float]], duration: float, labels: list[dict[str, Any]],
-                 words: list[dict[str, Any]] | None, protected: list[list[float]]) -> list[dict[str, Any]]:
-    """Cover [0, duration] with kept and removed ranges; removed pieces carry their reason."""
+                 words: list[dict[str, Any]] | None, protected: list[list[float]],
+                 take_groups: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Cover [0, duration] with kept and removed ranges; removed pieces carry their reason & take metadata."""
     pieces: list[tuple[float, float, bool]] = []
     cursor = 0.0
     for s, e in kept:
@@ -408,12 +886,26 @@ def build_ranges(kept: list[list[float]], duration: float, labels: list[dict[str
     if duration > cursor:
         pieces.append((cursor, duration, False))
 
+    selected_takes = []
+    for tg in (take_groups or []):
+        for t in tg.get("takes", []):
+            if t.get("selected"):
+                selected_takes.append((tg["id"], t["takeIndex"], len(tg["takes"]), t["score"], t["start"], t["end"]))
+
     ranges: list[dict[str, Any]] = []
     for s, e, keep in pieces:
         if keep:
             reason = "protected_media" if any(_overlap(s, e, p0, p1) >= 0.5 * (p1 - p0) for p0, p1 in protected) \
                 and not (words and _words_in(words, s, e)) else "speech"
-            ranges.append({"srcStart": s, "srcEnd": e, "kept": True, "reason": reason})
+            item: dict[str, Any] = {"srcStart": s, "srcEnd": e, "kept": True, "reason": reason}
+            for tg_id, t_idx, t_cnt, t_score, t0, t1 in selected_takes:
+                if _overlap(s, e, t0, t1) >= 0.5 * max(0.05, t1 - t0):
+                    item["takeGroupId"] = tg_id
+                    item["takeIndex"] = t_idx
+                    item["takeCount"] = t_cnt
+                    item["takeScore"] = t_score
+                    break
+            ranges.append(item)
             continue
         cuts = sorted({s, e, *[b for lab in labels for b in (lab["start"], lab["end"]) if s < b < e]})
         for a, b in zip(cuts, cuts[1:]):
@@ -429,12 +921,15 @@ def build_ranges(kept: list[list[float]], duration: float, labels: list[dict[str
             item = {"srcStart": a, "srcEnd": b, "kept": False, "reason": reason}
             if instr:
                 item["commandInstruction"] = instr
+            if lab:
+                for k in ("takeGroupId", "takeIndex", "takeCount", "takeScore", "takeReason"):
+                    if k in lab:
+                        item[k] = lab[k]
             ranges.append(item)
     return finalize_ranges(ranges, words)
 
 
 def finalize_ranges(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """(Re)compute ids, durations, record times and text for a sorted list of ranges."""
     rec = 0.0
     out = []
     for i, r in enumerate(sorted(ranges, key=lambda x: x["srcStart"])):
@@ -463,7 +958,7 @@ def removed_spans(ranges: list[dict[str, Any]]) -> list[dict[str, float]]:
 
 
 def join_metrics(ranges: list[dict[str, Any]], sounds: list[dict[str, Any]], levels: dict[str, Any],
-                 residual: int, breaths: int) -> dict[str, Any]:
+                 residual: int, breaths: int, retakes: int = 0, fillers: int = 0) -> dict[str, Any]:
     kept = [r for r in ranges if r["kept"]]
     pauses = []
     for a, b in zip(kept, kept[1:]):
@@ -483,26 +978,176 @@ def join_metrics(ranges: list[dict[str, Any]], sounds: list[dict[str, Any]], lev
         "soundLineDbfs": levels["soundLineDbfs"],
         "tailContactsToFix": residual,
         "breathsFlagged": breaths,
+        "retakesDetected": retakes,
+        "fillersRemoved": fillers,
+    }
+
+
+def _level_strip(full_db: list[float], win: float, t: float, span: float = 0.24, step: float = 0.02) -> str:
+    """Compact RMS dBFS strip around an edge, with `|` marking the cut point."""
+    left, right = [], []
+    n = int(round(span / step))
+    for k in range(n, 0, -1):
+        val = sounddet.level_between(full_db, win, t - k * step, t - (k - 1) * step, "mean")
+        left.append(str(int(round(val))))
+    for k in range(n):
+        val = sounddet.level_between(full_db, win, t + k * step, t + (k + 1) * step, "mean")
+        right.append(str(int(round(val))))
+    return " ".join(left) + " | " + " ".join(right)
+
+
+def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Audit every cut join against real source audio levels for clipped endings, tight air, or fragments."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="vibe-audit-") as tmpd:
+        full_wav, hf_wav = extract_analysis(src, Path(tmpd))
+        raw, sr = sounddet.read_wav_int16(full_wav)
+        full_db = sounddet.window_db(raw, sr)
+        raw_h, _ = sounddet.read_wav_int16(hf_wav)
+        hf_db = sounddet.window_db(raw_h, sr)
+        win = sounddet.WINDOW_MS / 1000.0
+        levels = sounddet.analyze_levels(full_db, win)
+        bars = compute_level_bars(full_db, levels["soundLineDbfs"])
+
+    kept = [r for r in ranges if r.get("kept")]
+    joins = []
+    flagged = 0
+    for a, b in zip(kept, kept[1:]):
+        out_t = float(a["srcEnd"])
+        in_t = float(b["srcStart"])
+        out_db = sounddet.level_between(full_db, win, out_t - 0.015, out_t, "max")
+        in_db = sounddet.level_between(full_db, win, in_t, in_t + 0.015, "max")
+        out_hf = _hf_ratio(full_db, hf_db, win, out_t - 0.015, out_t)
+        in_hf = _hf_ratio(full_db, hf_db, win, in_t, in_t + 0.015)
+        issues = []
+        if out_db > bars["articulation"] or (out_db > bars["fricativeFloor"] and out_hf > FRICATIVE_RATIO):
+            issues.append(f"outgoing edge touches sound ({out_db:.1f} dBFS)")
+        if in_db > bars["articulation"] or (in_db > bars["fricativeFloor"] and in_hf > FRICATIVE_RATIO):
+            issues.append(f"incoming edge touches sound ({in_db:.1f} dBFS)")
+        if words:
+            for w in words:
+                if w["start"] + 0.02 < out_t < w["end"] - 0.02:
+                    issues.append(f"splits word '{w['word']}' at outgoing edge")
+                if w["start"] + 0.02 < in_t < w["end"] - 0.02:
+                    issues.append(f"splits word '{w['word']}' at incoming edge")
+        if issues:
+            flagged += 1
+        joins.append({
+            "outputSec": round(float(b.get("recStart", 0.0)), 3),
+            "leftRangeId": a.get("id"),
+            "rightRangeId": b.get("id"),
+            "srcOutSec": round(out_t, 3),
+            "srcInSec": round(in_t, 3),
+            "removedSec": round(max(0.0, in_t - out_t), 3),
+            "outEdgeDbfs": round(out_db, 1),
+            "inEdgeDbfs": round(in_db, 1),
+            "outStrip": _level_strip(full_db, win, out_t),
+            "inStrip": _level_strip(full_db, win, in_t),
+            "issues": issues,
+            "clean": not issues,
+        })
+    return {
+        "joinsTotal": len(joins),
+        "flaggedCount": flagged,
+        "thresholds": bars,
+        "joins": joins,
+    }
+
+
+def check_repeats(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None,
+                  min_silence_flag: float = 1.5, min_clip_sec: float = 0.45) -> dict[str, Any]:
+    """Scan kept speech for remaining repeated takes, leftover long pauses, or tiny kept fragments."""
+    kept = [r for r in ranges if r.get("kept")]
+    kept_words: list[dict[str, Any]] = []
+    if words:
+        for w in words:
+            mid = (w["start"] + w["end"]) / 2.0
+            r = next((x for x in kept if x["srcStart"] <= mid < x["srcEnd"]), None)
+            if r:
+                shift = float(r.get("recStart", 0.0)) - float(r["srcStart"])
+                kept_words.append({
+                    "word": w["word"],
+                    "start": round(max(float(r.get("recStart", 0.0)), w["start"] + shift), 3),
+                    "end": round(w["end"] + shift, 3),
+                    "srcStart": w["start"],
+                    "srcEnd": w["end"],
+                    "rangeId": r.get("id"),
+                })
+
+    repeats = []
+    toks = [_norm(w["word"]) for w in kept_words]
+    for nxt in range(1, len(kept_words)):
+        best_i, best_len = -1, 0
+        for i in range(nxt - 1, -1, -1):
+            if kept_words[nxt]["start"] - kept_words[i]["end"] > 30.0:
+                break
+            if not toks[i] or toks[i] != toks[nxt]:
+                continue
+            cnt = 0
+            while i + cnt < nxt and nxt + cnt < len(toks) and toks[i + cnt] == toks[nxt + cnt]:
+                cnt += 1
+            if cnt >= 2 and cnt > best_len and len(set(toks[i:i + cnt])) >= 2:
+                best_i, best_len = i, cnt
+        if best_i >= 0:
+            phrase = " ".join(kept_words[k]["word"] for k in range(nxt, nxt + best_len))
+            if not any(r["secondStart"] <= kept_words[nxt]["start"] < r["secondEnd"] for r in repeats):
+                repeats.append({
+                    "phrase": phrase,
+                    "firstStart": kept_words[best_i]["start"],
+                    "firstEnd": kept_words[best_i + best_len - 1]["end"],
+                    "firstRangeId": kept_words[best_i]["rangeId"],
+                    "secondStart": kept_words[nxt]["start"],
+                    "secondEnd": kept_words[nxt + best_len - 1]["end"],
+                    "secondRangeId": kept_words[nxt]["rangeId"],
+                })
+
+    short_clips = [
+        {"rangeId": r.get("id"), "outputSec": round(float(r.get("recStart", 0.0)), 3),
+         "durationSec": round(float(r["srcEnd"]) - float(r["srcStart"]), 3), "text": r.get("text", "")}
+        for r in kept if (float(r["srcEnd"]) - float(r["srcStart"])) < min_clip_sec
+    ]
+
+    long_pauses = []
+    for a, b in zip(kept_words, kept_words[1:]):
+        gap = b["start"] - a["end"]
+        if gap >= min_silence_flag:
+            long_pauses.append({"outputSec": round(a["end"], 3), "durationSec": round(gap, 3),
+                                "afterWord": a["word"], "beforeWord": b["word"]})
+
+    return {
+        "passed": not repeats and not short_clips,
+        "repeats": repeats,
+        "shortClips": short_clips,
+        "longPauses": long_pauses,
     }
 
 
 # --------------------------------------------------------------------------- plan
 
 def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words: list[dict[str, Any]] | None,
-         duration: float, fps: float, level: str, markers: list[str]) -> dict[str, Any]:
+         duration: float, fps: float, level: str, markers: list[str],
+         auto_retakes: bool | None = None, remove_fillers: bool | None = None) -> dict[str, Any]:
     cfg = LEVELS[level]
     win = levels["windowSec"]
     sounds = levels["sounds"]
     line = levels["soundLineDbfs"]
+    do_retakes = cfg["auto_retakes"] if auto_retakes is None else auto_retakes
+    do_fillers = cfg["remove_fillers"] if remove_fillers is None else remove_fillers
 
-    labels = find_markers(words, markers) if words else []
-    breaths = classify_breaths(sounds, words, full_db, hf_db, win)
-    protected = protected_media(sounds, words)
+    aligned_words = align_words_to_sound(words, sounds) if words else None
+    marker_labels = find_markers(aligned_words, markers) if aligned_words else []
+    auto_labels, take_groups = (
+        detect_retakes_and_mistakes(aligned_words, full_db, win, marker_labels,
+                                    auto_retakes=do_retakes, remove_fillers=do_fillers)
+        if aligned_words else ([], [])
+    )
+    labels = sorted(marker_labels + auto_labels, key=lambda s: s["start"])
+    breaths = classify_breaths(sounds, aligned_words, full_db, hf_db, win)
+    protected = protected_media(sounds, aligned_words)
 
-    if words:
-        spoken = [[w["start"], w["end"], w] for w in words
+    if aligned_words:
+        spoken = [[w["start"], w["end"], w] for w in aligned_words
                   if not any(lab["start"] <= (w["start"] + w["end"]) / 2 <= lab["end"] for lab in labels)]
-        # tie word edges to the acoustic envelope: whisper edges are often a few tens of ms early or late
         units = []
         for s, e, w in spoken:
             snd = _sound_at(sounds, e)
@@ -511,29 +1156,39 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
             snd = _sound_at(sounds, s)
             if snd and s - snd["start"] <= 0.2:
                 s = min(s, snd["start"])
-            units.append([s, e, _norm(w["word"]).startswith("h")])
+            units.append([s, e, _has_soft_onset(w["word"]), _has_articulation_tail(w["word"])])
     else:
-        units = [[s["start"], s["end"], False] for s in sounds]
+        units = [[s["start"], s["end"], False, False] for s in sounds]
+
     # non-word sounds that must stay (breaths kept unless tight; protected media always)
-    if not cfg["remove_breaths"] and words:
-        units += [[b["start"], b["end"], False] for b in breaths]
-    if cfg["remove_breaths"] and not words:
+    if not cfg["remove_breaths"] and aligned_words:
+        units += [[b["start"], b["end"], False, False] for b in breaths]
+    if cfg["remove_breaths"] and not aligned_words:
         units = [u for u in units if not any(abs(u[0] - b["start"]) < 1e-6 for b in breaths)]
-    units += [[p0, p1, False] for p0, p1 in protected]
+    units += [[p0, p1, False, False] for p0, p1 in protected]
     units = [u for u in units if not any(lab["start"] - 1e-6 <= u[0] and u[1] <= lab["end"] + 1e-6 for lab in labels)]
     units.sort()
 
     # group units whose gaps are shorter than the level's silence threshold
     groups: list[list[Any]] = []
-    for s, e, is_h in units:
+    for s, e, soft_head, artic_tail in units:
         if groups and s - groups[-1][1] < cfg["min_silence"]:
-            groups[-1][1] = max(groups[-1][1], e)
+            if e >= groups[-1][1]:
+                groups[-1][1] = e
+                groups[-1][3] = artic_tail
         else:
-            groups.append([s, e, is_h])
-    kept = [[max(0.0, s - (cfg["head_h"] if is_h else cfg["head"])), min(duration, e + cfg["tail"])]
-            for s, e, is_h in groups]
+            groups.append([s, e, soft_head, artic_tail])
+
+    kept = [
+        [
+            max(0.0, s - (cfg["head_h"] if soft_head else cfg["head"])),
+            min(duration, e + (cfg["tail_articulation"] if artic_tail else cfg["tail"])),
+        ]
+        for s, e, soft_head, artic_tail in groups
+    ]
     kept = _merge(kept)
-    # keep markers out even after padding
+
+    # keep markers, mistakes, retakes, and removed fillers strictly out even after padding
     for lab in labels:
         trimmed = []
         for s, e in kept:
@@ -545,13 +1200,24 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
             if lab["end"] < e:
                 trimmed.append([lab["end"], e])
         kept = trimmed
+
     kept, fixed, residual = check_edges(kept, full_db, hf_db, win, line, duration)
     kept = snap_to_frames(kept, fps, duration)
     breath_labels = [{"start": b["start"], "end": b["end"], "reason": "breath"} for b in breaths]
-    ranges = build_ranges(kept, duration, labels + breath_labels, words, protected)
-    metrics = join_metrics(ranges, sounds, levels, residual, len(breaths))
-    return {"cutRanges": ranges, "joinMetrics": metrics, "tailContactsFixed": fixed,
-            "markers": labels, "breaths": breaths, "protectedMedia": protected}
+    ranges = build_ranges(kept, duration, labels + breath_labels, aligned_words, protected, take_groups)
+    retake_count = sum(1 for lab in labels if lab["reason"] in ("retake", "mistake"))
+    filler_count = sum(1 for lab in labels if lab["reason"] == "filler")
+    metrics = join_metrics(ranges, sounds, levels, residual, len(breaths), retake_count, filler_count)
+    return {
+        "cutRanges": ranges,
+        "joinMetrics": metrics,
+        "tailContactsFixed": fixed,
+        "markers": labels,
+        "takeGroups": take_groups,
+        "breaths": breaths,
+        "protectedMedia": protected,
+        "words": aligned_words or [],
+    }
 
 
 # --------------------------------------------------------------------------- render
@@ -562,7 +1228,7 @@ def _ffmpeg_major() -> int:
     return int(m.group(1)) if m else 7
 
 
-def filter_graph(kept: list[tuple[float, float]], has_video: bool, has_audio: bool) -> str:
+def filter_graph(kept: list[tuple[float, float]], has_video: bool, has_audio: bool, fade_ms: float = 5.0) -> str:
     n = len(kept)
     parts = []
     if has_video:
@@ -570,15 +1236,16 @@ def filter_graph(kept: list[tuple[float, float]], has_video: bool, has_audio: bo
     if has_audio:
         parts.append(f"[0:a:0]asplit={n}" + "".join(f"[as{i}]" for i in range(n)) if n > 1 else "[0:a:0]anull[as0]")
     concat_in = ""
+    fade_sec = max(0.001, min(0.025, fade_ms / 1000.0))
     for i, (s, e) in enumerate(kept):
         d = e - s
-        fade = min(0.003, d / 4)
+        fade = min(fade_sec, d / 4)
         if has_video:
             parts.append(f"[vs{i}]trim=start={s:.6f}:end={e:.6f},setpts=PTS-STARTPTS[v{i}]")
             concat_in += f"[v{i}]"
         if has_audio:
             parts.append(f"[as{i}]atrim=start={s:.6f}:end={e:.6f},asetpts=PTS-STARTPTS,"
-                         f"afade=t=in:d={fade:.4f},afade=t=out:st={max(0.0, d - fade):.6f}:d={fade:.4f}[a{i}]")
+                         f"afade=t=in:d={fade:.4f}:curve=hsin,afade=t=out:st={max(0.0, d - fade):.6f}:d={fade:.4f}:curve=hsin[a{i}]")
             concat_in += f"[a{i}]"
     parts.append(f"{concat_in}concat=n={n}:v={int(has_video)}:a={int(has_audio)}"
                  + ("[vout]" if has_video else "") + ("[aout]" if has_audio else ""))
@@ -586,7 +1253,7 @@ def filter_graph(kept: list[tuple[float, float]], has_video: bool, has_audio: bo
 
 
 def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[str, Any],
-           wav_out: Path | None = None) -> Path:
+           wav_out: Path | None = None, fade_ms: float = 5.0) -> Path:
     ranges, dropped = drop_subframe_keeps(ranges, float(info.get("fps") or 0.0))
     if dropped:
         log(f"dropped {dropped} kept piece(s) shorter than one frame")
@@ -594,7 +1261,7 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
     if not kept:
         raise EngineError("no kept ranges to render")
     has_v, has_a = info["hasVideo"], info["hasAudio"]
-    graph = filter_graph(kept, has_v, has_a)
+    graph = filter_graph(kept, has_v, has_a, fade_ms=fade_ms)
     if has_a and wav_out:
         graph = graph.replace("[aout]", "[acat]") + ";\n[acat]asplit=2[aout][awav]"
 
@@ -631,7 +1298,9 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
 # --------------------------------------------------------------------------- entry points
 
 def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[str] | None = None,
-              do_render: bool = True, line_offset: float = sounddet.DEFAULT_LINE_OFFSET_DB) -> dict[str, Any]:
+              do_render: bool = True, line_offset: float = sounddet.DEFAULT_LINE_OFFSET_DB,
+              auto_retakes: bool | None = None, remove_fillers: bool | None = None,
+              fade_ms: float = 5.0) -> dict[str, Any]:
     if level not in LEVELS:
         raise EngineError(f"unknown cut level {level!r}; use one of {sorted(LEVELS)}")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -658,14 +1327,15 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
             log(f"Discarded {before - len(words)} low-confidence tokens over trailing room tone")
     progress(65, f"Planning {level} cut")
     result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
-                  markers if markers is not None else DEFAULT_MARKERS)
+                  markers if markers is not None else DEFAULT_MARKERS,
+                  auto_retakes=auto_retakes, remove_fillers=remove_fillers)
     ranges = result["cutRanges"]
     output = None
     out_dur = round(sum(r["duration"] for r in ranges if r["kept"]), 6)
     if do_render:
         progress(75, "Rendering single-pass cut")
         ext = ".mp4" if info["hasVideo"] else ".m4a"
-        output = render(src, ranges, out_dir / f"cut{ext}", info, wav_out=out_dir / "cut_audio.wav")
+        output = render(src, ranges, out_dir / f"cut{ext}", info, wav_out=out_dir / "cut_audio.wav", fade_ms=fade_ms)
         out_dur = probe(output)["durationSec"]
     for p in (full_wav, hf_wav):
         p.unlink(missing_ok=True)
@@ -673,12 +1343,13 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         "source": {k: info.get(k) for k in ("path", "durationSec", "fps", "width", "height", "sampleRate")},
         "level": level,
         "transcriber": backend,
-        "words": words or [],
+        "words": result["words"] or words or [],
         "cutRanges": ranges,
         "joinMetrics": result["joinMetrics"],
         "tailContactsFixed": result["tailContactsFixed"],
         "removedSpans": removed_spans(ranges),
         "markers": result["markers"],
+        "takeGroups": result["takeGroups"],
         "breaths": result["breaths"],
         "protectedMedia": result["protectedMedia"],
         "roomTone": {k: levels[k] for k in ("roomToneMedianDbfs", "roomToneP99Dbfs", "soundLineDbfs")},
@@ -691,8 +1362,8 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     return data
 
 
-def render_ranges(src: Path, ranges_path: Path, out_dir: Path) -> dict[str, Any]:
-    """Re-render from an edited CutRange[] (handle trims, put-it-back toggles)."""
+def render_ranges(src: Path, ranges_path: Path, out_dir: Path, fade_ms: float = 5.0) -> dict[str, Any]:
+    """Re-render from an edited CutRange[] (handle trims, put-it-back toggles, take swaps)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     data = json.loads(ranges_path.read_text())
     ranges = data["cutRanges"] if isinstance(data, dict) else data
@@ -702,7 +1373,7 @@ def render_ranges(src: Path, ranges_path: Path, out_dir: Path) -> dict[str, Any]
     ranges = finalize_ranges(ranges, words)
     progress(30, "Rendering single-pass cut")
     ext = ".mp4" if info["hasVideo"] else ".m4a"
-    output = render(src, ranges, out_dir / f"cut{ext}", info, wav_out=out_dir / "cut_audio.wav")
+    output = render(src, ranges, out_dir / f"cut{ext}", info, wav_out=out_dir / "cut_audio.wav", fade_ms=fade_ms)
     result = {"cutRanges": ranges, "removedSpans": removed_spans(ranges), "outputPath": str(output),
               "outputWavPath": str(out_dir / "cut_audio.wav"), "outputDurationSec": probe(output)["durationSec"],
               "droppedShortKeeps": dropped}
@@ -721,17 +1392,47 @@ def main() -> None:
     c.add_argument("--markers", default=",".join(DEFAULT_MARKERS))
     c.add_argument("--no-render", action="store_true")
     c.add_argument("--line-offset", type=float, default=sounddet.DEFAULT_LINE_OFFSET_DB)
+    c.add_argument("--no-auto-retakes", action="store_true")
+    c.add_argument("--remove-fillers", action="store_true")
+    c.add_argument("--keep-fillers", action="store_true")
+    c.add_argument("--fade-ms", type=float, default=5.0)
+
     r = sub.add_parser("render")
     r.add_argument("input")
     r.add_argument("--ranges", required=True)
     r.add_argument("--out", required=True)
+    r.add_argument("--fade-ms", type=float, default=5.0)
+
+    a = sub.add_parser("audit")
+    a.add_argument("input")
+    a.add_argument("--ranges", required=True)
+
+    cr = sub.add_parser("check-repeats")
+    cr.add_argument("--ranges", required=True)
+    cr.add_argument("--min-silence", type=float, default=1.5)
+    cr.add_argument("--min-clip", type=float, default=0.45)
+
     args = ap.parse_args()
     try:
         if args.cmd == "cut":
             markers = [m.strip() for m in args.markers.split(",") if m.strip()]
-            emit(first_cut(Path(args.input), Path(args.out), args.level, markers, not args.no_render, args.line_offset))
+            auto_retakes = False if args.no_auto_retakes else None
+            remove_fillers = True if args.remove_fillers else (False if args.keep_fillers else None)
+            emit(first_cut(Path(args.input), Path(args.out), args.level, markers, not args.no_render,
+                           args.line_offset, auto_retakes=auto_retakes, remove_fillers=remove_fillers,
+                           fade_ms=args.fade_ms))
+        elif args.cmd == "render":
+            emit(render_ranges(Path(args.input), Path(args.ranges), Path(args.out), fade_ms=args.fade_ms))
+        elif args.cmd == "audit":
+            data = json.loads(Path(args.ranges).read_text())
+            ranges = data["cutRanges"] if isinstance(data, dict) else data
+            words = data.get("words") if isinstance(data, dict) else None
+            emit(audit_joins(Path(args.input), ranges, words))
         else:
-            emit(render_ranges(Path(args.input), Path(args.ranges), Path(args.out)))
+            data = json.loads(Path(args.ranges).read_text())
+            ranges = data["cutRanges"] if isinstance(data, dict) else data
+            words = data.get("words") if isinstance(data, dict) else None
+            emit(check_repeats(ranges, words, args.min_silence, args.min_clip))
     except EngineError as exc:
         log(f"ERROR {exc}")
         sys.exit(1)

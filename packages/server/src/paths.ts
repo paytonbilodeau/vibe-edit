@@ -8,6 +8,7 @@ export interface Paths {
   engineDir: string;
   webDist: string;
   libraryDir: string;
+  skillsDir: string;
   home: string;
   projectsDir: string;
   sfxDir: string;
@@ -38,6 +39,7 @@ export function resolvePaths(opts: { home?: string; repoRoot?: string; userHome?
     engineDir: path.join(repoRoot, "engine"),
     webDist: path.join(repoRoot, "apps", "web", "dist"),
     libraryDir: path.join(repoRoot, "library"),
+    skillsDir: path.join(repoRoot, "skills"),
     home,
     projectsDir: path.join(home, "projects"),
     sfxDir: path.join(home, "sfx"),

@@ -121,8 +121,119 @@ def canvas_card(scene: dict[str, Any], style: dict[str, Any], w: int, h: int, fp
     return out
 
 
-def external_render(scene: dict[str, Any], engine: str, tmp: Path, fps: float) -> Path | None:
-    """Render a graphic with HyperFrames or Remotion if the CLI is reachable; None on any failure."""
+def _find_blender() -> str | None:
+    found = which("blender")
+    if found:
+        return found
+    for candidate in (
+        "/Applications/Blender.app/Contents/MacOS/Blender",
+        r"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe",
+        r"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe",
+        "/usr/bin/blender",
+    ):
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height: int = 1080,
+                        fps: float = 30.0, duration_sec: float = 3.0, alpha: bool = True) -> dict[str, Any]:
+    """Deterministically render an HTML/CSS/JS or Three.js page exposing window.vibeSeek(sec) to video."""
+    if not html_path.is_file():
+        raise EngineError(f"HTML graphic file not found: {html_path}")
+    node = which("node")
+    if not node:
+        raise EngineError("Node.js is required to drive headless Chromium for HTML/Three.js graphics")
+    frames = max(1, int(round(duration_sec * fps)))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="vibe-html-gfx-") as tmpd:
+        tmp = Path(tmpd)
+        frames_dir = tmp / "frames"
+        frames_dir.mkdir()
+        driver = tmp / "capture.mjs"
+        driver.write_text(
+            "import { pathToFileURL } from 'node:url';\n"
+            "let pw;\n"
+            "try { pw = await import('playwright'); } catch { pw = await import('playwright-core'); }\n"
+            "const [htmlFile, outDir, wStr, hStr, fpsStr, nStr, alphaStr] = process.argv.slice(2);\n"
+            "const w = Number(wStr), h = Number(hStr), fps = Number(fpsStr), n = Number(nStr), alpha = alphaStr === '1';\n"
+            "const browser = await pw.chromium.launch({ headless: true, args: ['--use-gl=angle', '--enable-webgl'] });\n"
+            "const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });\n"
+            "await page.goto(pathToFileURL(htmlFile).href, { waitUntil: 'networkidle' });\n"
+            "for (let i = 0; i < n; i++) {\n"
+            "  const t = i / fps;\n"
+            "  await page.evaluate(async (sec) => {\n"
+            "    const fn = window.vibeSeek || window.seek;\n"
+            "    if (typeof fn === 'function') await fn(sec);\n"
+            "    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\n"
+            "  }, t);\n"
+            "  const file = `${outDir}/frame_${String(i).padStart(6, '0')}.png`;\n"
+            "  await page.screenshot({ path: file, omitBackground: alpha });\n"
+            "}\n"
+            "await browser.close();\n"
+        )
+        proc = run([node, str(driver), str(html_path.resolve()), str(frames_dir),
+                    str(width), str(height), str(fps), str(frames), "1" if alpha else "0"], check=False)
+        if proc.returncode != 0:
+            raise EngineError(
+                "HTML/Three.js render requires Playwright (install with `npm install -g playwright && npx playwright install chromium`): "
+                + (proc.stderr or "")[-400:]
+            )
+        if alpha and out.suffix.lower() == ".mov":
+            ffmpeg(["-framerate", str(fps), "-i", str(frames_dir / "frame_%06d.png"),
+                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+                    "-vendor", "apl0", str(out)])
+        else:
+            ffmpeg(["-framerate", str(fps), "-i", str(frames_dir / "frame_%06d.png"),
+                    *video_encoder_args(width, height, fps), "-movflags", "+faststart", str(out)])
+    return {"outputPath": str(out), "width": width, "height": height, "fps": fps, "frames": frames, "alpha": alpha}
+
+
+def render_blender_scene(out: Path, *, blend_file: Path | None = None, script_file: Path | None = None,
+                         start_frame: int = 1, end_frame: int = 90, fps: float = 30.0,
+                         alpha: bool = False) -> dict[str, Any]:
+    """Render a Blender .blend scene or Python 3D script headlessly to MP4 or ProRes 4444 alpha."""
+    blender = _find_blender()
+    if not blender:
+        raise EngineError("Blender is not installed (run Setup -> Motion & 3D -> Blender or `brew install --cask blender`)")
+    if not blend_file and not script_file:
+        raise EngineError("provide --blend or --script for Blender rendering")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="vibe-blender-") as tmpd:
+        frames_dir = Path(tmpd) / "frames"
+        frames_dir.mkdir()
+        cmd = [blender, "-b"]
+        if blend_file:
+            cmd.append(str(blend_file))
+        if script_file:
+            cmd += ["-P", str(script_file)]
+        cmd += ["-o", str(frames_dir / "frame_######"), "-F", "PNG", "-s", str(start_frame), "-e", str(end_frame), "-a"]
+        progress(20, "Rendering 3D frames in Blender")
+        proc = run(cmd, check=False)
+        if proc.returncode != 0:
+            raise EngineError(f"Blender render failed: {(proc.stderr or proc.stdout or '')[-500:]}")
+        pngs = sorted(frames_dir.glob("frame_*.png"))
+        if not pngs:
+            raise EngineError("Blender produced no PNG frames")
+        first_info = probe(pngs[0])
+        w, h = int(first_info.get("width") or 1920), int(first_info.get("height") or 1080)
+        progress(80, "Encoding Blender frames")
+        if alpha and out.suffix.lower() == ".mov":
+            ffmpeg(["-framerate", str(fps), "-start_number", str(start_frame),
+                    "-i", str(frames_dir / "frame_%06d.png"),
+                    "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+                    "-vendor", "apl0", str(out)])
+        else:
+            ffmpeg(["-framerate", str(fps), "-start_number", str(start_frame),
+                    "-i", str(frames_dir / "frame_%06d.png"),
+                    *video_encoder_args(w, h, fps), "-movflags", "+faststart", str(out)])
+    progress(100, "Blender 3D render ready")
+    return {"outputPath": str(out), "frames": len(pngs), "width": w, "height": h, "fps": fps, "alpha": alpha}
+
+
+def external_render(scene: dict[str, Any], engine: str, tmp: Path, fps: float,
+                    width: int = 1920, height: int = 1080) -> Path | None:
+    """Render a graphic with HyperFrames, Remotion, HTML/Three.js, or Blender if reachable; None on failure."""
     raw = tmp / f"{scene['id']}_{engine}.mp4"
     npx = which("npx")
     if engine == "hyperframes" and scene.get("project"):
@@ -133,6 +244,27 @@ def external_render(scene: dict[str, Any], engine: str, tmp: Path, fps: float) -
         props = tmp / f"{scene['id']}_props.json"
         props.write_text(json.dumps(scene.get("props") or {}))
         cmd = exe and [*exe, "render", str(scene["entry"]), str(scene["composition"]), str(raw), f"--props={props}"]
+    elif engine in ("threejs", "html") and scene.get("html"):
+        try:
+            dur = max(0.2, float(scene["end"]) - float(scene["start"]))
+            render_html_graphic(Path(scene["html"]), raw, width=width, height=height, fps=fps, duration_sec=dur, alpha=False)
+            return raw if raw.exists() else None
+        except EngineError as exc:
+            log(f"{engine} render failed for {scene['id']}: {exc}")
+            return None
+    elif engine == "blender" and (scene.get("blend") or scene.get("script")):
+        try:
+            frames = max(1, int(round((float(scene["end"]) - float(scene["start"])) * fps)))
+            render_blender_scene(
+                raw,
+                blend_file=Path(scene["blend"]) if scene.get("blend") else None,
+                script_file=Path(scene["script"]) if scene.get("script") else None,
+                start_frame=1, end_frame=frames, fps=fps, alpha=False,
+            )
+            return raw if raw.exists() else None
+        except EngineError as exc:
+            log(f"blender render failed for {scene['id']}: {exc}")
+            return None
     else:
         return None
     if not cmd:
@@ -173,7 +305,7 @@ def render(scenes_doc: dict[str, Any], out: Path) -> dict[str, Any]:
             else:
                 sc = sl["scene"]
                 engine = sc.get("engine", "canvas")
-                raw = external_render(sc, engine, tmp, fps) if engine in ("hyperframes", "remotion") else None
+                raw = external_render(sc, engine, tmp, fps, w, h) if engine in ("hyperframes", "remotion", "threejs", "html", "blender") else None
                 if raw:
                     ffmpeg(["-i", str(raw), "-an", "-vf", _norm_vf(w, h, fps) + ",tpad=stop_mode=clone:stop=-1",
                             "-frames:v", str(frames), *video_encoder_args(w, h, fps), str(part)])
@@ -441,6 +573,37 @@ def export_vtt(cut: dict[str, Any], out: Path, fps: float = 30.0, max_words: int
     return {"outputPath": str(out), "format": "vtt", "cues": len(cues)}
 
 
+def _tc(frames: int, fps_int: int) -> str:
+    f = frames % fps_int
+    tot_s = frames // fps_int
+    s = tot_s % 60
+    m = (tot_s // 60) % 60
+    h = tot_s // 3600
+    return f"{h:02d}:{m:02d}:{s:02d}:{f:02d}"
+
+
+def export_edl(cut: dict[str, Any], source: Path, out: Path, name: str = "Vibe Edit") -> dict[str, Any]:
+    """Export CMX 3600 EDL for universal NLE interchange (Resolve, Premiere, Avid, Final Cut)."""
+    info = probe(source)
+    rate = _fps_fraction(info.get("fps") or 30.0, info.get("fpsRational"))
+    fps_int = max(1, int(round(float(rate))))
+    available = _frames(info.get("videoDuration") or info["durationSec"], rate, "ceil")
+    kept = kept_ranges(cut)
+    lines = [f"TITLE: {name}", "FCM: NON-DROP FRAME", ""]
+    rec_f = 0
+    for idx, r in enumerate(kept, 1):
+        f0, f1 = _clip_frames(r, rate, available)
+        dur_f = f1 - f0
+        lines.append(
+            f"{idx:03d}  AX       AA/V  C        "
+            f"{_tc(f0, fps_int)} {_tc(f1, fps_int)} {_tc(rec_f, fps_int)} {_tc(rec_f + dur_f, fps_int)}"
+        )
+        lines.append(f"* FROM CLIP NAME: {source.name}")
+        rec_f += dur_f
+    out.write_text("\n".join(lines) + "\n")
+    return {"outputPath": str(out), "format": "edl", "clips": len(kept)}
+
+
 def export_wav_stem(source: Path, out: Path) -> dict[str, Any]:
     out.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg(["-i", str(source), "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
@@ -477,16 +640,46 @@ def main() -> None:
     r.add_argument("scenes")
     r.add_argument("--out", required=True)
     e = sub.add_parser("export")
-    e.add_argument("--format", required=True, choices=["fcpxml", "otio", "srt", "vtt", "wav_stem", "prores_alpha_plates"])
-    e.add_argument("--cut", help="cut_result.json (fcpxml, otio, srt, vtt)")
-    e.add_argument("--source", help="source video (fcpxml, otio, wav_stem)")
+    e.add_argument("--format", required=True, choices=["fcpxml", "otio", "edl", "srt", "vtt", "wav_stem", "prores_alpha_plates"])
+    e.add_argument("--cut", help="cut_result.json (fcpxml, otio, edl, srt, vtt)")
+    e.add_argument("--source", help="source video (fcpxml, otio, edl, wav_stem)")
     e.add_argument("--scenes", help="scenes.json (cutaways for fcpxml; plates)")
     e.add_argument("--fps", type=float, default=30.0)
     e.add_argument("--out", required=True)
+
+    hg = sub.add_parser("html-graphic")
+    hg.add_argument("html")
+    hg.add_argument("--out", required=True)
+    hg.add_argument("--width", type=int, default=1920)
+    hg.add_argument("--height", type=int, default=1080)
+    hg.add_argument("--fps", type=float, default=30.0)
+    hg.add_argument("--duration", type=float, default=3.0)
+    hg.add_argument("--opaque", action="store_true")
+
+    bl = sub.add_parser("blender")
+    bl.add_argument("--blend")
+    bl.add_argument("--script")
+    bl.add_argument("--out", required=True)
+    bl.add_argument("--start-frame", type=int, default=1)
+    bl.add_argument("--end-frame", type=int, default=90)
+    bl.add_argument("--fps", type=float, default=30.0)
+    bl.add_argument("--alpha", action="store_true")
+
     args = ap.parse_args()
     try:
         if args.cmd == "render":
             emit(render(json.loads(Path(args.scenes).read_text()), Path(args.out)))
+            return
+        if args.cmd == "html-graphic":
+            emit(render_html_graphic(Path(args.html), Path(args.out), width=args.width, height=args.height,
+                                     fps=args.fps, duration_sec=args.duration, alpha=not args.opaque))
+            return
+        if args.cmd == "blender":
+            emit(render_blender_scene(Path(args.out),
+                                      blend_file=Path(args.blend) if args.blend else None,
+                                      script_file=Path(args.script) if args.script else None,
+                                      start_frame=args.start_frame, end_frame=args.end_frame,
+                                      fps=args.fps, alpha=args.alpha))
             return
         scenes = json.loads(Path(args.scenes).read_text()) if args.scenes else {}
         cut = json.loads(Path(args.cut).read_text()) if args.cut else None
@@ -509,6 +702,8 @@ def main() -> None:
             cutaways = [{"path": s["path"], "start": s["start"], "end": s["end"]}
                         for s in scenes.get("scenes", []) if s.get("path")]
             emit(export_fcpxml(cut, Path(args.source), out, cutaways))
+        elif args.format == "edl":
+            emit(export_edl(cut, Path(args.source), out))
         else:
             emit(export_otio(cut, Path(args.source), out))
     except EngineError as exc:

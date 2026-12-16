@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ArrowRight, Check, Film, SlidersHorizontal } from "lucide-react";
 import type {
   ProjectConfig,
@@ -8,24 +9,28 @@ import type {
 import { useStudio, timecode } from "./studio";
 import { Choices } from "./components";
 import { ImportSource } from "./ImportSource";
+
 const microphones: [Exclude<MicProfile, "off">, string, string][] = [
   ["no_mic", "No mic", "Phone / laptop"],
   ["wireless", "Wireless", "Lav mic"],
   ["dynamic", "Dynamic", "Studio mic"],
   ["shotgun", "Shotgun", "Boom mic"],
+  ["podcast", "Podcast", "Warm desk voice"],
+  ["broadcast", "Broadcast", "Crisp YouTube"],
 ];
+
 const cuts: [CutLevel, string, string, string][] = [
   [
     "tight",
     "Tight",
     "Short-form",
-    "Cuts dead air and breaths between phrases for fast short-form pacing.",
+    "Articulation-safe tight pacing: trims dead air, breaths, and mistakes while protecting trailing word endings and consonant releases.",
   ],
   [
     "balanced",
     "Balanced",
     "Long-form",
-    "Trims dead air while keeping natural pauses and breaths. Best default for YouTube.",
+    "Trims dead air and picks the cleanest take while keeping natural pauses and breaths. Best default for YouTube.",
   ],
   [
     "conservative",
@@ -34,8 +39,20 @@ const cuts: [CutLevel, string, string, string][] = [
     "Only removes long dead air and spoken retakes like \"cut cut\" or \"full stop restart\".",
   ],
 ];
+
+const LOOK_PRESETS: Array<[string, string]> = [
+  ["", "None (use tier grade)"],
+  ["clean_rec709", "Clean Rec.709"],
+  ["warm_editorial", "Warm Editorial"],
+  ["crisp_studio", "Crisp Studio"],
+  ["film_matte", "Film Matte"],
+  ["teal_orange", "Teal & Orange"],
+  ["moody_dark", "Moody Dark"],
+  ["high_contrast_mono", "High Contrast Mono"],
+];
+
 function MicArt({ type }: { type: MicProfile }) {
-  const shapes = {
+  const shapes: Record<MicProfile, ReactNode> = {
     no_mic: (
       <>
         <rect x="28" y="9" width="31" height="46" rx="5" />
@@ -67,6 +84,18 @@ function MicArt({ type }: { type: MicProfile }) {
         <path d="M51 36l10 15m-6 0h12" />
       </>
     ),
+    podcast: (
+      <>
+        <rect x="33" y="10" width="20" height="30" rx="10" />
+        <path d="M26 28a17 17 0 0 0 34 0M43 45v10M31 55h24" />
+      </>
+    ),
+    broadcast: (
+      <>
+        <rect x="20" y="16" width="38" height="20" rx="10" />
+        <path d="M32 16v20M44 16v20M58 26h10M68 18v34M58 52h18" />
+      </>
+    ),
     off: null,
   };
   return (
@@ -84,6 +113,7 @@ function MicArt({ type }: { type: MicProfile }) {
     </svg>
   );
 }
+
 export function SubmitTab({ newProject }: { newProject: () => void }) {
   const { project, patch, launch, endpoint, busy, run } = useStudio();
   if (!project) return <ImportSource />;
@@ -96,7 +126,7 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
       <div className="page-title">
         <div>
           <h1>Set up your cut</h1>
-          <p>Choose a pace. Review every cut before applying sound and color.</p>
+          <p>Choose a pace. Review every cut and take before applying sound and color.</p>
         </div>
       </div>
       <div className="submit-grid">
@@ -106,30 +136,30 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
             <h2>Source footage</h2>
           </header>
 
-              <video
-                key={project.sourceVideoUrl}
-                className="source-video"
-                src={project.sourceVideoUrl}
-                controls
-                preload="metadata"
-              />
-              <div className="source-details">
-                <h3>{project.name}</h3>
-                <div className="badges">
-                  <code>
-                    {project.sourceWidth} × {project.sourceHeight}
-                  </code>
-                  <code>{project.sourceFps.toFixed(2)} FPS</code>
-                  <code>{timecode(project.sourceDurationSec)}</code>
-                  {project.colorMetrics?.detectedLog && (
-                    <code>{project.colorMetrics.detectedLog} Log</code>
-                  )}
-                  {project.colorMetrics?.hdrApplied && project.colorMetrics.detectedHdr && (
-                    <code>{project.colorMetrics.detectedHdr} to Rec.709</code>
-                  )}
-                </div>
-                <button onClick={newProject}>Import another source</button>
-              </div>
+          <video
+            key={project.sourceVideoUrl}
+            className="source-video"
+            src={project.sourceVideoUrl}
+            controls
+            preload="metadata"
+          />
+          <div className="source-details">
+            <h3>{project.name}</h3>
+            <div className="badges">
+              <code>
+                {project.sourceWidth} × {project.sourceHeight}
+              </code>
+              <code>{project.sourceFps.toFixed(2)} FPS</code>
+              <code>{timecode(project.sourceDurationSec)}</code>
+              {project.colorMetrics?.detectedLog && (
+                <code>{project.colorMetrics.detectedLog} Log</code>
+              )}
+              {project.colorMetrics?.hdrApplied && project.colorMetrics.detectedHdr && (
+                <code>{project.colorMetrics.detectedHdr} to Rec.709</code>
+              )}
+            </div>
+            <button onClick={newProject}>Import another source</button>
+          </div>
         </section>
         <section className="panel config">
           <header>
@@ -152,93 +182,133 @@ export function SubmitTab({ newProject }: { newProject: () => void }) {
                 ))}
               </div>
               <p>{cuts.find((c) => c[0] === cfg.cutLevel)?.[3]}</p>
-            </div>
-            <details className="finish-options">
-              <summary>Audio &amp; color <small>{microphones.find(m => m[0] === cfg.micProfile)?.[1] || "Raw"} · {cfg.colorGrade || "normal"} grade</small></summary>
-            <div className="setting">
-              <div className="between">
-                <h3>Microphone</h3>
+              <div className="stack" style={{ gap: 8, marginTop: 12 }}>
                 <label className="check">
                   <input
                     type="checkbox"
-                    checked={cfg.micProfile === "off"}
+                    checked={cfg.autoRetakes !== false}
+                    onChange={(e) => change({ autoRetakes: e.target.checked })}
+                  />
+                  Auto-detect retakes &amp; pick the cleanest take
+                </label>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cfg.removeFillers)}
+                    onChange={(e) => change({ removeFillers: e.target.checked })}
+                  />
+                  Trim isolated verbal fillers (&quot;um&quot;, &quot;uh&quot;) between pauses
+                </label>
+              </div>
+            </div>
+            <details className="finish-options">
+              <summary>
+                Audio &amp; color{" "}
+                <small>
+                  {microphones.find((m) => m[0] === cfg.micProfile)?.[1] || "Raw"} ·{" "}
+                  {cfg.colorPreset ? cfg.colorPreset.replace(/_/g, " ") : `${cfg.colorGrade || "normal"} grade`}
+                </small>
+              </summary>
+              <div className="setting">
+                <div className="between">
+                  <h3>Microphone</h3>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={cfg.micProfile === "off"}
+                      onChange={(e) =>
+                        change({
+                          micProfile: e.target.checked ? "off" : "no_mic",
+                        })
+                      }
+                    />
+                    Raw / Off
+                  </label>
+                </div>
+                <div className="mic-grid mic-grid-6">
+                  {microphones.map(([v, name, sub]) => (
+                    <button
+                      key={v}
+                      aria-pressed={cfg.micProfile === v}
+                      className="mic-card"
+                      onClick={() => change({ micProfile: v })}
+                    >
+                      <MicArt type={v} />
+                      <strong>{name}</strong>
+                      <small>{sub}</small>
+                      {cfg.micProfile === v && (
+                        <Check className="chosen" size={12} />
+                      )}
+                    </button>
+                  ))}
+                </div>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={!!cfg.useAuphonicIfConfigured}
                     onChange={(e) =>
-                      change({
-                        micProfile: e.target.checked ? "off" : "no_mic",
-                      })
+                      change({ useAuphonicIfConfigured: e.target.checked })
                     }
                   />
-                  Raw / Off
+                  Send audio to Auphonic using my key
                 </label>
               </div>
-              <div className="mic-grid">
-                {microphones.map(([v, name, sub]) => (
-                  <button
-                    key={v}
-                    aria-pressed={cfg.micProfile === v}
-                    className="mic-card"
-                    onClick={() => change({ micProfile: v })}
-                  >
-                    <MicArt type={v} />
-                    <strong>{name}</strong>
-                    <small>{sub}</small>
-                    {cfg.micProfile === v && (
-                      <Check className="chosen" size={12} />
-                    )}
-                  </button>
-                ))}
-              </div>
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={!!cfg.useAuphonicIfConfigured}
-                  onChange={(e) =>
-                    change({ useAuphonicIfConfigured: e.target.checked })
-                  }
+              <div className="setting">
+                <div className="between">
+                  <h3>Color grade</h3>
+                  <small className="tag">15 Log Curves + HDR</small>
+                </div>
+                <Choices<ColorGradeLevel>
+                  label="Grade intensity"
+                  items={[
+                    ["off", "Off"],
+                    ["light", "Light"],
+                    ["normal", "Normal"],
+                    ["heavy", "Heavy"],
+                    ["custom", "Custom"],
+                  ]}
+                  value={cfg.colorGrade || "normal"}
+                  change={(colorGrade) => change({ colorGrade })}
                 />
-                Send audio to Auphonic using my key
-              </label>
-            </div>
-            <div className="setting">
-              <div className="between">
-                <h3>Color grade</h3>
-                <small className="tag">Auto-Log</small>
-              </div>
-              <Choices<ColorGradeLevel>
-                label="Grade intensity"
-                items={[
-                  ["off", "Off"],
-                  ["light", "Light"],
-                  ["normal", "Normal"],
-                  ["heavy", "Heavy"],
-                ]}
-                value={cfg.colorGrade || "normal"}
-                change={(colorGrade) => change({ colorGrade })}
-              />
-              <p>
-                {
+                <p>
                   {
-                    off: "Keep the original camera color.",
-                    light: "Clean, subtle Rec.709 correction.",
-                    normal: "Balanced contrast and natural skin tones.",
-                    heavy: "Stronger cinematic contrast, with an optional .cube LUT.",
-                  }[cfg.colorGrade || "normal"]
-                }
-              </p>
-              {cfg.colorGrade === "heavy" && (
-                <label>
-                  Local .cube LUT path
-                  <input
-                    key={project?.id}
-                    defaultValue={cfg.customLutPath || ""}
-                    onBlur={(e) => {
-                      if ((cfg.customLutPath || "") !== e.target.value)
-                        change({ customLutPath: e.target.value || null });
-                    }}
-                  />
+                    {
+                      off: "Keep the original camera color.",
+                      light: "Clean, subtle Rec.709 correction.",
+                      normal: "Balanced contrast and natural skin tones.",
+                      heavy: "Stronger cinematic contrast, with an optional .cube LUT.",
+                      custom: "Drive color purely from a Look preset, parametric Look, or custom .cube LUT.",
+                    }[cfg.colorGrade || "normal"]
+                  }
+                </p>
+                <label style={{ display: "grid", gap: 5, marginTop: 10 }}>
+                  Look preset
+                  <select
+                    value={cfg.colorPreset || ""}
+                    onChange={(e) => change({ colorPreset: e.target.value || null })}
+                  >
+                    {LOOK_PRESETS.map(([val, label]) => (
+                      <option key={val} value={val}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
                 </label>
-              )}
-            </div>
+                {(cfg.colorGrade === "heavy" || cfg.colorGrade === "custom") && (
+                  <label style={{ display: "grid", gap: 5, marginTop: 10 }}>
+                    Local .cube LUT path
+                    <input
+                      key={project?.id}
+                      defaultValue={cfg.customLutPath || ""}
+                      placeholder="/path/to/look.cube"
+                      onBlur={(e) => {
+                        if ((cfg.customLutPath || "") !== e.target.value)
+                          change({ customLutPath: e.target.value || null });
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
             </details>
           </fieldset>
           <footer className="run-bar">

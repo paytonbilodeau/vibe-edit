@@ -10,6 +10,10 @@ import {
   Download,
   Copy,
   Check,
+  Palette,
+  Music,
+  Scissors,
+  Captions,
 } from "lucide-react";
 import type {
   FrameMark,
@@ -146,7 +150,19 @@ function MotionStage({
     [playing, setPlaying] = useState(false),
     [format, setFormat] = useState("fcpxml"),
     [exportsList, setExportsList] = useState<ExportItem[]>([]),
-    [copiedPath, setCopiedPath] = useState("");
+    [copiedPath, setCopiedPath] = useState(""),
+    [scopeData, setScopeData] = useState<{
+      timeSec: number;
+      detectedLog: string | null;
+      detectedHdr: string | null;
+      luma: { p10: number; p50: number; p90: number };
+      clipPct: { black: number; white: number };
+      saturation: number;
+      skin?: { angleDeg: number | null; coherence: number | null };
+      scopes?: { histogram: { luma: number[] } };
+    } | null>(null),
+    [lookPreset, setLookPreset] = useState(p.config.colorPreset || "warm_editorial"),
+    [musicPath, setMusicPath] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -422,6 +438,7 @@ function MotionStage({
           >
             <option value="fcpxml" disabled={!hasTimeline}>FCPXML · Final Cut / Resolve</option>
             <option value="otio" disabled={!hasTimeline}>OTIO · Editorial interchange</option>
+            <option value="edl" disabled={!hasTimeline}>EDL · CMX 3600 universal NLE</option>
             <option value="srt" disabled={!hasCaptions}>SRT · SubRip captions</option>
             <option value="vtt" disabled={!hasCaptions}>VTT · WebVTT captions</option>
             <option value="wav_stem">WAV · Mastered 48 kHz audio stem</option>
@@ -492,6 +509,160 @@ function MotionStage({
             ))}
           </div>
         )}
+      </section>
+      <section className="panel">
+        <details className="finish-options">
+          <summary>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Palette size={14} />Color Scopes &amp; Look Lab
+            </span>
+            <small>{p.colorMetrics?.preset || p.colorMetrics?.level || "Inspect"}</small>
+          </summary>
+          <div className="inset stack" style={{ gap: 12 }}>
+            <div className="toolbar" style={{ padding: 0 }}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const res = await api<NonNullable<typeof scopeData>>(
+                      endpoint("color/analyze"),
+                      "POST",
+                      { atSec: time, scopes: true, skin: true },
+                    );
+                    setScopeData(res);
+                  })
+                }
+              >
+                Analyze frame @ {time.toFixed(1)}s
+              </button>
+              <select
+                aria-label="Color Look Preset"
+                value={lookPreset}
+                onChange={(e) => setLookPreset(e.target.value)}
+              >
+                <option value="clean_rec709">Clean Rec.709</option>
+                <option value="warm_editorial">Warm Editorial</option>
+                <option value="crisp_studio">Crisp Studio</option>
+                <option value="film_matte">Film Matte</option>
+                <option value="teal_orange">Teal &amp; Orange</option>
+                <option value="moody_dark">Moody Dark</option>
+                <option value="high_contrast_mono">High Contrast Mono</option>
+              </select>
+            </div>
+            <div className="toolbar" style={{ padding: 0 }}>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(() =>
+                    launch(endpoint("color/grade"), { level: "custom", preset: lookPreset }),
+                  )
+                }
+              >
+                Render preset MP4
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await api(endpoint("color/create-lut"), "POST", {
+                      name: lookPreset.replace(/_/g, " "),
+                      preset: lookPreset,
+                    });
+                    const list = await api<{ exports: ExportItem[] }>("projects/" + p.id + "/exports");
+                    setExportsList(list.exports);
+                  })
+                }
+              >
+                Save .cube LUT
+              </button>
+            </div>
+            {scopeData && (
+              <div className="scope-card">
+                <div className="badges">
+                  <code>Mid {Math.round(scopeData.luma.p50 * 100)}%</code>
+                  <code>Blk clip {scopeData.clipPct.black.toFixed(1)}%</code>
+                  <code>Wht clip {scopeData.clipPct.white.toFixed(1)}%</code>
+                  <code>Sat {Math.round(scopeData.saturation * 100)}%</code>
+                  {scopeData.detectedLog && <code>{scopeData.detectedLog}</code>}
+                  {scopeData.detectedHdr && <code>{scopeData.detectedHdr}</code>}
+                </div>
+                {scopeData.scopes?.histogram?.luma && (
+                  <div className="scope-hist" aria-label="Luma histogram">
+                    {(() => {
+                      const bins = scopeData.scopes.histogram.luma;
+                      const peak = Math.max(1, ...bins);
+                      return bins.map((v, i) => (
+                        <span
+                          key={i}
+                          style={{ height: `${Math.max(4, Math.round((v / peak) * 100))}%` }}
+                          title={`Bin ${i + 1}: ${v} px`}
+                        />
+                      ));
+                    })()}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </details>
+      </section>
+      <section className="panel">
+        <details className="finish-options">
+          <summary>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Music size={14} />Music, Captions &amp; Shorts
+            </span>
+            <small>1-click deliverables</small>
+          </summary>
+          <div className="inset stack" style={{ gap: 10 }}>
+            <label style={{ display: "grid", gap: 4 }}>
+              Background music file (local path)
+              <input
+                value={musicPath}
+                placeholder="/path/to/music.wav or .mp3"
+                onChange={(e) => setMusicPath(e.target.value)}
+              />
+            </label>
+            <div className="toolbar" style={{ padding: 0 }}>
+              <button
+                type="button"
+                disabled={busy || !musicPath.trim()}
+                onClick={() =>
+                  void run(() =>
+                    launch(endpoint("audio/duck"), { musicPath: musicPath.trim() }),
+                  )
+                }
+              >
+                <Music size={13} /> Duck music under voice
+              </button>
+              <button
+                type="button"
+                disabled={busy || !hasCaptions}
+                onClick={() =>
+                  void run(() =>
+                    launch(endpoint("ops/captions"), { style: "clean", safeZone: true }),
+                  )
+                }
+              >
+                <Captions size={13} /> Burn safe-zone captions
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(() =>
+                    launch(endpoint("ops/clips"), { count: 3, aspect: "9:16" }),
+                  )
+                }
+              >
+                <Scissors size={13} /> Extract 9:16 Shorts
+              </button>
+            </div>
+          </div>
+        </details>
       </section>
       <Feedback
         project={p}

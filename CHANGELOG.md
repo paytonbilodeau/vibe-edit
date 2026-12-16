@@ -2,6 +2,32 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [2.0.0] - 2026-12-15
+
+### Articulation-Safe Cutting & Automatic Best-Take Picker
+- **Fixed tight cut clipping:** Upgraded the `tight` cut profile to protect trailing word endings, fricatives (`/s/`, `/f/`, `/sh/`, `/th/`), soft onsets (`/h/`, `/f/`, `/s/`, `/w/`), and stop-consonant release bursts (`/t/`, `/k/`, `/p/`, `/d/`, `/b/`, `/g/`) by scanning past 40-75 ms stop closures against room-tone-adaptive thresholds.
+- **Automatic multi-take detection & best-take scoring:** Groups consecutive retakes and false starts, picks the cleanest complete take using completeness, pacing, energy stability, and filler penalties (while preserving intentional rhetorical repetition), and lets you swap takes in 1 click inside Studio Review, MCP (`vibe_select_take`), or CLI.
+- **Join audit & repeat checker:** Added `audit_joins` (real source RMS strips per cut join) and `check_repeats` (remaining duplicate phrases, long pauses, or short kept slivers), plus configurable half-sine join crossfades (`--fade-ms`).
+
+### Color Grading, Camera Log Math & Digital Scopes
+- **15 mathematical camera Log curves & gamut matrices:** Supports Sony S-Log / S-Log2 / S-Log3, Apple Log, Panasonic V-Log, Canon C-Log / C-Log2 / C-Log3, Nikon N-Log, Fujifilm F-Log / F-Log2, ARRI LogC3 / LogC4, and DJI D-Log / D-Log M compiled into tetrahedral 33x33x33 `.cube` LUTs.
+- **Parametric Look engine & 7 curated presets:** `clean_rec709`, `warm_editorial`, `crisp_studio`, `film_matte`, `teal_orange`, `moody_dark`, and `high_contrast_mono`, plus custom `.cube` LUT compilation (`create-lut`) and shot-to-shot reference color matching (`color-match`).
+- **Digital color scopes:** Measures luma quantiles, black/white clipping percentages, RGB tone casts, skin-tone vector angle and coherence, plus Waveform, RGB Parade, Vectorscope, and Histogram scopes in Studio, MCP, and CLI.
+
+### Audio Pro Suite
+- **6 microphone profiles + hum notch:** Added `podcast` and `broadcast` mastering profiles alongside `no_mic`, `wireless`, `dynamic`, and `shotgun`, automatic 50/60 Hz mains hum Goertzel detection + surgical notch filtering, optional `--declick` and `--dereverb`, and configurable target LUFS.
+- **Sync, ducking, beats & loudness audit:** Added 50 Hz cross-correlation audio sync with clock-drift measurement, speech-driven music ducking (`duck`), tempo/beat/downbeat detection (`beats`), and loudest/quietest speech moment loudness auditing (`loudness`).
+
+### AI Visual Inspection, Video Ops & 3D Graphics
+- **AI visual inspection tools:** Contact sheets (`uniform`, `scene`, `activity` with automatic Log/HDR preview), single frame/crop extraction, paired sound + picture strips, eye-line face detection, screen-activity wait detection, and lip-sync drift checks.
+- **Video operations & repurposing:** Eye-line-anchored punch-in and aspect reframing (`16:9`, `9:16`, `1:1`, `4:5`, `WxH`), PiP and split-screen compositing, 8 transition styles, speed ramps, J-cut / L-cut split edits, audio-synced active-speaker multicam switching, safe-zone burned captions, standalone Shorts clip extraction, and CMX 3600 EDL export.
+- **HTML / Three.js & Blender 3D renderers:** Deterministic frame-by-frame Playwright/Chromium renderer (`window.vibeSeek(sec)`) for HTML/Canvas/Three.js ProRes 4444 alpha plates, plus headless Blender CLI rendering for `.blend` files and Python `bpy` scripts.
+
+### 65 MCP Tools, Complete CLI, Creative Stack Setup & 28 Portable Skills
+- **65 MCP tools & full CLI:** Expanded `@vibe-edit/mcp` from 18 to 65 annotated tools, and upgraded `vibe-edit` CLI with direct commands (`cut`, `audit`, `master`, `grade`, `color-analyze`, `color-match`, `create-lut`, `sync`, `duck`, `beats`, `loudness`, `contact-sheet`, `frame`, `punch-in`, `pip`, `transition`, `speed-ramp`, `split-edit`, `multicam`, `captions`, `clips`, `render-html`, `render-blender`, `qa`, `doctor`, `setup`, `scaffold`, `skills`, `install-skills`, `connect-mcp`) plus `vibe-edit tool <name> '<json>'` to call any MCP tool from the terminal.
+- **Creative Stack setup drawer & scaffolders:** Detect, install safely without sudo, and scaffold starters for FFmpeg, Python 3, Node.js, Whisper, Silero VAD, DeepFilterNet3, Earshot, HyperFrames, Remotion, Three.js, Blender, Playwright, Chromium, OpenCV, Pillow, yt-dlp, and DaVinci Resolve.
+- **28 portable workflow skills:** Shipped 28 skills in `skills/` with one-click installation to Claude, Codex, Antigravity, Cursor, OpenCode, `~/.agents`, or all clients, plus Grok CLI MCP configuration.
+
 ## [1.5.2] - 2026-12-14
 
 - Save an unchanged master without repeating picture and sound checks. Exports verify the staged file against the version checksum, retain warnings and run fresh checks if the audio profile changes.

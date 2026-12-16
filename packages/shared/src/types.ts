@@ -1,8 +1,8 @@
-export type MicProfile = "no_mic" | "wireless" | "dynamic" | "shotgun" | "off";
+export type MicProfile = "no_mic" | "wireless" | "dynamic" | "shotgun" | "podcast" | "broadcast" | "off";
 export type CutLevel = "conservative" | "balanced" | "tight";
-export type ColorGradeLevel = "off" | "light" | "normal" | "heavy";
-export type AspectRatio = "16:9" | "9:16" | "1:1";
-export type RenderEngine = "hyperframes" | "remotion" | "canvas";
+export type ColorGradeLevel = "off" | "light" | "normal" | "heavy" | "custom";
+export type AspectRatio = "16:9" | "9:16" | "1:1" | "4:5";
+export type RenderEngine = "hyperframes" | "remotion" | "canvas" | "threejs" | "blender";
 export type AgentRuntimeId = "claude" | "codex" | "antigravity" | "cursor" | "grok" | "manual";
 
 export interface WordTiming {
@@ -12,6 +12,23 @@ export interface WordTiming {
   confidence?: number;
 }
 
+export interface TakeCandidate {
+  takeIndex: number;
+  start: number;
+  end: number;
+  wordCount: number;
+  score: number;
+  selected: boolean;
+  reason?: string;
+  text: string;
+}
+
+export interface TakeGroup {
+  id: string;
+  selectedIndex: number;
+  takes: TakeCandidate[];
+}
+
 export interface CutRange {
   id: string;
   srcStart: number;
@@ -19,11 +36,16 @@ export interface CutRange {
   recStart: number;
   duration: number;
   kept: boolean;
-  reason?: "speech" | "silence" | "breath" | "mistake" | "command" | "retake" | "protected_media";
+  reason?: "speech" | "silence" | "breath" | "mistake" | "command" | "retake" | "filler" | "protected_media";
   beforeText?: string;
   text?: string;
   afterText?: string;
   commandInstruction?: string;
+  takeGroupId?: string;
+  takeIndex?: number;
+  takeCount?: number;
+  takeScore?: number;
+  takeReason?: string;
 }
 
 export interface JoinMetrics {
@@ -37,6 +59,8 @@ export interface JoinMetrics {
   soundLineDbfs: number;
   tailContactsToFix: number;
   breathsFlagged: number;
+  retakesDetected?: number;
+  fillersRemoved?: number;
 }
 
 export interface AudioMetrics {
@@ -46,17 +70,34 @@ export interface AudioMetrics {
   channels: number;
   profile: MicProfile;
   denoiser: "deepfilternet3" | "rnnoise_arnndn" | "ffmpeg_afftdn" | "auphonic" | "bypass";
+  humNotchHz?: number | null;
   noiseFloorDbfs?: number;
   postNoiseFloorDbfs?: number;
   postHissFloorDbfs?: number;
   snrDb?: number;
 }
 
+export interface ColorLook {
+  exposure?: number;
+  contrast?: number;
+  warmth?: number;
+  tint?: number;
+  saturation?: number;
+  shadows?: number;
+  highlights?: number;
+  fade?: number;
+  shadowTint?: [number, number, number];
+  highlightTint?: [number, number, number];
+}
+
 export interface ColorMetrics {
   detectedLog: string | null;
+  detectedLogCurve?: string | null;
   detectedHdr?: "PQ" | "HLG" | null;
   hdrApplied?: boolean;
   level: ColorGradeLevel;
+  preset?: string | null;
+  look?: ColorLook | null;
   lutPath?: string | null;
   meanLumaDelta?: number;
 }
@@ -194,6 +235,13 @@ export interface ProjectConfig {
   colorGrade: ColorGradeLevel;
   aspectRatio: AspectRatio;
   customLutPath?: string | null;
+  colorPreset?: string | null;
+  colorLook?: ColorLook | null;
+  fromLog?: string | null;
+  targetLufs?: number;
+  autoRetakes?: boolean;
+  removeFillers?: boolean;
+  joinFadeMs?: number;
   useAuphonicIfConfigured: boolean;
   preferredEngine: RenderEngine;
   preferredAgent: AgentRuntimeId;
@@ -217,6 +265,7 @@ export interface ProjectState {
   cutsPending?: boolean;
   words: WordTiming[];
   cutRanges: CutRange[];
+  takeGroups?: TakeGroup[];
   joinMetrics?: JoinMetrics;
   audioMetrics?: AudioMetrics;
   colorMetrics?: ColorMetrics;
@@ -240,6 +289,19 @@ export interface ToolCheckResult {
   license: string;
 }
 
+export interface ToolCategory {
+  id: string;
+  title: string;
+  description: string;
+  tools: string[];
+}
+
+export interface SkillSummary {
+  name: string;
+  description: string;
+  filePath: string;
+}
+
 export interface AgentConnectionStatus {
   id: AgentRuntimeId;
   name: string;
@@ -253,11 +315,24 @@ export interface AgentConnectionStatus {
 export interface JobStatus {
   id: string;
   projectId: string;
-  kind: "first_cut" | "apply_cut_feedback" | "master_audio_color" | "plan_beats" | "render_motion" | "export_nle" | "setup_tool" | "agent_run";
+  kind:
+    | "first_cut"
+    | "apply_cut_feedback"
+    | "master_audio_color"
+    | "plan_beats"
+    | "render_motion"
+    | "export_nle"
+    | "setup_tool"
+    | "agent_run"
+    | "video_op"
+    | "color_op"
+    | "audio_op"
+    | "inspect";
   status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   progressPct: number;
   stageLabel: string;
   logs: string[];
+  result?: unknown;
   exportWarning?: string;
   error?: string;
   startedAt: string;

@@ -11,14 +11,19 @@ import { spokenAt } from "./timeline";
 import { Sheet } from "./components";
 
 const SLASH_SKILLS: [string, string][] = [
-  ["/dialogue-pass", "Tighten pauses and clean rough cut joins here"],
-  ["/punch-in", "Add subtle 1.12x punch-in framing on this line"],
+  ["/dialogue-pass", "Tighten pauses, pick best take, and audit joins here"],
+  ["/punch-in", "Add eye-line anchored 1.12x punch-in framing on this line"],
   ["/add-captions", "Add safe-zone captions synced to this spoken line"],
   ["/motion-graphics", "Insert matching motion graphic beat for this point"],
   ["/music-under-speech", "Duck background music cleanly under speech here"],
-  ["/color-match", "Even out exposure and white balance on this shot"],
-  ["/clips", "Mark this moment as a standalone 9:16 vertical short"],
-  ["/b-roll", "Add B-roll or cutaway visual covering this phrase"],
+  ["/color-match", "Match exposure, white balance, and Look preset on this shot"],
+  ["/audio-cleanup", "Apply mic profile, hum notch, de-click, and -16 LUFS mastering"],
+  ["/split-edits", "Add J-cut or L-cut audio overlap across this transition"],
+  ["/speed-waits", "Speed-ramp 4x over this idle screen recording span"],
+  ["/transitions", "Apply a clean dissolve, whip, or slide transition here"],
+  ["/clips", "Extract this moment as a standalone 9:16 vertical short"],
+  ["/b-roll", "Composite B-roll, PiP, or split-screen visual covering this phrase"],
+  ["/motion-3d", "Render a Three.js or Blender 3D ProRes alpha overlay here"],
 ];
 type Recognition = {
   start: () => void;
