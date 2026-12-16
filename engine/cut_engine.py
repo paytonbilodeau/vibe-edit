@@ -108,13 +108,56 @@ _STOPWORDS = {
 
 # --------------------------------------------------------------------------- analysis
 
+# The cut thresholds expect speech near this level (85th percentile of 5 ms windows).
+ANALYSIS_SPEECH_DBFS = -18.0
+ANALYSIS_QUIET_BELOW_DBFS = -26.0   # quieter footage is raised before detection
+ANALYSIS_MAX_GAIN_DB = 30.0
+ANALYSIS_PEAK_CEILING_DBFS = -1.0
+
+
+def analysis_gain_db(wav: Path) -> float:
+    """Gain that brings quiet speech up to the level the detectors expect. 0 for normal footage."""
+    raw, sr = sounddet.read_wav_int16(wav)
+    dbs = sounddet.window_db(raw, sr)
+    if not dbs:
+        return 0.0
+    speech = sounddet.percentile(dbs, 85)
+    if speech >= ANALYSIS_QUIET_BELOW_DBFS or speech <= sounddet.FLOOR_DB + 1:
+        return 0.0
+    if sounddet._np is not None:
+        peak = int(sounddet._np.abs(sounddet._np.frombuffer(raw, dtype="<i2").astype(sounddet._np.int32)).max(initial=0))
+    else:
+        from array import array
+        samples = array("h")
+        samples.frombytes(raw)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        peak = max(max(samples, default=0), -min(samples, default=0))
+    peak_db = 20 * math.log10(peak / 32768.0) if peak else sounddet.FLOOR_DB
+    gain = min(ANALYSIS_SPEECH_DBFS - speech, ANALYSIS_MAX_GAIN_DB, ANALYSIS_PEAK_CEILING_DBFS - peak_db)
+    return round(gain, 2) if gain >= 1.0 else 0.0
+
+
 def extract_analysis(src: Path, workdir: Path) -> tuple[Path, Path]:
+    """Mono 24 kHz analysis audio plus a high-band copy, raised to a standard level when quiet.
+
+    Only one fixed gain is applied, to both files, so every level stays in proportion. It lets quiet,
+    unmastered recordings and already tight cuts be judged by the same speech thresholds as normal ones.
+    """
     full, high = workdir / "analysis.wav", workdir / "analysis_hf.wav"
     ffmpeg(["-i", str(src), "-filter_complex",
             "[0:a:0]aformat=channel_layouts=mono,aresample=24000,asplit=2[a][b];"
             "[b]highpass=f=5000,highpass=f=5000[h]",
             "-map", "[a]", "-c:a", "pcm_s16le", str(full),
             "-map", "[h]", "-c:a", "pcm_s16le", str(high)])
+    gain = analysis_gain_db(full)
+    if gain:
+        for path in (full, high):
+            quiet = path.with_name(path.stem + "_quiet.wav")
+            path.replace(quiet)
+            ffmpeg(["-i", str(quiet), "-af", f"volume={gain:.2f}dB", "-c:a", "pcm_s16le", str(path)])
+            quiet.unlink(missing_ok=True)
+        log(f"Quiet recording: raised the analysis audio by {gain:.1f} dB before finding speech")
     return full, high
 
 

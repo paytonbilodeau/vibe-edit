@@ -92,6 +92,51 @@ class SoundDetTests(EngineTestBase):
     def test_accepts_video_input(self) -> None:
         self.assertGreaterEqual(len(sounddet.detect(self.mp4)["sounds"]), 3)
 
+    def test_footage_without_pauses_keeps_soft_phrases(self) -> None:
+        # Syllables at -18 dBFS with short dips, then a soft phrase at -38, and no pause anywhere.
+        syllables = ([-18.0] * 16 + [-40.0] * 4) * 100
+        soft = ([-38.0] * 16 + [-48.0] * 4) * 10
+        dbs = syllables[:1000] + soft + syllables[1000:]
+        res = sounddet.analyze_levels(dbs, 0.005)
+        self.assertTrue(res["noPauses"])
+        self.assertLess(res["soundLineDbfs"], -40)
+        soft_start, soft_end = 1000 * 0.005, (1000 + len(soft)) * 0.005
+        covered = sum(min(x["end"], soft_end) - max(x["start"], soft_start)
+                      for x in res["sounds"] if x["end"] > soft_start and x["start"] < soft_end)
+        self.assertGreater(covered, 0.9 * (soft_end - soft_start))
+
+        # The same speech with real pauses keeps the room-tone line.
+        paused = syllables[:1000] + [-65.0] * 100 + soft + [-65.0] * 100 + syllables[1000:]
+        res = sounddet.analyze_levels(paused, 0.005)
+        self.assertFalse(res["noPauses"])
+        self.assertAlmostEqual(res["soundLineDbfs"], res["roomToneP99Dbfs"] + 16.3, places=1)
+
+    def test_quiet_recordings_are_raised_before_detection(self) -> None:
+        quiet = self.tmp / "quiet.wav"
+        ffmpeg(["-i", str(self.wav), "-af", "volume=-24dB", "-c:a", "pcm_s16le", str(quiet)])
+        loud_full, _ = cut_engine.extract_analysis(self.wav, self._dir("an_loud"))
+        quiet_full, quiet_hf = cut_engine.extract_analysis(quiet, self._dir("an_quiet"))
+        self.assertEqual(cut_engine.analysis_gain_db(loud_full), 0.0)
+
+        def p85(path: Path) -> float:
+            raw, sr = sounddet.read_wav_int16(path)
+            return sounddet.percentile(sounddet.window_db(raw, sr), 85)
+
+        self.assertAlmostEqual(p85(quiet_full), cut_engine.ANALYSIS_SPEECH_DBFS, delta=1.0)
+        self.assertTrue(quiet_hf.exists())
+        loud_cut = cut_engine.first_cut(self.wav, self._dir("cut_loud"), "balanced", do_render=False)
+        quiet_cut = cut_engine.first_cut(quiet, self._dir("cut_quiet"), "balanced", do_render=False)
+        kept = lambda res: [(round(r["srcStart"], 2), round(r["srcEnd"], 2)) for r in res["cutRanges"] if r["kept"]]
+        self.assertEqual(len(kept(loud_cut)), len(kept(quiet_cut)))
+        for a, b in zip(kept(loud_cut), kept(quiet_cut)):
+            self.assertAlmostEqual(a[0], b[0], delta=0.03)
+            self.assertAlmostEqual(a[1], b[1], delta=0.03)
+
+    def _dir(self, name: str) -> Path:
+        d = self.tmp / name
+        d.mkdir(exist_ok=True)
+        return d
+
 
 class CutEngineTests(EngineTestBase):
     def test_levels_tight_removes_breath_conservative_keeps_it(self) -> None:
