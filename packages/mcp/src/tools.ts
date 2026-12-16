@@ -260,7 +260,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_promote_rule",
-    description: "Promote a note to a durable dated rule (saved to the project and .vibe-edit/rules.md) so future edits follow it. Optional rule text replaces the note text.",
+    description: "Promote a note to a durable dated rule (saved to the project and to rules.md in the library folder) so future edits follow it. Optional rule text replaces the note text.",
     inputSchema: { projectId: id, noteId: z.string(), rule: z.string().optional() },
     annotations: write("Promote rule", true),
     handler: async (api, a) => {
@@ -373,15 +373,22 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
   {
     name: "vibe_status",
-    description: "Check Vibe Edit server health, version, workspace path, and total project count.",
+    description: "Check the Vibe Edit server: version, the shared library folder (home), the server URL this client is attached to and how it was found, and the project count. Call it first if tools fail.",
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
-      const [health, list] = await Promise.all([
+      const [health, list, conn] = await Promise.all([
         api.request<Record<string, unknown>>("GET", "/api/health"),
         api.request<{ projects: ProjectState[] }>("GET", "/api/projects"),
+        api.connection?.(),
       ]);
-      return { ...health, projectCount: list.projects.length };
+      return {
+        ...health,
+        home: health.workspaceRoot,
+        attachedUrl: conn?.url ?? null,
+        attachedVia: conn?.source ?? null,
+        projectCount: list.projects.length,
+      };
     },
   },
   {

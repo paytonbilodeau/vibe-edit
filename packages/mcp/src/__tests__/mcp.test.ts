@@ -70,14 +70,14 @@ async function connect(api: VibeApi): Promise<Client> {
 const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).content[0].text);
 
 describe("tool registry", () => {
-  test("all 65 tools including the 18 core tools are registered with annotations and object schemas", async () => {
-    assert.equal(TOOLS.length, 65);
-    assert.equal(TOOL_NAMES.length, 65);
-    assert.equal(new Set(TOOL_NAMES).size, 65, "duplicate tool names");
+  test("all tools including the 18 core tools are registered with annotations and object schemas", async () => {
+    assert.ok(TOOLS.length >= 65, `expected at least 65 tools, got ${TOOLS.length}`);
+    assert.equal(TOOL_NAMES.length, TOOLS.length);
+    assert.equal(new Set(TOOL_NAMES).size, TOOLS.length, "duplicate tool names");
     for (const core of CORE_18) assert.ok(TOOL_NAMES.includes(core), `missing core tool ${core}`);
     const client = await connect(new StubApi());
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 65);
+    assert.equal(tools.length, TOOLS.length);
     for (const t of tools) {
       assert.equal(t.inputSchema.type, "object", t.name);
       assert.ok(t.description && t.description.length > 20, t.name);

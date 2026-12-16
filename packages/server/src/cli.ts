@@ -8,6 +8,8 @@ import { resolvePaths } from "./paths.js";
 import { connectMcp, getSkill, installSkills, listSkills } from "./runners.js";
 import { startServer } from "./server.js";
 import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
+import { createCliApi } from "./connect.js";
+import { legacyHomeHint } from "./migrate.js";
 
 const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + 65 MCP tools)
 
@@ -87,48 +89,6 @@ function outJson(data: unknown): void {
   console.log(JSON.stringify(data, null, 2));
 }
 
-async function createCliApi(paths: ReturnType<typeof resolvePaths>) {
-  const baseUrl = process.env.VIBE_EDIT_URL ?? `http://127.0.0.1:${process.env.VIBE_EDIT_PORT ?? "4173"}`;
-  let live = false;
-  try {
-    const res = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(500) });
-    live = res.ok;
-  } catch {
-    live = false;
-  }
-  if (live) {
-    return {
-      async request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T> {
-        const res = await fetch(`${baseUrl}${apiPath}`, {
-          method,
-          headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-          body: body === undefined ? undefined : JSON.stringify(body),
-          signal: AbortSignal.timeout(120_000),
-        });
-        const text = await res.text();
-        const data = text ? (JSON.parse(text) as T & { error?: string }) : ({} as T & { error?: string });
-        if (!res.ok) throw new Error(data.error ?? `${method} ${apiPath} failed with ${res.status}`);
-        return data;
-      },
-    };
-  }
-  const ctx = createContext(paths, 0);
-  const app = createApp(ctx);
-  return {
-    async request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T> {
-      const res = await app.request(apiPath, {
-        method,
-        headers: body === undefined ? undefined : { "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      const text = await res.text();
-      const data = text ? (JSON.parse(text) as T & { error?: string }) : ({} as T & { error?: string });
-      if (!res.ok) throw new Error(data.error ?? `${method} ${apiPath} failed with ${res.status}`);
-      return data;
-    },
-  };
-}
-
 async function main(argv: string[]): Promise<void> {
   const [cmd = "serve", ...rest] = argv;
   const asJson = rest.includes("--json");
@@ -175,7 +135,14 @@ async function main(argv: string[]): Promise<void> {
       const rawArg = rest[1] && !rest[1].startsWith("--") ? rest[1] : "{}";
       const parsed = JSON.parse(rawArg) as Record<string, unknown>;
       const api = await createCliApi(paths);
-      const result = await tool.handler(api, parsed);
+      const result = (await tool.handler(api, parsed)) as { job?: { id?: string } } | undefined;
+      // With no server running the job lives in this process: finish it before exiting.
+      if (api.waitForJob && result?.job?.id) {
+        const job = await api.waitForJob(result.job.id);
+        outJson({ ...result, job: { ...job, logs: job.logs.slice(-20) }, next: "Finished in this process because no Vibe Edit server was running." });
+        if (job.status !== "succeeded") process.exitCode = 1;
+        return;
+      }
       outJson(result);
       return;
     }
@@ -574,7 +541,9 @@ async function main(argv: string[]): Promise<void> {
       }
       const server = await startServer({ port: Number(flag(args, "port", process.env.PORT ?? "4173")), host: flag(args, "host", "127.0.0.1"), paths });
       console.log(`Vibe Edit Studio: ${server.url}`);
-      console.log(`Workspace:        ${paths.home}`);
+      console.log(`Library:          ${paths.home}`);
+      const hint = await legacyHomeHint(paths.home);
+      if (hint) console.log(hint);
       if (!args.includes("--no-open")) openBrowser(server.url);
       const stop = () => server.close().then(() => process.exit(0));
       process.on("SIGINT", stop);
