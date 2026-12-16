@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mediaTool } from "./toolchain.js";
 import { keptRangeForWord, MIN_WORD_OVERLAP_SEC, notesForVersion } from "@vibe-edit/shared";
 import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
@@ -48,6 +49,13 @@ interface CutResult {
 const lastQA = new WeakMap<ProjectStore, {
   sha256: string; settings: string; report: QAReport; filename: string;
 }>();
+
+/** The cached verdict includes a join audit on the source, transcript and cut. */
+function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string): string {
+  return createHash("sha256").update(JSON.stringify([
+    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges,
+  ])).digest("hex");
+}
 
 type Stems = Record<string, string>;
 
@@ -404,7 +412,7 @@ export async function lockCut(
     move: true,
   });
   lastQA.set(ctx.store, {
-    sha256: version.sha256, settings: JSON.stringify([p.config.micProfile, audio.denoiser, ...qaTarget(p)]), report: qa, filename: path.basename(final),
+    sha256: version.sha256, settings: qaSettings(p, p.config.micProfile, audio.denoiser), report: qa, filename: path.basename(final),
   });
   job.log(`Master ${audio.integratedLufs} LUFS / ${audio.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
   job.progress(100, "Cut locked and mastered");
@@ -806,10 +814,10 @@ export async function exportDeliverable(
       signal.throwIfAborted();
       const profile = p.audioMetrics?.profile;
       const denoiser = p.audioMetrics?.denoiser ?? "bypass";
-      const settings = JSON.stringify([profile, denoiser, ...qaTarget(p)]);
+      const settings = qaSettings(p, profile, denoiser);
       let checked = lastQA.get(ctx.store);
       if (checked?.sha256 === sha256 && checked.settings === settings) {
-        job.log("Reused QA for identical MP4 and audio settings");
+        job.log("Reused QA for identical MP4, audio settings, words and cuts");
       } else {
         job.progress(60, "Checking picture and sound");
         const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [

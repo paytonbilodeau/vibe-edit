@@ -71,3 +71,19 @@ test("an MP4 export of a cut that ends inside sound is saved but flagged", async
   assert.match(done.stageLabel, /needs a fix/i);
   assert.match(done.exportWarning ?? "", /inside sound/);
 });
+
+test("re-export checks joins after transcript and range changes", async () => {
+  const { id } = await project([r("a", 0, 1.3, true), r("b", 1.3, 1.7, false, 1.3), r("c", 1.7, 3, true, 1.3)]);
+  const check = async () => {
+    const done = await jobs.wait(jobs.start(id, "export_nle", async j => { await exportDeliverable(ctx, id, j, "mp4"); }).id);
+    assert.equal(done.status, "succeeded", done.error);
+    return (done.result as { qa: QAReport }).qa;
+  };
+  assert.equal((await check()).passed, true);
+  await store.update(id, p => { p.words = [{ word: "hold", start: 1.18, end: 1.41 }]; });
+  assert.match((await check()).notes.join(" "), /inside sound/);
+  await store.update(id, p => {
+    p.cutRanges = [r("a", 0, 1.6, true), r("b", 1.6, 1.7, false, 1.6), r("c", 1.7, 3, true, 1.6)];
+  });
+  assert.equal((await check()).passed, true);
+});
