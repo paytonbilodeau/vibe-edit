@@ -9,9 +9,9 @@ import type { Paths } from "./paths.js";
 import { managedPython } from "./python-env.js";
 import {
   connectClients, detectedSkillTargets, installClientSkills, launcherStatus, listClients, setupPrompt,
-  type ClientStatus, type ConnectManyResult, type LauncherStatus, type SkillsInstallResult,
+  type ClientEnv, type ClientStatus, type ConnectManyResult, type LauncherStatus, type SkillsInstallResult,
 } from "./setup-clients.js";
-import { skillNames, type SkillSet } from "./skills-install.js";
+import { checkCancelled, SetupCancelled, skillNames, type SkillSet } from "./skills-install.js";
 import { pinMediaTools, readToolchain, toolchainPath } from "./toolchain.js";
 import * as W from "./workflows.js";
 
@@ -248,6 +248,8 @@ export interface FullSetupOptions {
   sample?: boolean;
   rebuild?: boolean;
   method?: string;
+  /** Client lookup overrides (a sandboxed home or platform); the real environment by default. */
+  env?: Partial<ClientEnv>;
 }
 
 export interface FullSetupPlan {
@@ -310,7 +312,10 @@ export async function sampleCheck(paths: Paths, onLine?: (line: string, p?: { pc
 }
 
 export interface FullSetupResult {
+  /** True only when the engine is ready and every client, skill folder and the sample worked. */
   ok: boolean;
+  /** The doctor's verdict on the editing engine alone. */
+  engineReady: boolean;
   installs: InstallResult | null;
   adopted: string[];
   launcher: LauncherResult | null;
@@ -328,10 +333,16 @@ export interface SetupReporter {
 
 /**
  * The whole setup, confirmed: free core installs, then every AI app found here, then skills, then a first cut on
- * the sample, then the doctor. Each part reports through one progress number from 0 to 100.
+ * the sample, then the doctor. Each part reports through one progress number from 0 to 100. A cancel stops before
+ * the next part, file or skill and throws SetupCancelled naming the changes that finished.
  */
 export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: SetupReporter, signal?: AbortSignal): Promise<FullSetupResult> {
-  const out: FullSetupResult = { ok: true, installs: null, adopted: [], launcher: null, connect: null, skills: null, sample: null, summary: { ready: false }, message: "" };
+  const out: FullSetupResult = {
+    ok: true, engineReady: false, installs: null, adopted: [], launcher: null, connect: null, skills: null, sample: null, summary: { ready: false }, message: "",
+  };
+  const completed: string[] = [];
+  const stop = () => checkCancelled(signal, completed);
+  const failures: string[] = [];
   const span = (from: number, to: number) => (line: string, p?: { pct: number; label: string }) => {
     if (p) rep.progress(Math.round(from + ((to - from) * p.pct) / 100), p.label);
     else rep.log(line);
@@ -342,44 +353,78 @@ export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: Se
       installArgs("recommended", opts.method ?? "auto", true, opts.rebuild), span(1, 70), {}, signal);
     out.adopted = adoptInstalled(paths, "setup");
     for (const n of out.adopted) rep.log(n);
+    completed.push("the free core installs");
     if (!out.installs.ok) {
       out.ok = false;
       if (out.installs.needsUser && out.installs.userCommand) for (const l of out.installs.userCommand.split("\n")) rep.log(`RUN YOURSELF ${l}`);
     }
   }
+  const part = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (err) {
+      if (err instanceof SetupCancelled) throw new SetupCancelled([...completed, ...err.completed]);
+      throw err;
+    }
+  };
   if (opts.clients !== false) {
     rep.progress(72, "Connecting AI apps");
-    const conn = await connectClients("detected", paths, { skills: false });
+    stop();
+    const conn = await part(() => connectClients("detected", paths, { skills: false, env: opts.env, signal }));
     if ("results" in conn) {
       out.connect = conn;
       out.launcher = conn.launcher ?? null;
+      for (const r of Object.values(conn.results)) {
+        if (!r.ok) failures.push(`${r.name ?? r.client} was not connected: ${r.message}`);
+        else if (r.changed) completed.push(`${r.name ?? r.client}: ${r.configPath}`);
+      }
     }
   }
   if (opts.skills !== false) {
     rep.progress(80, "Installing skills");
-    out.skills = await installClientSkills(paths, { target: "detected", set: opts.skillSet ?? "core" });
+    stop();
+    out.skills = await part(() => installClientSkills(paths, { target: "detected", set: opts.skillSet ?? "core", env: opts.env, signal }));
+    if (!out.skills.ok) failures.push(`Skills: ${out.skills.message}`);
+    else completed.push(`skills in ${out.skills.paths.join(", ")}`);
   }
   if (opts.sample !== false && out.ok) {
     rep.progress(84, "First cut on the sample");
+    stop();
     out.sample = await sampleCheck(paths, span(84, 97), signal);
+    stop();
     if (!out.sample.ok) out.ok = false;
   }
+  stop();
   rep.progress(98, "Checking the result");
   const report = await setupReport(paths);
   out.summary = report.summary;
-  if (!report.summary.ready) out.ok = false;
+  out.engineReady = Boolean(report.summary.ready);
+  if (!report.summary.ready || failures.length) out.ok = false;
+  const fixLater = failures.length ? ` ${failures.join(" ")} Fix it, then run vibe-edit setup-mcp.` : "";
   out.message = report.summary.ready
-    ? "Vibe Edit is ready. Open your AI app and ask it to edit a video."
-    : report.summary.nextFix?.message
+    ? failures.length
+      ? `The editing engine is ready, but setup did not finish for every AI app.${fixLater}`
+      : "Vibe Edit is ready. Open your AI app and ask it to edit a video."
+    : `${report.summary.nextFix?.message
       ? `Not ready yet: ${report.summary.nextFix.message}${report.summary.nextFix.command ? ` Fix: ${report.summary.nextFix.command}` : ""}`
-      : out.installs?.message ?? "Setup finished with problems. Run vibe-edit doctor.";
-  rep.progress(100, report.summary.ready ? "Ready" : "Finished with a fix to do");
+      : out.installs?.message ?? "Setup finished with problems. Run vibe-edit doctor."}${fixLater}`;
+  rep.progress(100, out.ok ? "Ready" : "Finished with a fix to do");
   return out;
 }
 
 /** The one-command setup as a background job, for the app and MCP. */
 export async function fullSetupJob(paths: Paths, opts: FullSetupOptions, job: JobContext): Promise<void> {
-  const res = await runFullSetup(paths, opts, { progress: (p, l) => job.progress(p, l), log: (l) => job.log(l) }, job.signal);
+  let res: FullSetupResult;
+  try {
+    res = await runFullSetup(paths, opts, { progress: (p, l) => job.progress(p, l), log: (l) => job.log(l) }, job.signal);
+  } catch (err) {
+    if (err instanceof SetupCancelled) {
+      // The job log is closed once the job is cancelled, so the report goes straight into the job.
+      job.job.result = { ok: false, cancelled: true, completed: err.completed, message: err.message };
+      job.job.logs.push(err.message);
+    }
+    throw err;
+  }
   job.job.result = res;
   job.log(res.message);
   if (res.installs && !res.installs.ok) throw new Error(res.installs.message);
