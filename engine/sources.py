@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -933,6 +934,196 @@ def commons_download(value: str, out_dir: Path, max_width: int | None = 3840) ->
             "originalHeight": entry.get("height")}
 
 
+# --------------------------------------------------------------------------- brand icons
+
+SIMPLE_ICONS_URLS = (
+    "https://cdn.simpleicons.org/{slug}/{color}",                        # brand colour unless one is given
+    "https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/{slug}.svg",  # single colour copy
+)
+SIMPLE_ICONS_LICENSE = "CC0-1.0"
+SIMPLE_ICONS_LICENSE_URL = "https://creativecommons.org/publicdomain/zero/1.0/"
+TRADEMARK_NOTE = "The logo is a trademark of its owner. Use it to refer to the product and follow its brand rules."
+ICON_MAX_BYTES = 4 * 1024 * 1024
+LOW_RES_ICON_PX = 128
+
+
+def simple_icons_slug(name: str) -> str:
+    """Turn a product name into its Simple Icons slug ("Node.js" -> "nodedotjs", "C++" -> "cplusplus")."""
+    s = name.strip().lower()
+    for a, b in (("+", "plus"), (".", "dot"), ("&", "and"), ("đ", "d"), ("ħ", "h"), ("ı", "i"), ("ĸ", "k"),
+                 ("ŀ", "l"), ("ł", "l"), ("ß", "ss"), ("ŧ", "t")):
+        s = s.replace(a, b)
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
+def _fetch(url: str, max_bytes: int = ICON_MAX_BYTES, timeout: float = 20.0) -> tuple[bytes, str, str]:
+    with _open(_opener(), url, timeout) as resp:
+        data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise EngineError(f"{urllib.parse.urlparse(url).hostname} sent a file over {max_bytes // 1024 // 1024} MB")
+        return data, resp.geturl(), (resp.headers.get("Content-Type") or "").lower()
+
+
+def _is_svg(data: bytes) -> bool:
+    head = data[:4096].lstrip().lower()
+    return head.startswith((b"<svg", b"<?xml", b"<!--", b"<!doctype svg")) and b"<svg" in head
+
+
+def _hex_color(color: str | None) -> str:
+    c = (color or "").strip().lstrip("#")
+    if c and not re.fullmatch(r"[0-9a-fA-F]{3}|[0-9a-fA-F]{6}", c):
+        raise EngineError(f"Use a hex colour such as ffffff, not {color!r}")
+    return c.lower()
+
+
+def _icon_sidecar(path: Path, lines: list[str]) -> Path:
+    sidecar = path.with_name(path.name + ".attribution.txt")
+    sidecar.write_text("\n".join(lines) + "\n")
+    return sidecar
+
+
+def simple_icon(name: str, out_dir: Path, color: str | None = None) -> dict[str, Any] | None:
+    """Vector logo from Simple Icons (CC0) by name or slug, or None when it has no icon for it."""
+    slug = simple_icons_slug(name)
+    if not slug:
+        return None
+    hexc = _hex_color(color)
+    templates = os.environ.get("VIBE_SIMPLE_ICONS_URLS")
+    for template in (templates.split(" ") if templates else SIMPLE_ICONS_URLS):
+        url = template.format(slug=slug, color=hexc).rstrip("/")
+        try:
+            data, final_url, _ = _fetch(url)
+        except EngineError as exc:
+            log(f"Simple Icons: {exc}")
+            continue
+        if not _is_svg(data):
+            continue
+        svg = data.decode("utf-8", "replace")
+        if hexc and 'fill="' not in svg.split(">", 1)[0]:
+            svg = svg.replace("<svg", f'<svg fill="#{hexc}"', 1)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = unique_path(out_dir, f"{slug}.svg")
+        path.write_text(svg)
+        page = f"https://simpleicons.org/?q={urllib.parse.quote(slug)}"
+        attribution = f"{name.strip()} icon from Simple Icons ({SIMPLE_ICONS_LICENSE}), {page}"
+        sidecar = _icon_sidecar(path, [attribution, f"License: {SIMPLE_ICONS_LICENSE} ({SIMPLE_ICONS_LICENSE_URL})",
+                                       TRADEMARK_NOTE, f"Source: {final_url}"])
+        return {"path": str(path), "kind": "image", "format": "svg", "vector": True, "source": "simple-icons",
+                "slug": slug, "title": name.strip(), "license": SIMPLE_ICONS_LICENSE,
+                "licenseUrl": SIMPLE_ICONS_LICENSE_URL, "attribution": attribution, "sourceUrl": page,
+                "fileUrl": final_url, "attributionPath": str(sidecar), "needsReview": False,
+                "note": TRADEMARK_NOTE}
+    return None
+
+
+class _IconLinks(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[dict[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "link":
+            return
+        a = {k.lower(): (v or "") for k, v in attrs}
+        rel = a.get("rel", "").lower().split()
+        if a.get("href") and ("icon" in rel or "apple-touch-icon" in rel or "mask-icon" in rel):
+            self.links.append(a)
+
+
+def _icon_score(link: dict[str, str]) -> float:
+    rel, href, typ = link.get("rel", "").lower(), link.get("href", "").lower(), link.get("type", "").lower()
+    svg = "svg" in typ or href.split("?")[0].endswith(".svg")
+    if svg:
+        return 20000 if "mask-icon" not in rel else 15000  # a full colour vector beats a one-colour mask
+    sizes = [int(n) for n in re.findall(r"(\d+)x\d+", link.get("sizes", ""))]
+    if sizes:
+        return max(sizes)
+    return 180 if "apple-touch-icon" in rel else 32
+
+
+def _raster_size(path: Path) -> tuple[int, int] | None:
+    try:
+        if path.suffix.lower() == ".png":
+            return png_size(path)
+        info = probe(path)
+        return int(info.get("width") or 0), int(info.get("height") or 0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def site_icon(site: str, out_dir: Path, name: str | None = None) -> dict[str, Any]:
+    """The site's own icon: an SVG when it has one, else its largest listed icon, else /favicon.ico."""
+    url = site.strip()
+    if not re.match(r"(?i)^https?://", url):
+        url = "https://" + url
+    host = urllib.parse.urlparse(url).hostname
+    if not host:
+        raise EngineError(f"Use a site such as example.com, not {site!r}")
+    candidates: list[str] = []
+    try:
+        page, final_url, ctype = _fetch(url, 2 * 1024 * 1024)
+        if "html" in ctype or page.lstrip()[:1] == b"<":
+            parser = _IconLinks()
+            parser.feed(page.decode("utf-8", "replace"))
+            for link in sorted(parser.links, key=_icon_score, reverse=True):
+                candidates.append(urllib.parse.urljoin(final_url, link["href"]))
+        base = final_url
+    except EngineError as exc:
+        log(f"Site icon: {exc}")
+        base = url
+    candidates.append(urllib.parse.urljoin(base, "/favicon.ico"))
+    seen: set[str] = set()
+    for icon_url in candidates:
+        if icon_url in seen or icon_url.startswith("data:"):
+            continue
+        seen.add(icon_url)
+        try:
+            data, final_icon, ctype = _fetch(icon_url)
+        except EngineError as exc:
+            log(f"Site icon: {exc}")
+            continue
+        vector = _is_svg(data)
+        if not vector and (b"<html" in data[:512].lower() or not data):
+            continue
+        ext = ".svg" if vector else (Path(urllib.parse.urlparse(final_icon).path).suffix.lower() or ".png")
+        if ext not in IMAGE_EXTS and ext != ".ico":
+            ext = ".png"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stem = simple_icons_slug(name or host) or "site-icon"
+        path = unique_path(out_dir, f"{stem}-icon{ext}")
+        path.write_bytes(data)
+        size = None if vector else _raster_size(path)
+        low = bool(size and max(size) < LOW_RES_ICON_PX)
+        attribution = f"{name or host} icon from {host}"
+        sidecar = _icon_sidecar(path, [attribution, "License: belongs to the site owner, check before you publish",
+                                       TRADEMARK_NOTE, f"Source: {final_icon}"])
+        note = TRADEMARK_NOTE
+        if low:
+            note = (f"Only a {size[0]}x{size[1]} icon was found. It will look soft above that size; "
+                    "look for a vector logo on the brand's press page. ") + note
+        return {"path": str(path), "kind": "image", "format": ext.lstrip("."), "vector": vector,
+                "source": "site-icon", "title": name or host, "license": None, "licenseUrl": None,
+                "attribution": attribution, "sourceUrl": url, "fileUrl": final_icon, "attributionPath": str(sidecar),
+                "needsReview": True, "width": size[0] if size else None, "height": size[1] if size else None,
+                "lowResolution": low, "note": note}
+    raise EngineError(f"No icon found on {host}. Download the logo from the brand's press page and add it as an asset.")
+
+
+def brand_icon(name: str, out_dir: Path, site: str | None = None, color: str | None = None) -> dict[str, Any]:
+    """Logo for a well known product: Simple Icons vector first, then the site's own icon."""
+    if not name.strip() and not site:
+        raise EngineError("Name the product or give its site")
+    if name.strip():
+        found = simple_icon(name, out_dir, color)
+        if found:
+            return found
+    if site:
+        return site_icon(site, out_dir, name.strip() or None)
+    raise EngineError(f"Simple Icons has no icon for {name.strip()!r} (slug {simple_icons_slug(name)!r}). "
+                      "Pass the product's site to use its own icon.")
+
+
 # --------------------------------------------------------------------------- CLI
 
 def main() -> None:
@@ -966,6 +1157,11 @@ def main() -> None:
     d.add_argument("title")
     d.add_argument("--out-dir", required=True)
     d.add_argument("--max-width", type=int, default=3840)
+    b = sub.add_parser("brand-icon")
+    b.add_argument("name")
+    b.add_argument("--out-dir", required=True)
+    b.add_argument("--site")
+    b.add_argument("--color")
     f = sub.add_parser("fetch-clip")
     f.add_argument("url")
     f.add_argument("--start", required=True)
@@ -987,6 +1183,8 @@ def main() -> None:
             emit(commons_search(args.query, args.limit, args.type))
         elif args.cmd == "commons-download":
             emit(commons_download(args.title, Path(args.out_dir), args.max_width or None))
+        elif args.cmd == "brand-icon":
+            emit(brand_icon(args.name, Path(args.out_dir), args.site, args.color))
         elif args.cmd == "fetch-clip":
             emit(fetch_clip(args.url, parse_time(args.start), parse_time(args.end), Path(args.out_dir),
                             max_height=args.max_height))

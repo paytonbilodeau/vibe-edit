@@ -33,7 +33,7 @@ const READ_ONLY = new Set([
   "vibe_plan_get", "vibe_edits_list", "vibe_mix_list",
 ]);
 const OPEN_WORLD = new Set([
-  "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_fetch_video_clip",
+  "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip",
 ]);
 const DESTRUCTIVE = new Set(["vibe_delete_project", "vibe_asset_remove", "vibe_mix_delete"]);
 

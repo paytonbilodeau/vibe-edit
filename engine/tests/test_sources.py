@@ -1066,5 +1066,70 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(sources.probe_asset(lut)["kind"], "lut")
 
 
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg required")
+class BrandIconTests(unittest.TestCase):
+    SVG = b'<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h24v24H0z"/></svg>'
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = Path(tempfile.mkdtemp(prefix="vibe-brand-test-"))
+        small = make_png(cls.tmp / "small.png", "32x32").read_bytes()
+        big = make_png(cls.tmp / "big.png", "192x192").read_bytes()
+        page = (b'<html><head><link rel="icon" href="/favicon-32.png" sizes="32x32">'
+                b'<link rel="apple-touch-icon" href="/touch.png" sizes="192x192">'
+                b'<link rel="icon" type="image/svg+xml" href="/logo.svg"></head></html>')
+        plain = b'<html><head><link rel="shortcut icon" href="/favicon-32.png"></head></html>'
+        cls.server = Server({
+            "/icons/nodedotjs.svg": lambda h: send(h, cls.SVG, "image/svg+xml"),
+            "/vector/": lambda h: send(h, page, "text/html"),
+            "/logo.svg": lambda h: send(h, cls.SVG, "image/svg+xml"),
+            "/touch.png": lambda h: send(h, big, "image/png"),
+            "/favicon-32.png": lambda h: send(h, small, "image/png"),
+            "/plain/": lambda h: send(h, plain, "text/html"),
+        })
+        os.environ["VIBE_SIMPLE_ICONS_URLS"] = f"{cls.server.url}/icons/{{slug}}.svg"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        os.environ.pop("VIBE_SIMPLE_ICONS_URLS", None)
+        cls.server.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_slug_rules(self) -> None:
+        self.assertEqual(sources.simple_icons_slug("Node.js"), "nodedotjs")
+        self.assertEqual(sources.simple_icons_slug("C++"), "cplusplus")
+        self.assertEqual(sources.simple_icons_slug("  Ark & Co. "), "arkandcodot")
+
+    def test_vector_from_simple_icons_with_license(self) -> None:
+        res = sources.brand_icon("Node.js", self.tmp / "a", color="#3c873a")
+        self.assertEqual(res["source"], "simple-icons")
+        self.assertTrue(res["vector"])
+        self.assertEqual(res["license"], "CC0-1.0")
+        svg = Path(res["path"]).read_text()
+        self.assertIn('fill="#3c873a"', svg)
+        self.assertIn("CC0-1.0", Path(res["attributionPath"]).read_text())
+        self.assertFalse(res["needsReview"])
+
+    def test_falls_back_to_the_sites_vector_icon(self) -> None:
+        res = sources.brand_icon("Unknown Brand", self.tmp / "b", site=f"{self.server.url}/vector/")
+        self.assertEqual(res["source"], "site-icon")
+        self.assertTrue(res["vector"], res)
+        self.assertTrue(res["path"].endswith(".svg"))
+        self.assertTrue(res["needsReview"])
+
+    def test_small_site_icon_is_flagged(self) -> None:
+        res = sources.brand_icon("Unknown Brand", self.tmp / "c", site=f"{self.server.url}/plain/")
+        self.assertFalse(res["vector"])
+        self.assertTrue(res["lowResolution"])
+        self.assertIn("32x32", res["note"])
+
+    def test_no_icon_and_no_site_says_what_to_do(self) -> None:
+        with self.assertRaises(EngineError) as ctx:
+            sources.brand_icon("Unknown Brand", self.tmp / "d")
+        self.assertIn("site", str(ctx.exception))
+        with self.assertRaises(EngineError):
+            sources.brand_icon("Node.js", self.tmp / "e", color="green")
+
+
 if __name__ == "__main__":
     unittest.main()

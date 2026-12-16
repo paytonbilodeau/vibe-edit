@@ -164,6 +164,21 @@ export const SOURCES_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "vibe_brand_icon",
+    description: "Add a product logo to the project's assets. Looks up the vector logo on Simple Icons (CC0) by product name, then falls back to the site's own icon (an SVG when it has one) when you pass site. Records the license and source; site icons are marked for review and small ones say so.",
+    inputSchema: {
+      projectId,
+      name: z.string().max(120).default("").describe("Product name or Simple Icons slug, such as Node.js or nodedotjs"),
+      site: z.string().min(3).max(2000).optional().describe("The product's site, used when Simple Icons has no icon"),
+      color: z.string().regex(/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/).optional().describe("Hex fill colour; the brand colour by default"),
+    },
+    annotations: ann("Add brand icon", { openWorldHint: true }),
+    handler: async (api, a) => {
+      const [pid, body] = split(a);
+      return api.request("POST", `/api/projects/${pid}/assets/brand-icon`, body);
+    },
+  },
+  {
     name: "vibe_fetch_video_clip",
     description: "Download only a section (startSec to endSec) of a public video page with yt-dlp as an asset. Records the source URL and marks it for rights review.",
     inputSchema: {

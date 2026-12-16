@@ -58,6 +58,11 @@ export const sourcesSchemas = {
     title: z.string().trim().min(3).max(1000),
     maxWidth: z.number().int().min(320).max(8192).default(3840),
   }),
+  brandIcon: z.object({
+    name: z.string().trim().max(120).default(""),
+    site: z.string().trim().min(3).max(2000).optional(),
+    color: z.string().trim().regex(/^#?([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/, "Use a hex colour such as ffffff").optional(),
+  }).refine((b) => b.name || b.site, "Give the product name, its site, or both"),
   clip: z.object({
     url: httpUrl,
     startSec: z.number().min(0),
@@ -172,6 +177,13 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     await project(id);
     const b = S.commons.parse(await body(c));
     return c.json(await SW.downloadCommonsImage(wf, id, b), 201);
+  });
+
+  app.post("/api/projects/:id/assets/brand-icon", async (c) => {
+    const id = c.req.param("id");
+    await project(id);
+    const b = S.brandIcon.parse(await body(c));
+    return c.json(await SW.downloadBrandIcon(wf, id, b), 201);
   });
 
   app.post("/api/projects/:id/assets/clip", async (c) => {

@@ -387,6 +387,37 @@ export async function downloadCommonsImage(ctx: Ctx, id: string, opts: { title: 
   }
 }
 
+/** A product logo: Simple Icons vector (CC0) by name, else the site's own icon, with its license recorded. */
+export async function downloadBrandIcon(
+  ctx: Ctx, id: string, opts: { name: string; site?: string; color?: string },
+): Promise<{ asset: Asset; attribution: string; vector: boolean; note?: string }> {
+  await mustGet(ctx, id);
+  const dir = await workDir(ctx, id, "brand-icon");
+  try {
+    const args = ["brand-icon", opts.name, "--out-dir", dir];
+    if (opts.site) args.push("--site", opts.site);
+    if (opts.color) args.push("--color", opts.color);
+    const res = await runEngine<{
+      path: string; source: "simple-icons" | "site-icon"; format: string; vector: boolean; slug?: string; title: string;
+      license: string | null; licenseUrl: string | null; attribution: string; sourceUrl: string; fileUrl: string;
+      attributionPath: string; needsReview: boolean; note?: string; width?: number | null; height?: number | null;
+      lowResolution?: boolean;
+    }>(ctx.paths, "sources", args);
+    const { asset } = await addAsset(ctx, id, {
+      path: res.path, mode: "move", kind: "image", source: "brand-icon", sourceUrl: res.sourceUrl, license: res.license,
+      attribution: res.attribution, needsReview: res.needsReview, note: res.note,
+      meta: {
+        title: res.title, from: res.source, slug: res.slug, format: res.format, vector: res.vector, fileUrl: res.fileUrl,
+        licenseUrl: res.licenseUrl, width: res.width ?? undefined, height: res.height ?? undefined, lowResolution: res.lowResolution,
+      },
+      sidecars: [{ from: res.attributionPath, suffix: ".attribution.txt" }],
+    });
+    return { asset, attribution: res.attribution, vector: res.vector, note: res.note };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function fetchVideoClip(
   ctx: Ctx, id: string, job: JobContext, opts: { url: string; startSec: number; endSec: number; maxHeight: number; name?: string },
 ): Promise<void> {

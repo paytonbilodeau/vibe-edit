@@ -88,6 +88,9 @@ before(async () => {
     } else if (u.pathname === "/photo.png" || u.pathname === "/thumb.png") {
       rs.writeHead(200, { "Content-Type": "image/png", "Content-Length": pngBytes.length });
       rs.end(pngBytes);
+    } else if (u.pathname === "/icons/nodedotjs.svg") {
+      rs.writeHead(200, { "Content-Type": "image/svg+xml" });
+      rs.end('<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h24v24H0z"/></svg>');
     } else if (u.pathname === "/page") {
       rs.writeHead(200, { "Content-Type": "text/html" });
       rs.end("<!DOCTYPE html><html><head><title>Test Page</title></head><body>Hi</body></html>");
@@ -114,6 +117,7 @@ before(async () => {
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.env.VIBE_YTDLP = path.join(tmp, "no-yt-dlp");
   process.env.VIBE_COMMONS_API = `${base}/w/api.php`;
+  process.env.VIBE_SIMPLE_ICONS_URLS = `${base}/icons/{slug}.svg`;
 
   const created = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Sources", sourceVideoPath: clip }));
   projectId = created.project.id;
@@ -206,6 +210,18 @@ describe("links", () => {
     assert.match(attribution, /Ann Example/);
     assert.equal(asset.needsReview, undefined);
     assert.ok(existsSync(`${asset.path}.attribution.txt`));
+  });
+
+  test("brand icon comes back as a vector with its license", async () => {
+    const res = await send("POST", `/api/projects/${projectId}/assets/brand-icon`, { name: "Node.js", color: "#3c873a" });
+    assert.equal(res.status, 201);
+    const { asset, vector } = await json<{ asset: Asset; vector: boolean }>(res);
+    assert.equal(vector, true);
+    assert.equal(asset.source, "brand-icon");
+    assert.equal(asset.license, "CC0-1.0");
+    assert.match(readFileSync(asset.path, "utf8"), /fill="#3c873a"/);
+    assert.ok(existsSync(`${asset.path}.attribution.txt`));
+    assert.equal((await send("POST", `/api/projects/${projectId}/assets/brand-icon`, {})).status, 400);
   });
 
   test("video clip through yt-dlp is marked for rights review", async () => {

@@ -293,7 +293,7 @@ export interface ProjectState {
 }
 
 export type AssetKind = "video" | "audio" | "image" | "lut" | "font" | "doc";
-export type AssetSource = "local" | "url" | "web" | "commons" | "clip" | "narration" | "generated";
+export type AssetSource = "local" | "url" | "web" | "commons" | "brand-icon" | "clip" | "narration" | "generated";
 
 export interface Asset {
   id: string;
