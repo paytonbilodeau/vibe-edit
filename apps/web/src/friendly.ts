@@ -1,3 +1,5 @@
+import { EXPORT_SOURCE_CONFLICT } from "@vibe-edit/shared";
+
 /**
  * Turn engine and system errors into one plain sentence with one next step.
  * Anything not recognised passes through unchanged.
@@ -19,6 +21,8 @@ export function friendlyError(message: string): FriendlyError {
   const m = raw.replace(/\s+/g, " ").replace(/^engine\.[\w.]+ exited \d+:\s*(?:ERROR:?\s+)?/i, "");
   if (!m) return { text: "Something went wrong. Try again.", raw };
 
+  if (m.includes(EXPORT_SOURCE_CONFLICT))
+    return { text: "The edit plan and the active version both changed. Choose which one to export under Export.", raw };
   // Already plain (server lanes now send these): keep them.
   if (/System Settings/i.test(m) && /Files and Folders|Full Disk Access/i.test(m)) return { text: m, raw };
 

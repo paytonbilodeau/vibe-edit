@@ -65,6 +65,7 @@ class StubApi implements VibeApi {
     if (method === "POST" && p.endsWith("/first-cut")) return { job: { id: "j1", kind: "first_cut", status: "queued" } } as T;
     if (method === "POST" && p.endsWith("/color/grade")) return { job: { id: "j2", kind: "color_op", status: "queued" } } as T;
     if (method === "POST" && p.endsWith("/render-html")) return { job: { id: "j3", kind: "render_motion", status: "queued" } } as T;
+    if (method === "POST" && p.endsWith("/export")) return { job: { id: "j4", kind: "export_nle", status: "queued" } } as T;
     if (method === "POST" && p.includes("/takes/")) return { project } as T;
     if (p.startsWith("/api/projects/p1")) return { project } as T;
     if (p === "/api/projects") return { projects: [project] } as T;
@@ -293,5 +294,28 @@ test("lean discovery leaves the full catalog callable with the same validation",
     assert.ok((await client.callTool({ name: "vibe_call", arguments: { name: invalid } })).isError);
   }
   assert.equal(api.calls.length, 0);
+  await client.close();
+});
+
+test("MP4 export can name the result to use when both the plan and the active version changed", async () => {
+  const api = new StubApi();
+  const client = await connect(api);
+  const { tools } = await client.listTools();
+  const tool = tools.find(t => t.name === "vibe_export_deliverable")!;
+  const source = (tool.inputSchema.properties as Record<string, { enum?: string[]; description?: string }>).source;
+  assert.deepEqual(source.enum, ["active", "plan"]);
+  assert.match(source.description ?? "", /MP4 only\..*"active".*"plan"/);
+  assert.ok(!(tool.inputSchema.required ?? []).includes("source"));
+  for (const choice of ["active", "plan"]) {
+    const res = await client.callTool({ name: "vibe_export_deliverable", arguments: { projectId: "p1", format: "mp4", source: choice } });
+    assert.ok(!res.isError, text(res));
+    assert.deepEqual(api.calls.at(-1), { method: "POST", path: "/api/projects/p1/export", body: { format: "mp4", source: choice } });
+  }
+  await client.callTool({ name: "vibe_export_deliverable", arguments: { projectId: "p1", format: "mp4" } });
+  assert.deepEqual(api.calls.at(-1)?.body, { format: "mp4" });
+  const calls = api.calls.length;
+  const bad = await client.callTool({ name: "vibe_export_deliverable", arguments: { projectId: "p1", format: "mp4", source: "newest" } });
+  assert.ok(bad.isError);
+  assert.equal(api.calls.length, calls);
   await client.close();
 });

@@ -15,7 +15,8 @@ const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + 
 Usage
   vibe-edit [serve] [--port 4173] [--host 127.0.0.1] [--no-open]   start Studio and open the browser
   vibe-edit mcp                                                      MCP server on stdio (for Claude, Codex, Antigravity, Cursor, Grok...)
-  vibe-edit export <projectId> [--preset review|phone]               save MP4, mono review copy or phone copy under 30 MB
+  vibe-edit export <projectId> [--preset review|phone] [--source active|plan]
+                                                                     save MP4, mono review copy or phone copy under 30 MB
   vibe-edit tools [--json]                                           list every MCP tool callable via CLI
   vibe-edit tool <name> ['{"projectId":"..."}']                      call any MCP tool directly from the CLI
 
@@ -118,10 +119,11 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "export": {
-      const [projectId] = positionals(rest, ["preset"]);
-      if (!projectId) throw new Error("usage: vibe-edit export <projectId> [--preset review|phone]");
+      const [projectId] = positionals(rest, ["preset", "source"]);
+      if (!projectId) throw new Error("usage: vibe-edit export <projectId> [--preset review|phone] [--source active|plan]");
       const preset = flag(rest, "preset");
-      return main(["tool", "vibe_export_deliverable", JSON.stringify({ projectId, preset, format: "mp4" })]);
+      const source = flag(rest, "source");
+      return main(["tool", "vibe_export_deliverable", JSON.stringify({ projectId, preset, source, format: "mp4" })]);
     }
     case "tool": {
       const toolName = rest[0];

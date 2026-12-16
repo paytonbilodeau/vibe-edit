@@ -10,6 +10,13 @@ export function notesForVersion(p: ProjectState, id = p.activeVersionId, tab?: F
   return p.notes.filter(n => !n.resolvedInVersion && matching.has(n.versionId) && (!tab || tab === n.tab));
 }
 
+/**
+ * An MP4 export stops with this message when both the edit plan and the active version changed since
+ * the plan was last rendered. Export again with source "active" or "plan".
+ */
+export const EXPORT_SOURCE_CONFLICT =
+  'The active version has effects outside the current plan. Choose source "active" to keep them or "plan" to render from the master.';
+
 /** A word whose midpoint a cut removed still plays when at least this much of it is kept (seconds). */
 export const MIN_WORD_OVERLAP_SEC = 0.08;
 

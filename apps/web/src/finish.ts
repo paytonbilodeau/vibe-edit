@@ -2,6 +2,7 @@
  * Plain readings of engine results for the Finish, Review and Edits panels.
  * Pure functions only, so they run in tests without a browser.
  */
+import { EXPORT_SOURCE_CONFLICT } from "@vibe-edit/shared";
 
 // ---------------------------------------------------------------------------- even levels
 
@@ -182,11 +183,34 @@ export const EXPORT_FORMATS: readonly ExportFormat[] = [
   },
 ];
 
-/** The request for one export: a job route for most, a direct reply for chapters. */
-export function exportRequest(format: string): { path: string; body: Record<string, unknown>; waits: boolean } {
+/** The request for one export: a job route for most, a direct reply for chapters. MP4 may name its source. */
+export function exportRequest(format: string, source?: ExportSource): { path: string; body: Record<string, unknown>; waits: boolean } {
   if (format === "premiere_xml") return { path: "export/premiere-xml", body: {}, waits: false };
   if (format === "chapters") return { path: "export/chapters", body: {}, waits: true };
-  return { path: "export", body: { format }, waits: false };
+  return { path: "export", body: format === "mp4" && source ? { format, source } : { format }, waits: false };
+}
+
+export type ExportSource = "active" | "plan";
+
+/** What an MP4 export can use when both the edit plan and the active version changed, in plain words. */
+export const EXPORT_SOURCE_CHOICES: readonly { source: ExportSource; action: string; help: string }[] = [
+  {
+    source: "active",
+    action: "Export the active version",
+    help: "Keeps the grade, captions and other effects added after the plan.",
+  },
+  {
+    source: "plan",
+    action: "Export the edit plan",
+    help: "Renders the plan again from the master. Effects added outside the plan are left out.",
+  },
+];
+
+/** True when this project's last export stopped to ask which result to use. */
+export function asksExportSource(
+  job: { kind?: string; status?: string; error?: string | null } | undefined,
+): boolean {
+  return job?.kind === "export_nle" && job.status === "failed" && !!job.error?.includes(EXPORT_SOURCE_CONFLICT);
 }
 
 // ---------------------------------------------------------------------------- speaker inset

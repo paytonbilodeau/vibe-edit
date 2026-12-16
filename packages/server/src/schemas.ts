@@ -153,6 +153,9 @@ export const lockCut = requestObject({
   dereverb: z.boolean().optional(),
 }).default({});
 
+/** Which result an MP4 export uses when both the plan and the active version changed. */
+export const exportSource = z.enum(["active", "plan"]);
+
 export const exportBody = requestObject({
   format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
   /** Audio channels for MP4 and WAV exports. Leave out to keep the version's own (mono for single-mic speech). */

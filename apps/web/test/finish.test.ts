@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EXPORT_SOURCE_CONFLICT } from "@vibe-edit/shared";
 import {
   EXPORT_FORMATS,
+  EXPORT_SOURCE_CHOICES,
+  asksExportSource,
   captionTimingText,
   cropWindowPct,
   exportRequest,
@@ -12,6 +15,7 @@ import {
   qaFix,
   timingKeys,
 } from "../src/finish.ts";
+import { friendlyError } from "../src/friendly.ts";
 
 test("even levels: an even cut lists no quiet or loud phrases", () => {
   const out = levelRows({
@@ -100,6 +104,25 @@ test("export menu offers the XML timeline, chapters and WAV with plain labels", 
   assert.deepEqual(exportRequest("premiere_xml"), { path: "export/premiere-xml", body: {}, waits: false });
   assert.deepEqual(exportRequest("chapters"), { path: "export/chapters", body: {}, waits: true });
   assert.deepEqual(exportRequest("edl"), { path: "export", body: { format: "edl" }, waits: false });
+});
+
+test("an MP4 export that stopped to ask offers both results and retries with the one picked", () => {
+  const stopped = { kind: "export_nle", status: "failed", error: EXPORT_SOURCE_CONFLICT };
+  assert.equal(asksExportSource(stopped), true);
+  assert.equal(asksExportSource({ ...stopped, status: "succeeded" }), false);
+  assert.equal(asksExportSource({ ...stopped, error: "Render a version before exporting MP4." }), false);
+  assert.equal(asksExportSource({ ...stopped, kind: "render_plan" }), false);
+  assert.equal(asksExportSource(undefined), false);
+  assert.deepEqual(EXPORT_SOURCE_CHOICES.map((c) => c.source), ["active", "plan"]);
+  for (const c of EXPORT_SOURCE_CHOICES) {
+    assert.doesNotMatch(`${c.action} ${c.help}`, /source|"active"|"plan"/);
+    assert.deepEqual(exportRequest("mp4", c.source), { path: "export", body: { format: "mp4", source: c.source }, waits: false });
+  }
+  assert.deepEqual(exportRequest("mp4"), { path: "export", body: { format: "mp4" }, waits: false });
+  assert.deepEqual(exportRequest("srt", "plan"), { path: "export", body: { format: "srt" }, waits: false });
+  const banner = friendlyError(EXPORT_SOURCE_CONFLICT);
+  assert.equal(banner.raw, EXPORT_SOURCE_CONFLICT);
+  assert.match(banner.text, /both changed\. Choose which one to export/);
 });
 
 test("speaker inset reads its corner and size, and keeps other settings", () => {

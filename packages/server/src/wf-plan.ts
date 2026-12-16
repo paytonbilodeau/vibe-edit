@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { Mix, MixAspect, PlanEdit, PlanEditKind, ProjectState, QAReport, VersionRecord } from "@vibe-edit/shared";
+import { EXPORT_SOURCE_CONFLICT, type Mix, type MixAspect, type PlanEdit, type PlanEditKind, type ProjectState, type QAReport, type VersionRecord } from "@vibe-edit/shared";
 import type { z } from "zod";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
@@ -852,7 +852,7 @@ EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels, source) => {
       const hasEffects = saved ? saved.laterEffects || saved.mixId !== mix.id :
         active?.stage === "final" || active?.stage === "motion_draft";
       if (hasEffects) {
-        throw new Error('The active version has effects outside the current plan. Choose source "active" to keep them or "plan" to render from the master.');
+        throw new Error(EXPORT_SOURCE_CONFLICT);
       }
     }
   } else if (!PLAN_EXPORTS.has(format) || !kept) return { assertCurrent };

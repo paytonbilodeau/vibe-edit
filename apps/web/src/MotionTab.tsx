@@ -30,7 +30,17 @@ import { StyleLab } from "./StyleLab";
 import { Feedback, useNotes, type DraftMarks } from "./Feedback";
 import { typingIn } from "./keys";
 import { EditsView } from "./EditsPanel";
-import { CHAPTERS_MIN_SEC, EXPORT_FORMATS, captionTimingText, exportRequest, hexGrid, qaFix } from "./finish";
+import {
+  CHAPTERS_MIN_SEC,
+  EXPORT_FORMATS,
+  EXPORT_SOURCE_CHOICES,
+  asksExportSource,
+  captionTimingText,
+  exportRequest,
+  hexGrid,
+  qaFix,
+  type ExportSource,
+} from "./finish";
 import { levelText, markTime, wordIsHeard } from "./format";
 function paint(
   ctx: CanvasRenderingContext2D,
@@ -359,6 +369,7 @@ function MotionStage({
   const qaWarning = job?.projectId === p.id && job.kind === "export_nle" && job.status === "succeeded"
     ? job.exportWarning
     : undefined;
+  const askSource = job?.projectId === p.id && asksExportSource(job);
   const chosen = EXPORT_FORMATS.find((f) => f.value === format) ?? EXPORT_FORMATS[0];
   // Chapters need enough video to split; the engine refuses anything shorter.
   const tooShortForChapters = version.durationSec < CHAPTERS_MIN_SEC;
@@ -374,8 +385,8 @@ function MotionStage({
     : "Captions and chapters need a transcript. Install Whisper in Setup and run the first cut again.";
   const fix = qaFix(version.needsFix);
   const timing = captionTimingText(captionTiming({ versionId: version.id, url: version.videoUrl }));
-  function doExport(value: string) {
-    const req = exportRequest(value);
+  function doExport(value: string, source?: ExportSource) {
+    const req = exportRequest(value, source);
     if (!req.waits) {
       void run(() => launch(endpoint(req.path), req.body));
       return;
@@ -573,6 +584,21 @@ function MotionStage({
             {chosen.action}
           </button>
         </div>
+        {askSource && (
+          <div className="inset export-source" role="group" aria-labelledby="export-source-title">
+            <p id="export-source-title">
+              The edit plan and the active version both changed since the plan was last rendered. Choose which one to export as MP4.
+            </p>
+            {EXPORT_SOURCE_CHOICES.map((c) => (
+              <div key={c.source} className="export-source-choice">
+                <button disabled={exportBusy} onClick={() => doExport("mp4", c.source)}>
+                  {c.action}
+                </button>
+                <span>{c.help}</span>
+              </div>
+            ))}
+          </div>
+        )}
         <p className="inset export-help" id="export-help">
           {canExport(chosen)
             ? chosen.help

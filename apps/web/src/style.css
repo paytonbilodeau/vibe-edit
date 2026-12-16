@@ -2440,6 +2440,25 @@ div.check-item {
   color: var(--muted);
   font-size: 12px;
 }
+.export-source {
+  margin: 0 0 10px;
+  font-size: 12px;
+}
+.export-source p {
+  margin: 0 0 8px;
+}
+.export-source-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  color: var(--muted);
+}
+.export-source-choice button {
+  padding: 5px 9px;
+  font-size: 12px;
+  flex: none;
+}
 .chapters-result {
   display: flex;
   align-items: center;

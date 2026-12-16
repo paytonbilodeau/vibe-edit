@@ -41,6 +41,7 @@ A project starts with the `main` mix. Create more mixes for other shapes: `9:16`
 - **Before and after** renders a short clip of one moment without and with one edit.
 - **Final render** of the main mix over a locked cut is saved as the final version.
 - **Exports** (`vibe_export_deliverable`) render the plan when the main mix has kept edits: MP4, SRT and VTT captions, and FCPXML or OTIO timelines. Clips and B-roll or graphic plates go on tracks; edits that the format cannot hold become markers with notes.
+- **Which MP4.** When both the plan and the active version changed since the plan was last rendered, an MP4 export stops and asks. Export again with `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. The Studio shows both choices, and the CLI takes `vibe-edit export <projectId> --source active|plan`.
 
 ## HTTP routes
 

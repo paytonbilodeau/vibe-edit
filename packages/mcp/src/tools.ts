@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { createNote, exportBody } from "@vibe-edit/server/schemas";
+import { createNote, exportBody, exportSource } from "@vibe-edit/server/schemas";
 import { keptRangeForWord, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
@@ -392,10 +392,11 @@ const CORE_TOOLS: ToolDef[] = [
       format: exportBody.shape.format,
       channels: exportBody.shape.channels.describe("Audio channels for mp4 and wav_stem. Omit to keep the original."),
       preset: exportBody.shape.preset.describe("MP4 only. Review copy: 1080p or 720p H.264 at the original frame rate. Phone copy: under 30 MB, 540p or audio only."),
+      source: exportSource.optional().describe("MP4 only. When both the plan and the active version changed, \"active\" keeps the active version's effects and \"plan\" renders the plan from the master."),
     },
     annotations: write("Export deliverable"),
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`,
-      { format: a.format, ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}) })),
+      { format: a.format, ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
   },
 
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
