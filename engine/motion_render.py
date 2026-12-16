@@ -163,7 +163,13 @@ def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height
             "}\n"
             "const [htmlFile, outDir, wStr, hStr, fpsStr, nStr, alphaStr] = process.argv.slice(2);\n"
             "const w = Number(wStr), h = Number(hStr), fps = Number(fpsStr), n = Number(nStr), alpha = alphaStr === '1';\n"
-            "const browser = await pw.chromium.launch({ headless: true, args: ['--use-gl=angle', '--enable-webgl', '--allow-file-access-from-files'] });\n"
+            "const opts = { headless: true, args: ['--use-gl=angle', '--enable-webgl', '--allow-file-access-from-files'] };\n"
+            "let browser;\n"
+            "try { browser = await pw.chromium.launch(opts); } catch (err) {\n"
+            "  // No bundled Chromium: use the installed Chrome or Chromium the setup check found.\n"
+            "  if (!process.env.VIBE_EDIT_CHROME) throw err;\n"
+            "  browser = await pw.chromium.launch({ ...opts, executablePath: process.env.VIBE_EDIT_CHROME });\n"
+            "}\n"
             "const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });\n"
             "await page.goto(pathToFileURL(htmlFile).href, { waitUntil: 'networkidle' });\n"
             "for (let i = 0; i < n; i++) {\n"
@@ -179,14 +185,18 @@ def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height
             "await browser.close();\n"
         )
         # Let the driver find Playwright in the Vibe Edit node tools folder and the global npm root.
-        from engine.setup_tools import node_module_paths
+        from engine.setup_tools import node_module_paths, system_chrome
         os.environ["NODE_PATH"] = os.pathsep.join(
             [*node_module_paths(), *[p for p in os.environ.get("NODE_PATH", "").split(os.pathsep) if p]])
+        chrome = os.environ.get("VIBE_EDIT_CHROME") or system_chrome()
+        if chrome:
+            os.environ["VIBE_EDIT_CHROME"] = chrome
         proc = run([node, str(driver), str(html_path.resolve()), str(frames_dir),
                     str(width), str(height), str(fps), str(frames), "1" if alpha else "0"], check=False)
         if proc.returncode != 0:
             raise EngineError(
-                "HTML/Three.js render requires Playwright (install with `npm install -g playwright && npx playwright install chromium`): "
+                "HTML and Three.js renders need Playwright and a Chromium or Chrome browser. "
+                "Install them with `vibe-edit setup playwright --confirm`: "
                 + (proc.stderr or "")[-400:]
             )
         if alpha and out.suffix.lower() == ".mov":

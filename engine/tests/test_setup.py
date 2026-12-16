@@ -48,7 +48,7 @@ class FakeSystem(st.System):
         self.os = os_name
         self.arch = arch
         self.env = {"PATH": "", **(env or {})}
-        self.home = {"windows": "D:\\Home\\ed", "macos": "/Users/ed", "linux": "/home/ed"}[os_name]
+        self.home = {"windows": "D:\\Home\\ed", "macos": "/home-mac/ed", "linux": "/home/ed"}[os_name]
         self.python_exe = {"windows": "C:\\Python312\\python.exe", "macos": "/opt/homebrew/bin/python3",
                            "linux": "/usr/bin/python3"}[os_name]
         self.python_version = python_version
@@ -368,14 +368,19 @@ class NodeLibraryTest(unittest.TestCase):
         pkgs = {"playwright": {"dir": "/x/node_modules/playwright", "version": "1.66.0"},
                 "three": {"dir": "/x/node_modules/three", "version": "0.187.0"},
                 "__chromium": {"path": "/cache/chromium", "exists": False}}
-        sx = mac_system()
+        sx = mac_system(plists={})  # no Chrome either
         sx.outputs[(node, "-e")] = (0, json.dumps(pkgs))
         r = rows(sx)
         self.assertEqual(r["playwright"]["status"], "broken")
         self.assertEqual(r["playwright"]["action"], "repair")
         self.assertEqual(r["threejs"]["version"], "0.187.0")
+        sx = mac_system()  # an installed Chrome is enough to render
+        sx.outputs[(node, "-e")] = (0, json.dumps(pkgs))
+        r = rows(sx)
+        self.assertEqual(r["playwright"]["status"], "ok")
+        self.assertIn("Google Chrome", r["playwright"]["detail"])
         pkgs["__chromium"]["exists"] = True
-        sx = mac_system()
+        sx = mac_system(plists={})
         sx.outputs[(node, "-e")] = (0, json.dumps(pkgs))
         self.assertEqual(rows(sx)["playwright"]["status"], "ok")
 
@@ -389,11 +394,16 @@ class NodeLibraryTest(unittest.TestCase):
         self.assertEqual(r["hyperframes"]["status"], "outdated")
         self.assertIn("22.19", r["hyperframes"]["detail"])
 
-    def test_node_tools_recipe_installs_browser(self) -> None:
-        plan = st.plan_for(mac_system(), st.TOOL_BY_ID["playwright"])
+    def test_node_tools_recipe_installs_browser_only_when_needed(self) -> None:
+        plan = st.plan_for(mac_system(plists={}), st.TOOL_BY_ID["playwright"])
         self.assertEqual(plan["method"], "node_tools")
         self.assertIn("--prefix", plan["steps"][0]["cmd"])
         self.assertEqual(plan["steps"][1]["cmd"][-2:], ["install", "chromium"])
+        with_chrome = st.plan_for(mac_system(), st.TOOL_BY_ID["playwright"])
+        self.assertEqual(len(with_chrome["steps"]), 1)
+        self.assertTrue(any("installed browser" in n for n in with_chrome["notes"]))
+        self.assertEqual(st.system_chrome(mac_system()),
+                         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 
 class InstallFlowTest(unittest.TestCase):

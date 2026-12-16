@@ -653,8 +653,13 @@ def _node_lib(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str
     if tool["id"] == "playwright":
         chrome = pkgs.get("__chromium") or {}
         if not chrome.get("exists"):
+            system = system_chrome(sx)
+            if system:
+                return found("ok", info["dir"], info.get("version"),
+                             f"Renders with the installed browser at {system}. Playwright's own Chromium is not "
+                             "downloaded; renders still work.")
             return found("broken", info["dir"], info.get("version"),
-                         "The Playwright library is installed but its Chromium browser is not. Run Repair.")
+                         "The Playwright library is installed but no Chromium or Chrome was found. Run Repair.")
     return found("ok", info["dir"], info.get("version") or "installed")
 
 
@@ -701,10 +706,11 @@ def _detect_env(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[s
         code, out = sx.run([py, "-c", "import sys; print('.'.join(map(str, sys.version_info[:3])))"], timeout=20)
         if code != 0:
             return found("broken", env_dir, None, "The environment exists but its Python does not start. Run Repair.")
-        why = ("VIBE_EDIT_PYTHON points somewhere else" if sx.env.get("VIBE_EDIT_PYTHON")
-               else "Vibe Edit was started before it existed; restart Vibe Edit")
-        return found("inactive", env_dir, parse_version(out),
-                     f"Ready, but the engine runs on {sx.python_exe} because {why}.")
+        if sx.env.get("VIBE_EDIT_PYTHON"):
+            msg = f"Ready, but the engine runs on {sx.python_exe} because VIBE_EDIT_PYTHON points somewhere else."
+        else:
+            msg = "Ready. New Vibe Edit commands use it; restart Studio if it was open before this environment existed."
+        return found("inactive", env_dir, parse_version(out), msg)
     if sx.in_venv:
         return found("missing", None, None,
                      "Optional here: the engine already runs in a virtual environment, so packages install there.")
@@ -798,6 +804,13 @@ def _detect_chrome(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dic
     if env_path and sx.exists(env_path):
         return found("ok", env_path, "installed", "From CHROME_PATH.")
     return found("missing")
+
+
+def system_chrome(sx: System | None = None) -> str | None:
+    """Path of an installed Chrome or Chromium that Playwright can drive, or None."""
+    sx = sx or System()
+    res = _detect_chrome(sx, TOOL_BY_ID["chromium"], {})
+    return res["path"] if res["status"] == "ok" and res.get("path") else None
 
 
 def _blender_candidates(sx: System) -> list[str]:
@@ -1077,8 +1090,13 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
                            [npm, "install", "--prefix", tools_dir, "--no-audit", "--no-fund", *tool["node_tools"]])]
             if tid == "playwright":
                 cli = sx.join(tools_dir, "node_modules", "playwright", "cli.js")
-                steps.append(_step("Download Playwright's Chromium", [node, cli, "install", "chromium"]))
-                if sx.os == "linux":
+                system = None if repair else system_chrome(sx)
+                if system:
+                    plan["notes"].append(f"Renders will use the installed browser at {system}, so no extra browser "
+                                         f"download is needed. For Playwright's own Chromium: {node} {cli} install chromium")
+                else:
+                    steps.append(_step("Download Playwright's Chromium", [node, cli, "install", "chromium"]))
+                if not system and sx.os == "linux":
                     plan["notes"].append("On a fresh Linux machine Chromium may also need system libraries: "
                                          f"sudo {node} {cli} install-deps chromium")
             plan.update(method="node_tools", manager="npm", steps=steps,
@@ -1738,20 +1756,25 @@ def _blender_starter() -> str:
         "    bsdf.inputs['Metallic'].default_value = 0.4\n"
         "    bsdf.inputs['Roughness'].default_value = 0.3\n"
         "cube.data.materials.append(mat)\n"
+        "# Linear keys give an even spin (works on Blender versions with and without layered actions).\n"
+        "bpy.context.preferences.edit.keyframe_new_interpolation_type = 'LINEAR'\n"
         "for frame, turn in ((1, 0.0), (90, 1.0)):\n"
         "    cube.rotation_euler = (0.45, 0.0, turn * math.pi * 2.0)\n"
-        "    cube.keyframe_insert('rotation_euler', frame=frame)\n"
-        "action = cube.animation_data.action if cube.animation_data else None\n"
-        "for curve in (getattr(action, 'fcurves', None) or []):\n"
-        "    for point in curve.keyframe_points:\n"
-        "        point.interpolation = 'LINEAR'\n\n"
+        "    cube.keyframe_insert('rotation_euler', frame=frame)\n\n"
+        "world = bpy.data.worlds.new('VibeWorld')\n"
+        "scene.world = world\n"
+        "world.use_nodes = True\n"
+        "background = world.node_tree.nodes.get('Background')\n"
+        "if background:\n"
+        "    background.inputs['Color'].default_value = (0.8, 0.85, 0.9, 1.0)\n"
+        "    background.inputs['Strength'].default_value = 0.5  # soft fill; the film stays transparent\n"
         "bpy.ops.object.light_add(type='AREA', location=(4, -4, 5))\n"
         "light = bpy.context.active_object\n"
         "light.data.energy = 900\n"
         "light.data.size = 4\n"
-        "bpy.ops.object.camera_add(location=(0, -5.2, 1.6))\n"
+        "bpy.ops.object.camera_add(location=(0, -8.5, 2.4))\n"
         "camera = bpy.context.active_object\n"
-        "camera.rotation_euler = (math.radians(76), 0, 0)\n"
+        "camera.rotation_euler = (math.radians(90) - math.atan2(2.4, 8.5), 0, 0)  # aimed at the cube\n"
         "scene.camera = camera\n"
     )
 
