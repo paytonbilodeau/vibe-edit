@@ -7,6 +7,18 @@ export interface EngineProgress {
 }
 
 /**
+ * How long a cancelled engine gets to clean up before it is killed. The setup engine stops every installer it
+ * started (each in its own process group) before it exits, so it gets longer than its own escalation.
+ */
+export const KILL_GRACE_MS: Record<string, number> = { setup_tools: 6000 };
+const DEFAULT_KILL_GRACE_MS = 2000;
+
+/** Windows has no process groups: taskkill /T ends the engine and every process it started. */
+export function treeKillCommand(pid: number, force: boolean, platform: NodeJS.Platform = process.platform): [string, string[]] | null {
+  return platform === "win32" ? ["taskkill", ["/PID", String(pid), "/T", ...(force ? ["/F"] : [])]] : null;
+}
+
+/**
  * Run `python3 -m engine.<module> ...args` from the repo root.
  * stderr lines stream to onLine (PROGRESS lines are parsed); stdout's last line is the JSON result.
  */
@@ -33,7 +45,19 @@ export function runEngine<T = unknown>(
     let errTail: string[] = [];
     let buf = "";
     let cancelled = false;
+    let killTimer: NodeJS.Timeout | undefined;
     const signalTree = (sig: NodeJS.Signals) => {
+      const tree = child.pid ? treeKillCommand(child.pid, sig === "SIGKILL") : null;
+      if (tree) {
+        spawn(tree[0], tree[1], { stdio: "ignore", windowsHide: true }).on("error", () => {
+          try {
+            child.kill(sig);
+          } catch {
+            // Already exited.
+          }
+        });
+        return;
+      }
       if (detached && child.pid) {
         try {
           process.kill(-child.pid, sig);
@@ -51,7 +75,8 @@ export function runEngine<T = unknown>(
     const onAbort = () => {
       cancelled = true;
       signalTree("SIGTERM");
-      setTimeout(() => signalTree("SIGKILL"), 2000).unref();
+      killTimer = setTimeout(() => signalTree("SIGKILL"), KILL_GRACE_MS[module] ?? DEFAULT_KILL_GRACE_MS);
+      killTimer.unref();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
@@ -72,6 +97,7 @@ export function runEngine<T = unknown>(
     });
     child.on("close", (code) => {
       signal?.removeEventListener("abort", onAbort);
+      if (killTimer) clearTimeout(killTimer);
       if (cancelled) {
         reject(new Error(`engine.${module} cancelled`));
         return;

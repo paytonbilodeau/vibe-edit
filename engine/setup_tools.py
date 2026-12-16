@@ -34,6 +34,7 @@ import posixpath
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -1641,6 +1642,63 @@ def looks_like_permission_error(text: str) -> bool:
     return any(re.search(p, t) for p in PERMISSION_PATTERNS)
 
 
+# Installer steps this engine started. Each runs in its own process group (posix) or process group with children
+# (Windows), so a cancel that only stopped this engine would leave them running. On cancel the engine ends every
+# group itself: a polite stop, a short wait, then a forced stop of whatever is left.
+_ACTIVE: set[subprocess.Popen] = set()
+_ACTIVE_LOCK = threading.Lock()
+CANCEL_GRACE_SEC = 1.5
+
+
+def _end_group(proc: subprocess.Popen, force: bool) -> None:
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, 9 if force else 15)
+        else:  # pragma: no cover - windows only
+            # taskkill /T walks the children the step started; /F once the polite request had its chance.
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", *(["/F"] if force else [])],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except OSError:
+        pass
+
+
+def stop_installers(grace: float = CANCEL_GRACE_SEC) -> None:
+    """End every installer step this engine started, with its whole process group, and reap them."""
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE)
+    for proc in procs:
+        _end_group(proc, force=False)
+    deadline = time.monotonic() + grace
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    # Children of a step can outlive it, so the group is always forced after the wait.
+    for proc in procs:
+        _end_group(proc, force=True)
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def install_cancel_handlers() -> None:
+    """On a cancel (SIGTERM, SIGINT, SIGHUP or Ctrl+Break), end every installer step first, then exit."""
+    def handler(signum: int, _frame: Any) -> None:
+        stop_installers()
+        os._exit(128 + signum)
+
+    for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, handler)
+        except (OSError, ValueError):
+            pass
+
+
 class StepRunner:
     """Runs one command with no stdin and no terminal, streaming output and stopping on any prompt."""
 
@@ -1657,12 +1715,21 @@ class StepRunner:
         else:  # pragma: no cover - windows only
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    cwd=cwd, env=env, **kwargs)
+            with _ACTIVE_LOCK:
+                proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        cwd=cwd, env=env, **kwargs)
+                _ACTIVE.add(proc)
         except FileNotFoundError:
             return {"code": 127, "tail": [f"{cmd[0]} not found"], "prompt": False, "timedOut": False}
         except OSError as exc:
             return {"code": 126, "tail": [str(exc)], "prompt": False, "timedOut": False}
+        try:
+            return self._follow(proc)
+        finally:
+            with _ACTIVE_LOCK:
+                _ACTIVE.discard(proc)
+
+    def _follow(self, proc: subprocess.Popen) -> dict[str, Any]:
         tail: list[str] = []
         partial = {"text": ""}
         last = {"t": time.monotonic()}
@@ -2328,6 +2395,7 @@ def main() -> None:
     rs.add_argument("--out")
     sub.add_parser("paths")
     args = ap.parse_args()
+    install_cancel_handlers()
     try:
         if args.cmd == "check":
             if args.tool:
