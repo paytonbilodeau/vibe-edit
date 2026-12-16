@@ -235,6 +235,12 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
                                 platform if platform in SAFE_ZONE_ROWS else "all")
     if len(safe) > 8:
         safe = safe[:8] + [f"{len(safe) - 8} more boxes outside the safe zone"]
+    # A text layer the render could not measure leaves the safe-zone check incomplete.
+    unmeasured = [f"{u.get('kind', 'layer')} {u.get('id')}: {u.get('reason', 'no measured box')}"
+                  for u in (layout or {}).get("unmeasured") or [] if isinstance(u, dict)]
+    if unmeasured:
+        notes.append(f"Safe zone check incomplete: {len(unmeasured)} text layer"
+                     f"{'s' if len(unmeasured) != 1 else ''} without a measured box. Check them by eye.")
     blank = [b for b in [first_frame_blank(path)] if b] if info["hasVideo"] else []
     empty = blank_problems(path, source, check_loudness if expect_audio is None else expect_audio)
     if drift > 1.0:
@@ -245,8 +251,9 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
         "checkedAt": datetime.now(timezone.utc).isoformat(),
         "flashFrames": flashes,
         "lipSyncMaxDriftFrames": drift,
-        "safeZonesChecked": layout is not None,
+        "safeZonesChecked": layout is not None and not unmeasured,
         "safeZoneViolations": safe,
+        "safeZoneUnmeasured": unmeasured,
         "blankFirstFrames": blank,
         "blank": empty,
         "notes": notes,

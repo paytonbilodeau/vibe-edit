@@ -1124,8 +1124,17 @@ def _graphic_asset(ctx: Ctx, params: dict[str, Any], frames: int) -> Path:
     return out
 
 
-def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str) -> str:
+def _text_rect(x: float, y: float, text: str, size: float, pad: float) -> tuple[float, float, float, float]:
+    """Estimated box of one drawtext line at (x, y), with its padding: (x, y, w, h) in pixels."""
+    w, h = len(text) * size * CHAR_WIDTH, size * 1.2
+    return x - pad, y - pad, w + 2 * pad, h + 2 * pad
+
+
+def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str,
+                 rects: list[tuple[str, tuple[float, float, float, float]]] | None = None) -> str:
+    """Filter chain for a title. ``rects`` collects the box of each drawn line (title, subtitle) for QA."""
     W, H = ctx.width, ctx.height
+    rects = rects if rects is not None else []
     style = str(params.get("style") or "lower_third")
     top, bottom, left, right = SAFE_ZONES[ctx.platform]
     font = motion_render._font()
@@ -1152,24 +1161,45 @@ def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str) -> s
         parts.append(f"drawbox=x=0:y=0:w={W}:h={H}:color=0x{bg}@1.0:t=fill:replace=1")
         parts.append(f"drawtext={fontpart}textfile='{_esc(files[0])}':fontcolor=0x{accent}:fontsize={size}:"
                      f"x=(w-text_w)/2:y=(h-text_h)/2-{size * 0.35:.0f}")
+        tw = len(text) * size * CHAR_WIDTH
+        rects.append(("title", _text_rect((W - tw) / 2, (H - size * 1.2) / 2 - size * 0.35, text, size, 0)))
         if sub:
             parts.append(f"drawtext={fontpart}textfile='{_esc(files[1])}':fontcolor=0x{ink}:fontsize={int(size * 0.42)}:"
                          f"x=(w-text_w)/2:y=(h/2)+{size * 0.55:.0f}")
+            ss = int(size * 0.42)
+            rects.append(("subtitle", _text_rect((W - len(sub) * ss * CHAR_WIDTH) / 2, H / 2 + size * 0.55, sub, ss, 0)))
     else:
         size = int(_num(params.get("fontSize"), (W * 0.055) if portrait else (H * 0.05)))
         pad = max(6, int(size * 0.35))
         x = int(W * left) + pad
-        base_y = int(H * (1.0 - bottom)) - (int(size * 2.4) if sub else int(size * 1.4))
+        # The padded box of the last line ends on the safe zone's bottom edge.
+        sub_pad = max(4, pad // 2)
+        depth = (size * 1.45 + int(size * 0.62) * 1.2 + sub_pad) if sub else (size * 1.2 + pad)
+        base_y = int(H * (1.0 - bottom)) - int(math.ceil(depth))
         anchor = str(params.get("position") or "left")
         x_expr = str(x) if anchor == "left" else "(w-text_w)/2" if anchor == "center" else f"w-text_w-{int(W * right) + pad}"
         parts.append(f"drawtext={fontpart}textfile='{_esc(files[0])}':fontcolor=0x{ink}:fontsize={size}:"
                      f"x={x_expr}:y={base_y}:box=1:boxcolor=0x{bg}@0.86:boxborderw={pad}")
+        bar = max(4, size // 6) if anchor == "left" else 0
         if anchor == "left":
             parts.append(f"drawbox=x={max(0, x - pad - max(4, size // 6))}:y={base_y - pad}:w={max(4, size // 6)}:"
                          f"h={size + 2 * pad}:color=0x{accent}@1.0:t=fill:replace=1")
+
+        def line_x(text_px: float, line_pad: float) -> float:
+            if anchor == "left":
+                return x
+            if anchor == "center":
+                return (W - text_px) / 2
+            return W - text_px - (int(W * right) + pad)
+
+        tx, ty, tw, th = _text_rect(line_x(len(text) * size * CHAR_WIDTH, pad), base_y, text, size, pad)
+        rects.append(("title", (tx - bar, ty, tw + bar, th)))
         if sub:
             parts.append(f"drawtext={fontpart}textfile='{_esc(files[1])}':fontcolor=0x{accent}:fontsize={int(size * 0.62)}:"
                          f"x={x_expr}:y={base_y + int(size * 1.45)}:box=1:boxcolor=0x{bg}@0.86:boxborderw={max(4, pad // 2)}")
+            ss, sp = int(size * 0.62), max(4, pad // 2)
+            rects.append(("subtitle", _text_rect(line_x(len(sub) * ss * CHAR_WIDTH, sp), base_y + int(size * 1.45),
+                                                 sub, ss, sp)))
     if fade > 0:
         parts.append(f"fade=t=in:st=0:d={fade:.3f}:alpha=1,fade=t=out:st={max(0.0, dur - fade):.3f}:d={fade:.3f}:alpha=1")
     return ",".join(parts)
@@ -1787,6 +1817,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
 
     layered = [e for e in plan.edits if e.get("id") in resolved and e["kind"] not in STRUCTURAL]
     layout_boxes: list[dict[str, Any]] = []
+    unmeasured: list[dict[str, Any]] = []
 
     zooms = []
     for e in (x for x in layered if x["kind"] == "zoom"):
@@ -1838,8 +1869,15 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             lo = g.label("ov")
             if e["kind"] == "title":
                 require_filter("drawtext", "Titles")
-                g.add(_title_chain(ctx, params, frames, lo) + f",setpts=PTS-STARTPTS+{w.f0}/({rate})/TB[{lo}]")
+                rects: list[tuple[str, tuple[float, float, float, float]]] = []
+                g.add(_title_chain(ctx, params, frames, lo, rects) + f",setpts=PTS-STARTPTS+{w.f0}/({rate})/TB[{lo}]")
                 ox, oy = 0, 0
+                # The QA safe-zone check measures each drawn line for the frames it is on screen.
+                for part, (bx, by, bw, bh) in rects:
+                    layout_boxes.append({"id": f"{part} {e.get('id')}", "kind": part, "editId": e.get("id"),
+                                         "startSec": round(w.f0 / fps, 3), "endSec": round(w.f1 / fps, 3),
+                                         "x": round(bx / W, 4), "y": round(by / H, 4),
+                                         "w": round(bw / W, 4), "h": round(bh / H, 4)})
             else:
                 path = Path(str(params.get("path"))) if e["kind"] == "overlay" else _graphic_asset(ctx, params, frames)
                 if e["kind"] == "overlay" and (not params.get("path") or not path.is_file()):
@@ -1912,6 +1950,10 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 g.add(f"[{v}][{li}]overlay=x={ix}:y={iy}:eof_action=pass:enable='{_between(ctx, w.f0, w.f1)}'[{lv3}]")
                 v = lv3
             used.append(e)
+            if e["kind"] == "graphic" and not params.get("path") and (params.get("text") or params.get("htmlPath")):
+                # Text drawn into a generated plate: its bounds are not known to the safe-zone check.
+                unmeasured.append({"id": e.get("id"), "kind": "graphic", "startSec": round(w.f0 / fps, 3),
+                                   "reason": "Its text is drawn into a plate, so its box is not measured."})
         except (EngineError, OSError) as exc:
             fail(e, exc)
 
@@ -1941,6 +1983,8 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 g.add(f"[{v}]ass=filename='{_esc(ass)}'[{lc}]")
                 v = lc
                 used.append(e)
+            elif not rf:
+                raise EngineError("No caption falls inside the render. Check the transcript and the caption range.")
             if caption_timing and not caption_timing["passed"]:
                 plan.notes.append({"id": e.get("id"), "note": (
                     f"Caption timing check: median {caption_timing['medianOffsetSec']:+.2f} s from the voice, "
@@ -2055,6 +2099,20 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         except (EngineError, OSError) as exc:
             fail(e, exc)
 
+    # Every kept layer either rendered or is listed in skipped with a reason, so a final can name it.
+    done = {e.get("id") for e in used} | {x.get("id") for x in skipped}
+    if not rf:
+        for e in layered:
+            if e.get("id") not in done:
+                skipped.append({"id": e.get("id"), "kind": e.get("kind"), "reason": "Nothing of it landed in the render."})
+    for x in skipped:
+        x["required"] = str(next((e.get("status", "kept") for e in plan.edits if e.get("id") == x.get("id")),
+                                 "kept")) == "kept"
+    failures = [f"{'Captions' if x.get('kind') == 'captions' else str(x.get('kind')).capitalize()} {x.get('id')} "
+                f"did not render: {x.get('reason')}" for x in skipped if x["required"]]
+    for f in failures:
+        log(f"required layer missing: {f}")
+
     if extra_audio:
         lmix = g.label("mix")
         g.add(f"[{a}]" + "".join(f"[{x}]" for x in extra_audio) +
@@ -2102,7 +2160,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         # The QA safe-zone check reads the boxes this render drew (output time, normalized).
         layout_out.parent.mkdir(parents=True, exist_ok=True)
         layout_out.write_text(json.dumps({"width": W, "height": H, "platform": ctx.platform,
-                                          "boxes": layout_boxes}))
+                                          "boxes": layout_boxes, "unmeasured": unmeasured}))
     oinfo = probe(out)
     expected = total_frames / fps
     v_dur = float(oinfo.get("videoDuration") or 0.0)
@@ -2120,7 +2178,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         "range": [round(rf[0] / fps, 6), round(rf[1] / fps, 6)] if rf else None,
         "timelineDurationSec": round(tl.sec(tl.total), 6),
         "rendered": sorted(str(x) for x in used_ids if x),
-        "edits": plan.resolved, "skipped": skipped, "notes": plan.notes, "captionCues": cue_count,
+        "edits": plan.resolved, "skipped": skipped, "failures": failures, "notes": plan.notes, "captionCues": cue_count,
         "captionTiming": caption_timing, "layoutPath": str(layout_out) if layout_out else None,
         "timeline": tl.describe(), "media": ctx.doc.get("media") or "source",
     }
