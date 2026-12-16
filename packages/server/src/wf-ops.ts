@@ -206,16 +206,28 @@ export async function collectDiagnostics(ctx: AppContext, opts: { outPath?: stri
     },
     library: paths.home,
     server: info ? { ...info, running: pidAlive(info.pid) } : null,
-    env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith("VIBE_EDIT_"))),
+    env: Object.fromEntries(
+      Object.entries(process.env)
+        .filter(([k]) => k.startsWith("VIBE_EDIT_"))
+        .map(([k, v]) => [k, /KEY|TOKEN|SECRET|PASSWORD/i.test(k) ? "<set>" : v]),
+    ),
     path: (process.env.PATH ?? "").split(path.delimiter),
     projectCount: projects.length,
     projects: projects.map(projectSummary),
     jobs: { inMemory: memoryJobs.length, history: pastJobs.length, failed: errors.length },
     missingRequired,
   };
+  // Home folders become ~, a library outside them becomes <library>, the temp folder <tmp>.
   // Project ids are slugs of project names: write them as project-1, project-2...
+  const real = async (p: string) => fs.realpath(p).catch(() => p);
+  const homes = [os.homedir(), paths.userHome];
+  const underHome = homes.some((h) => h && (paths.home === h || paths.home.startsWith(h + path.sep)));
+  const swap = async (from: string, to: string): Promise<Array<[string, string]>> => [[from, to], [await real(from), to]];
   const pairs: Array<[string, string]> = [
-    ...[os.homedir(), paths.userHome].map((h) => [h, "~"] as [string, string]),
+    ...(await Promise.all(homes.map((h) => swap(h, "~")))).flat(),
+    ...(underHome ? [] : await swap(paths.home, "<library>")),
+    // A bare /tmp says nothing about the user, so only per-user temp folders are swapped.
+    ...(os.tmpdir().split(path.sep).filter(Boolean).length > 1 ? await swap(os.tmpdir(), "<tmp>") : []),
     ...projects.map((p, i) => [p.id, `project-${i + 1}`] as [string, string]),
   ];
   const clean = (v: unknown) => scrub(v, pairs);
@@ -228,7 +240,8 @@ export async function collectDiagnostics(ctx: AppContext, opts: { outPath?: stri
         "tools.json        setup check and tool versions (FFmpeg, Python, Whisper backends)\n" +
         "jobs.json         recent jobs with their last log lines\n" +
         "errors.txt        recent job errors\n\n" +
-        "No media files, transcripts or project names are included. Your home folder is shown as ~.\n",
+        "No media files, transcripts or project names are included. Your home folder is shown as ~,\n" +
+        "a library outside it as <library> and the temp folder as <tmp>.\n",
     },
     { name: "summary.json", data: JSON.stringify(clean(summary), null, 2) },
     {

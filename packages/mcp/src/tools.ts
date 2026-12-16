@@ -496,7 +496,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions.",
+    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions. Returns how many words changed; read the result with vibe_get_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
@@ -510,7 +510,21 @@ const CORE_TOOLS: ToolDef[] = [
       ).min(1),
     },
     annotations: write("Fix transcript", true),
-    handler: async (api, a) => api.request("PATCH", `/api/projects/${enc(String(a.projectId))}/transcript`, { replacements: a.replacements }),
+    handler: async (api, a) => {
+      const res = await api.request<{ project: ProjectState; changed: number }>(
+        "PATCH",
+        `/api/projects/${enc(String(a.projectId))}/transcript`,
+        { replacements: a.replacements },
+      );
+      return {
+        projectId: res.project.id,
+        changed: res.changed,
+        wordCount: res.project.words.length,
+        next: res.changed
+          ? "Check the words with vibe_get_transcript, then burn or export captions."
+          : "No words matched. Use vibe_search_transcript or vibe_get_transcript to find the right index or spelling.",
+      };
+    },
   },
   {
     name: "vibe_get_waveform",

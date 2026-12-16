@@ -22,7 +22,7 @@ Flow for a talking video:
 
 Background jobs: tools that render return { job: { id } } right away. Check with vibe_get_project { projectId, jobId } every 10 to 30 seconds; do not call it in a tight loop. A finished job has status "succeeded" and result.outputPath; a failed one has error and the last log lines.
 
-Where outputs land: the library folder is in vibe_status (home). Each project lives in <home>/projects/<projectId>/. Cut, master and motion renders become versions (vibe_list_versions) stored in versions/objects/. Exports, reframes, captions, clips, LUTs, frames and contact sheets are written to <home>/projects/<projectId>/exports/ and the job result or tool reply gives the exact path.
+Where outputs land: the library folder is in vibe_status (home). Each project lives in <home>/projects/<projectId>/. Cut, master and motion renders become versions (vibe_list_versions) stored in versions/objects/. Deliverables, effect renders (grade, reframe, burned captions, transitions, speed, picture in picture, multicam), clips, audio clips, LUTs and Blender renders are written to <home>/projects/<projectId>/exports/. Frames, contact sheets and sound-picture images are review files in work/. The job result or tool reply gives the exact path.
 
 Skills: vibe_list_skills and vibe_get_skill load step-by-step playbooks (dialogue pass, captions, color grade, shorts and more); clients with prompts can run them directly. Missing tools: vibe_setup_check, then vibe_setup_install. Something broken: vibe_status, then vibe_diagnostics for a report the user can share.`;
 

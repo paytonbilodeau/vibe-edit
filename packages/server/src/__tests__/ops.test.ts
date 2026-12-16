@@ -14,7 +14,7 @@ import { legacyHomeHint, migrateHome } from "../migrate.js";
 import { defaultHome, resolveHome, resolvePaths } from "../paths.js";
 import { startServer } from "../server.js";
 import { ProjectStore } from "../store.js";
-import { shortenHome } from "../wf-ops.js";
+import { collectDiagnostics, shortenHome } from "../wf-ops.js";
 import { zipFiles } from "../zip.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none";
@@ -301,5 +301,21 @@ describe("diagnostics", () => {
     assert.ok(existsSync(path.join(paths.home, "logs", "jobs.jsonl")), "finished jobs are kept on disk");
     const bad = await app.request("/api/diagnostics", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ outPath: path.join(tmp, "x.txt") }) });
     assert.equal(bad.status, 400);
+  });
+
+  test("a library outside the home folder and key-like settings are hidden", async () => {
+    const paths = resolvePaths({ home: path.join(tmp, "diag2", "lib"), userHome: path.join(tmp, "diag2", "user") });
+    process.env.VIBE_EDIT_TEST_TOKEN = "tok-12345";
+    try {
+      const out = await collectDiagnostics(createContext(paths, 0));
+      const dump = spawnSync("python3", ["-c", "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print('\\n'.join(z.read(n).decode() for n in z.namelist()))", out.path], { encoding: "utf8" });
+      assert.equal(dump.status, 0, dump.stderr);
+      assert.ok(!dump.stdout.includes(path.join(tmp, "diag2")), "library path is hidden");
+      assert.match(dump.stdout, /"library": "<library>"/);
+      assert.doesNotMatch(dump.stdout, /tok-12345/);
+      assert.match(dump.stdout, /"VIBE_EDIT_TEST_TOKEN": "<set>"/);
+    } finally {
+      delete process.env.VIBE_EDIT_TEST_TOKEN;
+    }
   });
 });

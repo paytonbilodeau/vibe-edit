@@ -44,7 +44,7 @@ describe("instructions and prompts", () => {
     for (const s of ["vibe_create_project", "vibe_run_first_cut", "vibe_lock_cut_and_master", "vibe_export_deliverable", "jobId", "exports/", "versions/objects/", "vibe_open_studio", "vibe_diagnostics"]) {
       assert.ok(INSTRUCTIONS.includes(s), s);
     }
-    assert.doesNotMatch(INSTRUCTIONS, /—/);
+    assert.doesNotMatch(INSTRUCTIONS, /\u2014/);
     const client = await connect(new Stub());
     assert.equal(client.getInstructions(), INSTRUCTIONS);
   });

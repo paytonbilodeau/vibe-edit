@@ -130,6 +130,23 @@ vibe-edit render-html ./starter-3d/scene.html --duration 4 --out plate.mov
 vibe-edit render-blender --script ./starter-blender/scene.py --end-frame 90 --alpha --out 3d.mov
 ```
 
+### One library, live in Studio
+
+Studio, the desktop app, the CLI and every connected AI use one library folder:
+
+- macOS: `~/Library/Application Support/Vibe Edit`
+- Windows: `%LOCALAPPDATA%\Vibe Edit`
+- Linux: `${XDG_DATA_HOME:-~/.local/share}/vibe-edit`
+
+Set `VIBE_EDIT_HOME` to use another folder. A running server writes `server.json` in the library, and the CLI and MCP clients attach to it (`VIBE_EDIT_URL` first, then `server.json`, then `127.0.0.1:4173`). Edits made by any AI show up in the open Studio or desktop app within a second or two. When no server is running, the MCP server starts one in the background for the same library. Ask your AI to call `vibe_open_studio` to watch along.
+
+Each bundled skill is also an MCP prompt, so clients with slash prompts can run a playbook directly.
+
+```bash
+vibe-edit migrate --from ./.vibe-edit   # bring projects from an older per-folder library (--copy keeps the old one)
+vibe-edit diagnose                      # problem report zip: versions, tools, recent errors; no media or transcripts
+```
+
 ## Install
 
 ### Option 1: One-line terminal install
@@ -200,7 +217,7 @@ P.S. If you ever want my private custom motion styles and full step-by-step AI v
 
 ## Privacy & local-first
 
-- **Local storage.** The CLI uses `.vibe-edit/` by default. The desktop server uses the application data folder. AI requests can send transcripts, notes, and other context to your selected provider.
+- **Local storage.** Projects live in one library folder on your computer (see [One library, live in Studio](#one-library-live-in-studio)), shared by Studio, the desktop app, the CLI and MCP. AI requests can send transcripts, notes, and other context to your selected provider.
 - **Zero telemetry.** Vibe Edit does not collect analytics, usage metrics, or error telemetry.
 - **No silent API spending.** Optional BYO Auphonic or cloud GPU offload ([docs/COMPUTE-OFFLOAD.md](docs/COMPUTE-OFFLOAD.md)) only runs if you explicitly configure and choose it.
 

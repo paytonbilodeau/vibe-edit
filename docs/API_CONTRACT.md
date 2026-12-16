@@ -84,7 +84,16 @@ Every major capability is exposed identically through:
 - `POST /api/setup/skills/:target/install` -> Installs skills into `claude`, `agents`, `codex`, `cursor`, `opencode`, `antigravity`, or `all`
 - `GET /api/setup/agents` & `POST /api/setup/agents/:agentId/connect-mcp` (`claude`, `claude-desktop`, `codex`, `antigravity`, `cursor`, `opencode`, `grok`, `all`)
 - `GET /api/jobs/:jobId` & `POST /api/jobs/:jobId/cancel`
-- `WS /ws` -> Broadcasts `{ type: "job:update", job }` and `{ type: "project:update", project }`.
+- `POST /api/diagnostics` -> `{ outPath? }` (absolute `.zip` path) -> `201 { path, bytes, files, summary }`. Writes a problem report (version, OS, tool versions, setup check, recent job logs and errors) under `<home>/diagnostics/`. No media, transcripts or project names; project ids become `project-1`, `project-2`; the user's home folder is written as `~`, a library outside it as `<library>` and the temp folder as `<tmp>`; settings whose names contain KEY, TOKEN, SECRET or PASSWORD show only `<set>`. Finished jobs are also appended to `<home>/logs/jobs.jsonl` so reports survive a restart.
+- `WS /ws` -> Broadcasts `{ type: "job:update", job }`, `{ type: "project:update", project }` and `{ type: "project:delete", id }`. Project events include changes made by other processes that share the library (the CLI, a second server), picked up within about 1.5 s.
+
+## 8a. Library & Live Attach
+- **Library (`<home>`):** `VIBE_EDIT_HOME`, otherwise macOS `~/Library/Application Support/Vibe Edit`, Windows `%LOCALAPPDATA%\Vibe Edit`, Linux `${XDG_DATA_HOME:-~/.local/share}/vibe-edit`. The working folder never changes it.
+- **`<home>/server.json`:** `{ port, pid, version, startedAt }`, written by a running server and removed on clean exit. A server re-claims it within 5 s when the announced process is gone.
+- **Attach order (CLI and MCP client):** `VIBE_EDIT_URL`, then `server.json` (live pid and `/api/health` reporting the same `workspaceRoot`), then `127.0.0.1:4173` (or `VIBE_EDIT_PORT`) when it serves the same library. The MCP client auto-starts `vibe-edit serve --no-open` for `<home>` only when nothing healthy answers (`VIBE_EDIT_NO_AUTOSTART=1` turns this off); the CLI runs the API in its own process instead and waits for any job it starts.
+- **CLI:** `vibe-edit migrate --from <dir> [--copy] [--dry-run] [--if-empty] [--json]` moves (or copies) projects from an older library, rewrites stored paths, brings referenced uploads, style packs and rules, and skips ids that already exist. `vibe-edit diagnose [--out file.zip] [--json]` writes the problem report.
+- **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
+- **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
 ## 9. MCP Tool Index (65 Tools)
 Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 65 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
