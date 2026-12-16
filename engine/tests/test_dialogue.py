@@ -96,6 +96,12 @@ class PauseAndJoinTest(unittest.TestCase):
         self.assertGreaterEqual(end, 1.6)
         self.assertLess(end, 1.62)
 
+    def test_release_after_a_short_tick_is_still_found(self):
+        db = paint(flat_db(3.0, -90.0), 1.0, 1.5, -35.0)
+        paint(db, 1.52, 1.53, -70.0)        # "prompt": a 10 ms tick, a second closure, then the "t"
+        paint(db, 1.57, 1.62, -50.0)
+        self.assertGreaterEqual(dialogue.speech_end_after(db, 0.005, 1.5, -80.0), 1.62)
+
     def test_breath_after_a_word_is_not_a_release(self):
         db = paint(flat_db(3.0, -90.0), 1.0, 1.5, -35.0)
         paint(db, 1.56, 1.9, -55.0)         # 340 ms event: a breath, not a release

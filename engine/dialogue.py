@@ -153,15 +153,21 @@ def speech_end_after(full_db: list[float], win: float, t: float, floor: float, d
         return end  # still above the floor after the decay window: room noise, not the word
     if _level(full_db, win, k) > floor:
         return end  # a new rise without a dip
-    j = k
-    while j < k + 0.12 and _level(full_db, win, j) <= floor:
-        j += win
-    if j >= k + 0.12:
-        return end
-    b = j
-    while b < j + 0.2 and _level(full_db, win, b) > floor:
-        b += win
-    return b if b - j <= burst_max else end
+    # a stop can show a short blip before its real release ("prompt": closure, tick, closure,
+    # burst), so follow up to two closure-and-burst cycles
+    for _ in range(2):
+        j = k
+        while j < k + 0.12 and _level(full_db, win, j) <= floor:
+            j += win
+        if j >= k + 0.12:
+            break
+        b = j
+        while b < j + 0.2 and _level(full_db, win, b) > floor:
+            b += win
+        if b - j > burst_max:
+            break
+        end = k = b
+    return end
 
 
 def speech_start_before(full_db: list[float], win: float, t: float, floor: float, onset: float = 0.12) -> float:
@@ -224,19 +230,22 @@ def pause_runs(quiet_runs: list[dict[str, float]], min_pause: float, full_db: li
     return out
 
 
-def cut_pauses(kept: list[list[float]], pauses: list[tuple[float, float]], tail_margin: float = 0.03,
+def cut_pauses(kept: list[list[float]], pauses: list[tuple[float, ...]], tail_margin: float = 0.03,
                head_margin: float = 0.03, keep_air: float = 0.0) -> list[list[float]]:
     """Remove measured pauses from inside kept pieces, leaving small margins (and at least
-    `keep_air` seconds of the pause) so decays and onsets stay whole."""
+    `keep_air` seconds of the pause) so decays and onsets stay whole. A pause given as
+    (left, right, tail) uses its own tail margin, e.g. more room after a sentence ends."""
     out: list[list[float]] = []
     for s, e in kept:
         pieces = [[s, e]]
-        for left, right in pauses:
+        for pause in pauses:
+            left, right = pause[0], pause[1]
+            tail = pause[2] if len(pause) > 2 else tail_margin
             last = pieces[-1]
             if left <= last[0] + 0.02 or right >= last[1] - 0.02:
                 continue
-            c0, c1 = left + tail_margin, right - head_margin
-            extra = max(0.0, keep_air - (tail_margin + head_margin))
+            c0, c1 = left + tail, right - head_margin
+            extra = max(0.0, keep_air - (tail + head_margin))
             c0, c1 = c0 + extra / 2, c1 - extra / 2
             if c1 - c0 < 0.04:
                 continue

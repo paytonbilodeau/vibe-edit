@@ -51,6 +51,7 @@ LEVELS: dict[str, dict[str, Any]] = {
         "auto_retakes": True,
         "remove_fillers": True,
         "split_pause": 0.22,
+        "sentence_tail": 0.12,
         "min_cut": 0.15,
     },
     # long-form: pauses over 0.35 s go, natural beat at each join, automatic retake cleanup
@@ -64,6 +65,7 @@ LEVELS: dict[str, dict[str, Any]] = {
         "auto_retakes": True,
         "remove_fillers": False,
         "split_pause": 0.40,
+        "sentence_tail": 0.18,
         "min_cut": 0.25,
     },
     # mistakes, markers and pauses over 0.80 s only; breaths and natural rhythm stay
@@ -77,6 +79,7 @@ LEVELS: dict[str, dict[str, Any]] = {
         "auto_retakes": True,
         "remove_fillers": False,
         "split_pause": 0.85,
+        "sentence_tail": 0.25,
         "min_cut": 0.40,
     },
 }
@@ -1208,39 +1211,42 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
                 limit = prv["end"] if prv and prv["end"] > snd["start"] else snd["start"]
                 if s - limit <= (0.6 if not (prv and prv["end"] > snd["start"]) else 0.2):
                     s = min(s, limit)
-            units.append([s, e, _has_soft_onset(w["word"]), _has_articulation_tail(w["word"])])
+            units.append([s, e, _has_soft_onset(w["word"]), _has_articulation_tail(w["word"]), dialogue.ends_sentence(w["word"])])
     else:
-        units = [[s["start"], s["end"], False, False] for s in sounds]
+        units = [[s["start"], s["end"], False, False, False] for s in sounds]
 
     # non-word sounds that must stay (breaths kept unless tight; protected media always)
     if not cfg["remove_breaths"] and aligned_words:
         # A kept breath belongs to the line it leads into. Breaths in pre-roll, after the last
         # line or before a removed take would play as lone gasps between cuts.
         word_starts = [u[0] for u in units]
-        units += [[b["start"], b["end"], False, False] for b in breaths
+        units += [[b["start"], b["end"], False, False, False] for b in breaths
                   if any(b["end"] - 0.05 <= ws <= b["end"] + 0.8 for ws in word_starts)]
     if cfg["remove_breaths"] and not aligned_words:
         units = [u for u in units if not any(abs(u[0] - b["start"]) < 1e-6 for b in breaths)]
-    units += [[p0, p1, False, False] for p0, p1 in protected]
+    units += [[p0, p1, False, False, False] for p0, p1 in protected]
     units = [u for u in units if not any(lab["start"] - 1e-6 <= u[0] and u[1] <= lab["end"] + 1e-6 for lab in labels)]
     units.sort()
 
     # group units whose gaps are shorter than the level's silence threshold
     groups: list[list[Any]] = []
-    for s, e, soft_head, artic_tail in units:
+    for s, e, soft_head, artic_tail, sentence_end in units:
         if groups and s - groups[-1][1] < cfg["min_silence"]:
             if e >= groups[-1][1]:
                 groups[-1][1] = e
                 groups[-1][3] = artic_tail
+                groups[-1][4] = sentence_end
         else:
-            groups.append([s, e, soft_head, artic_tail])
+            groups.append([s, e, soft_head, artic_tail, sentence_end])
 
     kept = [
         [
             max(0.0, s - (cfg["head_h"] if soft_head else cfg["head"])),
-            min(duration, e + (cfg["tail_articulation"] if artic_tail else cfg["tail"])),
+            # a sentence end gets room to land before the next line starts
+            min(duration, e + max(cfg["tail_articulation"] if artic_tail else cfg["tail"],
+                                  cfg["sentence_tail"] if sentence_end else 0.0)),
         ]
-        for s, e, soft_head, artic_tail in groups
+        for s, e, soft_head, artic_tail, sentence_end in groups
     ]
     kept = _merge(kept)
 
@@ -1251,7 +1257,11 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
                                      min(levels["roomToneP99Dbfs"] + 15.0, sounddet.percentile(full_db, 90) - 10.0),
                                      [(w["start"], w["end"]) for w in aligned_words],
                                      levels["roomToneP99Dbfs"] + 8.0)
-        kept = dialogue.cut_pauses(kept, pauses)
+        ends = sorted((w["end"], w["word"]) for w in aligned_words)
+        def tail_for(left: float) -> float:
+            i = bisect.bisect_right(ends, (left + 0.15, "\uffff")) - 1
+            return cfg["sentence_tail"] if i >= 0 and dialogue.ends_sentence(ends[i][1]) else 0.03
+        kept = dialogue.cut_pauses(kept, [(l, r, tail_for(l)) for l, r in pauses])
 
     # keep markers, mistakes, retakes, and removed fillers strictly out even after padding
     for lab in labels:
