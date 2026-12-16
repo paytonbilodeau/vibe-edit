@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/paytonbilodeau/vibe-edit/blob/main/docs/vibe-note.schema.json",
+  "title": "Vibe note",
+  "description": "Review notes shared by Vibe Feedback, Vibe Edit and Vibe Package. Version 1.",
+  "type": "object",
+  "required": ["format", "version", "media", "notes"],
+  "properties": {
+    "format": { "const": "vibe-note" },
+    "version": { "const": 1 },
+    "source": {
+      "type": "object",
+      "properties": {
+        "app": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "exportedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "media": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["video", "image"] },
+        "name": { "type": "string" },
+        "label": { "type": "string" },
+        "durationSec": { "type": "number", "minimum": 0 },
+        "fps": { "type": "number", "exclusiveMinimum": 0 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "goal": { "type": "string" },
+    "notes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/note" }
+    }
+  },
+  "$defs": {
+    "point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0, "maximum": 1 },
+        "y": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "mark": {
+      "type": "object",
+      "required": ["kind", "points"],
+      "properties": {
+        "kind": { "enum": ["box", "circle", "arrow", "point", "freehand"] },
+        "points": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/point" } },
+        "color": { "type": "string" }
+      }
+    },
+    "note": {
+      "type": "object",
+      "required": ["id", "category", "text"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "atSec": { "type": "number", "minimum": 0 },
+        "endSec": { "type": "number", "minimum": 0 },
+        "frame": { "type": "integer", "minimum": 0 },
+        "variant": { "type": "string" },
+        "category": {
+          "type": "string",
+          "description": "Video: cut, pacing, audio, color, motion, caption, style, other. Image: subject, text, contrast, clutter, curiosity, deadzone, title_sync, other. Readers treat unknown values as other."
+        },
+        "text": { "type": "string" },
+        "quote": { "type": "string" },
+        "resolved": { "type": "boolean", "default": false },
+        "marks": { "type": "array", "items": { "$ref": "#/$defs/mark" } },
+        "frameImage": { "type": "string" },
+        "author": { "type": "string" }
+      }
+    }
+  }
+}
