@@ -45,6 +45,7 @@ export default defineConfig({
                 ? viewer()
                 : readFileSync(vendor ? gsap : join(library, path));
             res.setHeader("Content-Type", types[extname(path)]);
+            res.setHeader("Access-Control-Allow-Origin", "*");
             res.end(content);
           } catch {
             res.statusCode = 404;

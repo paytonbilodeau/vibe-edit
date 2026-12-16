@@ -15,12 +15,12 @@ export function PreviewCard({
     [play, setPlay] = useState(false),
     [ready, setReady] = useState(0);
   const currentTime = useRef(time);
-  const origin = location.origin,
-    duration = template.defaultDurationSec;
+  // The preview runs in a sandbox without an origin of its own, so it cannot reach the
+  // Studio or its API. Messages go both ways with "*" and are matched by their window.
+  const duration = template.defaultDurationSec;
   useEffect(() => {
     const listener = (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow || e.origin !== origin)
-        return;
+      if (e.source !== frame.current?.contentWindow || e.origin !== "null") return;
       if (e.data?.type === "vibe:ready") setReady((n) => n + 1);
       if (e.data?.type === "vibe:time" && Number.isFinite(e.data.time)) {
         currentTime.current = e.data.time;
@@ -29,19 +29,19 @@ export function PreviewCard({
     };
     window.addEventListener("message", listener);
     return () => window.removeEventListener("message", listener);
-  }, [origin]);
+  }, []);
   useEffect(() => {
     frame.current?.contentWindow?.postMessage(
       { type: "vibe:preview", tokens, aspect },
-      origin,
+      "*",
     );
-  }, [tokens, aspect, ready, origin]);
+  }, [tokens, aspect, ready]);
   useEffect(() => {
     frame.current?.contentWindow?.postMessage(
       { type: "vibe:preview", time: currentTime.current, play },
-      origin,
+      "*",
     );
-  }, [play, ready, origin]);
+  }, [play, ready]);
   return (
     <div className="preview">
       <div
@@ -50,7 +50,7 @@ export function PreviewCard({
         <iframe
           ref={frame}
           title={template.name + " animation"}
-          sandbox="allow-scripts allow-same-origin"
+          sandbox="allow-scripts"
           loading="lazy"
           src={
             "/library/templates/viewer.html?slug=" +
@@ -80,7 +80,7 @@ export function PreviewCard({
             setTime(currentTime.current);
             frame.current?.contentWindow?.postMessage(
               { type: "vibe:preview", time: currentTime.current, play: false },
-              origin,
+              "*",
             );
           }}
         />

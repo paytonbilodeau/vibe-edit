@@ -802,13 +802,19 @@ export function createApp(ctx: AppContext): Hono {
 
   app.get("/library/*", async (c) => {
     const rel = c.req.path.slice("/library/".length);
+    // Template previews run in a sandbox with no origin of their own; these public library
+    // files carry an open CORS header so the sandboxed page can still read them.
+    const open = (res: Response) => {
+      res.headers.set("Access-Control-Allow-Origin", "*");
+      return res;
+    };
     const builtFile = await safeJoinReal(path.join(paths.webDist, "library"), rel);
     if (builtFile && existsSync(builtFile) && (await fs.stat(builtFile)).isFile()) {
-      return serveFile(builtFile, c.req.header("range"));
+      return open(await serveFile(builtFile, c.req.header("range")));
     }
     const file = await safeJoinReal(paths.libraryDir, rel);
     if (!file) throw new HTTPException(403, { message: "forbidden" });
-    return serveFile(file, c.req.header("range"));
+    return open(await serveFile(file, c.req.header("range")));
   });
 
   app.get("*", async (c) => {
