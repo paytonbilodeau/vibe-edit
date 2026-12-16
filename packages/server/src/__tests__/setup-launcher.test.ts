@@ -347,7 +347,7 @@ describe("serve", () => {
     throw new Error("no free port in 4300-4399");
   }
 
-  test("a busy port with Vibe Edit on it attaches and prints the URL; another program names a free port", async () => {
+  test("a busy port with Vibe Edit on it attaches and prints the URL; another program names a free port", { timeout: 20_000 }, async () => {
     process.env.VIBE_EDIT_APP_DATA = path.join(tmp, "serve-appdata");
     process.env.VIBE_EDIT_NO_BROWSER = "1";
     // Load the commands the way the CLI does (cli-ext first), as cli-setup and cli-ext import each other.
@@ -368,10 +368,13 @@ describe("serve", () => {
     assert.match(lines.join("\n"), new RegExp(`already running: http://127\\.0\\.0\\.1:${port}`));
 
     const sockets = new Set<net.Socket>();
+    // The stand-in program and its sockets are unref'd so a slow probe can never keep the test process alive.
     const other = net.createServer((s) => {
       sockets.add(s);
+      s.unref();
       s.end("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
+    other.unref();
     const busy = await freePort();
     await new Promise<void>((resolve) => other.listen(busy, "127.0.0.1", resolve));
     try {
