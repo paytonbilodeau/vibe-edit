@@ -28,6 +28,7 @@ const MIME: Record<string, string> = {
   ".srt": "application/x-subrip",
   ".vtt": "text/vtt; charset=utf-8",
   ".fcpxml": "application/xml",
+  ".xml": "application/xml",
   ".otio": "application/json",
   ".woff2": "font/woff2",
   ".ico": "image/x-icon",

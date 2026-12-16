@@ -22,7 +22,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsc -p tsconfig.json && node --test dist/__tests__/mcp.test.js"
+    "test": "tsc -p tsconfig.json && node --test dist/__tests__/mcp.test.js dist/__tests__/sources.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

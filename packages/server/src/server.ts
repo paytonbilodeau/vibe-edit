@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { WebSocketServer, type WebSocket } from "ws";
 import { createApp, createContext, isAllowedLoopbackOrigin, type AppContext } from "./app.js";
+import { runServerStartHooks } from "./extensions.js";
 import { resolvePaths, type Paths } from "./paths.js";
 
 export interface RunningServer {
@@ -45,6 +46,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   ctx.jobs.on("job", onJob);
   ctx.store.on("project", onProject);
   wss.on("connection", (ws) => ws.send(JSON.stringify({ type: "hello", version: "1.0.0" })));
+  const stopHooks = runServerStartHooks(ctx);
 
   return {
     ctx,
@@ -52,6 +54,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
     url: `http://${host}:${port}`,
     close: () =>
       new Promise<void>((resolve) => {
+        void stopHooks();
         ctx.jobs.off("job", onJob);
         ctx.store.off("project", onProject);
         for (const c of wss.clients) c.terminate();

@@ -1,4 +1,5 @@
 import type { Paths } from "./paths.js";
+import { SOURCES_COMMANDS } from "./cli-sources.js";
 
 export interface CliApi {
   request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
@@ -42,7 +43,7 @@ export function outJson(data: unknown): void {
 }
 
 /** Feature modules add commands here (one import and one spread per module). */
-export const EXTENSION_COMMANDS: Record<string, CliCommand> = {};
+export const EXTENSION_COMMANDS: Record<string, CliCommand> = { ...SOURCES_COMMANDS };
 
 export function extensionHelp(): string {
   const names = Object.keys(EXTENSION_COMMANDS).sort();

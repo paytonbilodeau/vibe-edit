@@ -8,6 +8,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { HttpVibeClient, type VibeApi } from "../client.js";
 import { createMcpServer, TOOL_NAMES, TOOLS } from "../index.js";
+import { EXTENSION_TOOLS } from "../tools-ext.js";
+
+// Feature modules add tools; the counts and annotation rules below cover the core set.
+const EXT = new Set(EXTENSION_TOOLS.map((t) => t.name));
 
 const CORE_18 = [
   "vibe_list_projects", "vibe_create_project", "vibe_get_project", "vibe_run_first_cut", "vibe_toggle_cut_range",
@@ -71,16 +75,17 @@ const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).conten
 
 describe("tool registry", () => {
   test("all 65 tools including the 18 core tools are registered with annotations and object schemas", async () => {
-    assert.equal(TOOLS.length, 65);
-    assert.equal(TOOL_NAMES.length, 65);
-    assert.equal(new Set(TOOL_NAMES).size, 65, "duplicate tool names");
+    assert.equal(TOOLS.length - EXT.size, 65);
+    assert.equal(TOOL_NAMES.length, TOOLS.length);
+    assert.equal(new Set(TOOL_NAMES).size, TOOL_NAMES.length, "duplicate tool names");
     for (const core of CORE_18) assert.ok(TOOL_NAMES.includes(core), `missing core tool ${core}`);
     const client = await connect(new StubApi());
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 65);
+    assert.equal(tools.length, TOOLS.length);
     for (const t of tools) {
       assert.equal(t.inputSchema.type, "object", t.name);
       assert.ok(t.description && t.description.length > 20, t.name);
+      if (EXT.has(t.name)) continue;
       assert.equal(t.annotations?.readOnlyHint, READ_ONLY.has(t.name), `${t.name} readOnlyHint`);
       assert.equal(t.annotations?.openWorldHint, t.name === "vibe_setup_install", `${t.name} openWorldHint`);
       assert.equal(t.annotations?.destructiveHint, t.name === "vibe_delete_project", `${t.name} destructiveHint`);

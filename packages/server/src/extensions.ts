@@ -3,6 +3,8 @@ import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import type { AppContext } from "./app.js";
 import type { JobRunner } from "./jobs.js";
 import type * as W from "./workflows.js";
+import { register as registerSources } from "./routes-sources.js";
+import { startWatchService, stopWatchService } from "./watch-sources.js";
 
 /**
  * Feature modules add HTTP routes without editing app.ts. Each module exports
@@ -18,8 +20,29 @@ export interface RouteDeps {
 
 export type RouteModule = (app: Hono, deps: RouteDeps) => void;
 
-const ROUTE_MODULES: RouteModule[] = [];
+const ROUTE_MODULES: RouteModule[] = [registerSources];
 
 export function registerExtensionRoutes(app: Hono, deps: RouteDeps): void {
   for (const register of ROUTE_MODULES) register(app, deps);
+}
+
+/**
+ * Background services that run only while `vibe-edit serve` is up (not for one-off CLI calls).
+ * Each hook starts its work and returns a stop function.
+ */
+export type ServerStartHook = (ctx: AppContext) => () => void | Promise<void>;
+
+const SERVER_START_HOOKS: ServerStartHook[] = [
+  (ctx) => {
+    void startWatchService({ paths: ctx.paths, store: ctx.store, library: ctx.library })
+      .catch((err) => console.error(`watch folders: ${err instanceof Error ? err.message : String(err)}`));
+    return () => stopWatchService(ctx.store);
+  },
+];
+
+export function runServerStartHooks(ctx: AppContext): () => Promise<void> {
+  const stops = SERVER_START_HOOKS.map((hook) => hook(ctx));
+  return async () => {
+    for (const stop of stops) await stop();
+  };
 }

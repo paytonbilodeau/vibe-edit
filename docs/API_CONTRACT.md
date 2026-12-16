@@ -88,3 +88,6 @@ Every major capability is exposed identically through:
 
 ## 9. MCP Tool Index (65 Tools)
 Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 65 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+
+## 10. Sources and Deliverables
+Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).
