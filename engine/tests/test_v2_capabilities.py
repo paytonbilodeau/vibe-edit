@@ -259,6 +259,11 @@ class V2CapabilitiesTests(unittest.TestCase):
         se = video_ops.split_edit(self.clip_a, self.clip_b, self.tmp / "jcut.mp4", mode="j_cut", offset_sec=0.4)
         self.assertTrue(Path(se["outputPath"]).exists())
 
+        # An L-cut can join a reframed portrait video and a landscape camera.
+        joined = self.tmp / "lcut.mp4"
+        video_ops.split_edit(Path(pi["outputPath"]), self.clip_b, joined, mode="l_cut", offset_sec=0.4)
+        self.assertEqual(probe(joined)["raw"]["streams"][0]["sample_aspect_ratio"], "1:1")
+
         # Multi-cam switch
         mc = video_ops.multicam_switch([self.clip_a, self.clip_b], self.tmp / "mcam.mp4", switch_min_sec=1.5)
         self.assertGreaterEqual(len(mc["switches"]), 1)

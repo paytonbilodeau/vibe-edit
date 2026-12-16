@@ -431,12 +431,14 @@ def split_edit(clip_a: Path, clip_b: Path, out: Path, *, mode: str = "j_cut",
     off = max(0.08, min(offset_sec, da * 0.4, db * 0.4))
     delay_ms = int(round((da - off) * 1000.0))
     lay = _layout(ia, ib)
+    # Rounding during a portrait crop can leave different pixel shapes on the two inputs.
+    fitted = _conform(fps, f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,format=yuv420p")
 
     if mode == "j_cut":
         # Visual cuts at da; B's audio starts `off` seconds BEFORE visual cut (A's audio fades out at da - off)
         graph = (
-            f"[0:v:0]{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[va];"
-            f"[1:v:0]{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[vb];"
+            f"[0:v:0]{fitted}[va];"
+            f"[1:v:0]{fitted}[vb];"
             f"[va][vb]concat=n=2:v=1:a=0[vout];"
             f"[0:a:0]atrim=0:{da - off:.4f},asetpts=PTS-STARTPTS,afade=t=out:st={max(0.0, da - off - 0.08):.4f}:d=0.08,aresample=48000,aformat=channel_layouts={lay}[aa];"
             f"[1:a:0]aresample=48000,aformat=channel_layouts={lay},afade=t=in:d=0.08,adelay={delay_ms}|{delay_ms}[ab];"
@@ -447,8 +449,8 @@ def split_edit(clip_a: Path, clip_b: Path, out: Path, *, mode: str = "j_cut",
         v_cut = max(0.1, da - off)
         delay_b_ms = int(round(da * 1000.0))
         graph = (
-            f"[0:v:0]trim=0:{v_cut:.4f},setpts=PTS-STARTPTS,{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[va];"
-            f"[1:v:0]{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[vb];"
+            f"[0:v:0]trim=0:{v_cut:.4f},setpts=PTS-STARTPTS,{fitted}[va];"
+            f"[1:v:0]{fitted}[vb];"
             f"[va][vb]concat=n=2:v=1:a=0[vout];"
             f"[0:a:0]aresample=48000,aformat=channel_layouts={lay},afade=t=out:st={max(0.0, da - 0.08):.4f}:d=0.08[aa];"
             f"[1:a:0]atrim={off:.4f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts={lay},afade=t=in:d=0.08,adelay={delay_b_ms}|{delay_b_ms}[ab];"
