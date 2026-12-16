@@ -322,6 +322,23 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
                 if before["word"].rstrip()[-1:] in ".?!" or words[k]["start"] - before["end"] >= 0.5:
                     break
             take_start_idx = k
+            # "... support-wise. So, cut cut. I mean, I'm invested ... loyalty-wise.": the broken
+            # take is the whole sentence before a short tail, when the line after redoes it
+            if i - take_start_idx <= 4:
+                prev_end = take_start_idx - 1
+                ps = prev_end
+                while ps - 1 > last_end_idx and not used[ps - 1] and words[ps]["start"] - words[ps - 1]["end"] < 1.5 \
+                        and words[ps - 1]["word"].rstrip()[-1:] not in ".?!":
+                    ps -= 1
+                ne = i + n
+                while ne < len(words) - 1 and ne - (i + n) < 40 and words[ne]["word"].rstrip()[-1:] not in ".?!":
+                    ne += 1
+                if prev_end > last_end_idx and not used[prev_end] and ne < len(words):
+                    before_toks = set(_content_tokens(toks[ps:prev_end + 1]))
+                    after_toks = set(_content_tokens(toks[i + n:ne + 1]))
+                    shared = before_toks & after_toks
+                    if len(shared) >= 2 and len(shared) / max(1, len(before_toks)) >= 0.5:
+                        take_start_idx = ps
             if take_start_idx < i:
                 spans.append({"start": words[take_start_idx]["start"], "end": words[i - 1]["end"],
                               "reason": "mistake", "instruction": ""})

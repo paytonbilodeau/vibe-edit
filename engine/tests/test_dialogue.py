@@ -1,7 +1,7 @@
 """Dialogue editing rules: ghost lines, restarts, pauses, joins and the pre-export review."""
 import unittest
 
-from engine import dialogue
+from engine import cut_engine, dialogue
 
 
 def W(word, start, end):
@@ -56,6 +56,24 @@ class RestartTest(unittest.TestCase):
         a = "and then the model writes code".split()
         b = "and then you ship it to users".split()
         self.assertFalse(dialogue.restart_after_pause(a, b, 2.0))
+
+
+class MarkerRedoTest(unittest.TestCase):
+    def test_marker_after_a_finished_sentence_removes_the_sentence_it_redoes(self):
+        ws = [W("Catch", 1.0, 1.3), W("up.", 1.4, 1.8), W("I'm", 2.5, 2.7), W("invested", 2.8, 3.2), W("in", 3.3, 3.4),
+              W("you,", 3.5, 3.8), W("literally,", 3.9, 4.3), W("and", 4.4, 4.6), W("support-wise.", 4.7, 5.4),
+              W("So,", 5.6, 5.9), W("cut,", 6.8, 7.1), W("cut.", 7.6, 7.9), W("I", 9.0, 9.1), W("mean,", 9.2, 9.4),
+              W("I'm", 9.5, 9.6), W("invested", 9.7, 10.1), W("in", 10.2, 10.3), W("you,", 10.4, 10.7),
+              W("literally,", 10.8, 11.2), W("and", 11.3, 11.5), W("loyalty-wise.", 11.6, 12.4)]
+        spans = cut_engine.find_markers(ws, ["cut cut"])
+        self.assertEqual([(s["start"], s["reason"]) for s in spans], [(2.5, "mistake"), (6.8, "retake")])
+
+    def test_marker_after_an_unrelated_sentence_removes_only_the_fragment(self):
+        ws = [W("That", 1.0, 1.2), W("is", 1.3, 1.4), W("the", 1.5, 1.6), W("video.", 1.7, 2.1), W("Then", 2.3, 2.5),
+              W("you", 2.6, 2.7), W("cut", 4.0, 4.2), W("cut.", 4.5, 4.8), W("Then", 6.0, 6.2), W("you", 6.3, 6.4),
+              W("have", 6.5, 6.6), W("Python.", 6.7, 7.2)]
+        spans = cut_engine.find_markers(ws, ["cut cut"])
+        self.assertEqual([(s["start"], s["reason"]) for s in spans], [(2.3, "mistake"), (4.0, "retake")])
 
 
 class PauseAndJoinTest(unittest.TestCase):
