@@ -167,7 +167,10 @@ def compose_pip(main_src: Path, overlay_src: Path, out: Path, *, layout: str = "
 
     args = ["-i", str(main_src), "-i", str(overlay_src)]
     if mix_audio == "both" and m_info["hasAudio"] and o_info["hasAudio"]:
-        graph += ";[0:a:0][1:a:0]amix=inputs=2:duration=first:normalize=0[aout]"
+        lay = _layout(m_info, o_info)
+        graph += (f";[0:a:0]aresample=48000,aformat=channel_layouts={lay}[ma];"
+                  f"[1:a:0]aresample=48000,aformat=channel_layouts={lay}[oa];"
+                  "[ma][oa]amix=inputs=2:duration=first:normalize=0[aout]")
         audio_map = ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", "48000"]
     elif mix_audio == "overlay" and o_info["hasAudio"]:
         audio_map = ["-map", "1:a:0", "-c:a", "copy"]
@@ -196,6 +199,11 @@ _XFADE_MAP = {
 }
 
 
+def _layout(*infos: dict[str, Any]) -> str:
+    """Keep dialogue mono when every input is mono; otherwise mix in stereo."""
+    return "mono" if all(int(i.get("channels") or 0) == 1 for i in infos) else "stereo"
+
+
 def apply_transition(clip_a: Path, clip_b: Path, out: Path, *, kind: str = "dissolve",
                      duration_sec: float = 0.45, direction: str = "left") -> dict[str, Any]:
     """Join two clips with a smooth video transition and matched audio crossfade."""
@@ -217,11 +225,12 @@ def apply_transition(clip_a: Path, clip_b: Path, out: Path, *, kind: str = "diss
         f"[va][vb]xfade=transition={xfade_type}:duration={tdur:.3f}:offset={offset:.3f},format=yuv420p[vout]"
     )
     has_a = ia["hasAudio"] and ib["hasAudio"]
+    lay = _layout(ia, ib)
     if has_a:
         graph = (
             f"{v_graph};"
-            f"[0:a:0]aresample=48000,aformat=channel_layouts=stereo[aa];"
-            f"[1:a:0]aresample=48000,aformat=channel_layouts=stereo[ab];"
+            f"[0:a:0]aresample=48000,aformat=channel_layouts={lay}[aa];"
+            f"[1:a:0]aresample=48000,aformat=channel_layouts={lay}[ab];"
             f"[aa][ab]acrossfade=d={tdur:.3f}:c1=tri:c2=tri[aout]"
         )
     else:
@@ -316,6 +325,7 @@ def split_edit(clip_a: Path, clip_b: Path, out: Path, *, mode: str = "j_cut",
     da, db = float(ia["durationSec"]), float(ib["durationSec"])
     off = max(0.08, min(offset_sec, da * 0.4, db * 0.4))
     delay_ms = int(round((da - off) * 1000.0))
+    lay = _layout(ia, ib)
 
     if mode == "j_cut":
         # Visual cuts at da; B's audio starts `off` seconds BEFORE visual cut (A's audio fades out at da - off)
@@ -323,8 +333,8 @@ def split_edit(clip_a: Path, clip_b: Path, out: Path, *, mode: str = "j_cut",
             f"[0:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[va];"
             f"[1:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[vb];"
             f"[va][vb]concat=n=2:v=1:a=0[vout];"
-            f"[0:a:0]atrim=0:{da - off:.4f},asetpts=PTS-STARTPTS,afade=t=out:st={max(0.0, da - off - 0.08):.4f}:d=0.08,aresample=48000,aformat=channel_layouts=stereo[aa];"
-            f"[1:a:0]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,adelay={delay_ms}|{delay_ms}[ab];"
+            f"[0:a:0]atrim=0:{da - off:.4f},asetpts=PTS-STARTPTS,afade=t=out:st={max(0.0, da - off - 0.08):.4f}:d=0.08,aresample=48000,aformat=channel_layouts={lay}[aa];"
+            f"[1:a:0]aresample=48000,aformat=channel_layouts={lay},afade=t=in:d=0.08,adelay={delay_ms}|{delay_ms}[ab];"
             f"[aa][ab]amix=inputs=2:duration=longest:normalize=0[aout]"
         )
     elif mode == "l_cut":
@@ -335,8 +345,8 @@ def split_edit(clip_a: Path, clip_b: Path, out: Path, *, mode: str = "j_cut",
             f"[0:v:0]trim=0:{v_cut:.4f},setpts=PTS-STARTPTS,scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[va];"
             f"[1:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[vb];"
             f"[va][vb]concat=n=2:v=1:a=0[vout];"
-            f"[0:a:0]aresample=48000,aformat=channel_layouts=stereo,afade=t=out:st={max(0.0, da - 0.08):.4f}:d=0.08[aa];"
-            f"[1:a:0]atrim={off:.4f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.08,adelay={delay_b_ms}|{delay_b_ms}[ab];"
+            f"[0:a:0]aresample=48000,aformat=channel_layouts={lay},afade=t=out:st={max(0.0, da - 0.08):.4f}:d=0.08[aa];"
+            f"[1:a:0]atrim={off:.4f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts={lay},afade=t=in:d=0.08,adelay={delay_b_ms}|{delay_b_ms}[ab];"
             f"[aa][ab]amix=inputs=2:duration=longest:normalize=0[aout]"
         )
     else:
