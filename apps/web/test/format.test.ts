@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { categoryLabel, frameTimecode, guideWindow, installActivity, projectLabels, removedWordIndexes, styleSlug, versionTitle } from "../src/format.ts";
+import { categoryLabel, frameTimecode, guideWindow, installActivity, projectLabels, removedWordIndexes, styleSlug, versionTitle, wordIsHeard } from "../src/format.ts";
 import { friendlyError } from "../src/friendly.ts";
 
 test("frame timecode shows a one-frame nudge", () => {
@@ -85,4 +85,19 @@ test("engine failures read as their reason", () => {
   const f = friendlyError("engine.deliver exited 1: ERROR Chapters need at least 30 seconds of video; this edit is 8 s");
   assert.equal(f.text, "Chapters need at least 30 seconds of video; this edit is 8 s");
   assert.match(f.raw, /^engine\.deliver exited 1/);
+});
+
+test("a word a trim cut into still plays when 80 ms of it is kept", () => {
+  const ranges = [
+    { id: "r1", srcStart: 0, srcEnd: 1, recStart: 0, duration: 1, kept: false },
+    { id: "r2", srcStart: 1, srcEnd: 3, recStart: 0, duration: 2, kept: true },
+  ];
+  const words = [
+    { word: "hello", start: 0.6, end: 1.2 },
+    { word: "gone", start: 0.1, end: 1.05 },
+    { word: "world", start: 1.3, end: 1.7 },
+  ];
+  assert.deepEqual([...removedWordIndexes(words, ranges)], [1]);
+  assert.deepEqual(words.map((w) => wordIsHeard(w, ranges)), [true, false, true]);
+  assert.equal(wordIsHeard(words[1], []), true);
 });

@@ -54,7 +54,7 @@ KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed
          "grade", "audio_fx")
 STRUCTURAL = ("move", "speed", "transition")
 EPS = 1e-6
-MIN_WORD_OVERLAP = 0.08  # seconds of a word that must stay in a piece when its midpoint was cut
+MIN_WORD_OVERLAP = motion_render.MIN_WORD_OVERLAP_SEC  # of a word kept in a piece when its midpoint was cut
 
 # Caption and title safe zones as fractions of the frame: top, bottom, left, right. The vertical
 # zones come from the measured platform controls and are symmetric, so centered text stays centered.
@@ -1282,8 +1282,10 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
     """Group output words into caption cues of at most max_lines lines of max_chars.
 
     A cue never holds more than max_words words, never leaves one word alone on a line it
-    broke for length, and never stays on screen past the next cut join.
+    broke for length, never holds words from both sides of a cut join, and never stays on screen
+    past the next join.
     """
+    marks = sorted(joins or [])
     cues: list[dict[str, Any]] = []
     cur: list[dict[str, Any]] = []
     lines: list[str] = []
@@ -1300,8 +1302,10 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
     for w in words:
         text = w["word"]
         last = cur[-1]["word"].rstrip()[-1:] if cur else ""
+        # A join between the last word and this one ends the cue (a natural break: no widow fix across it).
+        crosses = bool(cur) and any(cur[-1]["start"] + 1e-6 < j <= w["start"] + 1e-6 for j in marks)
         if cur and (w["start"] - cur[-1]["end"] > pause or w["end"] - cur[0]["start"] > max_sec
-                    or (last and last in ".?!")):
+                    or (last and last in ".?!") or crosses):
             flush(True)
         if cur and len(cur) >= limit:
             flush(False)
@@ -1319,7 +1323,6 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
         cur.append(w)
     flush(True)
     _no_widows(cues, max_chars, limit)
-    marks = sorted(joins or [])
     for i, c in enumerate(cues):
         nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
         cut = next((j for j in marks if j >= c["end"] - 1e-6), math.inf)

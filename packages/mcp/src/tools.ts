@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens } from "@vibe-edit/shared";
+import { keptRangeForWord, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
 import { catalog } from "./catalog.js";
@@ -490,8 +490,7 @@ const CORE_TOOLS: ToolDef[] = [
       if (a.scope !== "all" && project.cutRanges.length) {
         const kept = project.cutRanges.filter((r) => r.kept);
         words = words.flatMap((w) => {
-          const mid = (w.start + w.end) / 2;
-          const r = kept.find((x) => x.srcStart <= mid && mid < x.srcEnd);
+          const r = keptRangeForWord(kept, w);
           if (!r) return [];
           const shift = r.recStart - r.srcStart;
           return [{ ...w, start: Number(Math.max(r.recStart, w.start + shift).toFixed(3)), end: Number(Math.min(r.recStart + r.duration, w.end + shift).toFixed(3)) }];

@@ -828,8 +828,36 @@ def _srt_time(t: float) -> str:
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
+# A word whose midpoint a cut removed still plays when at least this much of it is kept.
+MIN_WORD_OVERLAP_SEC = 0.08
+
+
+def range_for_word(kept: list[dict[str, Any]], w: dict[str, Any], starts: list[float] | None = None,
+                   disjoint: bool | None = None) -> dict[str, Any] | None:
+    """The kept range a source word plays in: the one holding its midpoint, else the one that keeps
+    the most of it if that is at least MIN_WORD_OVERLAP_SEC. One rule for delivery, plan renders,
+    the server and the Studio."""
+    mid = (w["start"] + w["end"]) / 2
+    if disjoint is None:
+        disjoint = all(a["srcEnd"] <= b["srcStart"] for a, b in zip(kept, kept[1:]))
+    if disjoint:
+        starts = starts if starts is not None else [r["srcStart"] for r in kept]
+        i = bisect.bisect_right(starts, mid) - 1
+        r = kept[i] if i >= 0 and mid < kept[i]["srcEnd"] else None
+    else:  # Preserve first-match semantics for imported, overlapping ranges.
+        r = next((r for r in kept if r["srcStart"] <= mid < r["srcEnd"]), None)
+    if r is not None:
+        return r
+    best, best_ov = None, MIN_WORD_OVERLAP_SEC
+    for x in kept:
+        ov = min(w["end"], x["srcEnd"]) - max(w["start"], x["srcStart"])
+        if ov >= best_ov - 1e-9:
+            best, best_ov = x, ov
+    return best
+
+
 def output_words(cut: dict[str, Any]) -> list[dict[str, Any]]:
-    """Map source word timings onto the cut's output timeline (kept words only)."""
+    """Map source word timings onto the cut's output timeline (kept words only, see range_for_word)."""
     out = []
     kept = kept_ranges(cut)
     if not kept:
@@ -837,12 +865,7 @@ def output_words(cut: dict[str, Any]) -> list[dict[str, Any]]:
     starts = [r["srcStart"] for r in kept]
     disjoint = all(a["srcEnd"] <= b["srcStart"] for a, b in zip(kept, kept[1:]))
     for w in cut.get("words", []):
-        mid = (w["start"] + w["end"]) / 2
-        if disjoint:
-            i = bisect.bisect_right(starts, mid) - 1
-            r = kept[i] if i >= 0 and mid < kept[i]["srcEnd"] else None
-        else:  # Preserve first-match semantics for imported, overlapping ranges.
-            r = next((r for r in kept if r["srcStart"] <= mid < r["srcEnd"]), None)
+        r = range_for_word(kept, w, starts, disjoint)
         if r is None:
             continue
         shift = r["recStart"] - r["srcStart"]

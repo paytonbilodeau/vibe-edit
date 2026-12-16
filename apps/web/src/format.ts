@@ -1,4 +1,4 @@
-import type { CutRange, ProjectState, VersionRecord, WordTiming } from "@vibe-edit/shared";
+import { keptRangeForWord, type CutRange, type ProjectState, type VersionRecord, type WordTiming } from "@vibe-edit/shared";
 
 /** Frame-accurate time: mm:ss:ff, with the frame count at the end. */
 export function frameTimecode(seconds: number, fps: number): string {
@@ -75,18 +75,28 @@ export function elapsed(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-/** Indexes of words the current cut removes (their midpoint falls in a removed range). */
+/**
+ * Indexes of words the current cut removes: their midpoint falls in a removed range and no kept
+ * range keeps enough of them to be heard (the same rule captions and exports use).
+ */
 export function removedWordIndexes(words: WordTiming[], ranges: CutRange[]): Set<number> {
   const removed = ranges.filter((r) => !r.kept).sort((a, b) => a.srcStart - b.srcStart);
+  const kept = ranges.filter((r) => r.kept);
   const out = new Set<number>();
   let j = 0;
   words.forEach((w, i) => {
     const mid = (w.start + w.end) / 2;
     while (j < removed.length && removed[j].srcEnd <= mid) j++;
     const r = removed[j];
-    if (r && r.srcStart <= mid && mid < r.srcEnd) out.add(i);
+    if (r && r.srcStart <= mid && mid < r.srcEnd && !keptRangeForWord(kept, w)) out.add(i);
   });
   return out;
+}
+
+/** True when a word plays in the current cut (every word plays before the first cut). */
+export function wordIsHeard(w: Pick<WordTiming, "start" | "end">, ranges: CutRange[]): boolean {
+  if (!ranges.length) return true;
+  return !!keptRangeForWord(ranges.filter((r) => r.kept), w);
 }
 
 /** Plain labels for template categories. */

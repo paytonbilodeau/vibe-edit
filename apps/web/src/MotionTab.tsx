@@ -31,6 +31,7 @@ import { Feedback, useNotes, type DraftMarks } from "./Feedback";
 import { typingIn } from "./keys";
 import { EditsView } from "./EditsPanel";
 import { CHAPTERS_MIN_SEC, EXPORT_FORMATS, captionTimingText, exportRequest, hexGrid, qaFix } from "./finish";
+import { wordIsHeard } from "./format";
 function paint(
   ctx: CanvasRenderingContext2D,
   marks: FrameMark[],
@@ -344,10 +345,7 @@ function MotionStage({
     ids = notesForVersion(p, version.id, "motion")
       .map((n) => n.id);
   const hasCaptions = useMemo(
-    () => p.words.some(({ word, start, end }) => {
-      const mid = (start + end) / 2;
-      return word.trim() && p.cutRanges.some((r) => r.kept && r.srcStart <= mid && mid < r.srcEnd);
-    }),
+    () => p.words.some((w) => w.word.trim() && wordIsHeard(w, p.cutRanges)),
     [p.words, p.cutRanges],
   );
   const hasTimeline = p.cutRanges.some((r) => r.kept);

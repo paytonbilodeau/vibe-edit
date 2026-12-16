@@ -172,14 +172,28 @@ def cues_to_source(cues: list[dict[str, Any]], cut: dict[str, Any]) -> list[dict
     return out
 
 
-def word_cues(words: list[dict[str, Any]], max_words: int = 6, max_sec: float = 2.5) -> list[dict[str, Any]]:
+def cut_joins(doc: dict[str, Any]) -> list[float]:
+    """Output seconds of each hard join: a kept range that does not continue the one before it."""
+    out, prev = [], None
+    for r in sorted((r for r in doc.get("cutRanges") or [] if r.get("kept")), key=lambda r: float(r["recStart"])):
+        if prev is not None and abs(float(r["srcStart"]) - float(prev["srcEnd"])) > 1e-4:
+            out.append(float(r["recStart"]))
+        prev = r
+    return out
+
+
+def word_cues(words: list[dict[str, Any]], max_words: int = 6, max_sec: float = 2.5,
+              joins: list[float] | None = None) -> list[dict[str, Any]]:
+    """Caption cues from output words. A cue never holds words from both sides of a cut join."""
+    marks = sorted(joins or [])
     groups: list[list[dict[str, Any]]] = []
     for w in words:
         if not str(w.get("word", "")).strip():
             continue
         cur = groups[-1] if groups else None
         if (cur is None or len(cur) >= max_words or w["end"] - cur[0]["start"] > max_sec
-                or cur[-1]["word"].rstrip()[-1:] in ".?!" or w["start"] - cur[-1]["end"] > 0.6):
+                or cur[-1]["word"].rstrip()[-1:] in ".?!" or w["start"] - cur[-1]["end"] > 0.6
+                or any(cur[-1]["start"] + 1e-6 < j <= w["start"] + 1e-6 for j in marks)):
             groups.append([w])
         else:
             cur.append(w)
@@ -203,13 +217,15 @@ def write_captions(cues: list[dict[str, Any]], out: Path, fmt: str) -> None:
     out.write_text("\n".join(parts))
 
 
-def short_cues(words: list[dict[str, Any]], max_words: int = 4, max_chars: int = 18) -> list[dict[str, Any]]:
-    """Vertical-video captions: one line of 1 to 4 words, no word left alone after a forced break."""
+def short_cues(words: list[dict[str, Any]], max_words: int = 4, max_chars: int = 18,
+               joins: list[float] | None = None) -> list[dict[str, Any]]:
+    """Vertical-video captions: one line of 1 to 4 words, no word left alone after a forced break,
+    and no cue across a cut join."""
     from engine.compose import build_cues  # local import: compose is heavy and only needed here
 
     spoken = [w for w in words if str(w.get("word", "")).strip()]
     return [{"start": c["start"], "end": c["end"], "text": " ".join(c["lines"])}
-            for c in build_cues(spoken, max_chars, 1, max_words=max_words, hold=0.0)]
+            for c in build_cues(spoken, max_chars, 1, max_words=max_words, hold=0.0, joins=joins)]
 
 
 def export_captions(doc: dict[str, Any], out: Path, fmt: str, start: float | None = None,
@@ -223,7 +239,8 @@ def export_captions(doc: dict[str, Any], out: Path, fmt: str, start: float | Non
         origin = "track"
     else:
         words = output_words(doc) if doc.get("cutRanges") else list(doc.get("words") or [])
-        cues = short_cues(words) if short_lines else word_cues(words)
+        joins = cut_joins(doc)
+        cues = short_cues(words, joins=joins) if short_lines else word_cues(words, joins=joins)
         origin = "transcript"
     lo = 0.0 if start is None else max(0.0, float(start))
     hi = math.inf if end is None else float(end)

@@ -138,6 +138,22 @@ class CueTests(unittest.TestCase):
         clamped = compose.build_cues(words, 32, 2, joins=[0.6])
         self.assertAlmostEqual(clamped[0]["end"], 0.6, places=6)
 
+    def test_a_cue_never_spans_a_hard_join(self) -> None:
+        words = [{"word": "alpha", "start": 0.80, "end": 0.98}, {"word": "beta", "start": 1.02, "end": 1.20}]
+        cues = compose.build_cues(words, 32, 2, joins=[1.0])
+        self.assertEqual([c["lines"] for c in cues], [["alpha"], ["beta"]])
+        self.assertLessEqual(cues[0]["end"], 1.0 + 1e-9)
+        self.assertGreaterEqual(cues[1]["start"], 1.0)
+
+    def test_no_widow_fix_across_a_join(self) -> None:
+        words = self.words("one two three four five")
+        join = (words[3]["end"] + words[4]["start"]) / 2
+        cues = compose.build_cues(words, max_chars=40, max_lines=1, max_words=4, joins=[join])
+        for cue in cues:
+            self.assertTrue(all(w["start"] < join for w in cue["words"]) or all(w["start"] > join for w in cue["words"]),
+                            cue["lines"])
+        self.assertEqual(cues[-1]["lines"], ["five"])
+
     def test_portrait_cues_are_one_line_of_at_most_four_words(self) -> None:
         cues = compose.build_cues(self.words("so this is how you cut a talking head in one pass today"),
                                   max_chars=18, max_lines=1, max_words=4)
@@ -258,3 +274,41 @@ class StandaloneBurnTests(unittest.TestCase):
         msg = str(cm.exception)
         self.assertIn("vibe-edit setup", msg)
         self.assertEqual(msg.count(". "), 0, msg)
+
+
+class WordAtJoinRule(unittest.TestCase):
+    """Delivery captions and plan renders keep the same words where a trim cuts into a word."""
+
+    ranges = [{"srcStart": 0.0, "srcEnd": 1.0, "recStart": 0.0, "duration": 1.0, "kept": False},
+              {"srcStart": 1.0, "srcEnd": 3.0, "recStart": 0.0, "duration": 2.0, "kept": True}]
+    words = [{"word": "hello", "start": 0.60, "end": 1.20}, {"word": "world", "start": 1.30, "end": 1.70},
+             {"word": "gone", "start": 0.10, "end": 1.05}]  # only 50 ms of "gone" is kept
+
+    def test_delivery_matches_the_plan_timeline(self) -> None:
+        from engine import deliver, motion_render
+        doc = {"cutRanges": self.ranges, "words": self.words}
+        delivered = [w["word"] for w in motion_render.output_words(doc)]
+        tl = compose.build_timeline({}, [], compose.Fraction(30), [(1.0, 3.0)])
+        planned = [w["word"] for w in tl.words(self.words)]
+        self.assertEqual(sorted(delivered), sorted(planned))
+        self.assertIn("hello", delivered)
+        self.assertNotIn("gone", delivered)
+        with tempfile.TemporaryDirectory() as tmpd:
+            out = Path(tmpd) / "short.srt"
+            deliver.export_captions(doc, out, "srt", short_lines=True)
+            self.assertIn("hello world", out.read_text())
+
+    def test_delivery_cues_break_at_a_join(self) -> None:
+        from engine import deliver
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.0, "recStart": 0.0, "duration": 1.0, "kept": True},
+                  {"srcStart": 1.0, "srcEnd": 2.0, "recStart": 1.0, "duration": 1.0, "kept": False},
+                  {"srcStart": 2.0, "srcEnd": 3.0, "recStart": 1.0, "duration": 1.0, "kept": True}]
+        words = [{"word": "alpha", "start": 0.80, "end": 0.98}, {"word": "beta", "start": 2.02, "end": 2.20}]
+        with tempfile.TemporaryDirectory() as tmpd:
+            for short in (True, False):
+                out = Path(tmpd) / f"cues-{short}.srt"
+                deliver.export_captions({"cutRanges": ranges, "words": words}, out, "srt", short_lines=short)
+                text = out.read_text()
+                self.assertNotIn("alpha beta", text)
+                self.assertIn("alpha", text)
+                self.assertIn("beta", text)
