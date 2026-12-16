@@ -49,7 +49,7 @@ export function previewReason(shownId: string, activeId: string, what: string): 
 }
 
 export function levelsLock(shownId: string, activeId: string): string | undefined {
-  return shownId === activeId ? undefined : previewReason(shownId, activeId, "Even levels uses");
+  return shownId === activeId ? undefined : `Previewing ${shownId}. Return to ${activeId} for Even levels.`;
 }
 
 /** Which version a dropped notes file attaches to, or why it cannot attach right now. */

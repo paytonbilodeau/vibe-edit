@@ -102,7 +102,7 @@ test("a file made on a different video warns about its name and length before pl
 
 test("Even levels is available only for the active version", () => {
   assert.equal(levelsLock("v3", "v3"), undefined);
-  assert.equal(levelsLock("v1", "v3"), "Previewing v1. Even levels uses the active version v3. Go back to v3 first.");
+  assert.equal(levelsLock("v1", "v3"), "Previewing v1. Return to v3 for Even levels.");
 });
 
 test("while an older version is previewed, a dropped notes file is refused with one line", () => {
