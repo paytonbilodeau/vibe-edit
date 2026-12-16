@@ -366,6 +366,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/cuts/words", async (c) => {
     const id = c.req.param("id");
     const q = S.cutWords.parse(await body(c));
+    const noChange = new Error("no change");
     let picked: ReturnType<typeof wordSpanFor> | undefined;
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
@@ -380,13 +381,18 @@ export function createApp(ctx: AppContext): Hono {
       } catch (e) {
         throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
       }
+      if (sameCut(ranges, proj.cutRanges)) throw noChange;
       if (!proj.cutsPending) {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
       proj.cutRanges = ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
+    }).catch((e) => {
+      if (e === noChange) return null;
+      throw e;
     });
+    if (!updated) return c.json({ project: await store.get(id), span: picked, unchanged: true });
     await store.logDecision(id, `Words ${picked!.startWord}-${picked!.endWord} "${picked!.text.slice(0, 60)}" ${q.keep ? "kept" : "cut"}`);
     return c.json({ project: updated, span: picked });
   });

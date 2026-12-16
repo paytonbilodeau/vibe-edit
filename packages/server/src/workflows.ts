@@ -18,7 +18,7 @@ import type {
   TakeGroup,
   WordTiming,
 } from "@vibe-edit/shared";
-import { assignDecisions, edgeAfter, edgeBefore, splitAt } from "./cut-span.js";
+import { assignDecisions, decideRange, edgeAfter, edgeBefore, splitAt } from "./cut-span.js";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import type { Library } from "./library.js";
@@ -172,10 +172,8 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
   for (const r of ranges) {
     if (r.takeGroupId !== groupId || r.takeIndex === undefined) continue;
     const keepThis = r.takeIndex === takeIndex;
-    r.kept = keepThis;
+    decideRange(r, keepThis);
     r.reason = keepThis ? "speech" : "retake";
-    delete r.proposed;
-    delete r.proposal;
     delete r.reviewNote;
   }
   let rec = 0;
@@ -198,7 +196,7 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
   if ((!i && parsed.srcStart !== undefined && parsed.srcStart !== r.srcStart) ||
       (i === list.length - 1 && parsed.srcEnd !== undefined && parsed.srcEnd !== r.srcEnd))
     throw new Error("The outer edges of the source are fixed. Adjust an interior cut instead.");
-  if (parsed.kept !== undefined) r.kept = parsed.kept;
+  if (parsed.kept !== undefined) decideRange(r, parsed.kept);
   const used = new Set(list.map((x) => x.id));
   // Trimming a kept range next to another kept range opens a cut between them: the neighbour never
   // grows into the trimmed part.

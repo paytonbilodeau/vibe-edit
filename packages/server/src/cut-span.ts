@@ -67,14 +67,19 @@ export function assignDecisions(ranges: CutRange[]): CutRange[] {
   return ranges;
 }
 
-const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}']+/gu, "").replace(/’/g, "'");
+const norm = (w: string) => w.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{N}']+/gu, "");
+
+function quietEdge(left: WordTiming, right: WordTiming): number {
+  if (left.end > right.start) throw new Error("Word times overlap here. Review the cut and set the boundary by time.");
+  return (left.end + right.start) / 2;
+}
 
 /** The quiet between word i-1 and word i: where a cut before word i belongs. */
 export function edgeBefore(words: WordTiming[], i: number): number {
   const w = words[i];
   const prev = words[i - 1];
   if (!prev) return Math.max(0, w.start - 0.1);
-  return prev.end >= w.start ? w.start : (prev.end + w.start) / 2;
+  return quietEdge(prev, w);
 }
 
 /** The quiet between word j and word j+1: where a cut after word j belongs. */
@@ -82,7 +87,7 @@ export function edgeAfter(words: WordTiming[], j: number): number {
   const w = words[j];
   const next = words[j + 1];
   if (!next) return w.end + 0.1;
-  return w.end >= next.start ? w.end : (w.end + next.start) / 2;
+  return quietEdge(w, next);
 }
 
 /** Move a span edge that falls inside a word to the quiet beside that word, so no word is clipped. */
@@ -145,6 +150,13 @@ export function wordSpanFor(
   };
 }
 
+/** A decision on a suggested range keeps the reason but retires the suggestion. */
+export function decideRange(r: CutRange, kept: boolean): void {
+  r.kept = kept;
+  delete r.proposed;
+  delete r.proposal;
+}
+
 const mid = (w: WordTiming) => (w.start + w.end) / 2;
 const join = (ws: WordTiming[]) => ws.map((w) => w.word).join(" ").trim();
 /** The words of a piece and a few on each side, as the cut list shows them. */
@@ -192,9 +204,15 @@ export function applySpanWithBounds(
   let start = Math.max(lo, Math.min(span.srcStart, span.srcEnd));
   let end = Math.min(hi, Math.max(span.srcStart, span.srcEnd));
   if (fps) {
-    const outward = span.kept;
-    start = Math.max(lo, (outward ? Math.floor(start * fps + 1e-6) : Math.ceil(start * fps - 1e-6)) / fps);
-    end = Math.min(hi, (outward ? Math.ceil(end * fps - 1e-6) : Math.floor(end * fps + 1e-6)) / fps);
+    // Recover frame indices from six-decimal seconds before rounding inward or outward.
+    const tolerance = fps * 0.0000005 + 1e-9;
+    const down = (time: number) => Math.floor(time * fps + tolerance);
+    const up = (time: number) => Math.ceil(time * fps - tolerance);
+    const first = span.kept ? down(start) : up(start);
+    const stop = span.kept ? up(end) : down(end);
+    if (stop <= first) throw new Error(`Select a longer span. It must be at least ${frameText}.`);
+    start = Math.max(lo, first / fps);
+    end = Math.min(hi, stop / fps);
     // A split that would leave less than a frame of a changing range joins that sliver to the span.
     for (const r of list) {
       if (r.kept === span.kept) continue;
@@ -223,7 +241,6 @@ export function applySpanWithBounds(
     if (r.srcEnd > end) pieces.push({ a: end, b: r.srcEnd, inside: false });
     const split = pieces.length > 1;
     pieces.forEach((piece, i) => {
-      const changes = piece.inside && r.kept !== span.kept;
       const next: CutRange = {
         ...r,
         id: i === 0 ? r.id : fresh(r.id),
@@ -231,12 +248,8 @@ export function applySpanWithBounds(
         srcEnd: piece.b,
       };
       if (piece.inside) {
-        next.kept = span.kept;
-        if (changes && r.proposed && !span.kept) {
-          // cutting a suggested filler or take: it keeps its reason and take, and stops being a suggestion
-          delete next.proposed;
-          delete next.proposal;
-        } else if (changes) {
+        decideRange(next, span.kept);
+        if (!r.proposed || span.kept) {
           next.reason = span.kept ? "speech" : "trim";
           delete next.takeGroupId;
           delete next.takeIndex;
@@ -244,8 +257,6 @@ export function applySpanWithBounds(
           delete next.takeScore;
           delete next.takeReason;
           delete next.commandInstruction;
-          delete next.proposed;
-          delete next.proposal;
           delete next.reviewNote;
         }
       }

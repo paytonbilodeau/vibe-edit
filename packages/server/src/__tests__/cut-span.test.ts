@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CutRange, WordTiming } from "@vibe-edit/shared";
-import { applySpan, sameCut } from "../cut-span.js";
+import { applySpan, applySpanWithBounds, sameCut } from "../cut-span.js";
 
 const ranges: CutRange[] = [
   { id: "r1", srcStart: 0, srcEnd: 4, recStart: 0, duration: 4, kept: true, reason: "speech", text: "one two three four" },
@@ -104,4 +104,17 @@ test("the same cut in different pieces counts as unchanged", () => {
   assert.ok(sameCut(again, ranges));
   assert.ok(sameCut(applySpan(ranges, { srcStart: 1, srcEnd: 2, kept: true }, [], { fps: 30 }), ranges));
   assert.ok(!sameCut(applySpan(ranges, { srcStart: 4, srcEnd: 4.5, kept: true }, [], { fps: 30 }), ranges));
+});
+
+test("single-frame cuts and keeps round-trip through six-decimal seconds", () => {
+  for (const fps of [24, 30, 30000 / 1001, 60]) {
+    for (let i = 0; i < 3 * fps; i++) {
+      for (const kept of [false, true]) {
+        const original = [{ ...ranges[0], kept: !kept }, ranges[1], ranges[2]];
+        const first = applySpanWithBounds(original, { srcStart: i / fps, srcEnd: (i + 1) / fps, kept }, [], { fps });
+        const again = applySpanWithBounds(original, { srcStart: first.srcStart, srcEnd: first.srcEnd, kept }, [], { fps });
+        assert.deepEqual(again, first);
+      }
+    }
+  }
 });

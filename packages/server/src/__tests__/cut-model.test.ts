@@ -173,6 +173,65 @@ describe("routes", () => {
   });
   after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
+  test("a short word restored on source frames survives rendering", async () => {
+    const { project } = await (await send("POST", "/api/projects", { name: "Restore", sourceVideoPath: clip })).json() as { project: ProjectState };
+    const id = project.id;
+    await ctx.store.update(id, p => {
+      p.cutRanges = [r("a", 0, 0.5, true), r("b", 0.5, 3, false), r("c", 3, 5, true)];
+      p.words = [
+        { word: "a", start: 0.8, end: 1 }, { word: "beta", start: 1, end: 1.02 }, { word: "c", start: 1.02, end: 1.5 },
+        { word: "d", start: 1.8, end: 2.033333 }, { word: "echo", start: 2.033333, end: 2.066667 }, { word: "f", start: 2.066667, end: 2.4 },
+      ];
+    });
+    for (const [phrase, start, end] of [["beta", 1, 1.033333], ["echo", 2.033333, 2.066667]] as const) {
+      const response = await send("POST", `/api/projects/${id}/cuts/words`, { phrase, keep: true });
+      assert.equal(response.status, 200, await response.clone().text());
+      const { span } = await response.json() as { span: CutRange };
+      assert.deepEqual([span.srcStart, span.srcEnd], [start, end]);
+    }
+    const { job } = await (await send("POST", `/api/projects/${id}/apply-cut-feedback`, {})).json() as { job: { id: string } };
+    const done = await ctx.jobs.wait(job.id);
+    assert.equal(done.status, "succeeded", done.error);
+    const kept = (await ctx.store.get(id))!.cutRanges.filter(x => x.kept);
+    assert.deepEqual(spans(kept).slice(1, -1), [[1, 1.033333, true], [2.033333, 2.066667, true]]);
+  });
+
+  test("keeping an unchanged word preserves the lock and decision log", async () => {
+    const { project } = await (await send("POST", "/api/projects", { name: "Keep", sourceVideoPath: clip })).json() as { project: ProjectState };
+    const before = await ctx.store.update(project.id, p => {
+      p.cutRanges = [r("a", 0, 5, true)];
+      p.words = WORDS;
+      p.cutLocked = true;
+    });
+    const dir = ctx.store.dir(project.id);
+    const log = () => existsSync(path.join(dir, "review-decisions.md")) ? readFileSync(path.join(dir, "review-decisions.md"), "utf8") : "";
+    const previous = log();
+    const response = await send("POST", `/api/projects/${project.id}/cuts/words`, { startWord: 1, keep: true });
+    const result = await response.json() as { unchanged?: boolean; span: { text: string } };
+    assert.equal(result.unchanged, true);
+    assert.equal(result.span.text, WORDS[1].word);
+    assert.deepEqual(await ctx.store.get(project.id), before);
+    assert.equal(log(), previous);
+    assert.ok(!existsSync(path.join(dir, "pending-base.json")));
+  });
+
+  test("patches, batches and spans all resolve a filler proposal", async () => {
+    const { project } = await (await send("POST", "/api/projects", { name: "Filler", sourceVideoPath: clip })).json() as { project: ProjectState };
+    const base = `/api/projects/${project.id}/cuts`;
+    for (const [method, route, body] of [
+      ["PATCH", "b", { kept: false }], ["POST", "batch", { edits: [{ rangeId: "b", kept: false }] }],
+      ["POST", "span", { srcStart: 1, srcEnd: 2, kept: false }],
+    ] as const) {
+      await ctx.store.update(project.id, p => {
+        p.cutRanges = [r("a", 0, 1, true), r("b", 1, 2, true, { proposed: true, proposal: "Filler", reason: "filler" }), r("c", 2, 5, true)];
+      });
+      const response = await send(method, `${base}/${route}`, body);
+      assert.equal(response.status, 200, await response.clone().text());
+      const b = (await ctx.store.get(project.id))!.cutRanges[1];
+      assert.deepEqual([b.kept, b.reason, b.decisionId, b.proposed, b.proposal], [false, "filler", "d-b", undefined, undefined]);
+    }
+  });
+
   test("cut words inside one kept range, then put them back", async () => {
     const created = await send("POST", "/api/projects", { name: "Words", sourceVideoPath: clip });
     const { project } = (await created.json()) as { project: ProjectState };
@@ -274,4 +333,16 @@ describe("span route", () => {
     assert.equal(lone.status, 400);
     assert.match(await lone.text(), /at least one frame \(33 ms at 30 fps\)/);
   });
+});
+
+test("phrase search matches straight and curly apostrophes both ways", () => {
+  for (const [word, query] of [["don’t", "don't"], ["don't", "don’t"]]) {
+    const words = [{ word, start: 0, end: 0.5 }, { word: "go", start: 0.5, end: 1 }];
+    assert.equal(wordSpanFor(words, { phrase: query + " go" }).text, word + " go");
+  }
+});
+
+test("overlapping words require a manual boundary", () => {
+  const words = [{ word: "one", start: 0, end: 0.8 }, { word: "two", start: 0.7, end: 1.4 }, { word: "three", start: 1.3, end: 2 }];
+  for (const startWord of [0, 1, 2]) assert.throws(() => wordSpanFor(words, { startWord }), /overlap/i);
 });
