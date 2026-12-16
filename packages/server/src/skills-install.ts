@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type { Paths } from "./paths.js";
@@ -5,9 +6,23 @@ import type { Paths } from "./paths.js";
 /**
  * Skills install. The core set covers one full edit: the main skill (pipeline, colour, master, export) plus the
  * five recipes most edits use: the dialogue pass, audio cleanup, captions, applying notes, and the check before
- * export. `all` installs every bundled skill. A copy someone edited by hand is moved to
- * <Vibe Edit home>/backups/skills/<time>/ before it is replaced, so nothing is lost.
+ * export. `all` installs every bundled skill. A copy someone edited by hand is saved to
+ * <Vibe Edit home>/backups/skills/<time>/ before it is replaced, so nothing is lost. A new copy is made and checked
+ * beside the old one first, then swapped in; if anything fails, the installed copy stays or is put back.
  */
+
+/** Setup stopped by the user. `completed` names the changes that finished before the stop. */
+export class SetupCancelled extends Error {
+  constructor(readonly completed: string[] = []) {
+    super(`Cancelled. ${completed.length ? `Finished before the stop: ${completed.join("; ")}.` : "Nothing was changed."}`);
+    this.name = "SetupCancelled";
+  }
+}
+
+/** Throw SetupCancelled when the signal has fired. */
+export function checkCancelled(signal: AbortSignal | undefined, completed: string[] = []): void {
+  if (signal?.aborted) throw new SetupCancelled(completed);
+}
 
 export const CORE_SKILLS = [
   "vibe-edit",
@@ -89,11 +104,33 @@ export interface SkillDirResult {
   count: number;
 }
 
-/** Install one set of skills into one folder. Idempotent; a changed copy is backed up before it is replaced. */
+const errText = (err: unknown) => (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+
+/** A hidden folder beside `dir/<skill>` for a copy in progress or the copy being replaced. */
+const sibling = (dir: string, skill: string, kind: "new" | "old") =>
+  path.join(dir, `.${skill}.vibe-edit-${kind}-${process.pid}-${randomUUID().slice(0, 8)}`);
+
+/** Copy the bundled skill beside its destination and check every byte. Removes the copy on failure. */
+async function stageCopy(src: string, dir: string, skill: string): Promise<string> {
+  const tmp = sibling(dir, skill, "new");
+  try {
+    await fs.cp(src, tmp, { recursive: true });
+    if (!(await sameTree(src, tmp))) throw new Error("the copy did not match the bundled skill");
+    return tmp;
+  } catch (err) {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
+/**
+ * Install one set of skills into one folder. Idempotent; a changed copy is backed up before it is replaced.
+ * With a signal, it stops before the next skill and right before a swap, and SetupCancelled names what finished.
+ */
 export async function installSkillSet(
   paths: Pick<Paths, "skillsDir" | "home">,
   dir: string,
-  opts: { set?: SkillSet; dryRun?: boolean; backupStamp?: string } = {},
+  opts: { set?: SkillSet; dryRun?: boolean; backupStamp?: string; signal?: AbortSignal } = {},
 ): Promise<SkillDirResult> {
   const set = opts.set ?? "core";
   const dryRun = Boolean(opts.dryRun);
@@ -102,28 +139,90 @@ export async function installSkillSet(
     dir, set, skills, installed: [], updated: [], unchanged: [], backups: [], changed: false, dryRun, count: skills.length,
   };
   const when = opts.backupStamp ?? stamp();
+  const finished = () => {
+    const done = [...res.installed, ...res.updated];
+    return done.length ? [`skills in ${dir}: ${done.join(", ")}`] : [];
+  };
+  const stop = () => {
+    if (!dryRun) checkCancelled(opts.signal, finished());
+  };
+  stop();
   if (!dryRun && skills.length) await fs.mkdir(dir, { recursive: true });
   for (const s of skills) {
+    stop();
     const src = path.join(paths.skillsDir, s);
     const dest = path.join(dir, s);
     if (!existsSync(dest)) {
+      if (!dryRun) {
+        let tmp: string;
+        try {
+          tmp = await stageCopy(src, dir, s);
+        } catch (err) {
+          throw new Error(`Could not install the ${s} skill in ${dir} (${errText(err)}).`);
+        }
+        try {
+          stop();
+          await fs.rename(tmp, dest);
+        } catch (err) {
+          await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+          if (err instanceof SetupCancelled) throw err;
+          throw new Error(`Could not install the ${s} skill in ${dir} (${errText(err)}).`);
+        }
+      }
       res.installed.push(s);
-      if (!dryRun) await fs.cp(src, dest, { recursive: true });
       continue;
     }
     if (await sameTree(src, dest)) {
       res.unchanged.push(s);
       continue;
     }
-    res.updated.push(s);
-    if (dryRun) continue;
+    if (dryRun) {
+      res.updated.push(s);
+      continue;
+    }
     const label = dir.replace(/[\\/:]+/g, "_").replace(/^_+/, "").slice(-80);
     let backup = path.join(paths.home, "backups", "skills", when, label, s);
     for (let n = 1; existsSync(backup); n++) backup = path.join(paths.home, "backups", "skills", `${when}-${n}`, label, s);
-    await fs.mkdir(path.dirname(backup), { recursive: true });
-    await fs.cp(dest, backup, { recursive: true });
-    await fs.rm(dest, { recursive: true, force: true });
-    await fs.cp(src, dest, { recursive: true });
+    try {
+      await fs.mkdir(path.dirname(backup), { recursive: true });
+      await fs.cp(dest, backup, { recursive: true, errorOnExist: true, force: false });
+    } catch (err) {
+      await fs.rm(backup, { recursive: true, force: true }).catch(() => undefined);
+      throw new Error(`Could not save a copy of the ${s} skill in ${dir} before updating it (${errText(err)}). Nothing was changed.`);
+    }
+    const kept = `Your edited copy is also saved at ${backup}.`;
+    let tmp: string;
+    try {
+      tmp = await stageCopy(src, dir, s);
+    } catch (err) {
+      throw new Error(`Could not update the ${s} skill in ${dir} (${errText(err)}). The installed copy was left in place. ${kept}`);
+    }
+    const old = sibling(dir, s, "old");
+    try {
+      stop();
+      await fs.rename(dest, old);
+    } catch (err) {
+      await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      if (err instanceof SetupCancelled) {
+        await fs.rm(backup, { recursive: true, force: true }).catch(() => undefined);
+        throw err;
+      }
+      throw new Error(`Could not update the ${s} skill in ${dir} (${errText(err)}). The installed copy was left in place. ${kept}`);
+    }
+    try {
+      await fs.rename(tmp, dest);
+    } catch (err) {
+      let back = "The installed copy was put back.";
+      try {
+        await fs.rename(old, dest);
+      } catch {
+        back = `The installed copy could not be put back; it is at ${old}.`;
+      }
+      await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+      throw new Error(`Could not update the ${s} skill in ${dir} (${errText(err)}). ${back} ${kept}`);
+    }
+    await fs.rm(old, { recursive: true, force: true }).catch(() => undefined);
+    res.updated.push(s);
     res.backups.push(backup);
   }
   res.changed = res.installed.length + res.updated.length > 0;
