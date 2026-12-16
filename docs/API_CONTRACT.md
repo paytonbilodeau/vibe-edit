@@ -28,6 +28,11 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/reset-cuts` -> Discards unrendered range/take edits -> `{ project }`
 - `POST /api/projects/:id/audit-joins` -> Real source RMS audit across every cut join
 - `POST /api/projects/:id/check-repeats` -> `{ minSilence?, minClip? }` -> Flags remaining duplicate phrases, long pauses, or short kept slivers
+- `POST /api/projects/:id/cuts/review` -> `{}` -> `{ items: [{ atSec, kind, severity, message }], counts, joins }` (pre-export review of the current cut, hand edits included: joins inside speech, repeats across joins, dropped final line, mid-sentence ending, long kept pauses, tiny pieces)
+- `POST /api/projects/:id/cuts/tighten` -> `{ startSec?, endSec?, maxPauseSec?, apply? }` -> `{ pausesShortened, removedSec, applied, project? }` (shortens pauses in one source range; saved as pending cut edits unless `apply: false`)
+- `POST /api/projects/:id/story/fit` -> `{ targetSec, keepFirst?, keepLast?, apply? }` -> `{ currentSec, predictedSec, drops, applied, project? }` (drops whole low-value sentences; preview unless `apply: true`; dropped ranges carry reason `trim`)
+- `POST /api/projects/:id/story/hooks` -> `{ count? }` -> `{ hooks: [{ start, end, text, score, why, positionPct }] }`
+- `POST /api/projects/:id/story/sponsor` -> `{}` -> `{ segments: [{ start, end, brand, cues, segueInAt, returnAt, lineBefore, lineAfter }] }`
 - `POST /api/projects/:id/apply-cut-feedback` -> `{ noteIds?, prompt? }` -> `202 { job }`
 - `POST /api/projects/:id/lock-cut` -> `{ micProfile?, colorGrade?, colorPreset?, colorLook?, fromLog?, customLutPath?, targetLufs?, declick?, dereverb? }` -> `202 { job }`
 
