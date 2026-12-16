@@ -1,5 +1,5 @@
 import { notesForVersion } from "@vibe-edit/shared";
-import { createReadStream, createWriteStream, promises as fs } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import type {
@@ -525,7 +525,11 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
   const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "motion");
-  const chosen = plan.filter((b) => b.templateSlug && b.shotType !== "a_roll" && (!body.beatIds || body.beatIds.includes(b.id)));
+  // A template picked on an A-roll beat renders too, as a full graphic, and the log says so.
+  const chosen = plan.filter((b) => b.templateSlug && (!body.beatIds || body.beatIds.includes(b.id)));
+  for (const b of chosen) {
+    if (b.shotType === "a_roll") job.log(`${b.id}: a template on an A-roll beat renders as a full graphic. Use a mix overlay to keep the speaker in view.`);
+  }
   const scenes = [];
   for (const b of chosen) {
     if (!/^[\w-]+$/.test(b.id)) throw new Error("Invalid graphic beat ID.");
@@ -536,6 +540,10 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
     if (dir && engine === "hyperframes") {
       project = path.join(out, "beats", b.id);
       await fs.cp(dir, project, { recursive: true });
+      // HyperFrames renders the folder's index.html; library templates may ship viewer.html as their page.
+      if (!existsSync(path.join(project, "index.html")) && existsSync(path.join(project, "viewer.html"))) {
+        await fs.copyFile(path.join(project, "viewer.html"), path.join(project, "index.html"));
+      }
       await fs.writeFile(path.join(project, "props.json"), JSON.stringify({ ...b.props, style }, null, 2));
     }
     scenes.push({ id: b.id, start: b.startSec, end: b.endSec, kind: "graphic", engine, project, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "", props: b.props });
@@ -546,7 +554,15 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
   const res = await runEngine<{ outputPath: string; slices: Array<{ sceneId?: string; engine: string }> }>(
     ctx.paths, "motion_render", ["render", scenesFile, "--out", path.join(out, "motion.mp4")], engineLogger(job, 0, 85), {}, job.signal,
   );
-  for (const s of res.slices) if (s.sceneId) job.log(`${s.sceneId}: ${s.engine}`);
+  const fallbacks: string[] = [];
+  for (const s of res.slices) {
+    if (!s.sceneId) continue;
+    job.log(`${s.sceneId}: ${s.engine}`);
+    if (s.engine.includes("fallback")) fallbacks.push(s.sceneId);
+  }
+  if (fallbacks.length) {
+    job.job.exportWarning = `${fallbacks.length} beat(s) used the built-in text card because their template could not render: ${fallbacks.join(", ")}.`;
+  }
   const stillsDir = path.join(ctx.store.dir(id), "stills", path.basename(out));
   await fs.mkdir(stillsDir, { recursive: true });
   const stills: Record<string, string> = {};
@@ -663,6 +679,7 @@ export async function exportDeliverable(
   id: string,
   job: JobContext,
   format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem",
+  opts: { channels?: "mono" | "stereo" } = {},
 ): Promise<string> {
   const { signal } = job;
   signal.throwIfAborted();
@@ -678,7 +695,8 @@ export async function exportDeliverable(
   const suffix = format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
   const dest = path.join(dir, base + suffix);
   const output = path.join(stage, base + suffix);
-  let label = `Exported ${format.toUpperCase()}`;
+  let label = EXPORT_LABELS[format];
+  let qaReport: QAReport | undefined;
   const runExport = (...args: string[]) => runEngine<{
     cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
@@ -691,10 +709,17 @@ export async function exportDeliverable(
     } else if (format === "mp4") {
       if (!active) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
-      await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
+      const remix = Boolean(opts.channels);
+      if (remix) {
+        // Picture copied as is; only the audio is re-encoded to the asked channel count.
+        await runEngine(ctx.paths, "video_ops", ["channels", active.videoPath, "--out", output, "--channels", opts.channels!],
+          undefined, {}, signal);
+      } else {
+        await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
+      }
       const sha256 = await sha256File(output);
       signal.throwIfAborted();
-      if (sha256 !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
+      if (!remix && sha256 !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
       const profile = p.audioMetrics?.profile;
       let checked = lastQA.get(ctx.store);
       if (checked?.sha256 === sha256 && checked.profile === profile) {
@@ -708,16 +733,17 @@ export async function exportDeliverable(
         lastQA.set(ctx.store, checked);
       }
       const { report: qa, filename } = checked;
+      qaReport = qa;
       const blank = qa.blankFirstFrames.map((note) => note.replace(`${filename}: `, ""));
       const issues = [...qa.notes, ...blank, ...qa.safeZoneViolations];
       if (qa.flashFrames.length) issues.push(`${qa.flashFrames.length} possible flash frames`);
       if (!qa.passed) {
-        label = "MP4 saved · Review QA flags";
+        label = "MP4 saved · needs a fix";
         job.job.exportWarning = issues.join("; ") || "Review the picture and sound.";
       }
       job.log(`QA ${qa.passed ? "passed" : "flagged"}: ${issues.join("; ") || "no notes"}`);
     } else if (format === "wav_stem") {
-      await runExport("--source", active?.videoPath ?? p.sourceVideoPath);
+      await runExport("--source", active?.videoPath ?? p.sourceVideoPath, ...(opts.channels ? ["--channels", opts.channels] : []));
     } else if (format === "prores_alpha_plates") {
       const scenes = p.beats.filter((b) => b.templateSlug && b.shotType !== "a_roll")
         .map((b) => ({ id: b.id, start: b.startSec, end: b.endSec, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "" }));
@@ -755,10 +781,23 @@ export async function exportDeliverable(
     await fs.rm(dest, { recursive: true, force: true });
     signal.throwIfAborted();
   }
+  const size = await fs.stat(dest).then((st) => (st.isFile() ? st.size : null)).catch(() => null);
+  job.job.result = {
+    outputPath: dest, filename: path.basename(dest), format, label, sizeBytes: size,
+    ...(opts.channels ? { channels: opts.channels } : {}),
+    ...(qaReport ? { qa: qaReport, needsFix: qaReport.passed ? null : (qaReport.failures ?? qaReport.notes) } : {}),
+  };
   job.log(`OUTPUT ${dest}`);
   job.progress(100, label);
   return dest;
 }
+
+const EXPORT_LABELS: Record<string, string> = {
+  mp4: "MP4 saved", prores_alpha_plates: "ProRes alpha plates saved", fcpxml: "Final Cut timeline saved",
+  otio: "OpenTimelineIO timeline saved", edl: "EDL saved", srt: "SRT captions saved", vtt: "WebVTT captions saved",
+  wav_stem: "WAV stem saved",
+};
+
 
 // ---------------------------------------------------------------------------- v2 Pro Editing Suite workflows
 

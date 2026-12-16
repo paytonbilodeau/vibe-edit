@@ -365,10 +365,15 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_deliverable",
-    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates.",
-    inputSchema: { projectId: id, format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]) },
+    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. Speech stays mono unless channels is stereo.",
+    inputSchema: {
+      projectId: id,
+      format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
+      channels: z.enum(["mono", "stereo"]).optional().describe("Audio channels for mp4 and wav_stem; leave out to keep the version's own"),
+    },
     annotations: write("Export deliverable"),
-    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`, { format: a.format })),
+    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`,
+      { format: a.format, ...(a.channels ? { channels: a.channels } : {}) })),
   },
 
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform

@@ -146,6 +146,8 @@ export const lockCut = z
 
 export const exportBody = z.object({
   format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
+  /** Audio channels for MP4 and WAV exports. Leave out to keep the version's own (mono for single-mic speech). */
+  channels: z.enum(["mono", "stereo"]).optional(),
 });
 
 export const cutSpan = z

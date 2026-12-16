@@ -179,10 +179,16 @@ test("cancelling after QA leaves no MP4, and an intentional blank opener gets an
   assert.equal(readdirSync(tmp).some((f) => f.startsWith(".export-")), false);
   const done = await deliver(id, "mp4");
   assert.equal(done.status, "succeeded", done.error);
-  assert.match(done.stageLabel, /review qa flags/i);
+  assert.match(done.stageLabel, /needs a fix/i);
   assert.match(done.logs.join("\n"), /first frame is blank/);
   assert.match(done.exportWarning ?? "", /^first frame is blank/);
   assert.deepEqual(readFileSync(path.join(root, readdirSync(root)[0])), readFileSync(b));
+  // The finished job names the file, so an agent never has to search the exports folder.
+  const result = done.result as { outputPath: string; sizeBytes: number; format: string; needsFix: string[] | null };
+  assert.equal(result.outputPath, path.join(root, readdirSync(root)[0]));
+  assert.equal(result.format, "mp4");
+  assert.ok(result.sizeBytes > 0);
+  assert.ok(result.needsFix?.length);
 });
 
 test("a failed QA process cannot leave an MP4 in the download list", async () => {

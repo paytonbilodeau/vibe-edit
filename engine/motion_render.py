@@ -40,8 +40,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filters, log, probe, progress, run,
-                           video_encoder_args, which)
+from engine import qa_checks
+from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log, probe, progress,
+                           run, video_encoder_args, which)
 
 FONT_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -100,7 +101,12 @@ def canvas_card(scene: dict[str, Any], style: dict[str, Any], w: int, h: int, fp
     chain = [src]
     font = _font()
     tmp = out.parent
-    if "drawtext" in filters():
+    has_text = any(str(scene.get(k) or "").strip() for k in ("text", "subtext"))
+    avail = filters()
+    if has_text and avail and "drawtext" not in avail:
+        # Without drawtext the card would be the background colour only: fail instead of shipping a blank.
+        raise EngineError(filter_message("drawtext", "Graphic cards with text"))
+    if "drawtext" in avail:
         for key, color, size_div, dy in (("text", pal["accent"], 9, -0.04), ("subtext", pal["ink"], 22, 0.07)):
             text = str(scene.get(key) or "").strip()
             if not text:
@@ -522,10 +528,10 @@ def external_render(scene: dict[str, Any], engine: str, tmp: Path, fps: float,
     raw = tmp / f"{scene['id']}_{engine}.mp4"
     npx = which("npx")
     if engine == "hyperframes" and scene.get("project"):
-        exe = [which("hyperframes")] if which("hyperframes") else ([npx, "--yes", "hyperframes"] if npx else None)
+        exe = [which("hyperframes")] if which("hyperframes") else ([npx, "--no-install", "hyperframes"] if npx else None)
         cmd = exe and [*exe, "render", str(scene["project"]), "-o", str(raw), "--fps", str(fps), "--quiet"]
     elif engine == "remotion" and scene.get("entry") and scene.get("composition"):
-        exe = [which("remotion")] if which("remotion") else ([npx, "--yes", "remotion"] if npx else None)
+        exe = [which("remotion")] if which("remotion") else ([npx, "--no-install", "remotion"] if npx else None)
         props = tmp / f"{scene['id']}_props.json"
         props.write_text(json.dumps(scene.get("props") or {}))
         cmd = exe and [*exe, "render", str(scene["entry"]), str(scene["composition"]), str(raw), f"--props={props}"]
@@ -889,10 +895,12 @@ def export_edl(cut: dict[str, Any], source: Path, out: Path, name: str = "Vibe E
     return {"outputPath": str(out), "format": "edl", "clips": len(kept)}
 
 
-def export_wav_stem(source: Path, out: Path) -> dict[str, Any]:
+def export_wav_stem(source: Path, out: Path, channels: str = "mono") -> dict[str, Any]:
+    """48 kHz 24-bit WAV of the version's sound: mono by default (single-mic speech), stereo on request."""
+    n = 2 if channels == "stereo" else 1
     out.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg(["-i", str(source), "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
-    return {"outputPath": str(out), "format": "wav_stem", "sampleRate": 48000, "channels": 1}
+    ffmpeg(["-i", str(source), "-vn", "-ac", str(n), "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
+    return {"outputPath": str(out), "format": "wav_stem", "sampleRate": 48000, "channels": n}
 
 
 def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, Any]:
@@ -908,12 +916,16 @@ def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, 
         engine = sc.get("engine", "canvas")
         done = False
         if engine == "hyperframes" and sc.get("project") and (which("hyperframes") or which("npx")):
-            exe = [which("hyperframes")] if which("hyperframes") else [which("npx"), "--yes", "hyperframes"]
+            exe = [which("hyperframes")] if which("hyperframes") else [which("npx"), "--no-install", "hyperframes"]
             proc = run([str(c) for c in exe] + ["render", str(sc["project"]), "-o", str(path), "--format", "mov",
                                                  "--prores-profile", "4444", "--fps", str(fps), "--quiet"], check=False)
             done = proc.returncode == 0 and path.exists()
         if not done:
             canvas_card(sc, style, w, h, fps, frames, path, alpha=True)
+        empty = qa_checks.blank_problems(path, expect_audio=False)
+        if empty:
+            raise EngineError(f"Plate {sc['id']} came out fully transparent, so it would show nothing. "
+                              "Check the beat text and run `vibe-edit setup`.")
         plates.append({"id": sc["id"], "path": str(path), "startSec": float(sc["start"]), "frames": frames})
     return {"outputPath": str(out_dir), "format": "prores_alpha_plates", "plates": plates}
 
@@ -930,6 +942,7 @@ def main() -> None:
     e.add_argument("--source", help="source video (fcpxml, otio, edl, wav_stem)")
     e.add_argument("--scenes", help="scenes.json (cutaways for fcpxml; plates)")
     e.add_argument("--fps", type=float, default=30.0)
+    e.add_argument("--channels", choices=["mono", "stereo"], default="mono", help="wav_stem channels")
     e.add_argument("--out", required=True)
 
     hg = sub.add_parser("html-graphic")
@@ -987,7 +1000,7 @@ def main() -> None:
         elif args.format == "wav_stem":
             if not args.source:
                 raise EngineError("--source is required for wav_stem")
-            emit(export_wav_stem(Path(args.source), out))
+            emit(export_wav_stem(Path(args.source), out, args.channels))
         elif cut is None:
             raise EngineError(f"--cut is required for {args.format}")
         elif args.format == "srt":

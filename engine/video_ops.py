@@ -510,6 +510,22 @@ def _srt_to_ass(srt_path: Path, ass_path: Path, width: int, height: int, *,
     return len(events)
 
 
+def set_channels(src: Path, out: Path, channels: str) -> dict[str, Any]:
+    """Copy a video with its audio as mono or stereo. The picture is never re-encoded."""
+    if channels not in ("mono", "stereo"):
+        raise EngineError("channels must be mono or stereo")
+    info = probe(src)
+    want = 1 if channels == "mono" else 2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    args = ["-i", str(src), "-map", "0:v:0?", "-map", "0:a:0?", "-c:v", "copy"]
+    if not info["hasAudio"] or int(info.get("channels") or 0) == want:
+        args += ["-c:a", "copy"]
+    else:
+        args += ["-ac", str(want), "-ar", str(info.get("sampleRate") or 48000), *audio_encoder_args("320k")]
+    ffmpeg([*args, "-movflags", "+faststart", str(out)])
+    return {"outputPath": str(out), "channels": channels}
+
+
 def burn_captions(src: Path, srt_path: Path, out: Path, *, style: str = "clean",
                   safe_zone: bool = True, font_size: int | None = None,
                   primary_color: str = "#FFFFFF", accent_color: str = "#72DFA5") -> dict[str, Any]:
@@ -650,6 +666,11 @@ def main() -> None:
     pi.add_argument("--anchor-y", type=float)
     pi.add_argument("--no-face", action="store_true")
 
+    ch = sub.add_parser("channels")
+    ch.add_argument("input")
+    ch.add_argument("--out", required=True)
+    ch.add_argument("--channels", required=True, choices=["mono", "stereo"])
+
     pp = sub.add_parser("pip")
     pp.add_argument("main")
     pp.add_argument("overlay")
@@ -713,7 +734,9 @@ def main() -> None:
 
     args = ap.parse_args()
     try:
-        if args.cmd == "punch-in":
+        if args.cmd == "channels":
+            emit(set_channels(Path(args.input), Path(args.out), args.channels))
+        elif args.cmd == "punch-in":
             emit(reframe_punch_in(Path(args.input), Path(args.out), aspect=args.aspect, zoom=args.zoom,
                                   start_sec=args.start, end_sec=args.end, anchor_x=args.anchor_x,
                                   anchor_y=args.anchor_y, auto_face=not args.no_face))
