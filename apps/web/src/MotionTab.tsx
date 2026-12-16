@@ -31,7 +31,7 @@ import { Feedback, useNotes, type DraftMarks } from "./Feedback";
 import { typingIn } from "./keys";
 import { EditsView } from "./EditsPanel";
 import { CHAPTERS_MIN_SEC, EXPORT_FORMATS, captionTimingText, exportRequest, hexGrid, qaFix } from "./finish";
-import { wordIsHeard } from "./format";
+import { levelText, markTime, wordIsHeard } from "./format";
 function paint(
   ctx: CanvasRenderingContext2D,
   marks: FrameMark[],
@@ -241,7 +241,7 @@ function MotionStage({
   const frameNotes = notesForVersion(p, version.id, "motion").filter(
     (n) =>
       n.marks.length &&
-      Math.abs(n.timestampSec - time) < 0.5 / (version.fps || 30) &&
+      Math.abs(markTime(n) - time) < 0.5 / (version.fps || 30) &&
       !n.resolvedInVersion,
   );
   const onDraftFrame = draft && Math.abs(draft.at - time) < 0.5 / (version.fps || 30);
@@ -516,12 +516,12 @@ function MotionStage({
           </code>
           <code>
             {metrics
-              ? metrics.integratedLufs.toFixed(1) + " LUFS"
+              ? levelText(metrics.integratedLufs, "LUFS", metrics.unavailableReason)
               : "LUFS unchecked"}
           </code>
           <code>
             {metrics
-              ? metrics.truePeakDbtp.toFixed(1) + " dBTP"
+              ? levelText(metrics.truePeakDbtp, "dBTP")
               : "Peak unchecked"}
           </code>
           <code>

@@ -85,6 +85,8 @@ function useStudioState() {
   const [jobs, setJobs] = useState<Record<string, JobStatus>>({});
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const [timings, setTimings] = useState<Timings>(savedTimings);
+  /** An older version shown in Review without being made active; edits still go to the active one. */
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
   const currentId = useRef(id);
   currentId.current = id;
   const project = projects.find((p) => p.id === id);
@@ -307,6 +309,8 @@ function useStudioState() {
     jobs,
     stopping,
     captionTiming,
+    previewingId,
+    setPreviewingId,
   };
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState> | null>(

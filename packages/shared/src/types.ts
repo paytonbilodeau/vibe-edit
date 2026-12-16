@@ -83,8 +83,11 @@ export interface JoinMetrics {
 }
 
 export interface AudioMetrics {
-  integratedLufs: number;
-  truePeakDbtp: number;
+  /** Null when there is nothing to measure: a silent track or a clip shorter than the loudness window. */
+  integratedLufs: number | null;
+  truePeakDbtp: number | null;
+  /** Why loudness is null, in plain words. */
+  unavailableReason?: string;
   sampleRate: number;
   channels: number;
   profile: MicProfile;

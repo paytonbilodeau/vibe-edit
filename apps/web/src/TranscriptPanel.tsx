@@ -7,16 +7,19 @@ import { removedWordIndexes } from "./format";
 
 const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-export function TranscriptPanel({ project, version, currentSourceTime, seekSource }: {
+export function TranscriptPanel({ project, version, currentSourceTime, seekSource, lockedReason }: {
   project: ProjectState;
   version: VersionRecord;
   currentSourceTime: number;
   seekSource: (srcSec: number) => void;
+  /** Why words cannot be fixed right now, for example while an older version is previewed. */
+  lockedReason?: string;
 }) {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const [visited, setVisited] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editingOn, setEditing] = useState(false);
+  const editing = editingOn && !lockedReason;
   const [editIndex, setEditIndex] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [find, setFind] = useState("");
@@ -38,7 +41,7 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
   function save(index: number) {
     const value = draft.trim();
     setEditIndex(null);
-    if (!value || value === words[index]?.word) return;
+    if (lockedReason || !value || value === words[index]?.word) return;
     void run(() => fix([{ index, replace: value }]));
   }
   const tokens = useMemo(() => words.map(w => normalize(w.word)), [words]);
@@ -85,10 +88,12 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
       </div>}
       <div className="between transcript-tools">
         <small>{removed.size ? "Struck-through words are cut." : "Click a word to jump to it."}</small>
-        <button type="button" aria-pressed={editing} onClick={() => { setEditing(!editing); setEditIndex(null); setDone(""); }}>
+        <button type="button" aria-pressed={editing} disabled={!!lockedReason} title={lockedReason}
+          onClick={() => { setEditing(!editing); setEditIndex(null); setDone(""); }}>
           <PencilLine size={13} /> {editing ? "Done fixing" : "Fix words"}
         </button>
       </div>
+      {lockedReason && <small role="status">{lockedReason}</small>}
       {editing && (
         <form className="replace-form" onSubmit={e => {
           e.preventDefault();
@@ -105,7 +110,7 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
         {words.slice(first, last).map((w, i) => {
           const index = first + i;
           const cut = removed.has(index);
-          if (editIndex === index) return (
+          if (editing && editIndex === index) return (
             <input key={index} className="word-edit" autoFocus aria-label={`Correct “${w.word}”`} value={draft}
               size={Math.max(3, draft.length + 1)}
               onChange={e => setDraft(e.target.value)}

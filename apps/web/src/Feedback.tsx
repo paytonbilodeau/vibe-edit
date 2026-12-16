@@ -173,6 +173,8 @@ export function Feedback({
       category: n.category,
       ...(n.bikeMethod ? { bikeMethod: n.bikeMethod } : {}),
       marks: n.marks,
+      ...(n.markedAtSec !== undefined ? { markedAtSec: map(n.markedAtSec) } : {}),
+      ...(n.sourceCut ? { sourceCut: n.sourceCut } : {}),
     });
     await api("projects/" + p.id + "/notes/" + encodeURIComponent(n.id), "DELETE");
     await refresh();

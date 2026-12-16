@@ -3,7 +3,7 @@ import { FileJson, X } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { api, useStudio } from "./studio";
 import { recordTime } from "./timeline";
-import { importSummary, parseNotesFile, placeNote } from "./notesImport";
+import { dropTarget, importSummary, markedAt, parseNotesFile, placeNote, splitByCut, versionNames } from "./notesImport";
 
 /** Re-encode any frame picture as PNG, the only kind the notes route stores. */
 async function asPng(dataUrl: string): Promise<string | undefined> {
@@ -27,17 +27,24 @@ const removedAt = (srcSec: number, version: VersionRecord) =>
 
 /**
  * Drop a notes file (.json, vibe-note format) anywhere on the Studio to add its notes to the
- * version on screen. The service import route does the placing; when it is missing, the
- * Studio places each note itself and posts it as a normal note.
+ * active version. The service import route does the placing; when it is missing, the Studio
+ * places each note itself, with the same name, length and other-cut checks, and posts it as a
+ * normal note. While an older version is previewed, a drop is refused with the reason.
  */
 export function NotesDrop() {
-  const { project: p, endpoint, merge, run } = useStudio();
+  const { project: p, endpoint, merge, run, previewingId } = useStudio();
   const [over, setOver] = useState(false);
   const [message, setMessage] = useState("");
+  const target = p ? dropTarget(p, previewingId) : null;
+  const blocked = target && "reason" in target ? target.reason : "";
 
   async function importFile(file: File) {
     setMessage("");
     if (!p) throw new Error("Open a project first, then drop the notes file on it.");
+    if (blocked) {
+      setMessage(blocked);
+      return;
+    }
     const version = p.versions.find((v) => v.id === p.activeVersionId);
     if (!version) throw new Error("Make the first cut first. Notes attach to a version.");
     let doc: unknown;
@@ -62,7 +69,9 @@ export function NotesDrop() {
     }
     const parsed = parseNotesFile(doc);
     const counts = { added: 0, byQuote: 0, outOfRange: 0, skipped: parsed.skipped, resolved: parsed.resolved };
-    for (const note of parsed.notes) {
+    // Name and length are checked before placing, so a note from another cut is never clamped here.
+    const { mine, warnings } = splitByCut(parsed, { names: versionNames(p, version), label: version.id, durationSec: version.durationSec });
+    for (const note of mine) {
       const place = placeNote(note, {
         words: p.words,
         durationSec: version.durationSec,
@@ -70,6 +79,7 @@ export function NotesDrop() {
         isKept: (src) => !removedAt(src, version),
       });
       const png = note.frameImage ? await asPng(note.frameImage) : undefined;
+      const marked = markedAt(note, place.atSec, version.durationSec);
       await api(endpoint("notes"), "POST", {
         versionId: version.id,
         tab: p.cutLocked ? "motion" : "review",
@@ -79,6 +89,8 @@ export function NotesDrop() {
         text: note.text,
         category: note.category,
         marks: note.marks,
+        ...(marked !== undefined ? { markedAtSec: marked } : {}),
+        ...(note.sourceCut ? { sourceCut: note.sourceCut } : {}),
         ...(png ? { annotatedPngDataUrl: png } : {}),
       });
       counts.added++;
@@ -86,11 +98,7 @@ export function NotesDrop() {
       if (place.how === "out_of_range") counts.outOfRange++;
     }
     merge((await api<{ project: ProjectState }>("projects/" + encodeURIComponent(p.id))).project);
-    const mismatch =
-      parsed.durationSec && Math.abs(parsed.durationSec - version.durationSec) > 1
-        ? `The notes were made on a ${Math.round(parsed.durationSec)}s video; this version is ${Math.round(version.durationSec)}s.`
-        : undefined;
-    setMessage(importSummary(counts, mismatch));
+    setMessage([...warnings, importSummary(counts)].join(" "));
   }
 
   useEffect(() => {
@@ -132,8 +140,8 @@ export function NotesDrop() {
       {over && (
         <div className="notes-drop" aria-hidden>
           <FileJson size={28} />
-          <strong>{p ? "Drop to import notes" : "Open a project to import notes"}</strong>
-          <span>Notes land on the version on screen, at the words they were written on.</span>
+          <strong>{!p ? "Open a project to import notes" : blocked ? "Notes cannot be dropped now" : "Drop to import notes"}</strong>
+          <span>{blocked || "Notes land on the active version, at the words they were written on."}</span>
         </div>
       )}
       {message && (

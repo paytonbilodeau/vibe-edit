@@ -1,17 +1,47 @@
-import { keptRangeForWord, type CutRange, type ProjectState, type VersionRecord, type WordTiming } from "@vibe-edit/shared";
+import { keptRangeForWord, type CutLevel, type CutRange, type FeedbackNote, type ProjectState, type VersionRecord, type WordTiming } from "@vibe-edit/shared";
 
-/** Frame-accurate time: mm:ss:ff, with the frame count at the end. */
-export function frameTimecode(seconds: number, fps: number): string {
-  const rate = Math.max(1, Math.round(fps || 30));
-  const total = Math.round(Math.max(0, seconds || 0) * rate);
-  const ff = total % rate;
-  const s = Math.floor(total / rate);
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}:${String(ff).padStart(2, "0")}`;
+const trueRate = (fps: number) => (Number.isFinite(fps) && fps > 0 ? fps : 30);
+
+/** 29.97 and 59.94 fps (30000/1001 and 60000/1001) count with drop-frame labels. */
+export function isDropFrameRate(fps: number): boolean {
+  const nominal = Math.round(trueRate(fps) * 1.001);
+  return (nominal === 30 || nominal === 60) && Math.abs(trueRate(fps) - nominal / 1.001) < 0.01;
 }
 
-/** Whole frames in a span. */
+/**
+ * Frame-accurate time: mm:ss:ff. The frame index comes from the true rate, and the label counts
+ * frames at the nominal rate (30 for 29.97). At 29.97 and 59.94 fps the label is drop-frame,
+ * written mm:ss;ff: frame numbers 00 and 01 (00 to 03 at 59.94) are skipped at the start of
+ * every minute except each tenth, so the label stays on the clock. 23.976 fps counts 24 a second
+ * without dropping, so its label runs 0.1% behind the clock.
+ */
+export function frameTimecode(seconds: number, fps: number): string {
+  const rate = trueRate(fps);
+  const nominal = Math.max(1, Math.round(rate));
+  let n = Math.round(Math.max(0, seconds || 0) * rate);
+  const drop = isDropFrameRate(rate);
+  if (drop) {
+    const skip = nominal === 60 ? 4 : 2;
+    const perMinute = nominal * 60 - skip;
+    const perTen = perMinute * 10 + skip;
+    const tens = Math.floor(n / perTen);
+    const rest = n % perTen;
+    n += 9 * skip * tens + (rest > skip ? skip * Math.floor((rest - skip) / perMinute) : 0);
+  }
+  const ff = n % nominal;
+  const s = Math.floor(n / nominal);
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}${drop ? ";" : ":"}${String(ff).padStart(2, "0")}`;
+}
+
+/** Whole frames in a span, at the true rate. */
 export function frames(seconds: number, fps: number): number {
-  return Math.round(Math.max(0, seconds) * Math.max(1, Math.round(fps || 30)));
+  return Math.round(Math.max(0, seconds) * trueRate(fps));
+}
+
+/** A loudness or peak readout that never shows NaN: a missing value says why. */
+export function levelText(value: number | null | undefined, unit: string, reason?: string): string {
+  if (typeof value === "number" && Number.isFinite(value)) return `${value.toFixed(1)} ${unit}`;
+  return reason ? `${unit} not measured: ${reason}` : `${unit} not measured`;
 }
 
 /** "Restore of v3: Restore of v1: First cut (tight)" reads as "First cut (tight) · restored". */
@@ -118,4 +148,17 @@ export function guideWindow(sourceW: number, sourceH: number, target: number): {
   }
   const height = (src / target) * 100;
   return { left: 0, top: (100 - height) / 2, width: 100, height };
+}
+
+/** What each pacing level does, in the engine's own numbers. */
+export const CUT_LEVEL_COPY: Record<CutLevel, string> = {
+  tight: "Fast pace for shorts. Cuts every pause of 0.15 s or more and every breath between phrases, without clipping words.",
+  balanced: "Natural pace for longer videos. Pauses under 0.3 s stay, longer ones become a short beat, most breaths go.",
+  conservative: "Mistakes only. Keeps pauses under 1 s and every breath, and shortens longer silences to a short beat. " +
+    "Only takes you call out, like \"cut cut\", are removed.",
+};
+
+/** The frame a note's marks belong on: where they were drawn, else where the note starts. */
+export function markTime(n: Pick<FeedbackNote, "timestampSec" | "markedAtSec">): number {
+  return typeof n.markedAtSec === "number" && Number.isFinite(n.markedAtSec) ? n.markedAtSec : n.timestampSec;
 }

@@ -12,8 +12,9 @@ import { Empty } from "./components";
 import { sourceTime, recordTime } from "./timeline";
 import { ignoreShortcut } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
-import { frameTimecode, versionTitle } from "./format";
+import { frameTimecode, levelText, versionTitle } from "./format";
 import { captionTimingText, qaFix } from "./finish";
+import { previewReason } from "./notesImport";
 
 /** What the join check returns for each place two kept pieces meet. */
 interface JoinCheck {
@@ -58,7 +59,7 @@ function takeTitle(group: TakeGroup) {
 }
 
 function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
-  const { patch, launch, endpoint, run, busy, merge, captionTiming } = useStudio(),
+  const { patch, launch, endpoint, run, busy, merge, captionTiming, setPreviewingId } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
   const [rawTime, setRawTime] = useState<number | null>(null),
     [time, setTime] = useState(0),
@@ -76,6 +77,11 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const [selected, setSelected] = useState(() => groups.find((g) => !g.kept)?.id ?? "");
   const shown = (previewId && p.versions.find((v) => v.id === previewId)) || version;
   const previewing = shown.id !== version.id;
+  // The Studio knows an older version is on screen, so dropped notes can say where they would go.
+  useEffect(() => {
+    setPreviewingId(previewing ? shown.id : null);
+    return () => setPreviewingId(null);
+  }, [previewing, shown.id]);
   const fps = shown.fps || p.sourceFps || 30;
   const noteIds = notesForVersion(p, version.id, "review").map((n) => n.id);
   const removedCount = groupCuts(p.cutRanges).length;
@@ -326,7 +332,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               })}
               {p.audioMetrics && (
                 <code className="audio-chip" title="Measured loudness and signal to noise after mastering">
-                  {p.audioMetrics.integratedLufs.toFixed(1)} LUFS
+                  {levelText(p.audioMetrics.integratedLufs, "LUFS", p.audioMetrics.unavailableReason)}
                   {p.audioMetrics.snrDb !== undefined ? ` · SNR ${Math.round(p.audioMetrics.snrDb)}dB` : ""}
                 </code>
               )}
@@ -475,6 +481,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               <TranscriptPanel
                 project={p}
                 version={shown}
+                lockedReason={previewing ? previewReason(shown.id, version.id, "Fix words changes") : undefined}
                 currentSourceTime={currentSource}
                 seekSource={(srcSec) => seek(srcSec)}
               />
@@ -646,7 +653,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
       </div>
       {previewing ? (
         <p className="pending-note" role="status">
-          Notes attach to the active version. Go back to {version.id} to add notes.
+          {previewReason(shown.id, version.id, "Notes attach to")}
         </p>
       ) : (
         <Feedback

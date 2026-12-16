@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { categoryLabel, frameTimecode, guideWindow, installActivity, projectLabels, removedWordIndexes, styleSlug, versionTitle, wordIsHeard } from "../src/format.ts";
+import { readFileSync } from "node:fs";
+import { categoryLabel, CUT_LEVEL_COPY, frames, frameTimecode, guideWindow, installActivity, isDropFrameRate, levelText, markTime, projectLabels, removedWordIndexes, styleSlug, versionTitle, wordIsHeard } from "../src/format.ts";
 import { friendlyError } from "../src/friendly.ts";
 
 test("frame timecode shows a one-frame nudge", () => {
@@ -100,4 +101,52 @@ test("a word a trim cut into still plays when 80 ms of it is kept", () => {
   assert.deepEqual([...removedWordIndexes(words, ranges)], [1]);
   assert.deepEqual(words.map((w) => wordIsHeard(w, ranges)), [true, false, true]);
   assert.equal(wordIsHeard(words[1], []), true);
+});
+
+test("fractional rates count frames at the true rate and label them at the nominal rate", () => {
+  const ntsc = 30000 / 1001;
+  assert.ok(isDropFrameRate(ntsc) && isDropFrameRate(29.97) && isDropFrameRate(60000 / 1001));
+  assert.ok(!isDropFrameRate(30) && !isDropFrameRate(24000 / 1001) && !isDropFrameRate(25));
+  // Ten minutes of 29.97 is 17982 frames; the drop-frame label lands on the clock.
+  assert.equal(frames(600, ntsc), 17982);
+  assert.equal(frameTimecode(600, ntsc), "10:00;00");
+  // Frame 1800 is the third frame of minute one: labels 00 and 01 are skipped.
+  assert.equal(frameTimecode(1800 / ntsc, ntsc), "01:00;02");
+  assert.equal(frameTimecode(1799 / ntsc, ntsc), "00:59;29");
+  assert.equal(frameTimecode(1 / ntsc, 29.97), "00:00;01");
+  // 59.94 drops four labels a minute.
+  assert.equal(frameTimecode(3600 / (60000 / 1001), 60000 / 1001), "01:00;04");
+  // 23.976 counts 24 labels a second without dropping.
+  assert.equal(frameTimecode(24 / (24000 / 1001), 24000 / 1001), "00:01:00");
+  assert.equal(frames(1.001, 24000 / 1001), 24);
+  // Whole rates are unchanged.
+  assert.equal(frameTimecode(2.6, 30), "00:02:18");
+  assert.equal(frames(2, 30), 60);
+});
+
+test("loudness readouts never show NaN", () => {
+  assert.equal(levelText(-16.04, "LUFS"), "-16.0 LUFS");
+  assert.equal(levelText(null, "LUFS", "the track is silent"), "LUFS not measured: the track is silent");
+  assert.equal(levelText(Number.NaN, "dBTP"), "dBTP not measured");
+  assert.equal(levelText(undefined, "LUFS"), "LUFS not measured");
+});
+
+test("pacing copy uses the engine's numbers for each level", () => {
+  const engine = readFileSync(new URL("../../../engine/cut_engine.py", import.meta.url), "utf8");
+  const block = engine.slice(engine.indexOf("LEVEL_SUMMARY = {"), engine.indexOf("}", engine.indexOf("LEVEL_SUMMARY = {")));
+  for (const level of ["tight", "balanced", "conservative"] as const) {
+    const start = block.indexOf(`"${level}":`);
+    const next = ["tight", "balanced", "conservative"].map((l) => block.indexOf(`"${l}":`)).filter((i) => i > start);
+    const text = block.slice(start, next.length ? Math.min(...next) : undefined);
+    const numbers = text.match(/\d+(?:\.\d+)? s\b/g) ?? [];
+    assert.ok(numbers.length, level);
+    for (const n of numbers) assert.ok(CUT_LEVEL_COPY[level].includes(n), `${level} copy misses ${n}`);
+  }
+  assert.equal(CUT_LEVEL_COPY.balanced,
+    "Natural pace for longer videos. Pauses under 0.3 s stay, longer ones become a short beat, most breaths go.");
+});
+
+test("marks show on the frame they were drawn on", () => {
+  assert.equal(markTime({ timestampSec: 3, markedAtSec: 3.4 }), 3.4);
+  assert.equal(markTime({ timestampSec: 3 }), 3);
 });

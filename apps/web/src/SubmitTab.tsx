@@ -8,6 +8,7 @@ import type {
 } from "@vibe-edit/shared";
 import { useStudio, timecode } from "./studio";
 import { Choices } from "./components";
+import { CUT_LEVEL_COPY } from "./format";
 import { ImportSource } from "./ImportSource";
 import { Player } from "./Player";
 
@@ -25,19 +26,19 @@ const cuts: [CutLevel, string, string, string][] = [
     "tight",
     "Tight",
     "Short-form",
-    "Fast pace for shorts. Removes pauses, breaths and retakes without clipping words.",
+    CUT_LEVEL_COPY.tight,
   ],
   [
     "balanced",
     "Balanced",
     "Long-form",
-    "Natural pace for longer videos. Removes dead air and keeps the cleanest take, with short pauses and breaths left in.",
+    CUT_LEVEL_COPY.balanced,
   ],
   [
     "conservative",
     "Conservative",
     "Mistakes only",
-    "Keeps natural pauses and breaths. Removes only long silences and retakes you call out, like \"cut cut\".",
+    CUT_LEVEL_COPY.conservative,
   ],
 ];
 

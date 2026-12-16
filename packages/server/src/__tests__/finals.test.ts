@@ -140,7 +140,7 @@ test("plan MP4 export measures the requested channels and target", async () => {
   assert.equal(result.qa.audioMetrics?.channels, 2);
   assert.equal(result.qa.safeZonesChecked, true);
   assert.equal(result.loudness.targetLufs, -22);
-  assert.ok(Math.abs(result.qa.audioMetrics!.integratedLufs + 22) <= 1);
+  assert.ok(Math.abs(result.qa.audioMetrics!.integratedLufs! + 22) <= 1);
   assert.deepEqual(result.needsFix, result.qa.passed ? null : result.qa.failures);
 });
 
@@ -179,6 +179,6 @@ test("silent and short plan finals return JSON with a measurement reason", async
     const { id } = await store.create({ name: "Clip", sourceVideoPath });
     const result = await finish(id, "plan/render", { mode: "final" });
     assert.equal(result.qa.audioMetrics!.integratedLufs, null);
-    assert.match(Reflect.get(result.qa.audioMetrics!, "unavailableReason"), sound ? /short/ : /silent/);
+    assert.match(result.qa.audioMetrics!.unavailableReason ?? "", sound ? /short/ : /silent/);
   }
 });
