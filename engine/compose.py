@@ -543,6 +543,27 @@ def _crop_geometry(ctx: Ctx) -> tuple[int, int] | None:
     return _even(sw * k), _even(sh * k)
 
 
+def piece_frame_filters(rate: str, frames: int, crop: str) -> list[str]:
+    """Lock one piece to ``frames`` and hand the next filter a real frame rate.
+
+    FFmpeg 7.1's ``setpts`` clears the frame rate, and ``xfade`` then refuses the
+    stream. The same build's ``scale`` ends the stream where the last frame
+    starts, so an ``fps`` after ``scale`` drops that frame. The rate is set
+    after the last ``setpts`` and before any scale.
+    """
+    chain = [
+        f"fps={rate}",
+        f"tpad=stop_mode=clone:stop={frames}",
+        f"trim=end_frame={frames}",
+        "setpts=PTS-STARTPTS",
+        f"fps={rate}",
+    ]
+    if crop:
+        chain.append(crop)
+    chain += ["setsar=1", "format=yuv420p"]
+    return chain
+
+
 def _piece_reframe(ctx: Ctx, piece: Piece) -> str:
     """Per-piece crop for a different aspect, following the face when asked."""
     geo = _crop_geometry(ctx)
@@ -1171,12 +1192,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             vf = [f"trim=start={s0:.6f}:end={s1:.6f}", "setpts=PTS-STARTPTS"]
             if abs(p.speed - 1.0) > 1e-6:
                 vf.append(f"setpts=PTS/{p.speed:.6f}")
-            vf.append(f"fps={rate}")
-            crop = _piece_reframe(ctx, p)
-            if crop:
-                vf.append(crop)
-            vf += ["setsar=1", "format=yuv420p", f"tpad=stop_mode=clone:stop={p.frames}", f"trim=end_frame={p.frames}",
-                   "setpts=PTS-STARTPTS"]
+            vf += piece_frame_filters(rate, p.frames, _piece_reframe(ctx, p))
             lv = g.label("v")
             g.add(f"[{vlabels[j]}]" + ",".join(vf) + f"[{lv}]")
             seg_v[i] = lv

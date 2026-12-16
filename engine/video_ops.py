@@ -187,6 +187,16 @@ def compose_pip(main_src: Path, overlay_src: Path, out: Path, *, layout: str = "
     return {"outputPath": str(out), "layout": layout, "width": W, "height": H}
 
 
+def _conform(fps: float, geometry: str) -> str:
+    """Frame rate, then geometry.
+
+    FFmpeg 7.1's scale ends the stream where the last frame starts, so an fps
+    filter after scale drops that frame. Callers that use setpts put this after
+    it: setpts clears the rate on that build, and xfade refuses the stream.
+    """
+    return f"fps={fps},{geometry}"
+
+
 _XFADE_MAP = {
     ("dissolve", "left"): "fade", ("dissolve", "right"): "fade", ("dissolve", "up"): "fade", ("dissolve", "down"): "fade",
     ("dip", "left"): "fadeblack", ("dip", "right"): "fadeblack", ("dip", "up"): "fadeblack", ("dip", "down"): "fadeblack",
@@ -219,9 +229,10 @@ def apply_transition(clip_a: Path, clip_b: Path, out: Path, *, kind: str = "diss
     if "xfade" not in filters():
         raise EngineError("this FFmpeg build lacks the xfade filter")
 
+    fitted = _conform(fps, f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p,settb=AVTB")
     v_graph = (
-        f"[0:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p,settb=AVTB[va];"
-        f"[1:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p,settb=AVTB[vb];"
+        f"[0:v:0]{fitted}[va];"
+        f"[1:v:0]{fitted}[vb];"
         f"[va][vb]xfade=transition={xfade_type}:duration={tdur:.3f}:offset={offset:.3f},format=yuv420p[vout]"
     )
     has_a = ia["hasAudio"] and ib["hasAudio"]
@@ -330,8 +341,8 @@ def split_edit(clip_a: Path, clip_b: Path, out: Path, *, mode: str = "j_cut",
     if mode == "j_cut":
         # Visual cuts at da; B's audio starts `off` seconds BEFORE visual cut (A's audio fades out at da - off)
         graph = (
-            f"[0:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[va];"
-            f"[1:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[vb];"
+            f"[0:v:0]{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[va];"
+            f"[1:v:0]{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[vb];"
             f"[va][vb]concat=n=2:v=1:a=0[vout];"
             f"[0:a:0]atrim=0:{da - off:.4f},asetpts=PTS-STARTPTS,afade=t=out:st={max(0.0, da - off - 0.08):.4f}:d=0.08,aresample=48000,aformat=channel_layouts={lay}[aa];"
             f"[1:a:0]aresample=48000,aformat=channel_layouts={lay},afade=t=in:d=0.08,adelay={delay_ms}|{delay_ms}[ab];"
@@ -342,8 +353,8 @@ def split_edit(clip_a: Path, clip_b: Path, out: Path, *, mode: str = "j_cut",
         v_cut = max(0.1, da - off)
         delay_b_ms = int(round(da * 1000.0))
         graph = (
-            f"[0:v:0]trim=0:{v_cut:.4f},setpts=PTS-STARTPTS,scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[va];"
-            f"[1:v:0]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p[vb];"
+            f"[0:v:0]trim=0:{v_cut:.4f},setpts=PTS-STARTPTS,{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[va];"
+            f"[1:v:0]{_conform(fps, f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p')}[vb];"
             f"[va][vb]concat=n=2:v=1:a=0[vout];"
             f"[0:a:0]aresample=48000,aformat=channel_layouts={lay},afade=t=out:st={max(0.0, da - 0.08):.4f}:d=0.08[aa];"
             f"[1:a:0]atrim={off:.4f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts={lay},afade=t=in:d=0.08,adelay={delay_b_ms}|{delay_b_ms}[ab];"
@@ -420,7 +431,7 @@ def multicam_switch(cameras: list[Path], out: Path, *, switch_min_sec: float = 3
             seg_dur = dec["endSec"] - dec["startSec"]
             ffmpeg([
                 "-ss", f"{src_start:.3f}", "-t", f"{seg_dur:.3f}", "-i", str(cameras[cam_i]), "-an",
-                "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={fps},format=yuv420p",
+                "-vf", _conform(fps, f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},format=yuv420p"),
                 *video_encoder_args(W, H, fps), str(part),
             ])
             parts.append(part)

@@ -84,8 +84,10 @@ def plan_slices(scenes: list[dict[str, Any]], total: float, fps: float) -> list[
 
 
 def _norm_vf(w: int, h: int, fps: float) -> str:
-    return (f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,"
-            f"fps={fps},format=yuv420p")
+    # fps before scale: FFmpeg 7.1's scale ends the stream at the last frame's start,
+    # and a later fps drops that frame.
+    return (f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+            f"setsar=1,format=yuv420p")
 
 
 def canvas_card(scene: dict[str, Any], style: dict[str, Any], w: int, h: int, fps: float, frames: int,
