@@ -64,8 +64,8 @@ jobs:
           $actual = vibe-edit --version
           if ($LASTEXITCODE -or $actual -ne $expected) { throw "Expected $expected, got $actual" }
 
-  verify:
-    name: Build, Test, Privacy Guard & FFmpeg E2E
+  verify-linux:
+    name: Build and test on Linux
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -115,3 +115,15 @@ jobs:
 
       - name: Run real FFmpeg & live server E2E smoke test
         run: npm run test:e2e
+
+  # Keep the existing check name and require both platforms to pass.
+  verify:
+    name: Build, Test, Privacy Guard & FFmpeg E2E
+    needs: [verify-linux, windows-install]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check both results
+        run: |
+          test "${{ needs.verify-linux.result }}" = success
+          test "${{ needs.windows-install.result }}" = success

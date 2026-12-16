@@ -26,6 +26,11 @@
     "test:tools": "node scripts/smoke_all_tools.mjs",
     "start": "node packages/server/dist/cli.js"
   },
+  "overrides": {
+    "browserslist": {
+      "electron-to-chromium": ">=1.5.486 <1.5.510 || ^1.5.511"
+    }
+  },
   "engines": {
     "node": ">=22.6.0"
   },
