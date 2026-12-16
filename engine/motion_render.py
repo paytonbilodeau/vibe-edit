@@ -32,6 +32,7 @@ import argparse
 import bisect
 import json
 import math
+import os
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
@@ -153,11 +154,16 @@ def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height
         driver = tmp / "capture.mjs"
         driver.write_text(
             "import { pathToFileURL } from 'node:url';\n"
+            "import { createRequire } from 'node:module';\n"
             "let pw;\n"
-            "try { pw = await import('playwright'); } catch { pw = await import('playwright-core'); }\n"
+            "try { pw = await import('playwright'); } catch {\n"
+            "  // Fall back to CommonJS resolution, which honors NODE_PATH (Vibe Edit node tools, global npm root).\n"
+            "  const req = createRequire(import.meta.url);\n"
+            "  try { pw = req('playwright'); } catch { pw = req('playwright-core'); }\n"
+            "}\n"
             "const [htmlFile, outDir, wStr, hStr, fpsStr, nStr, alphaStr] = process.argv.slice(2);\n"
             "const w = Number(wStr), h = Number(hStr), fps = Number(fpsStr), n = Number(nStr), alpha = alphaStr === '1';\n"
-            "const browser = await pw.chromium.launch({ headless: true, args: ['--use-gl=angle', '--enable-webgl'] });\n"
+            "const browser = await pw.chromium.launch({ headless: true, args: ['--use-gl=angle', '--enable-webgl', '--allow-file-access-from-files'] });\n"
             "const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });\n"
             "await page.goto(pathToFileURL(htmlFile).href, { waitUntil: 'networkidle' });\n"
             "for (let i = 0; i < n; i++) {\n"
@@ -172,6 +178,10 @@ def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height
             "}\n"
             "await browser.close();\n"
         )
+        # Let the driver find Playwright in the Vibe Edit node tools folder and the global npm root.
+        from engine.setup_tools import node_module_paths
+        os.environ["NODE_PATH"] = os.pathsep.join(
+            [*node_module_paths(), *[p for p in os.environ.get("NODE_PATH", "").split(os.pathsep) if p]])
         proc = run([node, str(driver), str(html_path.resolve()), str(frames_dir),
                     str(width), str(height), str(fps), str(frames), "1" if alpha else "0"], check=False)
         if proc.returncode != 0:

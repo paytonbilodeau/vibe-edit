@@ -242,7 +242,7 @@ class V2CapabilitiesTests(unittest.TestCase):
         tools = setup_tools.check_all()
         ids = {t["id"] for t in tools}
         for needed in ("remotion", "hyperframes", "threejs", "blender", "playwright", "ffmpeg", "python3",
-                       "whisper", "silero-vad", "opencv", "pillow", "yt-dlp", "resolve"):
+                       "faster-whisper", "silero-vad", "opencv", "pillow", "yt-dlp", "resolve"):
             self.assertIn(needed, ids)
         for tpl in ("html", "threejs", "blender", "hyperframes", "remotion"):
             res = setup_tools.scaffold_starter(tpl, self.tmp / f"scaffold_{tpl}")
