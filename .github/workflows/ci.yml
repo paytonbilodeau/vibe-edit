@@ -64,6 +64,41 @@ jobs:
           $actual = vibe-edit --version
           if ($LASTEXITCODE -or $actual -ne $expected) { throw "Expected $expected, got $actual" }
 
+  windows-desktop:
+    name: Compile the desktop app on Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ">=22.6.0 <23"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            apps/desktop/src-tauri/target/
+          key: windows-desktop-cargo-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: windows-desktop-cargo-
+      - name: Build the Studio the desktop app embeds
+        run: |
+          npm install --no-audit --no-fund
+          npm run build --workspace=@vibe-edit/shared
+          npm run build --workspace=@vibe-edit/web
+          # The bundled server is not needed to compile. Its resource folder only has to exist.
+          mkdir -p apps/desktop/src-tauri/runtime
+      - name: Check the desktop crate, including Windows-only code
+        working-directory: apps/desktop/src-tauri
+        run: cargo check --locked
+
   verify-linux:
     name: Build and test on Linux
     runs-on: ubuntu-latest
@@ -116,14 +151,15 @@ jobs:
       - name: Run real FFmpeg & live server E2E smoke test
         run: npm run test:e2e
 
-  # Keep the existing check name and require both platforms to pass.
+  # Keep the existing check name and require every platform job to pass.
   verify:
     name: Build, Test, Privacy Guard & FFmpeg E2E
-    needs: [verify-linux, windows-install]
+    needs: [verify-linux, windows-install, windows-desktop]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Check both results
+      - name: Check every result
         run: |
           test "${{ needs.verify-linux.result }}" = success
           test "${{ needs.windows-install.result }}" = success
+          test "${{ needs.windows-desktop.result }}" = success
