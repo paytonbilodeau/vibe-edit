@@ -42,6 +42,7 @@ const colorLook = z
     highlightTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
   })
   .describe("Parametric color look controls");
+const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
 const category = z.enum(["cut", "audio", "color", "motion", "caption", "pacing", "style", "other"]);
 const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 const enc = encodeURIComponent;
@@ -376,10 +377,10 @@ const CORE_TOOLS: ToolDef[] = [
   {
     name: "vibe_plan_beats",
     description: "Plan motion-graphic beats on the locked cut from the transcript, template library and style pacing rules. Optional prompt refines the plan with your agent.",
-    inputSchema: { projectId: id, styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional() },
+    inputSchema: { projectId: id, styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional(), timeoutMs },
     annotations: write("Plan beats"),
     handler: async (api, a) =>
-      jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/plan-beats`, { styleId: a.styleId, prompt: a.prompt, sixtySecondTest: a.sixtySecondTest })),
+      jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/plan-beats`, { styleId: a.styleId, prompt: a.prompt, sixtySecondTest: a.sixtySecondTest, timeoutMs: a.timeoutMs })),
   },
   {
     name: "vibe_render_motion",
@@ -649,9 +650,9 @@ const CORE_TOOLS: ToolDef[] = [
   {
     name: "vibe_apply_cut_feedback",
     description: "Re-render pending cut range / take edits into a new version, optionally resolving review notes with the configured agent.",
-    inputSchema: { projectId: id, noteIds: z.array(z.string()).optional(), prompt: z.string().optional() },
+    inputSchema: { projectId: id, noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs },
     annotations: write("Apply cut feedback"),
-    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/apply-cut-feedback`, compact({ noteIds: a.noteIds, prompt: a.prompt }))),
+    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/apply-cut-feedback`, compact({ noteIds: a.noteIds, prompt: a.prompt, timeoutMs: a.timeoutMs }))),
   },
   {
     name: "vibe_reset_cuts",

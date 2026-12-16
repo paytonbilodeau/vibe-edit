@@ -22,7 +22,7 @@ import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
-import { extractJson, runAgent } from "./runners.js";
+import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
 import { assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
 
@@ -252,22 +252,25 @@ export async function applyCutFeedback(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  body: { noteIds?: string[]; prompt?: string },
+  body: { noteIds?: string[]; prompt?: string; timeoutMs?: number },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   let ranges = p.cutRanges;
   if (!p.cutRanges.length) throw new Error("run the first cut before applying feedback");
   const requested = new Set(body.noteIds);
-  const notes = notesForVersion(p, p.activeVersionId, "review").filter(n => requested.has(n.id));
+  const queued = notesForVersion(p, p.activeVersionId, "review");
+  const notes = queued.filter(n => requested.has(n.id));
   if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
   let resolved: string[] = [];
   if (notes.length || body.prompt) {
-    if (p.config.preferredAgent === "manual") {
-      job.log("Preferred agent is manual: rendering your range edits only; notes stay open.");
-    } else {
+    const agent = p.config.preferredAgent;
+    const ready = agent !== "manual" && agent !== "grok" &&
+      (await detectAgents(ctx.paths)).some(a => a.id === agent && a.subscriptionReady);
+    if (!ready && !p.cutsPending) throw new Error("Notes need a connected AI. Open Setup and connect your AI.");
+    if (ready) {
       job.progress(5, `Asking ${p.config.preferredAgent}`);
       const reply = await runAgent(p.config.preferredAgent, cutPrompt(p, notes, body.prompt), ctx.paths, {
-        cwd: ctx.store.dir(id),
+        cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
         onLine: (l) => job.log(l),
       });
       const parsed = extractJson<{ edits?: Array<{ rangeId: string; kept?: boolean; srcStart?: number; srcEnd?: number }>; summary?: string }>(reply);
@@ -291,7 +294,16 @@ export async function applyCutFeedback(
   );
   job.signal.throwIfAborted();
   await saveCut(ctx, p, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
-  job.progress(100, "New cut ready");
+  const open = queued.filter(n => !resolved.includes(n.id));
+  if (open.length) {
+    const hint = notes.length && !resolved.length ? " Open Setup and connect your AI to apply them." : "";
+    const message = `Cut rendered. ${open.length} note${open.length === 1 ? " stays" : "s stay"} open on ${p.activeVersionId}.${hint}`;
+    job.job.result = { message, openNoteIds: open.map(n => n.id), versionId: p.activeVersionId };
+    job.log(message);
+    job.progress(100, message);
+  } else {
+    job.progress(100, "New cut ready");
+  }
 }
 
 // ---------------------------------------------------------------------------- lock: audio + colour
@@ -521,7 +533,7 @@ export function planBeatsFor(p: ProjectState, templates: MotionTemplate[], style
   return beats;
 }
 
-export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { styleId?: string; prompt?: string; sixtySecondTest?: boolean }): Promise<void> {
+export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { styleId?: string; prompt?: string; sixtySecondTest?: boolean; timeoutMs?: number }): Promise<void> {
   const p = await mustGet(ctx, id);
   lockedMaster(p);
   if (!p.words.length) throw new Error("no transcript words: beat planning needs Whisper (run `vibe-edit doctor`) or an agent");
@@ -533,7 +545,7 @@ export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { s
   if (body.prompt && p.config.preferredAgent !== "manual") {
     job.progress(40, `Refining with ${p.config.preferredAgent}`);
     const reply = await runAgent(p.config.preferredAgent, motionPrompt(beats, templates, style, body.prompt), ctx.paths, {
-      cwd: ctx.store.dir(id),
+      cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
       onLine: (l) => job.log(l),
     });
     beats = mergeBeats(beats, extractJson(reply), templates);
@@ -674,7 +686,7 @@ export async function applyMotionFeedback(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  body: { noteIds: string[]; prompt?: string; agent?: AgentRuntimeId },
+  body: { noteIds: string[]; prompt?: string; agent?: AgentRuntimeId; timeoutMs?: number },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   lockedMaster(p);
@@ -691,7 +703,7 @@ export async function applyMotionFeedback(
     ...p.rules.map((r) => `Rule: ${r.rule}`),
   ].filter(Boolean).join("\n");
   job.progress(10, `Asking ${agent}`);
-  const reply = await runAgent(agent, motionPrompt(p.beats, templates, style, instruction), ctx.paths, { cwd: ctx.store.dir(id), onLine: (l) => job.log(l) });
+  const reply = await runAgent(agent, motionPrompt(p.beats, templates, style, instruction), ctx.paths, { cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs, onLine: (l) => job.log(l) });
   const beats = mergeBeats(p.beats, extractJson(reply), templates);
   job.signal.throwIfAborted();
   job.progress(40, "Rendering revised beats");

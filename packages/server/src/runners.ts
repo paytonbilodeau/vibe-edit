@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type { AgentConnectionStatus, AgentRuntimeId } from "@vibe-edit/shared";
@@ -239,6 +239,7 @@ export async function installSkills(
 export interface RunOptions {
   cwd: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   onLine?: (line: string) => void;
   envPath?: string;
 }
@@ -297,55 +298,100 @@ export function textFromEvent(evt: Record<string, unknown>): string | null {
   return null;
 }
 
-/** Run a prompt through the user's signed-in agent CLI and return its final text. */
-export async function runAgent(agent: AgentRuntimeId, prompt: string, paths: Paths, opts: RunOptions): Promise<string> {
-  const rc = await runnerCommand(agent, prompt, paths, opts.envPath);
-  if (agent === "antigravity") return runAcp(rc, prompt, opts);
-  return new Promise((resolve, reject) => {
-    const child = spawn(rc.cmd, rc.args, { cwd: opts.cwd, env: rc.env, stdio: ["ignore", "pipe", "pipe"] });
-    let final = "";
-    let buf = "";
-    let err = "";
-    const timer = setTimeout(() => child.kill("SIGTERM"), opts.timeoutMs ?? 15 * 60_000);
-    child.stdout.on("data", (d: Buffer) => {
-      buf += d.toString();
-      const lines = buf.split(/\r?\n/);
-      buf = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        opts.onLine?.(line.length > 400 ? `${line.slice(0, 400)}...` : line);
-        try {
-          const t = textFromEvent(JSON.parse(line) as Record<string, unknown>);
-          if (t) final = t;
-        } catch {
-          final = final || line;
-        }
-      }
-    });
-    child.stderr.on("data", (d: Buffer) => (err = (err + d.toString()).slice(-2000)));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code === 0 && final) resolve(final);
-      else reject(new Error(`${agent} exited ${code}${err ? `: ${err.slice(-400)}` : ""}`));
+const detached = process.platform !== "win32";
+
+function stopTree(child: ChildProcess) {
+  if (!child.pid) return;
+  if (!detached) {
+    const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    killer.on("error", () => child.kill());
+    return;
+  }
+  try {
+    // The runner and its subprocesses share a dedicated process group.
+    process.kill(-child.pid, "SIGKILL");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
+  }
+}
+
+/** Bound both streaming and session-based passes, even if the runner prints nothing. */
+function watchPass(child: ChildProcess, opts: RunOptions) {
+  const started = Date.now();
+  const limit = opts.timeoutMs ?? 600_000;
+  let failure: Error | undefined;
+  const stop = (err: Error) => {
+    if (failure) return;
+    failure = err;
+    stopTree(child);
+  };
+  const abort = () => stop(new Error("AI pass cancelled."));
+  opts.signal?.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(() => stop(new Error(`AI pass timed out after ${limit / 1000}s. Try fewer notes at once.`)), limit);
+  const pulse = setInterval(() => opts.onLine?.(`Waiting for feedback (${Math.round((Date.now() - started) / 1000)}s of ${limit / 1000}s).`), 5000);
+  opts.onLine?.(`AI pass started. Time limit ${limit / 1000}s.`);
+  return new Promise<number | null>((resolve, reject) => {
+    child.on("error", e => { failure ??= e; });
+    child.once("close", code => {
+      clearTimeout(timeout);
+      clearInterval(pulse);
+      opts.signal?.removeEventListener("abort", abort);
+      if (failure) reject(failure);
+      else resolve(code);
     });
   });
+}
+
+/** Run a prompt through the user's signed-in agent CLI and return its final text. */
+export async function runAgent(agent: AgentRuntimeId, prompt: string, paths: Paths, opts: RunOptions): Promise<string> {
+  opts.signal?.throwIfAborted();
+  const rc = await runnerCommand(agent, prompt, paths, opts.envPath);
+  opts.signal?.throwIfAborted();
+  if (agent === "antigravity") return runAcp(rc, prompt, opts);
+  const child = spawn(rc.cmd, rc.args, { cwd: opts.cwd, env: rc.env, detached, stdio: ["ignore", "pipe", "pipe"] });
+  const closed = watchPass(child, opts);
+  let final = "";
+  let buf = "";
+  let err = "";
+  child.stdout.on("data", (d: Buffer) => {
+    buf += d.toString();
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      opts.onLine?.(line.length > 400 ? `${line.slice(0, 400)}...` : line);
+      try {
+        const t = textFromEvent(JSON.parse(line) as Record<string, unknown>);
+        if (t) final = t;
+      } catch {
+        final = final || line;
+      }
+    }
+  });
+  child.stderr.on("data", (d: Buffer) => (err = (err + d.toString()).slice(-2000)));
+  const code = await closed;
+  if (buf.trim()) {
+    try {
+      final = textFromEvent(JSON.parse(buf)) ?? final;
+    } catch {
+      final ||= buf;
+    }
+  }
+  if (code === 0 && final) return final;
+  throw new Error(`${agent} exited ${code}${err ? `: ${err.slice(-400)}` : ""}`);
 }
 
 /** Minimal Agent Client Protocol client: initialize, new session, one prompt, collect text. */
 function runAcp(rc: RunnerCommand, prompt: string, opts: RunOptions): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(rc.cmd, rc.args, { cwd: opts.cwd, env: rc.env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(rc.cmd, rc.args, { cwd: opts.cwd, env: rc.env, detached, stdio: ["pipe", "pipe", "pipe"] });
+    const closed = watchPass(child, opts);
+    child.stdin.on("error", () => stopTree(child));
     let nextId = 1;
     const pending = new Map<number, { res: (msg: Record<string, unknown>) => void; rej: (err: Error) => void }>();
     let text = "";
     let buf = "";
     let stderrTail = "";
-    const killChild = () => {
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 2000).unref();
-    };
-    const timer = setTimeout(killChild, opts.timeoutMs ?? 15 * 60_000);
     const send = (obj: Record<string, unknown>) => {
       if (!child.stdin.destroyed && child.stdin.writable) {
         child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...obj })}\n`);
@@ -387,18 +433,14 @@ function runAcp(rc: RunnerCommand, prompt: string, opts: RunOptions): Promise<st
         }
       }
     });
-    child.on("error", (err) => {
-      clearTimeout(timer);
+    const fail = (err: Error) => {
       for (const p of pending.values()) p.rej(err);
       pending.clear();
       reject(err);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      const err = new Error(`ACP process exited early (${code})${stderrTail ? `: ${stderrTail.slice(-300)}` : ""}`);
-      for (const p of pending.values()) p.rej(err);
-      pending.clear();
-    });
+    };
+    closed.then(code => {
+      if (pending.size) fail(new Error(`ACP process exited early (${code})${stderrTail ? `: ${stderrTail.slice(-300)}` : ""}`));
+    }, fail);
     (async () => {
       const init = await call("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } } });
       if (init.error) throw new Error(`ACP initialize failed: ${JSON.stringify(init.error)}`);
@@ -408,11 +450,12 @@ function runAcp(rc: RunnerCommand, prompt: string, opts: RunOptions): Promise<st
       const done = await call("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] });
       if (done.error) throw new Error(`ACP prompt failed: ${JSON.stringify(done.error)}`);
       child.stdin.end();
-      killChild();
+      stopTree(child);
+      await closed;
       resolve(text);
-    })().catch((e) => {
-      killChild();
-      reject(e);
+    })().catch(e => {
+      if (child.exitCode === null && child.signalCode === null) stopTree(child);
+      closed.then(() => reject(e), reject);
     });
   });
 }

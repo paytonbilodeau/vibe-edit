@@ -2,7 +2,7 @@ import type { Server } from "node:http";
 import { serve } from "@hono/node-server";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { WebSocketServer, type WebSocket } from "ws";
-import { createApp, createContext, isAllowedLoopbackOrigin, VERSION, type AppContext } from "./app.js";
+import { createApp, createContext, isLoopbackHost, isAllowedLoopbackOrigin, VERSION, type AppContext } from "./app.js";
 import { runServerStartHooks } from "./extensions.js";
 import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
@@ -36,7 +36,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://x").pathname !== "/ws") return socket.destroy();
     const origin = req.headers.origin;
-    if (req.headers["sec-fetch-site"] === "cross-site" || (origin && !isAllowedLoopbackOrigin(origin))) {
+    if (!isLoopbackHost(req.headers.host) || req.headers["sec-fetch-site"] === "cross-site" || (origin && !isAllowedLoopbackOrigin(origin))) {
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return socket.destroy();
     }
@@ -85,7 +85,10 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
       clearInterval(heartbeat);
       // Engine jobs run in their own process group, so a terminal Ctrl-C does not reach them.
       // Cancel them here: the abort stops each job's whole process tree along with the server.
-      for (const j of ctx.jobs.list()) ctx.jobs.cancel(j.id);
+      await Promise.all(ctx.jobs.list().filter(j => j.status === "running" || j.status === "queued").map(j => {
+        ctx.jobs.cancel(j.id);
+        return ctx.jobs.wait(j.id, 5000).catch(() => undefined);
+      }));
       await stopHooks();
       ctx.jobs.off("job", onJob);
       ctx.store.off("project", onProject);

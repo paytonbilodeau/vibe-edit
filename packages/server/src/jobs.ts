@@ -32,14 +32,12 @@ export class JobRunner extends EventEmitter {
     const job = this.jobs.get(id);
     if (!job) return null;
     if (isTerminal(job.status)) return { ...job };
-    job.status = "cancelled";
-    job.stageLabel = "Cancelled";
-    job.finishedAt = new Date().toISOString();
-    job.logs.push("Cancelled by user");
     const ctrl = this.controllers.get(id);
-    if (ctrl && !ctrl.signal.aborted) ctrl.abort(new Error("Job cancelled"));
-    this.controllers.delete(id);
-    this.emit("job", { ...job, logs: [...job.logs] });
+    if (ctrl && !ctrl.signal.aborted) {
+      job.stageLabel = "Stopping...";
+      ctrl.abort(new Error("Job cancelled"));
+      this.emit("job", { ...job, logs: [...job.logs] });
+    }
     return { ...job };
   }
 
@@ -85,22 +83,27 @@ export class JobRunner extends EventEmitter {
       },
     };
     queueMicrotask(async () => {
-      if (ctrl.signal.aborted) return;
       job.status = "running";
-      job.stageLabel = "Starting";
+      if (!ctrl.signal.aborted) job.stageLabel = "Starting";
       this.emit("job", { ...job });
       try {
+        ctrl.signal.throwIfAborted();
         await work(ctx);
-        if (ctrl.signal.aborted) return;
+        ctrl.signal.throwIfAborted();
         job.status = "succeeded";
         job.progressPct = 100;
         if (job.stageLabel === "Starting") job.stageLabel = "Done";
       } catch (err) {
-        if (ctrl.signal.aborted) return;
-        job.status = "failed";
-        job.error = err instanceof Error ? err.message : String(err);
-        job.stageLabel = "Failed";
-        job.logs.push(`ERROR ${job.error}`);
+        if (ctrl.signal.aborted) {
+          job.status = "cancelled";
+          job.stageLabel = "Stopped";
+          job.logs.push("Stopped by user");
+        } else {
+          job.status = "failed";
+          job.error = err instanceof Error ? err.message : String(err);
+          job.stageLabel = "Failed";
+          job.logs.push(`ERROR ${job.error}`);
+        }
       } finally {
         this.controllers.delete(job.id);
       }

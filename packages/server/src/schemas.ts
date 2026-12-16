@@ -416,3 +416,12 @@ export const vibeKitImport = z.object({
   })).optional(),
   rules: z.array(z.string()).optional(),
 });
+
+const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional();
+export const cutFeedback = z.strictObject({
+  noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs,
+});
+export const motionFeedback = cutFeedback.extend({ agent: agentRuntimeId.optional() });
+export const planBeats = z.strictObject({
+  styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional(), timeoutMs,
+});

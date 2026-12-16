@@ -22,12 +22,17 @@ import { registerExtensionRoutes } from "./extensions.js";
 
 export const VERSION: string = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
 
+export function isLoopbackHost(host: string | undefined): boolean {
+  return !!host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(host);
+}
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 /** Allow only loopback browser origins or Tauri desktop shell origins; block cross-site CSRF. */
 export function isAllowedLoopbackOrigin(origin: string): boolean {
   try {
     const u = new URL(origin);
+    if (u.username || u.password || u.search || u.hash || (u.pathname && u.pathname !== "/")) return false;
     if (u.protocol === "tauri:" && u.hostname === "localhost") return true;
     if (u.protocol === "https:" && u.hostname === "tauri.localhost") return true;
     if ((u.protocol === "http:" || u.protocol === "https:") && LOOPBACK_HOSTS.has(u.hostname)) return true;
@@ -55,6 +60,13 @@ export function createApp(ctx: AppContext): Hono {
   const wf: W.Ctx = { paths, store, library };
   const waveformInFlight = new Map<string, Promise<Awaited<ReturnType<typeof extractWaveform>>>>();
 
+  app.use("*", async (c, next) => {
+    // In-process CLI requests have a URL but no Host header.
+    if (!isLoopbackHost(c.req.header("host") ?? new URL(c.req.url).host))
+      throw new HTTPException(403, { message: "Use a loopback host." });
+    await next();
+  });
+
   // Block cross-site state-changing requests from arbitrary browser tabs while allowing local Studio, Tauri, CLI, and MCP.
   app.use("/api/*", async (c, next) => {
     c.header("X-Content-Type-Options", "nosniff");
@@ -63,13 +75,9 @@ export function createApp(ctx: AppContext): Hono {
     if (c.req.header("sec-fetch-site") === "cross-site") {
       throw new HTTPException(403, { message: "cross-site request forbidden" });
     }
-    const method = c.req.method.toUpperCase();
-    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-      const origin = c.req.header("origin");
-      if (origin && !isAllowedLoopbackOrigin(origin)) {
-        throw new HTTPException(403, { message: "cross-origin mutation forbidden" });
-      }
-    }
+    const origin = c.req.header("origin");
+    if (origin !== undefined && !isAllowedLoopbackOrigin(origin))
+      throw new HTTPException(403, { message: "Use the local Studio origin." });
     await next();
   });
 
@@ -414,7 +422,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/apply-cut-feedback", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { noteIds?: string[]; prompt?: string };
+    const b = S.cutFeedback.parse(await body(c));
     return c.json({ job: startJob(id, "apply_cut_feedback", (j) => W.applyCutFeedback(wf, id, j, b)) }, 202);
   });
 
@@ -505,7 +513,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/plan-beats", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { styleId?: string; prompt?: string; sixtySecondTest?: boolean };
+    const b = S.planBeats.parse(await body(c));
     return c.json({ job: startJob(id, "plan_beats", (j) => W.planBeats(wf, id, j, b)) }, 202);
   });
 
@@ -686,9 +694,8 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/apply-motion-feedback", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { noteIds?: string[]; prompt?: string; agent?: string };
-    const agent = b.agent ? S.agentRuntimeId.parse(b.agent) : undefined;
-    return c.json({ job: startJob(id, "agent_run", (j) => W.applyMotionFeedback(wf, id, j, { noteIds: b.noteIds ?? [], prompt: b.prompt, agent })) }, 202);
+    const b = S.motionFeedback.parse(await body(c));
+    return c.json({ job: startJob(id, "agent_run", (j) => W.applyMotionFeedback(wf, id, j, { ...b, noteIds: b.noteIds ?? [] })) }, 202);
   });
 
   app.get("/api/library/kits/:styleId", async (c) => {
@@ -824,10 +831,10 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ job });
   });
 
-  app.post("/api/jobs/:jobId/cancel", (c) => {
+  app.post("/api/jobs/:jobId/cancel", async (c) => {
     const job = jobs.cancel(c.req.param("jobId"));
     if (!job) throw new HTTPException(404, { message: "job not found" });
-    return c.json({ job });
+    return c.json({ job: await jobs.wait(job.id) });
   });
 
   // ------------------------------------------------------------------ static Studio + library
