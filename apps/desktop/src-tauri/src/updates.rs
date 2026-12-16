@@ -177,9 +177,30 @@ pub async fn check_update(app: AppHandle) -> Result<Option<Offer>, &'static str>
     Ok(Some(offer))
 }
 
+/// Jobs that are running but were not among those the person agreed to interrupt.
+fn unconfirmed(running: Vec<String>, confirmed: &[String]) -> Option<Vec<String>> {
+    running.iter().any(|id| !confirmed.contains(id)).then_some(running)
+}
+
+/// Installs and restarts. Returns the running jobs instead, keeping the download ready, if any of
+/// them started after the Studio asked: the Studio then asks the person again.
 #[tauri::command]
-pub async fn install_update(app: AppHandle, version: String) -> Result<(), &'static str> {
+pub async fn install_update(
+    app: AppHandle,
+    version: String,
+    confirmed: Option<Vec<String>>,
+) -> Result<Option<Vec<String>>, &'static str> {
     let channel = update_settings(app.clone(), None)?.preferences.channel;
+    let running = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || super::running_jobs(&app)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(started) = running.and_then(|ids| unconfirmed(ids, &confirmed.unwrap_or_default())) {
+        return Ok(Some(started));
+    }
     let pending = app.state::<Pending>();
     let download = pending
         .0
@@ -192,7 +213,7 @@ pub async fn install_update(app: AppHandle, version: String) -> Result<(), &'sta
         .map_err(|_| INSTALL_ERROR)?
         .map_err(|_| INSTALL_ERROR)?;
     app.request_restart();
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -239,6 +260,15 @@ mod tests {
             );
             assert_eq!(Channel::Edge.offers(&version(from), &version(to)), edge);
         }
+    }
+
+    #[test]
+    fn restart_waits_for_work_that_started_after_confirming() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(unconfirmed(ids(&["a"]), &ids(&["a"])), None);
+        assert_eq!(unconfirmed(ids(&[]), &ids(&[])), None);
+        assert_eq!(unconfirmed(ids(&["a", "b"]), &ids(&["a"])), Some(ids(&["a", "b"])));
+        assert_eq!(unconfirmed(ids(&["a"]), &[]), Some(ids(&["a"])));
     }
 
     #[test]

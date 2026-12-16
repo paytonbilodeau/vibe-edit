@@ -861,6 +861,15 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   // ------------------------------------------------------------------ jobs (setup routes live in routes-setup.ts)
+  /** Every job this server holds, by id. `?active=1` keeps queued and running ones (checked before a desktop restart). */
+  app.get("/api/jobs", (c) => {
+    const active = c.req.query("active") === "1";
+    const list = jobs.list(c.req.query("projectId") || undefined)
+      .filter((j) => !active || j.status === "running" || j.status === "queued")
+      .map((j) => ({ ...j, logs: j.logs.slice(-20) }));
+    return c.json({ jobs: list });
+  });
+
   app.get("/api/jobs/:jobId", (c) => {
     const job = jobs.get(c.req.param("jobId"));
     if (!job) throw new HTTPException(404, { message: "job not found" });

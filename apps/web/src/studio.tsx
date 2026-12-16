@@ -8,6 +8,7 @@ import {
 } from "react";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { timingKeys, type CaptionTiming } from "./finish";
+import { activeJobs, indexJob } from "./jobIndex";
 
 export type Tab = ProjectState["currentTab"];
 export async function api<T>(
@@ -83,6 +84,8 @@ function useStudioState() {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(0);
   const [jobs, setJobs] = useState<Record<string, JobStatus>>({});
+  /** Every job by id, also a second job on a project that already shows one. */
+  const [jobsById, setJobsById] = useState<Record<string, JobStatus>>({});
   const [stopping, setStopping] = useState<Record<string, boolean>>({});
   const [timings, setTimings] = useState<Timings>(savedTimings);
   /** An older version shown in Review without being made active; edits still go to the active one. */
@@ -114,6 +117,7 @@ function useStudioState() {
   }
   /** Keep the newest state of a job we track. A job started elsewhere (an AI client) is picked up too. */
   function track(j: JobStatus, adopt = false) {
+    setJobsById((all) => indexJob(all, j));
     setJobs((old) => {
       const key = jobKey(j);
       const prev = old[key];
@@ -166,6 +170,15 @@ function useStudioState() {
           location.host +
           "/ws",
       );
+      // On every connect, load the server's own job list: jobs started elsewhere and jobs that
+      // finished while the socket was away, not only the ones this tab remembers.
+      socket.onopen = () => {
+        api<{ jobs: JobStatus[] }>("jobs")
+          .then(({ jobs: list }) => {
+            if (active) for (const j of list) track(j);
+          })
+          .catch(() => undefined);
+      };
       socket.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data);
@@ -311,6 +324,7 @@ function useStudioState() {
     job,
     setupJob,
     jobs,
+    running: activeJobs(jobsById),
     stopping,
     captionTiming,
     previewingId,

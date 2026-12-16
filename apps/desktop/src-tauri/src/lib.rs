@@ -12,6 +12,8 @@ use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
 struct ServerProcess(Mutex<Option<OwnedServer>>);
 struct StudioOrigin(String);
+/// The port of the local server the Studio uses, whether this app started it or attached to it.
+struct LocalServer(u16);
 
 /// A server this app started. Its stdin stays open while the app runs; see `shutdown`.
 struct OwnedServer {
@@ -63,24 +65,42 @@ fn same_path(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
-/// Read /api/health from a local port. Returns the JSON body only for a Vibe Edit server.
-fn vibe_edit_health(port: u16) -> Option<serde_json::Value> {
+/// GET a JSON body from a local port. None unless it answers 200 with JSON.
+fn local_json(port: u16, path: &str, limit: u64, read_timeout: Duration) -> Option<serde_json::Value> {
     let addr = format!("127.0.0.1:{port}").parse().ok()?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(150)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-    let req = format!("GET /api/health HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let req = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut raw = Vec::new();
-    let _ = stream.take(16 * 1024).read_to_end(&mut raw);
+    let _ = stream.take(limit).read_to_end(&mut raw);
     let resp = String::from_utf8_lossy(&raw);
     if !(resp.starts_with("HTTP/1.") && resp.lines().next().unwrap_or("").contains(" 200")) {
         return None;
     }
-    let body = resp.split("\r\n\r\n").nth(1)?;
-    let json: serde_json::Value = serde_json::from_str(body.trim()).ok()?;
+    serde_json::from_str(resp.split_once("\r\n\r\n")?.1.trim()).ok()
+}
+
+/// Read /api/health from a local port. Returns the JSON body only for a Vibe Edit server.
+fn vibe_edit_health(port: u16) -> Option<serde_json::Value> {
+    let json = local_json(port, "/api/health", 16 * 1024, Duration::from_millis(300))?;
     json.get("workspaceRoot")?.as_str()?;
     Some(json)
+}
+
+fn active_job_ids(body: &serde_json::Value) -> Option<Vec<String>> {
+    let jobs = body.get("jobs")?.as_array()?;
+    Some(jobs.iter()
+        .filter(|j| matches!(j.get("status").and_then(|s| s.as_str()), Some("running" | "queued")))
+        .filter_map(|j| Some(j.get("id")?.as_str()?.to_string()))
+        .collect())
+}
+
+/// Ids of every job the local server is running, from any client. None if it cannot be asked.
+pub(crate) fn running_jobs(app: &tauri::AppHandle) -> Option<Vec<String>> {
+    let port = app.try_state::<LocalServer>()?.0;
+    active_job_ids(&local_json(port, "/api/jobs?active=1", 4 << 20, Duration::from_secs(3))?)
 }
 
 /// A server the CLI or an AI client already started for this library, at this app's version.
@@ -300,6 +320,7 @@ pub fn run() {
                     format!("http://127.0.0.1:{port}")
                 };
                 app.manage(StudioOrigin(origin));
+                app.manage(LocalServer(port));
                 // Grant only our update commands to this Studio, never to arbitrary localhost pages.
                 app.add_capability(tauri::ipc::CapabilityBuilder::new("running-studio")
                     .window("main").local(cfg!(debug_assertions))
@@ -403,6 +424,24 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         None
+    }
+
+    #[test]
+    fn running_jobs_come_from_the_server_listing() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 512];
+            let n = stream.read(&mut request).unwrap();
+            let body = r#"{"jobs":[{"id":"a","status":"running"},{"id":"b","status":"queued"},{"id":"c","status":"succeeded"}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}").unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        let body = local_json(port, "/api/jobs?active=1", 4096, Duration::from_secs(2)).unwrap();
+        assert!(server.join().unwrap().starts_with("GET /api/jobs?active=1 HTTP/1.0\r\n"));
+        assert_eq!(active_job_ids(&body).unwrap(), ["a", "b"]);
+        assert!(active_job_ids(&serde_json::json!({"error": "not found"})).is_none());
     }
 
     #[test]
