@@ -408,6 +408,25 @@ export function outputWords(p: ProjectState): WordTiming[] {
   return out;
 }
 
+const LEAD_FILLER = new Set(["so", "and", "but", "okay", "ok", "now", "well", "um", "uh", "like", "basically", "actually"]);
+const WEAK_END = new Set([
+  "a", "an", "the", "to", "of", "and", "or", "but", "if", "for", "with", "in", "on", "at", "by", "from", "that", "this",
+  "is", "are", "was", "be", "get", "got", "you", "you're", "your", "my", "i", "i'm", "we", "it", "it's", "so", "just", "can",
+  "more", "most", "very", "really",
+]);
+
+/** A short on-screen line from a spoken sentence: no leading filler, cut at a clause, never ending on a small word. */
+export function beatHeadline(text: string, maxWords = 7): string {
+  const words = text.replace(/[.?!]+$/, "").split(/\s+/).filter(Boolean);
+  while (words.length > 2 && LEAD_FILLER.has(words[0].toLowerCase().replace(/[,.]/g, ""))) words.shift();
+  const clause = words.findIndex((w) => /[,;:]$/.test(w));
+  let out = clause >= 1 && clause < maxWords ? words.slice(0, clause + 1) : words.slice(0, maxWords);
+  while (out.length > 2 && WEAK_END.has(out[out.length - 1].toLowerCase().replace(/[,;:]$/, ""))) out = out.slice(0, -1);
+  let line = out.join(" ").replace(/[,;:]$/, "");
+  line = line.charAt(0).toUpperCase() + line.slice(1);
+  return out.length < words.length ? `${line}...` : line;
+}
+
 const CATEGORY_RULES: Array<[MotionTemplate["category"], RegExp]> = [
   ["data", /(\d|percent|%|\$|million|billion|thousand|double|half|twice)/i],
   ["compare", /\b(vs\.?|versus|instead of|compared|better than|worse than|before and after)\b/i],
@@ -451,7 +470,7 @@ export function planBeatsFor(p: ProjectState, templates: MotionTemplate[], style
       spokenText: text,
       templateSlug: template?.slug ?? null,
       shotType: template ? (cat === "hook" ? "text_behind" : cat === "ui" ? "screen_zoom" : "split") : "a_roll",
-      props: template ? { text: number ?? text.split(/\s+/).slice(0, 5).join(" "), subtext: number ? text.split(/\s+/).slice(0, 6).join(" ") : "" } : {},
+      props: template ? { text: number ?? beatHeadline(text), subtext: number ? beatHeadline(text) : "" } : {},
       sfxCue: template ? (cat === "hook" ? "soft-whoosh" : "subtle-click") : undefined,
       status: "planned",
     });
@@ -483,8 +502,22 @@ export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { s
     if (styleId) proj.config.activeStyleId = styleId;
     proj.currentTab = "motion";
   });
-  job.log(`${beats.filter((b) => b.templateSlug).length} graphic beats of ${beats.length}`);
+  const summary = beatPlanSummary(beats, outputWords(p).at(-1)?.end ?? 0, Boolean(body.sixtySecondTest));
+  job.log(`${summary.graphicBeats} graphic beats of ${summary.beats}`);
+  if (summary.note) job.log(summary.note);
+  job.job.result = summary;
   job.progress(100, "Beats planned");
+}
+
+/** What a beat plan covers, with a note when the 60 second test left the rest of the video unplanned. */
+export function beatPlanSummary(beats: MotionBeat[], videoSec: number, sixtySecondTest: boolean) {
+  const partial = sixtySecondTest && videoSec > 60;
+  return {
+    beats: beats.length,
+    graphicBeats: beats.filter((b) => b.templateSlug).length,
+    plannedUntilSec: partial ? 60 : Number(videoSec.toFixed(3)),
+    ...(partial ? { note: `Planned the first 60 seconds of ${Math.round(videoSec)}. Turn off the 60 second test to plan the rest.` } : {}),
+  };
 }
 
 function motionPrompt(beats: MotionBeat[], templates: MotionTemplate[], style: StyleTokens | null, instruction: string): string {
@@ -576,9 +609,12 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
     if (chosen.some((c) => c.id === b.id)) return { ...b, status: "rendered", previewStillUrl: stills[b.id] };
     return { ...b, status: b.status === "rendered" ? "planned" : b.status, previewStillUrl: undefined };
   });
-  await ctx.store.addVersion(id, {
+  const { version } = await ctx.store.addVersion(id, {
     source: p, beats, resolvesNoteIds, filePath: res.outputPath, stage: "motion_draft", title: `Motion draft (${chosen.length} beats)`, move: true,
   });
+  const message = `Motion draft saved as ${version.id}. Open it in Video & feedback to watch it.`;
+  job.job.result = { versionId: version.id, outputPath: version.videoPath, beats: chosen.length, message };
+  job.log(message);
   job.progress(100, "Motion draft ready");
 }
 
