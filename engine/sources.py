@@ -37,7 +37,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 
-from engine.common import EngineError, emit, log, probe, progress
+from engine.common import EngineError, audio_encoder_args, emit, ffmpeg, log, probe, progress, video_encoder_args
 
 REPO_URL = "https://github.com/paytonbilodeau/vibe-edit"
 USER_AGENT = f"VibeEdit/2.0 (+{REPO_URL})"
@@ -581,14 +581,55 @@ def fetch_clip(url: str, start: float, end: float, out_dir: Path, *, max_height:
     report(1, "Reading the video page")
     args = [*_ytdlp_common(max_bytes, max_height, out_dir),
             "--download-sections", f"*{start:.3f}-{end:.3f}", "--force-keyframes-at-cuts", url]
-    meta = _ytdlp_run(args, out_dir, report)
-    res = _ytdlp_result(meta, out_dir, url)
+    before = {p.name for p in out_dir.iterdir()} if out_dir.is_dir() else set()
+    try:
+        meta = _ytdlp_run(args, out_dir, report)
+        res = _ytdlp_result(meta, out_dir, url)
+    except EngineError as exc:
+        # Section downloads stream through FFmpeg, which can fail where yt-dlp's own downloader works
+        # (for example an FFmpeg build that cannot verify TLS certificates). Fetch the whole video instead.
+        if "ffmpeg" not in str(exc).lower():
+            raise
+        log(f"Section download failed ({exc}); downloading the whole video and trimming it here")
+        for leftover in out_dir.iterdir():
+            if leftover.name not in before and leftover.is_file():
+                leftover.unlink(missing_ok=True)
+        res = _clip_by_trim(url, start, end, out_dir, max_height, max_bytes, report)
     got = float(res.get("durationSec") or 0.0)
     want = end - start
     res.update({"startSec": start, "endSec": end, "requestedSec": round(want, 3)})
     if got and abs(got - want) > max(1.0, want * 0.1):
         res["warning"] = f"The clip is {got:.1f} s long; {want:.1f} s was requested. Check the in and out points."
     return res
+
+
+def _clip_by_trim(url: str, start: float, end: float, out_dir: Path, max_height: int, max_bytes: int,
+                  report: Callable[[float, str], None]) -> dict[str, Any]:
+    full_dir = out_dir / ".vibe-full"
+    if full_dir.exists():
+        shutil.rmtree(full_dir, ignore_errors=True)
+    try:
+        meta = _ytdlp_run([*_ytdlp_common(max_bytes, max_height, full_dir), url], full_dir,
+                          lambda pct, label: report(pct * 0.85, label))
+        full = _ytdlp_result(meta, full_dir, url)
+        src = Path(full["path"])
+        total = float(full.get("durationSec") or 0.0)
+        if total and start >= total:
+            raise EngineError(f"The clip starts at {start:.1f} s but the video is {total:.1f} s long")
+        report(88, "Trimming the clip")
+        out = unique_path(out_dir, safe_name(f"{src.stem} {start:.0f}-{end:.0f}s.mp4"))
+        args = ["-ss", f"{start:.3f}", "-i", str(src), "-t", f"{end - start:.3f}", "-map", "0:v:0?", "-map", "0:a:0?"]
+        if full.get("hasVideo"):
+            args += video_encoder_args(int(full.get("width") or 1280), int(full.get("height") or 720),
+                                       float(full.get("fps") or 30.0))
+        if full.get("hasAudio"):
+            args += audio_encoder_args("192k")
+        ffmpeg([*args, "-movflags", "+faststart", str(out)])
+    finally:
+        shutil.rmtree(full_dir, ignore_errors=True)
+    info = probe_asset(out)
+    return {**info, **{k: full[k] for k in ("sourceUrl", "via", "title", "uploader", "license", "needsReview", "rightsNote")},
+            "trimmedLocally": True}
 
 
 # --------------------------------------------------------------------------- web capture
@@ -780,16 +821,30 @@ def commons_search(query: str, limit: int = 12, kind: str = "photo", thumb_width
     limit = max(1, min(int(limit), 50))
     search = f"{q} filetype:bitmap" if kind == "photo" else q
     api = os.environ.get("VIBE_COMMONS_API", COMMONS_API)
-    data = get_json(api, {
+    params = {
         "action": "query", "format": "json", "formatversion": "2", "generator": "search", "gsrsearch": search,
         "gsrnamespace": "6", "gsrlimit": str(limit), "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
         "iiurlwidth": str(thumb_width), "iiextmetadatafilter": _EXTMETA, "maxlag": "5",
-    })
-    if isinstance(data, dict) and data.get("error"):
-        raise EngineError(f"Wikimedia Commons error: {data['error'].get('info', 'unknown')}")
+    }
+    data = _commons_query(api, params)
     pages = sorted((data.get("query") or {}).get("pages") or [], key=lambda p: p.get("index", 0))
     results = [e for e in (commons_entry(p) for p in pages) if e]
     return {"query": q, "count": len(results), "results": results, "source": "Wikimedia Commons"}
+
+
+def _commons_query(api: str, params: dict[str, Any], tries: int = 3) -> dict[str, Any]:
+    """Query the Commons API, waiting and retrying when it reports lag or a busy search backend."""
+    for attempt in range(tries):
+        data = get_json(api, params)
+        err = data.get("error") if isinstance(data, dict) else None
+        if not err:
+            return data
+        info = str(err.get("info", "unknown"))
+        if attempt + 1 < tries and (err.get("code") == "maxlag" or "busy" in info.lower() or "try again" in info.lower()):
+            time.sleep(float(os.environ.get("VIBE_COMMONS_RETRY_SEC", "2")) * (attempt + 1))
+            continue
+        raise EngineError(f"Wikimedia Commons error: {info}")
+    raise EngineError("Wikimedia Commons is busy. Try again in a minute.")
 
 
 def commons_title(value: str) -> str:
@@ -817,7 +872,7 @@ def commons_download(value: str, out_dir: Path, max_width: int | None = 3840) ->
               "iiprop": "url|size|mime|extmetadata", "iiextmetadatafilter": _EXTMETA, "maxlag": "5"}
     if max_width:
         params["iiurlwidth"] = str(int(max_width))
-    data = get_json(api, params)
+    data = _commons_query(api, params)
     pages = (data.get("query") or {}).get("pages") or []
     if not pages or pages[0].get("missing") or not pages[0].get("imageinfo"):
         raise EngineError(f"{title} was not found on Wikimedia Commons")

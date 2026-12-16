@@ -265,6 +265,11 @@ def export_premiere_xml(cut: dict[str, Any], source: Path, out: Path, name: str 
     rate = _fps_fraction(info.get("fps") or 30.0, info.get("fpsRational")) if has_v else Fraction(30)
     available = _frames(info.get("videoDuration") or info["durationSec"], rate, "ceil") if has_v \
         else _frames(info["durationSec"], rate, "floor")
+    ranges = cut.get("cutRanges") if isinstance(cut, dict) else None
+    if not isinstance(ranges, list) or not all(isinstance(r, dict) and {"srcStart", "srcEnd", "kept"} <= r.keys()
+                                               for r in ranges):
+        raise EngineError("The cut file needs cutRanges with srcStart, srcEnd and kept, like the cut_result.json "
+                          "a first cut writes")
     kept = kept_ranges(cut)
     if not kept:
         raise EngineError("Keep at least one range before exporting a timeline")

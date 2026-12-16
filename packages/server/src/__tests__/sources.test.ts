@@ -301,6 +301,16 @@ describe("watch folder", () => {
     await startWatchService({ paths, store: ctx.store, library: ctx.library }, 100);
     await until(async () => (await count()) === 2);
 
+    // Manual scans while the watcher runs share its state and lock, so a file is still imported once.
+    const scan = async () => json<{ imported: string[]; status: { running: boolean } }>(
+      await send("POST", `/api/projects/${projectId}/watch-folder`, { action: "scan" }));
+    copyFileSync(wav, path.join(folder, "raced.wav"));
+    const raced = await Promise.all([scan(), scan()]);
+    assert.ok(raced.every((r) => r.status.running), "scan reports the running watcher");
+    await until(async () => (await count()) === 3);
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(await count(), 3, "imported once despite concurrent scans");
+
     const cleared = await json<{ config: unknown; running: boolean }>(await send("POST", `/api/projects/${projectId}/watch-folder`, { action: "clear" }));
     assert.equal(cleared.config, null);
     assert.equal(cleared.running, false);

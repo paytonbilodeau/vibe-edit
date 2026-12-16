@@ -11,6 +11,18 @@ const PARTIAL = /\.(part|crdownload|download|tmp|partial|ytdl)$/i;
 const SIDE = "watch-folder.json";
 const MAX_ERRORS = 20;
 
+/** Scans of one project run one at a time, so the poller and a manual scan never import a file twice. */
+const scanLocks = new Map<string, Promise<unknown>>();
+
+function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const next = (scanLocks.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);
+  scanLocks.set(key, next);
+  next.finally(() => {
+    if (scanLocks.get(key) === next) scanLocks.delete(key);
+  }).catch(() => undefined);
+  return next;
+}
+
 interface Seen {
   size: number;
   mtimeMs: number;
@@ -102,7 +114,7 @@ export class WatchService {
     if (s.busy) return [];
     s.busy = true;
     try {
-      return await scanFolder(this.wf, id, s);
+      return await serialized(this.wf.store.dir(id), () => scanFolder(this.wf, id, s));
     } catch (err) {
       pushError(s, err);
       return [];
@@ -113,6 +125,18 @@ export class WatchService {
 
   async status(id: string): Promise<WatchStatus> {
     return watchStatus(this.wf, id, this.live.get(id), this.intervalMs, this.isRunning(id));
+  }
+
+  /** Scan now on the running watcher's own state, then once more after a short wait for files still settling. */
+  async scanNow(id: string, settleMs: number): Promise<{ imported: string[]; status: WatchStatus }> {
+    const s = this.state(id);
+    const key = this.wf.store.dir(id);
+    const imported = await serialized(key, () => scanFolder(this.wf, id, s));
+    if (s.pending.size) {
+      await new Promise((r) => setTimeout(r, settleMs));
+      imported.push(...(await serialized(key, () => scanFolder(this.wf, id, s))));
+    }
+    return { imported, status: await this.status(id) };
   }
 }
 
@@ -217,10 +241,15 @@ export async function baselineFolder(wf: Ctx, id: string, folder: string): Promi
 
 /** Two scans a short time apart, for callers without a running server (the CLI, tests). */
 export async function scanNow(wf: Ctx, id: string, settleMs = 1200): Promise<{ imported: string[]; status: WatchStatus }> {
+  const svc = services.get(wf.store);
+  if (svc?.isRunning(id)) return svc.scanNow(id, settleMs);
   const s: Live = { busy: false, pending: new Map(), lastScanAt: null, folderMissing: false, errors: [] };
-  await scanFolder(wf, id, s);
-  if (s.pending.size) await new Promise((r) => setTimeout(r, settleMs));
-  const imported = s.pending.size ? await scanFolder(wf, id, s) : [];
+  const key = wf.store.dir(id);
+  const imported = await serialized(key, () => scanFolder(wf, id, s));
+  if (s.pending.size) {
+    await new Promise((r) => setTimeout(r, settleMs));
+    imported.push(...(await serialized(key, () => scanFolder(wf, id, s))));
+  }
   return { imported, status: await watchStatus(wf, id, s, 0, false) };
 }
 

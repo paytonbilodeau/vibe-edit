@@ -90,15 +90,19 @@ for the job to finish.
   image files are picked up; subfolders, hidden files and partial downloads (`.part`, `.crdownload`, `.tmp`)
   are skipped. A file is imported once its size and modified time are unchanged across two scans. What was
   imported is kept in `<project>/watch-folder.json`, so files added while the server was off are imported when
-  it starts. Folders are watched while `vibe-edit serve` runs; `scan` imports now without a server.
+  it starts. Folders are watched while `vibe-edit serve` runs; `scan` imports now, with or without a server,
+  and never imports a file the watcher is already taking.
 - **Web capture.** Uses Playwright or playwright-core (as `vibe-edit doctor` finds it), falling back to a local
   Chrome when Playwright's own browser is missing. Captures are limited to 8K (7680 x 4320 device pixels).
   A `.json` file next to the PNG records the URL, title and capture time.
 - **Free images.** Searches Wikimedia Commons through its public API. Downloads keep the license, artist and an
   attribution line, also written to `<file>.attribution.txt`. SVG files and images wider than `maxWidth`
-  download as Commons' own PNG or JPEG render.
+  download as Commons' own PNG or JPEG render. When Commons answers that search is busy, the request waits and
+  tries twice more.
 - **Clips.** `vibe_fetch_video_clip` downloads only the requested section (yt-dlp `--download-sections`, cut at
-  keyframes) and marks the asset for rights review.
+  keyframes) and marks the asset for rights review. If the section download fails inside FFmpeg (some FFmpeg
+  builds cannot open streaming links), it downloads the whole video, trims it locally, deletes the full file and
+  returns `trimmedLocally: true`.
 - **Narration.** Local engines first: macOS `say`, Piper (`.onnx` models in the `voices` folder of the Vibe Edit home), eSpeak NG, and
   Windows SAPI. Output is a 48 kHz, 24-bit mono WAV. ElevenLabs is used only when you pick
   `engine: "elevenlabs"` and `ELEVENLABS_API_KEY` is set in the environment; the key is never stored.

@@ -31,7 +31,7 @@ from engine.common import EngineError, ffmpeg, probe  # noqa: E402
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 HAVE_NODE = bool(shutil.which("node"))
-QUIET = mock.patch.multiple(sources, progress=lambda *a, **k: None)
+QUIET = mock.patch.multiple(sources, progress=lambda *a, **k: None, log=lambda *a, **k: None)
 
 
 def make_clip(path: Path, seconds: float = 3.0, size: str = "160x90", rate: str = "30", stereo: bool = True) -> Path:
@@ -288,6 +288,10 @@ if "unavailable" in url:
     sys.exit(1)
 tmpl = args[args.index("-o") + 1]
 dest = tmpl.replace("%(title).80B", "Demo Talk").replace("%(id)s", "abc123").replace("%(ext)s", "mp4")
+if "sectionfail" in url and "--download-sections" in args:
+    open(dest, "wb").write(b"partial")
+    print("ERROR: ffmpeg exited with code 251", flush=True)
+    sys.exit(1)
 for pct in ("10.0%", "55.5%", "100.0%"):
     print("VIBE_PROGRESS " + pct, flush=True)
 shutil.copy(os.environ["FAKE_YTDLP_SRC"], dest)
@@ -357,6 +361,21 @@ class YtdlpTests(unittest.TestCase):
         with self.assertRaises(EngineError):
             sources.fetch_clip("https://vimeo.com/123", 0, 3600, self.out)
 
+    def test_clip_falls_back_to_local_trim(self) -> None:
+        with QUIET:
+            res = sources.fetch_clip("https://vimeo.com/sectionfail", 0.5, 2.0, self.out)
+        self.assertTrue(res["trimmedLocally"])
+        self.assertAlmostEqual(res["durationSec"], 1.5, delta=0.15)
+        self.assertTrue(res["needsReview"])
+        self.assertEqual(res["sourceUrl"], "https://vimeo.com/sectionfail")
+        self.assertNotIn("warning", res)
+        self.assertEqual([p.name for p in self.out.iterdir()], [Path(res["path"]).name],
+                         "the partial section file and the full download are removed")
+        a = self.args()
+        self.assertNotIn("--download-sections", a, "the second call downloads the whole video")
+        with QUIET, self.assertRaisesRegex(EngineError, "starts at 9.0 s"):
+            sources.fetch_clip("https://vimeo.com/sectionfail", 9, 10, self.out)
+
     def test_failure_message(self) -> None:
         with QUIET, self.assertRaisesRegex(EngineError, "Video unavailable"):
             sources.ytdlp_download("https://vimeo.com/unavailable", self.out, report=lambda *a: None)
@@ -391,9 +410,16 @@ class CommonsTests(unittest.TestCase):
         cls.tmp = Path(tempfile.mkdtemp(prefix="vibe-commons-test-"))
         png = make_png(cls.tmp / "h.png").read_bytes()
 
+        cls.busy = 0
+
         def api(h: BaseHTTPRequestHandler) -> None:
             q = parse_qs(urlparse(h.path).query)
             base = cls.server.url
+            if cls.busy > 0:
+                cls.busy -= 1
+                send(h, json.dumps({"error": {"code": "search-error", "info": "Search is currently too busy. "
+                                              "Please try again later."}}).encode(), "application/json")
+                return
             if "generator" in q:
                 pages = [_commons_page("File:Second.png", 2, f"{base}/img/Second.png", f"{base}/img/thumb.png"),
                          _commons_page("File:Harbor.png", 1, f"{base}/img/Harbor.png", f"{base}/img/thumb.png"),
@@ -412,7 +438,8 @@ class CommonsTests(unittest.TestCase):
         cls.server = Server({"/w/api.php": api, "/img/Harbor.png": lambda h: send(h, png, "image/png"),
                              "/img/thumb.png": lambda h: send(h, png, "image/png"),
                              "/img/Logo.svg": lambda h: send(h, b"<svg/>", "image/svg+xml")})
-        cls.env = mock.patch.dict(os.environ, {"VIBE_COMMONS_API": cls.server.url + "/w/api.php"})
+        cls.env = mock.patch.dict(os.environ, {"VIBE_COMMONS_API": cls.server.url + "/w/api.php",
+                                               "VIBE_COMMONS_RETRY_SEC": "0.01"})
         cls.env.start()
 
     @classmethod
@@ -438,6 +465,15 @@ class CommonsTests(unittest.TestCase):
         self.assertEqual(self.server.requests[-1]["headers"]["User-Agent"], sources.USER_AGENT)
         sources.commons_search("logo", kind="any")
         self.assertEqual(self.server.requests[-1]["query"]["gsrsearch"], ["logo"])
+
+    def test_busy_search_retries(self) -> None:
+        type(self).busy = 2
+        res = sources.commons_search("harbor at night", limit=5)
+        self.assertEqual(len(res["results"]), 2, "two busy answers, then results")
+        type(self).busy = 5
+        with self.assertRaisesRegex(EngineError, "too busy"):
+            sources.commons_search("harbor at night", limit=5)
+        type(self).busy = 0
 
     def test_download_with_attribution(self) -> None:
         out = Path(tempfile.mkdtemp(dir=self.tmp))
@@ -859,6 +895,15 @@ class PremiereTests(unittest.TestCase):
         self.assertEqual(seq.findtext("rate/ntsc"), "TRUE")
         self.assertEqual(seq.findtext("rate/timebase"), "30")
         self.assertEqual(len(seq.findall("media/audio/track")), 1)
+
+    def test_bad_cut_file(self) -> None:
+        out = self.tmp / "bad.xml"
+        for bad in ({"cutRanges": [{"start": 0, "end": 2, "kept": True}]}, {"segments": []}, []):
+            with self.assertRaisesRegex(EngineError, "cutRanges with srcStart"):
+                deliver.export_premiere_xml(bad, self.stereo, out)
+        with self.assertRaisesRegex(EngineError, "Keep at least one range"):
+            deliver.export_premiere_xml({"cutRanges": [{"srcStart": 0, "srcEnd": 2, "kept": False}]}, self.stereo, out)
+        self.assertFalse(out.exists())
 
     def test_audio_only(self) -> None:
         res, root = self.export(self.wav)
