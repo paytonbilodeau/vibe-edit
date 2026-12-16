@@ -1,3 +1,4 @@
+import { mediaTool } from "./toolchain.js";
 import { spawn } from "node:child_process";
 import { createReadStream, promises as fs } from "node:fs";
 import path from "node:path";
@@ -172,7 +173,7 @@ export function timelineRate(nominal: string, average: string): number {
 export async function probeMedia(file: string): Promise<MediaInfo> {
   // A file macOS keeps behind Files and Folders permission fails here in under 2 s with the fix, not in a probe timeout.
   await assertReadable(file);
-  const out = await run(process.env.VIBE_FFPROBE ?? "ffprobe", [
+  const out = await run(mediaTool("ffprobe"), [
     "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file,
   ]);
   const data = JSON.parse(out) as { format?: { duration?: string }; streams?: Array<Record<string, string | number>> };
@@ -203,7 +204,7 @@ export async function extractWaveform(file: string, buckets = 1000): Promise<Wav
   const perBucket = Math.max(1, Math.ceil(total / buckets));
   const peaks = new Array<number>(buckets).fill(0);
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(process.env.VIBE_FFMPEG ?? "ffmpeg", [
+    const child = spawn(mediaTool("ffmpeg"), [
       "-hide_banner", "-nostdin", "-i", file, "-vn", "-ac", "1", "-ar", String(sampleRate), "-f", "s16le", "-",
     ]);
     let timedOut = false;

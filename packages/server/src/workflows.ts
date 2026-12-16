@@ -1,3 +1,4 @@
+import { mediaTool } from "./toolchain.js";
 import { keptRangeForWord, MIN_WORD_OVERLAP_SEC, notesForVersion } from "@vibe-edit/shared";
 import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
 import { pipeline } from "node:stream/promises";
@@ -664,7 +665,7 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
 async function runEngineStill(video: string, at: number, out: string): Promise<void> {
   const { spawn } = await import("node:child_process");
   await new Promise<void>((resolve, reject) => {
-    const c = spawn(process.env.VIBE_FFMPEG ?? "ffmpeg", ["-hide_banner", "-y", "-ss", at.toFixed(3), "-i", video, "-frames:v", "1", "-q:v", "3", out]);
+    const c = spawn(mediaTool("ffmpeg"), ["-hide_banner", "-y", "-ss", at.toFixed(3), "-i", video, "-frames:v", "1", "-q:v", "3", out]);
     c.on("error", reject);
     c.on("close", (code) => (code === 0 ? resolve() : reject(new Error("still failed"))));
   });

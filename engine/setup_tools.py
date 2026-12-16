@@ -41,9 +41,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from engine.common import FULL_FFMPEG_DIRS, emit, log, progress
+from engine.common import FULL_FFMPEG_DIRS, app_data_path, emit, log, media_pins, progress
 
-APP_ID = "com.vibeeditors.vibeedit"
 SETUP_DOCS = "https://github.com/paytonbilodeau/vibe-edit/blob/main/docs/SETUP.md"
 STARTER_TEMPLATES = ("html", "threejs", "blender", "hyperframes", "remotion")
 PLATE_SECONDS = 3.0
@@ -243,15 +242,7 @@ class System:
 
 
 def app_data_dir(sx: System) -> str:
-    """Matches the desktop shell's app_local_data_dir for identifier com.vibeeditors.vibeedit."""
-    override = sx.env.get("VIBE_EDIT_APP_DATA")
-    if override:
-        return override
-    if sx.os == "macos":
-        return sx.join(sx.home, "Library", "Application Support", APP_ID)
-    if sx.os == "windows":
-        return sx.join(sx.env.get("LOCALAPPDATA") or sx.join(sx.home, "AppData", "Local"), APP_ID)
-    return sx.join(sx.env.get("XDG_DATA_HOME") or sx.join(sx.home, ".local", "share"), APP_ID)
+    return app_data_path(sx.os, sx.home, sx.env)
 
 
 def python_env_dir(sx: System) -> str:
@@ -774,7 +765,7 @@ HW_FAMILIES = [
 
 
 def detect_encoders(sx: System) -> list[dict[str, Any]]:
-    ffmpeg = sx.which("ffmpeg")
+    ffmpeg = _full_ffmpeg(sx, "ffmpeg") or sx.which("ffmpeg")
     families = [f for f in HW_FAMILIES if sx.os in f[3]]
     if not ffmpeg:
         return [{"id": fid, "name": name, "compiled": [], "usable": False, "usedByEngine": False,
@@ -809,7 +800,7 @@ def _detect_hw(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[st
     usable = [e["name"] for e in encs if e["usable"]]
     if usable:
         return found("ok", None, ", ".join(usable), "Hardware encoding works.")
-    if not sx.which("ffmpeg"):
+    if not (_full_ffmpeg(sx, "ffmpeg") or sx.which("ffmpeg")):
         return found("missing", detail="Install FFmpeg first.")
     return found("missing", None, None, "No working hardware encoder. Exports use libx264, which is slower but fine.")
 
@@ -955,10 +946,13 @@ CAPTION_FILTERS = ("ass", "subtitles", "drawtext")
 
 
 def _full_ffmpeg(sx: System, name: str) -> str | None:
-    """An explicit VIBE_FFMPEG/VIBE_FFPROBE, or Homebrew's keg-only ffmpeg-full."""
+    """An explicit override, the saved pair or the full Homebrew build."""
     explicit = sx.env.get("VIBE_" + name.upper())
     if explicit:
         return explicit
+    pinned = media_pins(app_data_dir(sx)).get(name)
+    if pinned:
+        return pinned
     if sx.os == "macos":
         for d in ("/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin"):
             p = sx.join(d, name)

@@ -147,6 +147,25 @@ def mac_system(**kw) -> FakeSystem:
 
 
 class MacDetectionTest(unittest.TestCase):
+    def test_saved_media_tools_in_engine_and_encoder_check(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            ff, fp = str(Path(root, "ffmpeg")), str(Path(root, "ffprobe"))
+            Path(ff).touch()
+            Path(fp).touch()
+            Path(root, "toolchain.json").write_text(json.dumps({"ffmpeg": ff, "ffprobe": fp}))
+            sx = mac_system(env={"VIBE_EDIT_APP_DATA": root})
+            st.detect_encoders(sx)
+            self.assertIn([ff, "-hide_banner", "-encoders"], sx.calls)
+            env = {**os.environ, "VIBE_EDIT_APP_DATA": root}
+            env.pop("VIBE_FFMPEG", None)
+            env.pop("VIBE_FFPROBE", None)
+            cmd = [sys.executable, "-c", "from engine.common import FFMPEG, FFPROBE; print(FFMPEG); print(FFPROBE)"]
+            self.assertEqual(subprocess.check_output(cmd, env=env, text=True).splitlines(), [ff, fp])
+            sx.env["VIBE_FFPROBE"] = "custom"
+            self.assertEqual(st._full_ffmpeg(sx, "ffprobe"), "custom")
+            Path(fp).unlink()
+            self.assertEqual(st.media_pins(root), {})
+
     def test_node_minimum(self) -> None:
         sx = mac_system()
         for version, status in (("22.5.9", "outdated"), ("22.6.0", "ok"), ("23.0.0", "ok")):

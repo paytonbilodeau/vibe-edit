@@ -11,17 +11,7 @@ import { startServer } from "./server.js";
 import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
 import { createCliApi } from "./connect.js";
 import { legacyHomeHint } from "./migrate.js";
-import { existsSync, statSync } from "node:fs";
-
-// Homebrew's plain ffmpeg has no libass/freetype, so captions and titles fail. Prefer the keg-only
-// ffmpeg-full when the user has not set VIBE_FFMPEG/VIBE_FFPROBE; the Python engine inherits this.
-for (const name of ["ffmpeg", "ffprobe"]) {
-  const key = `VIBE_${name.toUpperCase()}`;
-  if (process.env[key]) continue;
-  const hit = ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin"]
-    .map((d) => path.join(d, name)).find((p) => existsSync(p));
-  if (hit) process.env[key] = hit;
-}
+import { statSync } from "node:fs";
 
 const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + MCP tools)
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -12,17 +14,42 @@ import sys
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 # Homebrew's plain "ffmpeg" formula has no libass/freetype (no captions or titles); the keg-only
-# "ffmpeg-full" formula has them. Prefer an explicit VIBE_* path, then ffmpeg-full, then PATH.
+# "ffmpeg-full" formula has them. Prefer an explicit VIBE_* path, then the saved pair, ffmpeg-full and PATH.
 FULL_FFMPEG_DIRS = ("/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin")
+
+
+def app_data_path(platform: str, home: str, env: Mapping[str, str]) -> str:
+    """Match the desktop shell's local data folder, including a custom setup location."""
+    app_id = "com.vibeeditors.vibeedit"
+    if env.get("VIBE_EDIT_APP_DATA"):
+        return env["VIBE_EDIT_APP_DATA"]
+    if platform == "macos":
+        return posixpath.join(home, "Library", "Application Support", app_id)
+    if platform == "windows":
+        return ntpath.join(env.get("LOCALAPPDATA") or ntpath.join(home, "AppData", "Local"), app_id)
+    return posixpath.join(env.get("XDG_DATA_HOME") or posixpath.join(home, ".local", "share"), app_id)
+
+
+def media_pins(folder: str) -> dict[str, str]:
+    try:
+        data = json.loads((Path(folder) / "toolchain.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict) and all(isinstance(data.get(k), str) and os.path.isfile(data[k])
+                                          for k in ("ffmpeg", "ffprobe")):
+            return {k: data[k] for k in ("ffmpeg", "ffprobe")}
+    except (OSError, ValueError):
+        pass
+    return {}
 
 
 def _media_bin(name: str) -> str:
     explicit = os.environ.get("VIBE_" + name.upper())
     if explicit:
         return explicit
+    if name in _PINS:
+        return _PINS[name]
     for d in FULL_FFMPEG_DIRS:
         p = os.path.join(d, name)
         if os.access(p, os.X_OK):
@@ -30,6 +57,8 @@ def _media_bin(name: str) -> str:
     return name
 
 
+_PLATFORM = "macos" if sys.platform == "darwin" else "windows" if os.name == "nt" else "linux"
+_PINS = media_pins(app_data_path(_PLATFORM, str(Path.home()), os.environ))
 FFMPEG = _media_bin("ffmpeg")
 FFPROBE = _media_bin("ffprobe")
 

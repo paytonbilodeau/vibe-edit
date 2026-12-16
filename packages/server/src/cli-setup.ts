@@ -14,12 +14,7 @@ import {
   type ConnectClientResult, type ConnectManyResult, type SkillsInstallResult,
 } from "./setup-clients.js";
 import { CORE_SKILLS } from "./skills-install.js";
-import { pinMediaTools } from "./toolchain.js";
 import * as SW from "./wf-setup.js";
-
-// Every command (CLI, Studio server, MCP server, desktop app) loads this module before it runs anything, so the
-// FFmpeg that setup verified becomes the one doctor and every job use, whatever PATH the app was started with.
-pinMediaTools();
 
 /** Setup lane CLI: doctor, the one-command setup, installs, starters, AI client connections and skills. */
 

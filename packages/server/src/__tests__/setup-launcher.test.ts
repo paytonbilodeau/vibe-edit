@@ -322,6 +322,25 @@ describe("protected folders", () => {
 });
 
 describe("toolchain", () => {
+  test("CLI diagnostics run the saved pair even when PATH has another build", { skip: !posix }, () => {
+    const dir = mkdtempSync(path.join(tmp, "saved-tools-"));
+    const ffmpeg = path.join(dir, "ffmpeg"), ffprobe = path.join(dir, "ffprobe");
+    writeFileSync(ffmpeg, "#!/bin/sh\necho 'ffmpeg version 9.8.7'\n", { mode: 0o755 });
+    writeFileSync(ffprobe, "#!/bin/sh\necho 'ffprobe version 9.8.6'\n", { mode: 0o755 });
+    writeFileSync(path.join(dir, "toolchain.json"), JSON.stringify({ ffmpeg, ffprobe }));
+    const env: NodeJS.ProcessEnv = { ...process.env, VIBE_EDIT_APP_DATA: dir, VIBE_EDIT_HOME: dir,
+      VIBE_EDIT_USER_HOME: dir, VIBE_EDIT_PORT: "4398", VIBE_EDIT_URL: "" };
+    delete env.VIBE_FFMPEG;
+    delete env.VIBE_FFPROBE;
+    const zip = path.join(dir, "report.zip");
+    const result = spawnSync(process.execPath, [paths.cliPath, "diagnose", "--out", zip, "--json"], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    const dump = spawnSync("python3", ["-c", "import sys,zipfile;print(zipfile.ZipFile(sys.argv[1]).read('tools.json').decode())", zip], { encoding: "utf8" });
+    const tools = JSON.parse(dump.stdout);
+    assert.equal(tools.ffmpeg, "ffmpeg version 9.8.7");
+    assert.equal(tools.ffprobe, "ffprobe version 9.8.6");
+  });
+
   test("the pinned FFmpeg fills unset variables, and replaces only its own choice after an install", () => {
     const appData = path.join(tmp, "appdata");
     mkdirSync(appData, { recursive: true });

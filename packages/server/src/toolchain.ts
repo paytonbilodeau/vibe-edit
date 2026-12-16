@@ -30,8 +30,8 @@ export function readToolchain(env: NodeJS.ProcessEnv = process.env): Toolchain |
   }
 }
 
-/** True when the user set VIBE_FFMPEG themselves before Vibe Edit started; setup never overrides that. */
-const userPinned = Boolean(process.env.VIBE_FFMPEG);
+const userFfmpeg = Boolean(process.env.VIBE_FFMPEG);
+const userFfprobe = Boolean(process.env.VIBE_FFPROBE);
 
 /**
  * Set VIBE_FFMPEG and VIBE_FFPROBE from the pinned toolchain when they are unset and the files still exist.
@@ -41,8 +41,22 @@ export function pinMediaTools(env: NodeJS.ProcessEnv = process.env, opts: { afte
   const tc = readToolchain(env);
   const out: { ffmpeg?: string; ffprobe?: string } = {};
   if (!tc?.ffmpeg || !tc.ffprobe || !existsSync(tc.ffmpeg) || !existsSync(tc.ffprobe)) return out;
-  const replace = opts.afterInstall && !(env === process.env && userPinned);
-  if (replace || !env.VIBE_FFMPEG) env.VIBE_FFMPEG = out.ffmpeg = tc.ffmpeg;
-  if (replace || !env.VIBE_FFPROBE) env.VIBE_FFPROBE = out.ffprobe = tc.ffprobe;
+  const replace = (explicit: boolean) => opts.afterInstall && !(env === process.env && explicit);
+  if (!env.VIBE_FFMPEG || replace(userFfmpeg)) env.VIBE_FFMPEG = out.ffmpeg = tc.ffmpeg;
+  if (!env.VIBE_FFPROBE || replace(userFfprobe)) env.VIBE_FFPROBE = out.ffprobe = tc.ffprobe;
   return out;
+}
+
+// Load the saved pair before any CLI, Studio or MCP probe. Python jobs inherit this choice.
+pinMediaTools();
+
+/** Match the engine's fallback on a first run, before setup has saved a pair. */
+export function mediaTool(name: "ffmpeg" | "ffprobe"): string {
+  const selected = process.env[`VIBE_${name.toUpperCase()}`];
+  if (selected) return selected;
+  for (const dir of ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin"]) {
+    const file = path.join(dir, name);
+    if (existsSync(file)) return file;
+  }
+  return name;
 }
