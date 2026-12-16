@@ -49,12 +49,13 @@ class EvenLevelsTest(unittest.TestCase):
             self.assertLess(res["after"]["rangeP10P90Db"], res["before"]["rangeP10P90Db"] - 3)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ChannelLayoutTest(unittest.TestCase):
     def test_mono_dialogue_stays_mono_in_two_clip_effects(self):
         from engine import video_ops
         self.assertEqual(video_ops._layout({"channels": 1}, {"channels": 1}), "mono")
         self.assertEqual(video_ops._layout({"channels": 1}, {"channels": 2}), "stereo")
+
+
+if __name__ == "__main__":
+    unittest.main()
