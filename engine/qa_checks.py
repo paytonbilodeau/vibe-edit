@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,7 +131,9 @@ def _frame_stats(path: Path, alpha: bool = False) -> list[dict[str, float]]:
     """Per-sample luma and chroma stats (about 2 samples a second), or alpha stats when alpha is True."""
     dur = probe(path)["durationSec"]
     rate = 2 if dur <= 120 else max(0.05, 240 / dur)
-    chain = f"fps={rate:.4f},scale=96:-2"
+    # Decode every frame of short clips. Longer clips always include the first frame.
+    sample = "" if dur <= 2 else f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{1 / rate:.6f})',"
+    chain = sample + "scale=96:-2"
     chain += ",format=yuva444p,alphaextract,format=gray,signalstats" if alpha else ",format=yuv444p,signalstats"
     proc = ffmpeg(["-i", str(path), "-vf", f"{chain},metadata=print:file=-", "-an", "-f", "null", "-"])
     frames: list[dict[str, float]] = []
@@ -177,9 +180,13 @@ def blank_problems(path: Path, source: Path | None = None, expect_audio: bool = 
         if has_alpha(info):
             # A plate is judged by its alpha: flat colour under changing alpha is normal.
             alpha = _frame_stats(path, alpha=True)
-            if alpha and max(f.get("YMAX", 0) for f in alpha) <= 1:
+            if not alpha:
+                out.append(f"{path.name}: no frames could be checked for transparency")
+            elif max(f.get("YMAX", 0) for f in alpha) <= 1:
                 out.append(f"{path.name}: every frame is fully transparent, so the plate shows nothing")
-        elif _flat(stats := _frame_stats(path)) and not (src and src["hasVideo"] and _flat(_frame_stats(Path(source)))):
+        elif not (stats := _frame_stats(path)):
+            out.append(f"{path.name}: no picture frames could be checked")
+        elif _flat(stats) and not (src and src["hasVideo"] and _flat(_frame_stats(Path(source)))):
             luma = stats[0].get("YAVG", 0)
             what = "black" if luma < 20 else "one flat colour"
             out.append(f"{path.name}: the picture is {what} for the whole video")
@@ -203,16 +210,26 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
     loud_ok = True
     if check_loudness and info["hasAudio"]:
         m = measure_loudness(path)
-        audio = {"integratedLufs": round(m["integratedLufs"], 2), "truePeakDbtp": round(m["truePeakDbtp"], 2),
+        lufs, peak = m["integratedLufs"], m["truePeakDbtp"]
+        audio = {"integratedLufs": round(lufs, 2) if math.isfinite(lufs) else None,
+                 "truePeakDbtp": round(peak, 2) if math.isfinite(peak) else None,
                  "sampleRate": info.get("sampleRate", 0), "channels": info.get("channels", 0),
                  "profile": mic, "denoiser": denoiser}
-        lufs_ok = abs(m["integratedLufs"] - target) <= 1.0
-        peak_ok = m["truePeakDbtp"] <= -1.0
-        loud_ok = lufs_ok and peak_ok
-        if not lufs_ok:
-            notes.append(f"loudness {m['integratedLufs']:.1f} LUFS misses the {target:.0f} LUFS target (+/-1 LU)")
-        if not peak_ok:
-            notes.append(f"true peak {m['truePeakDbtp']:.1f} dBTP is above -1 dBTP")
+        if not math.isfinite(lufs) or not math.isfinite(peak):
+            silent = peak_db(path) <= SILENT_DB
+            short = info.get("audioDuration", 0) < 0.4
+            reason = ("the track is silent" if silent else "the clip is too short for integrated loudness"
+                      if short else "the audio level could not be measured")
+            audio["unavailableReason"] = reason
+            # The blank check below still flags silence when the input had sound.
+            loud_ok = silent
+            notes.append("Silent track. No loudness to measure." if silent else f"loudness unavailable because {reason}")
+        elif abs(lufs - target) > 1.0:
+            loud_ok = False
+            notes.append(f"loudness {lufs:.1f} LUFS misses the {target:.0f} LUFS target (+/-1 LU)")
+        if math.isfinite(peak) and peak > -1.0:
+            loud_ok = False
+            notes.append(f"true peak {peak:.1f} dBTP is above -1 dBTP")
     platform = str((layout or {}).get("platform") or "all")
     safe = safe_zone_violations((layout or {}).get("boxes", []), info.get("width", 0), info.get("height", 0),
                                 platform if platform in SAFE_ZONE_ROWS else "all")

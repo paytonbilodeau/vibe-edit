@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -238,10 +239,30 @@ def extract_wav(src: str | Path, dst: str | Path, sr: int = 24000, af: str | Non
     return Path(dst)
 
 
+def strict_json(data: Any, *, indent: int | None = None) -> str:
+    """Keep missing measurements explicit without changing the values used for calculations."""
+    reasons: dict[str, str] = {}
+
+    def clean(value: Any, key: str) -> Any:
+        if isinstance(value, float) and not math.isfinite(value):
+            reasons[key] = "No finite measurement was available."
+            return None
+        if isinstance(value, dict):
+            return {k: clean(v, f"{key}.{k}" if key else str(k)) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [clean(v, f"{key}[{i}]") for i, v in enumerate(value)]
+        return value
+
+    result = clean(data, "")
+    if reasons and isinstance(result, dict):
+        result["measurementReasons"] = reasons
+    return json.dumps(result, indent=indent, allow_nan=False)
+
+
 def write_json(path: str | Path, data: Any) -> None:
-    Path(path).write_text(json.dumps(data, indent=2))
+    Path(path).write_text(strict_json(data, indent=2))
 
 
 def emit(data: Any) -> None:
     """Final machine-readable result on stdout."""
-    print(json.dumps(data))
+    print(strict_json(data))

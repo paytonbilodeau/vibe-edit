@@ -931,12 +931,12 @@ def export_edl(cut: dict[str, Any], source: Path, out: Path, name: str = "Vibe E
     return {"outputPath": str(out), "format": "edl", "clips": len(kept)}
 
 
-def export_wav_stem(source: Path, out: Path, channels: str = "mono") -> dict[str, Any]:
-    """48 kHz 24-bit WAV of the version's sound: mono by default (single-mic speech), stereo on request."""
-    n = 2 if channels == "stereo" else 1
+def export_wav_stem(source: Path, out: Path, channels: str | None = None) -> dict[str, Any]:
+    """Keep the source channel layout unless the caller requests a conversion."""
+    override = ["-ac", "2" if channels == "stereo" else "1"] if channels else []
     out.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg(["-i", str(source), "-vn", "-ac", str(n), "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
-    return {"outputPath": str(out), "format": "wav_stem", "sampleRate": 48000, "channels": n}
+    ffmpeg(["-i", str(source), "-vn", *override, "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
+    return {"outputPath": str(out), "format": "wav_stem", "sampleRate": 48000, "channels": probe(out)["channels"]}
 
 
 def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, Any]:
@@ -978,7 +978,7 @@ def main() -> None:
     e.add_argument("--source", help="source video (fcpxml, otio, edl, wav_stem)")
     e.add_argument("--scenes", help="scenes.json (cutaways for fcpxml; plates)")
     e.add_argument("--fps", type=float, default=30.0)
-    e.add_argument("--channels", choices=["mono", "stereo"], default="mono", help="wav_stem channels")
+    e.add_argument("--channels", choices=["mono", "stereo"], help="WAV channels (default: keep source layout)")
     e.add_argument("--out", required=True)
 
     hg = sub.add_parser("html-graphic")

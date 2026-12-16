@@ -84,7 +84,7 @@ export function runEngine<T = unknown>(
       try {
         resolve(JSON.parse(last) as T);
       } catch {
-        reject(new Error(`engine.${module} returned no JSON result`));
+        reject(new Error(`engine.${module} returned ${last ? "invalid JSON" : "no JSON result"}. Check the engine output and retry.`));
       }
     });
   });
