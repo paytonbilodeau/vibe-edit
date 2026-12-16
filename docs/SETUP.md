@@ -8,7 +8,10 @@ Vibe Edit checks, installs and connects everything an AI needs to edit video on 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.sh | sh
    ```
-   It stops with the exact command to run when Git, Node.js 20+, Python 3.10+, FFmpeg or ffprobe is missing. On Windows run `scripts/install.ps1`.
+   It stops with the exact command to run when Git, Node.js 22.6 or newer, Python 3.10 or newer, FFmpeg or ffprobe is missing. Python 3.10 is only needed to start; setup builds its own Python 3.12 or 3.11 environment. On Windows run this in PowerShell:
+   ```powershell
+   irm https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.ps1 | iex
+   ```
 2. **Set up and connect your AI.** One command does the rest:
    ```bash
    vibe-edit setup            # shows the plan and asks before it changes anything
@@ -21,7 +24,7 @@ Vibe Edit checks, installs and connects everything an AI needs to edit video on 
 `vibe-edit setup-prompt` prints these steps as a prompt for any AI that has a terminal.
 
 ```bash
-vibe-edit doctor                  # status, version and what each tool unlocks; names the one fix when not ready
+vibe-edit doctor                  # status, version and what each tool is for; names the one fix when not ready
 vibe-edit doctor --json           # the complete report for scripts and agents
 vibe-edit setup recommended       # dry run of the core set only
 vibe-edit setup-mcp               # connect every AI app found here, and print a generic MCP entry
@@ -64,7 +67,7 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 
 ### Core
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `ffmpeg` | Every cut, master, grade and export. | brew `ffmpeg`, winget `Gyan.FFmpeg`, apt `ffmpeg` |
 | `ffprobe` | Durations, frame rates and streams, so cuts land on exact frames. | ships with FFmpeg |
@@ -98,7 +101,7 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 
 ### Speech and audio
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `mlx-whisper` | Fast local transcription on Apple Silicon. The cut engine tries it first. | pip `mlx-whisper` (macOS arm64 only) |
 | `faster-whisper` | Local transcription on any CPU or NVIDIA GPU. | pip `faster-whisper` |
@@ -111,7 +114,7 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 
 ### Motion and 3D
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `hyperframes` | Deterministic HTML and GSAP videos, and the HyperFrames starter. Needs Node.js 22.19 or newer. | npm `hyperframes` |
 | `remotion` | React motion graphics rendered to ProRes 4444 alpha. The Remotion starter installs its own copy. | npm `@remotion/cli` |
@@ -129,7 +132,7 @@ Agent skills for these tools are listed with each row:
 
 ### Framing and sources
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `opencv` | Face detection that keeps eyes on the third line in punch-ins and 9:16 crops. | pip `opencv-python-headless` |
 | `mediapipe` | Face and pose landmarks for tracking reframes and gesture-timed graphics. | pip `mediapipe` |
@@ -196,7 +199,7 @@ Every entry runs the same small launcher instead of naming a Node binary:
 
 The Vibe Edit home is `~/Library/Application Support/Vibe Edit` on macOS, `%LOCALAPPDATA%\Vibe Edit` on Windows and `~/.local/share/vibe-edit` on Linux (`VIBE_EDIT_HOME` moves it). On Windows the entry is `cmd /d /c <home>\bin\vibe-edit.cmd mcp`.
 
-The launcher looks for Node.js 20 or newer each time it starts: `VIBE_EDIT_NODE` if set, then the stable Homebrew links (`/opt/homebrew/bin/node`, `/usr/local/bin/node`), then `node` on PATH, then Volta, asdf, mise, fnm and nvm, then `/usr/bin/node`. A version that is too old is skipped. An entry that named a versioned folder such as a Homebrew Cellar path broke as soon as Node was upgraded; the launcher does not. `vibe-edit launcher` writes or refreshes it, and the installer and setup do that for you.
+The launcher looks for Node.js 22.6 or newer each time it starts: `VIBE_EDIT_NODE` if set, then the stable Homebrew links (`/opt/homebrew/bin/node`, `/usr/local/bin/node`), then `node` on PATH, then Volta, asdf, mise, fnm and nvm, then `/usr/bin/node`. A version that is too old is skipped. An entry that named a versioned folder such as a Homebrew Cellar path broke as soon as Node was upgraded; the launcher does not. `vibe-edit launcher` writes or refreshes it, and the installer and setup do that for you.
 
 Any MCP client that is not listed below takes the same generic entry. `setup-mcp` prints it with the real path.
 
