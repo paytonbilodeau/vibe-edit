@@ -2,6 +2,27 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.1.0] - 2026-12-16
+
+### Check a graphic before rendering it
+- **Layout preview:** `vibe_render_html_graphic` takes `previewOnly: true` to capture a few sample frames in seconds without encoding the video (`checkTimes`, by default at 15%, 50% and 85% of the graphic). It reports content that overflows the frame, elements clipped at the edge, broken images, missing fonts, empty frames, and page or console errors, and saves a contact strip.
+- **On the real footage:** With `overSec`, the samples are placed over the project's video at that second, so placement can be checked against the shot before a full render. The motion and 3D skill now runs this preview first.
+- **Clean failures:** A failed or cancelled HTML or Blender render removes its partial output. The browser always closes and releases its video decoders, even when a render fails.
+
+### Transcription
+- **GPU when available:** faster-whisper uses a supported NVIDIA GPU when one is present and falls back to the CPU automatically if the GPU fails to start or fails mid-run. `VIBE_WHISPER_DEVICE` (`auto`, `cuda` or `cpu`) overrides the choice.
+- **whisper.cpp recovery:** Stale output is cleared before each run, and a crash is retried once on a single thread.
+
+### Frame-accurate transitions
+- Transitions, punch-ins, J and L cuts, multicam slices, edit-plan pieces and motion plates keep their frame rate and their last frame on FFmpeg 7.1. The rate is set after the last timestamp change, and scaling happens after the rate is set.
+
+### Safety and reliability
+- **Imported web files cannot run in Studio:** Imported HTML, SVG, XML and script files are served as downloads under a strict sandbox policy.
+- **Stopping stops everything:** On macOS and Linux, cancelling a job stops its whole process tree (FFmpeg, Chromium, Blender), not only the engine. Stopping `vibe-edit serve` cancels its running jobs, so no render keeps running after the server exits.
+- **Job history is written first:** A finished job is on disk in the job history before anything waiting on it continues.
+- Concurrent waveform requests for the same project share one decode.
+- The desktop app reads the server health check as JSON and waits up to 10 seconds for a cold start.
+
 ## [3.0.0] - 2026-12-16
 
 ### Cutting that keeps every word

@@ -107,6 +107,20 @@ describe("live attach", () => {
     }
   });
 
+  test("closing the server cancels its running jobs, so their engine processes stop with it", async () => {
+    const paths = homeFor("close-cancels");
+    const server = await startServer({ port: 0, paths, announce: false });
+    let aborted = false;
+    const job = server.ctx.jobs.start("project-1", "video_op", (jc) => new Promise<void>((resolve) => {
+      jc.signal.addEventListener("abort", () => { aborted = true; resolve(); }, { once: true });
+    }));
+    for (let i = 0; i < 50 && server.ctx.jobs.get(job.id)?.status !== "running"; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(server.ctx.jobs.get(job.id)?.status, "running");
+    await server.close();
+    assert.equal(aborted, true, "the job's abort signal fired");
+    assert.equal(server.ctx.jobs.get(job.id)?.status, "cancelled");
+  });
+
   test("auto-start runs the server for the given library, not the working folder", async () => {
     const paths = homeFor("live-start");
     const started = await startLiveServer(paths.home, { port: 0, env: { ...process.env, VIBE_EDIT_URL: "" } });
@@ -301,6 +315,20 @@ describe("diagnostics", () => {
     assert.ok(existsSync(path.join(paths.home, "logs", "jobs.jsonl")), "finished jobs are kept on disk");
     const bad = await app.request("/api/diagnostics", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ outPath: path.join(tmp, "x.txt") }) });
     assert.equal(bad.status, 400);
+  });
+
+  test("a finished job is in the history before its waiter resumes, and nothing writes after", async () => {
+    const paths = resolvePaths({ home: path.join(tmp, "hist", "home"), userHome: path.join(tmp, "hist") });
+    const ctx = createContext(paths, 0);
+    createApp(ctx);
+    const job = ctx.jobs.start("project-1", "video_op", async () => undefined);
+    await ctx.jobs.wait(job.id);
+    const lines = readFileSync(path.join(paths.home, "logs", "jobs.jsonl"), "utf8").trim().split("\n");
+    assert.equal(JSON.parse(lines[lines.length - 1]).id, job.id);
+    // A library removed right after a job ends stays removed: no history write is still pending.
+    rmSync(paths.home, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(existsSync(paths.home), false);
   });
 
   test("a library outside the home folder and key-like settings are hidden", async () => {

@@ -83,6 +83,9 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
     close: async () => {
       clearInterval(watcher);
       clearInterval(heartbeat);
+      // Engine jobs run in their own process group, so a terminal Ctrl-C does not reach them.
+      // Cancel them here: the abort stops each job's whole process tree along with the server.
+      for (const j of ctx.jobs.list()) ctx.jobs.cancel(j.id);
       await stopHooks();
       ctx.jobs.off("job", onJob);
       ctx.store.off("project", onProject);

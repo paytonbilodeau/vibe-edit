@@ -28,7 +28,7 @@ Skills: vibe_list_skills and vibe_get_skill load step-by-step playbooks (dialogu
 
 /** Build the MCP server. Fast analysis calls return immediately; renders return a job id. */
 export function createMcpServer(api: VibeApi = new HttpVibeClient()): McpServer {
-  const server = new McpServer({ name: "vibe-edit", version: "3.0.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "vibe-edit", version: "3.1.0" }, { instructions: INSTRUCTIONS });
   for (const tool of TOOLS) {
     server.registerTool(
       tool.name,
