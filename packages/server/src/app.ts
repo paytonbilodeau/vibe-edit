@@ -50,6 +50,7 @@ export function createApp(ctx: AppContext): Hono {
   const { paths, store, library, jobs } = ctx;
   const app = new Hono();
   const wf: W.Ctx = { paths, store, library };
+  const waveformInFlight = new Map<string, Promise<Awaited<ReturnType<typeof extractWaveform>>>>();
 
   // Block cross-site state-changing requests from arbitrary browser tabs while allowing local Studio, Tauri, CLI, and MCP.
   app.use("/api/*", async (c, next) => {
@@ -250,10 +251,22 @@ export function createApp(ctx: AppContext): Hono {
     const key = v ? v.sha256 : "source";
     const cache = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
     if (cache[key]) return c.json(cache[key]);
-    const wave = await extractWaveform(file, 1000);
-    cache[key] = wave;
-    await store.writeSide(p.id, "waveforms.json", cache);
-    return c.json(wave);
+    const flightKey = `${p.id}:${key}`;
+    let pending = waveformInFlight.get(flightKey);
+    if (!pending) {
+      pending = extractWaveform(file, 1000)
+        .then(async (wave) => {
+          const latest = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
+          latest[key] = wave;
+          await store.writeSide(p.id, "waveforms.json", latest);
+          return wave;
+        })
+        .finally(() => {
+          waveformInFlight.delete(flightKey);
+        });
+      waveformInFlight.set(flightKey, pending);
+    }
+    return c.json(await pending);
   });
 
   // ------------------------------------------------------------------ cutting, review, mastering

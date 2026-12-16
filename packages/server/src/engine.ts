@@ -23,18 +23,35 @@ export function runEngine<T = unknown>(
       reject(new Error(`engine.${module} cancelled`));
       return;
     }
+    const detached = process.platform !== "win32";
     const child = spawn(paths.python, ["-m", `engine.${module}`, ...args], {
       cwd: paths.repoRoot,
       env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...env },
+      detached,
     });
     let stdout = "";
     let errTail: string[] = [];
     let buf = "";
     let cancelled = false;
+    const signalTree = (sig: NodeJS.Signals) => {
+      if (detached && child.pid) {
+        try {
+          process.kill(-child.pid, sig);
+          return;
+        } catch {
+          // Process group already exited; fall through to direct kill.
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        // Already exited.
+      }
+    };
     const onAbort = () => {
       cancelled = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+      signalTree("SIGTERM");
+      setTimeout(() => signalTree("SIGKILL"), 2000).unref();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));

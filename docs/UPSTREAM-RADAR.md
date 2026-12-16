@@ -1,21 +1,21 @@
 # Vibe Edit: Upstream Engine Radar
 
-Last verified sync: `2026-12-12 12:38 UTC` (automated weekly CI-gated check).
+Last verified sync: `2026-12-16 12:36 UTC` (automated weekly CI-gated check).
 
 Vibe Edit monitors leading open-source video editing and audio projects every week so new rendering improvements, SFX packs, and UX lessons flow into our roadmap cleanly without breaking `main`.
 
 | Repository | Role in Vibe Edit | Latest Release | Head Commit | Stars |
 | --- | --- | --- | --- | ---: |
-| [`heygen-com/hyperframes`](https://github.com/heygen-com/hyperframes) | Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry | `v0.10.38` | `c92a0ca758` | 98,918 |
-| [`Leonxlnx/earshot`](https://github.com/Leonxlnx/earshot) | MIT open-source SFX catalog for selective voice-safe accents | `v1.0.0` | `7a7f7c5c70` | 6,965 |
-| [`Rikorose/DeepFilterNet`](https://github.com/Rikorose/DeepFilterNet) | Free local Rust neural denoiser for 4-mic audio mastering | `v0.5.6` | `7b14b895fe` | 5,218 |
-| [`SYSTRAN/faster-whisper`](https://github.com/SYSTRAN/faster-whisper) | MIT fast local Whisper speech-to-text for word-level cut timing | `v1.2.1` | `6cb639e707` | 27,452 |
+| [`heygen-com/hyperframes`](https://github.com/heygen-com/hyperframes) | Apache-2.0 HTML/CSS/GSAP/Canvas deterministic video engine & registry | `v0.10.46` | `597613f0cf` | 107,833 |
+| [`Leonxlnx/earshot`](https://github.com/Leonxlnx/earshot) | MIT open-source SFX catalog for selective voice-safe accents | `v1.0.0` | `7a7f7c5c70` | 7,296 |
+| [`Rikorose/DeepFilterNet`](https://github.com/Rikorose/DeepFilterNet) | Free local Rust neural denoiser for 4-mic audio mastering | `v0.5.6` | `7b14b895fe` | 5,235 |
+| [`SYSTRAN/faster-whisper`](https://github.com/SYSTRAN/faster-whisper) | MIT fast local Whisper speech-to-text for word-level cut timing | `v1.2.1` | `6cb639e707` | 27,556 |
 
 ## Latest Upstream Highlights
 
-### `heygen-com/hyperframes` (`v0.10.38` · `c92a0ca758`)
-- **Latest default-branch commit:** perf(ci): run studio-server and cloud package tests in parallel test-server job (#10056)
-- **Release notes excerpt:** # HyperFrames v0.10.38 Released on 2026-12-12. Playing previews keep their cached copy when a clip file is rewritten, preventing sudden playback dropouts. Renders using full Chrome now verify static frames on one tab, an
+### `heygen-com/hyperframes` (`v0.10.46` · `597613f0cf`)
+- **Latest default-branch commit:** test(cli): time the lookup exit check on the CLI process's own clock (#10339)
+- **Release notes excerpt:** # HyperFrames v0.10.46 Released on 2026-12-15. Hidden capture pages now release off-screen video decoders, and large renders cap concurrent ffprobe checks so heavy timelines stay stable. CLI uploads report per-file and j
 - **License / compatibility check:** Apache-2.0 (safe to study / integrate under open-source terms)
 
 ### `Leonxlnx/earshot` (`v1.0.0` · `7a7f7c5c70`)
