@@ -33,3 +33,11 @@ test("a confirmed run prints its message and keeps the method and rebuild flags 
   assert.equal(installLines(dry, "ffmpeg", "package_manager", true).at(-1),
     "Run them with: vibe-edit setup ffmpeg --confirm --method package_manager --rebuild");
 });
+
+test("a dry run for a tool that already works prints that nothing would run", () => {
+  const res: InstallResult = {
+    ok: true, toolId: "opencv", dryRun: true, skipped: true, commandLines: [],
+    message: "OpenCV is already installed (4.10.0.84). Nothing would run.",
+  };
+  assert.deepEqual(installLines(res, "opencv", "auto", false), ["OpenCV is already installed (4.10.0.84). Nothing would run."]);
+});

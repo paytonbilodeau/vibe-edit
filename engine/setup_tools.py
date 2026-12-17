@@ -2056,6 +2056,15 @@ def execute_plan(sx: System, plan: dict[str, Any], on_line: Callable[[str], None
     return {"ok": True, "completedSteps": len(steps), "log": logs}
 
 
+def _state_changes_plan(sx: System, tool: dict[str, Any], method: str) -> bool:
+    """True when the tool's current state changes what a confirmed install runs: OpenCV, whose repair also
+    removes the build in place, and any tool whose repair plan differs from a plain install."""
+    if tool["id"] == "opencv":
+        return True
+    plain, fix = plan_for(sx, tool, method), plan_for(sx, tool, method, repair=True)
+    return {**plain, "action": None} != {**fix, "action": None}
+
+
 def verify_tool(tool_id: str, sx: System | None = None) -> dict[str, Any]:
     fresh = sx.fresh() if sx else System()
     tool = TOOL_BY_ID[tool_id]
@@ -2088,8 +2097,10 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
     if tool is None:
         return {"ok": False, "toolId": tool_id, "dryRun": not confirm, "commands": [], "commandLines": [],
                 "message": f"Unknown tool {tool_id}. Run vibe-edit doctor to see the tool ids."}
-    # The dry run checks the tool too, so it shows the same repair steps the confirmed run will take.
-    current = verify_tool(tool_id, sx)
+    # A dry run checks the tool only when its state changes the plan, so it shows the same steps the confirmed
+    # run will take without slow checks that cannot change them.
+    check = confirm or (not rebuild and _state_changes_plan(sx, tool, method))
+    current = verify_tool(tool_id, sx) if check else None
     repair = rebuild or bool(current and current["status"] in ("broken", "outdated", "inactive"))
     plan = plan_preview(plan_for(sx, tool, method, repair=repair))
     base = {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, **plan}
@@ -2099,12 +2110,15 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
             msg = f"Download from {plan['downloadUrl']}. " + msg
         return {**base, "ok": not confirm or bool(current and current["status"] == "ok"), "manual": True,
                 "message": msg, "tool": current}
+    if current and current["status"] == "ok" and method == "auto" and not rebuild:
+        done = f"{tool['name']} is already installed ({current.get('version')})."
+        if not confirm:
+            return {**base, "ok": True, "skipped": True, "tool": current, "steps": [], "commands": [],
+                    "commandLines": [], "message": f"{done} Nothing would run."}
+        return {**base, "ok": True, "dryRun": False, "skipped": True, "tool": current, "message": done}
     if not confirm:
         return {**base, "ok": True,
                 "message": "Dry run. Nothing was installed. Run again with confirm to execute these commands."}
-    if current and current["status"] == "ok" and method == "auto" and not rebuild:
-        return {**base, "ok": True, "dryRun": False, "skipped": True, "tool": current,
-                "message": f"{tool['name']} is already installed ({current.get('version')})."}
     raw_plan = plan_for(sx, tool, method, repair=repair)
     res = execute_plan(sx, raw_plan, runner=runner)
     _progress(95, f"Checking {tool['name']}")

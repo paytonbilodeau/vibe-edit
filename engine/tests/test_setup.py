@@ -490,6 +490,18 @@ class InstallFlowTest(unittest.TestCase):
         res = st.install("nope", sx=mac_system())
         self.assertFalse(res["ok"])
 
+    def test_dry_run_skips_checks_that_cannot_change_the_plan(self) -> None:
+        sx = mac_system()
+        sx.files.add(st.env_python(sx, st.python_env_dir(sx)))
+        seen: list[str] = []
+        sx.env_dists = lambda python: seen.append(python) or {}
+        for tid in ("hw-encoders", "blender", "imagemagick"):
+            res = st.install(tid, sx=sx)
+            self.assertTrue(res["dryRun"], res)
+            self.assertIsNone(res.get("tool"), res)
+        self.assertEqual(sx.calls, [], "no encoder test, version probe or Node check")
+        self.assertEqual(seen, [], "no managed Python check")
+
 
 @unittest.skipUnless(os.name == "posix", "process-group behaviour is POSIX")
 class StepRunnerTest(unittest.TestCase):
@@ -951,6 +963,19 @@ class PinAndFaceFramingTest(unittest.TestCase):
         res = st.install("opencv", confirm=True, sx=sx, runner=Never())
         self.assertTrue(res["skipped"])
         self.assertIn("already installed", res["message"])
+
+    def test_working_opencv_previews_already_installed(self) -> None:
+        managed = mac_with(dists={"mlx-whisper": "0.4.3", "opencv-python-headless": "4.10.0.84"})
+        managed.python_prefix = st.python_env_dir(managed)
+        managed.python_exe = st.env_python(managed, managed.python_prefix)
+        managed.outputs[(managed.python_exe, "-c", st.FACE_PROBE)] = (0, '{"ok": true, "version": "4.10.0"}')
+        for sx in (mac_with(dists={"mlx-whisper": "0.4.3", "opencv-python-headless": "4.10.0.84"}), managed):
+            dry = st.install("opencv", sx=sx)
+            self.assertTrue(dry["dryRun"])
+            self.assertTrue(dry["skipped"], dry)
+            self.assertEqual((dry["commands"], dry["commandLines"], dry["steps"]), ([], [], []))
+            self.assertIn("already installed", dry["message"])
+            self.assertIn([sx.python_exe, "-c", st.FACE_PROBE], sx.calls)
 
 
 class ManagedEnvTest(unittest.TestCase):
