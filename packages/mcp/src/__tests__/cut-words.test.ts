@@ -67,13 +67,33 @@ test("cut edits reply with what changed, not the whole project", async () => {
   }
 });
 
-test("a span cut snaps to the quiet between words unless told not to", async () => {
+test("a span cut keeps its times unless asked to snap, like the Studio and CLI", async () => {
   const api = new StubApi();
   const client = await connect(api);
   await client.callTool({ name: "vibe_cut_span", arguments: { projectId: "p1", srcStart: 38.967, srcEnd: 39, kept: false } });
-  assert.deepEqual(api.calls.at(-1)!.body, { srcStart: 38.967, srcEnd: 39, kept: false, snap: "words" });
+  assert.deepEqual(api.calls.at(-1)!.body, { srcStart: 38.967, srcEnd: 39, kept: false });
+  await client.callTool({ name: "vibe_cut_span", arguments: { projectId: "p1", srcStart: 1, srcEnd: 2, kept: false, snap: "words" } });
+  assert.deepEqual(api.calls.at(-1)!.body, { srcStart: 1, srcEnd: 2, kept: false, snap: "words" });
   await client.callTool({ name: "vibe_cut_span", arguments: { projectId: "p1", srcStart: 1, srcEnd: 2, kept: false, snap: "none" } });
   assert.deepEqual(api.calls.at(-1)!.body, { srcStart: 1, srcEnd: 2, kept: false, snap: "none" });
+});
+
+class PreviewApi extends StubApi {
+  override async request<T>(method: string, p: string, body?: unknown): Promise<T> {
+    await super.request(method, p, body);
+    return { cutRanges: Array.from({ length: 400 }, (_, i) => ({ id: `r${i}`, srcStart: i, srcEnd: i + 1, kept: true })),
+      pausesShortened: 3, removedSec: 1.2, applied: false, changed: [{ srcStart: 4, srcEnd: 4.4, now: "cut" }],
+      durationSec: { before: 400, after: 398.8 } } as T;
+  }
+}
+
+test("a tighten preview replies with the change, not every range", async () => {
+  const client = await connect(new PreviewApi());
+  const raw = text(await client.callTool({ name: "vibe_tighten_range", arguments: { projectId: "p1", apply: false } }));
+  const out = JSON.parse(raw) as Record<string, unknown>;
+  assert.equal(out.cutRanges, undefined);
+  assert.equal(out.pausesShortened, 3);
+  assert.ok(raw.length < 1000);
 });
 
 test("a take proposal can be rejected so every take stays", async () => {

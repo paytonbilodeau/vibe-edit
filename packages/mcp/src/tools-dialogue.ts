@@ -7,10 +7,10 @@ const read = (title: string) => ({ title, readOnlyHint: true, destructiveHint: f
 const write = (title: string) => ({ title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
 const post = (projectId: unknown, route: string) => `/api/projects/${enc(String(projectId))}/${route}`;
 const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
-/** Cut edits reply with what changed; the whole project stays one call away in vibe_get_project. */
+/** Cut edits reply with what changed; the whole project and every range stay one call away in vibe_get_project. */
 const short = (res: unknown) => {
-  if (!res || typeof res !== "object" || Array.isArray(res) || !("project" in res)) return res;
-  const { project: _project, ...rest } = res as Record<string, unknown>;
+  if (!res || typeof res !== "object" || Array.isArray(res)) return res;
+  const { project: _project, cutRanges: _ranges, ...rest } = res as Record<string, unknown>;
   return rest;
 };
 
@@ -37,17 +37,17 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_cut_span",
     description:
-      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. Edges land on whole frames; a span of one frame is fine, and times this tool reports can be passed back as they are. snap (default \"words\") puts each edge on the quietest frame between the words, measured in the sound: an edge inside a word moves to the gap beside it, and an edge already in quiet stays. snap:\"none\" keeps your times, for a cut inside a word. Replies with the spans that changed, the new length, problems near the cut and the next step. Saved as a pending cut edit.",
+      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. Edges land on whole frames; a span of one frame is fine, and times this tool reports can be passed back as they are. By default your times are kept (snap \"none\"), as in the Studio and CLI. snap:\"words\" puts each edge on the quietest frame between the words, measured in the sound: an edge inside a word moves to the gap beside it, an edge already in quiet stays, and a span that sits inside one gap keeps your times. To cut whole words, vibe_cut_words is simpler. Replies with the spans that changed, the new length, problems near the cut and the next step. Saved as a pending cut edit.",
     inputSchema: {
       projectId: id,
       srcStart: z.number().min(0),
       srcEnd: z.number().min(0),
       kept: z.boolean().describe("false cuts the span, true puts it back"),
-      snap: z.enum(["none", "words"]).optional().describe("words (default): edges on the quietest frame between words. none: exact times"),
+      snap: z.enum(["none", "words"]).optional().describe("none (default): your times, on whole frames. words: edges on the quietest frame between words"),
     },
     annotations: write("Cut or keep a span"),
     handler: async (api, a) =>
-      short(await api.request("POST", post(a.projectId, "cuts/span"), { srcStart: a.srcStart, srcEnd: a.srcEnd, kept: a.kept, snap: a.snap ?? "words" })),
+      short(await api.request("POST", post(a.projectId, "cuts/span"), compact({ srcStart: a.srcStart, srcEnd: a.srcEnd, kept: a.kept, snap: a.snap }))),
   },
   {
     name: "vibe_reject_take",

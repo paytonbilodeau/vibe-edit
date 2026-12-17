@@ -10,6 +10,7 @@ import { runEngine } from "./engine.js";
 import type { RouteDeps } from "./extensions.js";
 import { mustGet, workDir } from "./workflows.js";
 import { cutChange, rejectTakeInState, sameCut } from "./cut-span.js";
+import { changeReview } from "./cut-edges.js";
 
 /**
  * Dialogue and story tools on the current cut: pre-export review, tighten pauses in a range,
@@ -80,10 +81,12 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     if (b.maxPauseSec !== undefined) args.push("--max-pause", String(b.maxPauseSec));
     const res = await runEngine<{ cutRanges: CutRange[]; pausesShortened: number; removedSec: number }>(ctx.paths, "cut_engine", args);
     const apply = b.apply ?? true;
-    if (!apply || !res.pausesShortened) return c.json({ ...res, applied: false });
+    // The preview keeps the proposed ranges for the Studio and adds the same short diff an applied edit has.
+    if (!apply || !res.pausesShortened) return c.json({ ...res, applied: false, ...cutChange(p.cutRanges, res.cutRanges, p.sourceFps) });
     const project = await savePending(deps, id, res.cutRanges,
       `Tightened ${res.pausesShortened} pause(s) between ${b.startSec ?? 0}s and ${b.endSec ?? "end"}s (-${res.removedSec}s)`);
-    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, applied: true, ...cutChange(p.cutRanges, project.cutRanges, project.sourceFps), project });
+    const change = cutChange(p.cutRanges, project.cutRanges, project.sourceFps);
+    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, applied: true, ...change, ...changeReview(project, change.changed), project });
   });
 
   app.post("/api/projects/:id/story/fit", async (c) => {
@@ -102,7 +105,8 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const project = await savePending(deps, id, res.cutRanges,
       `Fit to ${b.targetSec}s: dropped ${res.drops.length} sentence(s), ${res.currentSec}s -> ${res.predictedSec}s`);
     const { cutRanges: _saved, ...rest } = res;
-    return c.json({ ...rest, applied: true, ...cutChange(p.cutRanges, project.cutRanges, project.sourceFps), project });
+    const change = cutChange(p.cutRanges, project.cutRanges, project.sourceFps);
+    return c.json({ ...rest, applied: true, ...change, ...changeReview(project, change.changed), project });
   });
 
   app.post("/api/projects/:id/story/hooks", async (c) => {

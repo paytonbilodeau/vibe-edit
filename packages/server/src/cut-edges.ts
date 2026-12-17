@@ -109,10 +109,7 @@ export function cutSummary(
       })),
     ...sliversNear(after.cutRanges, applied.srcStart, applied.srcEnd),
   ];
-  const locked = after.versions.some((v) => v.stage === "locked_master");
-  const nextStep = locked
-    ? "Render with vibe_apply_cut_feedback, then run vibe_lock_cut_and_master again: the final uses the locked master, which no longer matches this cut."
-    : "Render with vibe_apply_cut_feedback when the edits are done, or check the whole cut first with vibe_review_cut.";
+  const nextStep = pendingNextStep(after);
   return {
     span: {
       srcStart: s.sec,
@@ -128,6 +125,21 @@ export function cutSummary(
   };
 }
 
+
+/** What to do after a pending cut edit: render it, and lock again when a locked master exists. */
+export function pendingNextStep(after: ProjectState): string {
+  return after.versions.some((v) => v.stage === "locked_master")
+    ? "Render with vibe_apply_cut_feedback, then run vibe_lock_cut_and_master again: the final uses the locked master, which no longer matches this cut."
+    : "Render with vibe_apply_cut_feedback when the edits are done, or check the whole cut first with vibe_review_cut.";
+}
+
+/** Review items and the next step for an edit that changed several spans (tighten, fit). */
+export function changeReview(after: ProjectState, changed: Array<{ srcStart: number; srcEnd: number }>) {
+  const review = changed.length
+    ? sliversNear(after.cutRanges, Math.min(...changed.map((c) => c.srcStart)), Math.max(...changed.map((c) => c.srcEnd)))
+    : [];
+  return { review, nextStep: pendingNextStep(after) };
+}
 
 /** Source bounds of a cut. */
 export function cutBounds(ranges: CutRange[]): { lo: number; hi: number } {

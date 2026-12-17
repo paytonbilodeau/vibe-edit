@@ -351,9 +351,15 @@ export function createApp(ctx: AppContext): Hono {
         spanEdgeWindow(before.words, edges.srcStart, "start", span.kept, bounds),
         spanEdgeWindow(before.words, edges.srcEnd, "end", span.kept, bounds),
       ]);
-      placed = res.edges;
-      note = res.note;
-      edges = { srcStart: placed[0].t, srcEnd: placed[1].t };
+      const frame = before.sourceFps && before.sourceFps > 1 ? 1 / before.sourceFps : 0.001;
+      if (res.edges[1].t - res.edges[0].t < frame - 1e-6) {
+        // Both edges fell in the same gap: a frame selection there is deliberate, so it keeps its times.
+        note = "Both edges fell in the same gap between words, so the span keeps your times.";
+      } else {
+        placed = res.edges;
+        note = res.note;
+        edges = { srcStart: placed[0].t, srcEnd: placed[1].t };
+      }
     }
     let prior = before.cutRanges;
     let applied: ReturnType<typeof applySpanWithBounds> | undefined;
