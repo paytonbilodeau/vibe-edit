@@ -47,6 +47,13 @@ function onCut(render: NonNullable<Mix["lastRender"]>, v: VersionRecord) {
   return render.versionId ? render.versionId === v.id : Date.parse(render.renderedAt) >= Date.parse(v.createdAt);
 }
 
+const seconds = (s: number) => Math.round(s * 1e6) / 1e6;
+
+function mappedFrame(frame: number | undefined, before: number, after: number, oldFps?: number, fps?: number) {
+  if (frame !== undefined && oldFps === fps && Math.abs(after - before) < 1e-9) return frame;
+  return fps ? Math.floor(after * fps + 1e-7) : undefined;
+}
+
 export async function importFeedback(store: ProjectStore, id: string, doc: unknown) {
   const parsed = parseNotesFile(doc);
   const counts = { added: 0, byQuote: 0, outOfRange: 0, skipped: parsed.skipped, resolved: parsed.resolved };
@@ -87,16 +94,20 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
       });
       const markedAtSec = at.markedAtSec ?? (n.markedAtSec === undefined ? undefined :
         Math.max(0, Math.min(v.durationSec, n.markedAtSec + (at.atSec - n.atSec))));
-      const fps = previous ? v.fps : reviewedMedia?.fps || v.fps;
+      const oldFps = reviewedMedia?.fps || prior?.fps || v.fps;
+      const frame = mappedFrame(n.frame, n.markedAtSec ?? n.atSec, markedAtSec ?? at.atSec, oldFps, previous ? v.fps : oldFps);
+      if (previous) {
+        at.atSec = seconds(at.atSec);
+        if (at.endSec !== undefined) at.endSec = seconds(at.endSec);
+      }
       const note: FeedbackNote = {
         id: ids.has(n.id) ? `n-${randomUUID()}` : n.id, versionId: v.id, tab: p.cutLocked ? "motion" : "review",
         reviewedMedia, reviewedMixId: match?.mix.id, reviewedVersionId: prior?.id,
         createdAt: new Date().toISOString(), timestampSec: at.atSec,
         endTimestampSec: at.endSec && at.endSec > at.atSec ? at.endSec : undefined,
         spokenQuote: n.quote, category: n.category, text: n.text, marks: n.marks,
-        sourceCut: n.sourceCut, compare: parsed.compare, markedAtSec, author: n.author, rule: n.rule,
-        frame: !previous && at.atSec === n.atSec && n.frame !== undefined ? n.frame :
-          fps ? Math.floor((markedAtSec ?? at.atSec) * fps + 1e-7) : n.frame,
+        sourceCut: n.sourceCut, compare: parsed.compare, frame, author: n.author, rule: n.rule,
+        markedAtSec: previous && markedAtSec !== undefined ? seconds(markedAtSec) : markedAtSec,
       };
       if (n.frameImage?.startsWith("data:")) {
         // Imported ids are labels, never local filenames.
@@ -180,14 +191,16 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
         else if (!original) start = clock.toOutput(hit.start);
       }
       const shift = start - map(atSec);
-      const move = (s: number) => Math.round(Math.max(0, Math.min(duration, map(s) + shift)) * 1e6) / 1e6;
-      atSec = move(atSec);
+      const move = (s: number) => Math.max(0, Math.min(duration, map(s) + shift));
+      const mark = markedAtSec ?? atSec;
+      const oldFps = n.reviewedVersionId ? previous.fps : n.reviewedMedia?.fps ?? previous.fps;
+      frame = mappedFrame(frame, mark, move(mark), oldFps, target.fps);
+      atSec = seconds(move(atSec));
       if (endSec !== undefined) {
-        endSec = move(endSec);
+        endSec = seconds(move(endSec));
         if (endSec <= atSec) endSec = undefined;
       }
-      if (markedAtSec !== undefined) markedAtSec = move(markedAtSec);
-      frame = target.fps ? Math.floor((markedAtSec ?? atSec) * target.fps + 1e-7) : undefined;
+      if (markedAtSec !== undefined) markedAtSec = seconds(move(markedAtSec));
     }
     rows.push({
       id: n.id, atSec, endSec, markedAtSec, frame, quoteStatus, reviewedMedia: n.reviewedMedia,

@@ -142,6 +142,43 @@ test("a trim inside a pause moves each note boundary and the marked frame indepe
     [[3.5, 3.8, 3.5, 105], [2.8, 3.8, 3.5, 105], [3.1, 3.8, 3.5, 105]]);
 });
 
+test("a later cut preserves an exact frame and a supplied frame on a rounded timestamp", async () => {
+  const projectId = await project();
+  await ctx.store.update(projectId, p => {
+    const v = p.versions[0];
+    p.versions.push({ ...v, id: "v2", sha256: "shorter", durationSec: v.durationSec - 1,
+      cutMap: { removedSpans: [{ atOriginalSec: 6, removedSec: 1, outputSec: 6 }] } });
+    p.activeVersionId = "v2";
+  });
+  const earlier = { name: "Talk-v1.mp4", fps: 30 };
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: earlier, notes: [
+    { text: "Hold", atSec: 121 / 30, frame: 121 },
+    { text: "Check", atSec: 4, markedAtSec: 121 / 30 },
+    { text: "Lift", atSec: 4, markedAtSec: 4.033333, frame: 121 },
+  ] } });
+  const stored = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual(stored.map(n => n.frame), [121, 121, 121]);
+});
+
+test("export computes the frame before rounding a moved mark and respects a new frame rate", async () => {
+  const projectId = await project();
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [
+    { text: "Hold", atSec: 4, markedAtSec: 4.033333, frame: 121 },
+    { text: "Check", atSec: 4.5, markedAtSec: 166 / 30, frame: 166 },
+  ] } });
+  await ctx.store.update(projectId, p => {
+    const v = p.versions[0];
+    p.mixes![0].lastRender!.versionId = v.id;
+    p.versions.push({ ...v, id: "v2", sha256: "shorter", durationSec: v.durationSec - 1,
+      cutMap: { removedSpans: [{ atOriginalSec: 4.5, removedSec: 1, outputSec: 4.5 }] } });
+    p.activeVersionId = "v2";
+  });
+  const output = async () => (await dump.handler(api, { projectId }) as { notes: typeof sample[] }).notes;
+  assert.deepEqual((await output()).map(n => [n.markedAtSec, n.frame]), [[4.033333, 121], [4.533333, 136]]);
+  await ctx.store.update(projectId, p => { p.versions[1].fps = 25; });
+  assert.deepEqual((await output()).map(n => n.frame), [100, 113]);
+});
+
 test("replacing a mix on the same cut keeps notes on the named video", async () => {
   const projectId = await project();
   const reviewed = { ...media, durationSec: 10 };

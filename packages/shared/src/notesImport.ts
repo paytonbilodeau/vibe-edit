@@ -207,7 +207,8 @@ export function placeNote(
         const shift = hit && !toSource ? opts.toOutput(hit.start) - old.toOutput(hit.start) : 0;
         const move = (s: number) => {
           const mapped = toSource ? opts.toOutput(toSource(s)) : s + shift;
-          return Math.round(Math.min(opts.durationSec, Math.max(0, mapped)) * 1e6) / 1e6;
+          // Keep full precision until the caller has calculated the frame.
+          return Math.min(opts.durationSec, Math.max(0, mapped));
         };
         const atSec = move(note.atSec);
         return { atSec, endSec: note.endSec === undefined ? undefined : move(note.endSec),
