@@ -591,8 +591,17 @@ export interface Mix {
   /** Caption safe-zone profile for this mix. "all" fits every vertical app and is the vertical default. */
   platform?: "generic" | "youtube" | "all" | "shorts" | "tiktok" | "reels";
   plan: EditPlan;
-  /** Latest full render of this mix. */
+  /** Keep the full final available when a preview or range is rendered later. */
+  lastFinal?: Mix["lastRender"];
+  /** Latest render shown in the player. */
   lastRender?: {
+    versionId?: string;
+    partial?: boolean;
+    downloadName?: string;
+    sha256?: string;
+    revision?: string;
+    includeProposed?: boolean;
+    problems?: string[];
     url: string;
     path: string;
     mode: "preview" | "final";
