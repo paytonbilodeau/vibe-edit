@@ -1,9 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
+let psWarned = false;
+
 /**
- * True once a process has exited. A killed grandchild stays in the process table as a zombie
- * until init reaps it, and signal 0 still reaches a zombie, so check its state as well.
+ * True once a process has exited. Only signal 0 failing with ESRCH proves a pid is gone. A killed
+ * grandchild stays in the process table as a zombie until init reaps it, and signal 0 still reaches
+ * a zombie, so a zombie counts as exited when ps can say so. If ps cannot run (missing, or denied by
+ * a sandbox), the process counts as running: a test then fails on its limit instead of passing early.
  */
 export function exited(pid: number): boolean {
   try {
@@ -12,11 +16,20 @@ export function exited(pid: number): boolean {
     return (e as NodeJS.ErrnoException).code === "ESRCH";
   }
   if (process.platform === "win32") return false;
+  const res = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+  const state = res.error ? "" : res.stdout.trim();
+  if (state) return state.startsWith("Z");
+  // ps found nothing. That only means "gone" if signal 0 now agrees.
   try {
-    return execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim().startsWith("Z");
-  } catch {
-    return true; // ps exits nonzero once the process is gone
+    process.kill(pid, 0);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ESRCH") return true;
   }
+  if (!psWarned && (res.error || res.stderr.trim())) {
+    psWarned = true;
+    console.warn(`ps could not inspect processes (${res.error?.message ?? res.stderr.trim()}). Waiting on signal 0 only.`);
+  }
+  return false;
 }
 
 /** Wait until every pid has exited. Returns the ones still running after the limit. */
