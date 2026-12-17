@@ -120,6 +120,13 @@ describe("edit plan routes", () => {
     assert.equal(PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", speakerInset: { position: "center" } }).success, false);
   });
 
+  test("music and effects take a level under the voice, as the recipes set it", () => {
+    assert.equal(PARAMS_BY_KIND.music.safeParse({ path: "/tmp/m.wav", luUnderVoice: 28, fadeOutSec: 1.5 }).success, true);
+    assert.equal(PARAMS_BY_KIND.music.safeParse({ path: "/tmp/m.wav", luUnderVoice: 20, duck: "words", duckDb: -8 }).success, true);
+    assert.equal(PARAMS_BY_KIND.sfx.safeParse({ path: "/tmp/s.wav", luUnderVoice: 24 }).success, true);
+    assert.equal(PARAMS_BY_KIND.music.safeParse({ path: "/tmp/m.wav", luUnderVoice: 3 }).success, false);
+  });
+
   test("updates map output time to source time and undo/redo walk the history", async () => {
     // Pretend the cut removed 1.0-2.0: output 1.5 is source 2.5.
     await ctx.store.update(pid, (p) => {

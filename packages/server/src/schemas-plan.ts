@@ -141,9 +141,13 @@ export const speedParams = requestObject({
   audio: z.enum(["pitch", "mute"]),
 }).partial();
 
+/** Level of a music or effect layer under the voice, in LU; used when gainDb is left out (engine default 27). */
+const luUnderVoice = z.number().min(6).max(40);
+
 export const musicParams = requestObject({
   path: filePath,
   gainDb,
+  luUnderVoice,
   fadeInSec: z.number().min(0).max(30),
   fadeOutSec: z.number().min(0).max(30),
   duck: z.enum(["words", "sidechain", "none"]),
@@ -159,6 +163,7 @@ export const musicParams = requestObject({
 export const sfxParams = requestObject({
   path: filePath,
   gainDb,
+  luUnderVoice,
   durationSec: z.number().min(0.02).max(600),
 }).partial().required({ path: true });
 
