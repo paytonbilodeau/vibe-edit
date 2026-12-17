@@ -13,6 +13,8 @@ import sys
 import tempfile
 
 TAURI = Path(__file__).parent / "src-tauri"
+EDGE_TAG = "refs/tags/edge"
+FEED_REF = "refs/heads/desktop-edge-feed"
 # Runner, bundle folder, suffix, platform in the updater manifest (DMGs are installers only).
 BUNDLES = [
     ("aarch64-apple-darwin", "dmg", "_aarch64.dmg", None),
@@ -27,11 +29,17 @@ BUNDLES = [
 ]
 
 
-def configure(version):
+def configure(version, repo=None):
     # The packaged server announces this same version when other clients connect.
     package = TAURI / "runtime/package.json"
     data = json.loads(package.read_text(encoding="utf-8"))
     config = {"version": version, "build": {"beforeBuildCommand": None}}
+    if repo:
+        # Both kinds of signed builds let users switch channels.
+        config["plugins"] = {"updater": {"endpoints": [
+            f"https://github.com/{repo}/releases/latest/download/latest.json",
+            f"https://raw.githubusercontent.com/{repo}/{FEED_REF}/latest.json",
+        ]}}
     if "-edge." in version:
         base, run = version.split("-edge.")
         # WiX requires a numeric version. The app and signature retain the full SemVer.
@@ -174,31 +182,60 @@ def manifest(version, repo, tag, notes, assets, pubkey=None):
     return {"version": version, "notes": notes.strip(), "platforms": platforms}
 
 
-def verify_files(release, paths):
-    """Each local file is on the release, completely uploaded, with the same size and checksum."""
+def file_digest(path):
+    with path.open("rb") as f:
+        return "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def asset_digest(asset, download):
+    if asset.get("digest"):
+        return asset["digest"]
+    if not download:
+        raise ValueError(f"Missing checksum: {asset['name']}")
+    return "sha256:" + hashlib.sha256(download(asset["id"])).hexdigest()
+
+
+def verify_files(release, paths, download=None):
+    """Check every upload, including files for which GitHub did not return a digest."""
     uploaded = {a["name"]: a for a in release["assets"] if a["state"] == "uploaded"}
     for path in paths:
         asset = uploaded.get(path.name)
         if not asset or not asset["size"] or asset["size"] != path.stat().st_size:
             raise ValueError(f"Missing or incomplete upload: {path.name}")
-        with path.open("rb") as f:
-            digest = hashlib.file_digest(f, "sha256").hexdigest()
-        if asset.get("digest") and asset["digest"] != f"sha256:{digest}":
+        if asset_digest(asset, download) != file_digest(path):
             raise ValueError(f"Upload checksum mismatch: {path.name}")
 
 
-def verify_upload(release, assets, tag):
+def verify_upload(release, assets, tag, download=None):
     if release["tag_name"] != tag or (not release["draft"] and tag != "edge"):
         raise ValueError("Unexpected release or tag")
     if tag == "edge" and not release["prerelease"]:
         raise ValueError("Edge must be a prerelease")
     if not (assets / "latest.json").is_file():
         raise ValueError("Missing latest.json")
-    verify_files(release, list(assets.iterdir()))
+    verify_files(release, list(assets.iterdir()), download)
+
+
+def git(*args, data=None):
+    return subprocess.run(["git", *args], input=data, capture_output=True, check=True).stdout
+
+
+def is_ancestor(sha, main):
+    return git("merge-base", sha, main).decode().strip() == sha
+
+
+def choose_revision(current, rollback, revision, ancestor=is_ancestor):
+    if not rollback:
+        if revision:
+            raise ValueError("Turn on rollback to select a revision.")
+        return current
+    if not re.fullmatch("[0-9a-f]{40}", revision) or revision == current or not ancestor(revision, current):
+        raise ValueError("For rollback, enter the full SHA of a prior commit on main.")
+    return revision
 
 
 class GitHub:
-    """The release calls edge publishing makes, through the gh command line tool."""
+    """Release assets are immutable while in use. Publish the feed and source tag together."""
 
     def __init__(self, repo, tag):
         self.repo, self.tag = repo, tag
@@ -206,12 +243,33 @@ class GitHub:
     def _gh(self, *args):
         return subprocess.run(["gh", *args], check=True, capture_output=True).stdout
 
+    def releases(self):
+        data = self._gh("api", "--paginate", "--slurp", f"repos/{self.repo}/releases?per_page=100")
+        return [item for page in json.loads(data) for item in page]
+
+    def create(self, sha, version, notes):
+        if self.tag == "edge":
+            self._gh("release", "create", self.tag, "--draft", "--prerelease", "--latest=false", "--target", sha,
+                     "--title", f"Vibe Edit {version}", "--notes-file", str(notes))
+        else:
+            self._gh("release", "create", self.tag, "--draft", "--verify-tag", "--generate-notes",
+                     "--title", f"Vibe Edit {self.tag}")
+
+    def stable_sha(self):
+        return self._gh("api", f"repos/{self.repo}/commits/{self.tag}", "--jq", ".sha").decode().strip()
+
+    def publish_draft(self):
+        self._gh("release", "edit", self.tag, "--draft=false", "--latest")
+
+    def latest_id(self):
+        return json.loads(self._gh("api", f"repos/{self.repo}/releases/latest"))["id"]
+
     def release(self):
         number = self._gh("release", "view", self.tag, "--json", "databaseId", "--jq", ".databaseId").decode().strip()
         return json.loads(self._gh("api", f"repos/{self.repo}/releases/{number}"))
 
     def upload(self, path):
-        self._gh("release", "upload", self.tag, str(path), "--clobber")
+        self._gh("release", "upload", self.tag, str(path))
 
     def download(self, asset_id):
         return self._gh("api", "-H", "Accept: application/octet-stream", f"repos/{self.repo}/releases/assets/{asset_id}")
@@ -222,19 +280,44 @@ class GitHub:
     def delete(self, asset_id):
         self._gh("api", "--method", "DELETE", f"repos/{self.repo}/releases/assets/{asset_id}", "--silent")
 
-    def tag_sha(self):
-        try:
-            return self._gh("api", f"repos/{self.repo}/git/ref/tags/{self.tag}", "--jq", ".object.sha").decode().strip() or None
-        except subprocess.CalledProcessError:
-            return None
+    def refs(self):
+        # A successful empty listing means no such ref. A failed read is never absence.
+        lines = git("ls-remote", "--refs", "origin", EDGE_TAG, FEED_REF).decode().splitlines()
+        refs = {name: sha for sha, name in (line.split() for line in lines)}
+        return refs.get(EDGE_TAG), refs.get(FEED_REF)
 
-    def move_tag(self, sha):
-        if self.tag_sha():
-            self._gh("api", "--method", "PATCH", f"repos/{self.repo}/git/refs/tags/{self.tag}",
-                     "-f", f"sha={sha}", "-F", "force=true", "--silent")
-        else:
-            self._gh("api", "--method", "POST", f"repos/{self.repo}/git/refs",
-                     "-f", f"ref=refs/tags/{self.tag}", "-f", f"sha={sha}", "--silent")
+    def eligible(self, sha, rollback):
+        git("fetch", "--quiet", "--no-tags", "origin", "refs/heads/main")
+        main = git("rev-parse", "FETCH_HEAD").decode().strip()
+        if not is_ancestor(sha, main):
+            return False
+        if rollback:
+            return sha != main
+        # A documentation-only push did not start a replacement build.
+        return not git("rev-list", "-1", "--first-parent", f"{sha}..{main}", "--",
+                       ".", ":(exclude)docs/**", ":(exclude)*.md").strip()
+
+    def prepare_feed(self, parent, data, source):
+        entries = []
+        for name, content in [("latest.json", data), ("source.json", json.dumps(source).encode())]:
+            blob = git("hash-object", "-w", "--stdin", data=content).decode().strip()
+            entries.append(f"100644 blob {blob}\t{name}\n")
+        tree = git("mktree", data="".join(entries).encode()).decode().strip()
+        parents = ["-p", parent] if parent else []
+        return git("-c", "user.name=Desktop updates", "-c", "user.email=", "commit-tree", tree, *parents,
+                   "-m", f"Vibe Edit {json.loads(data)['version']}").decode().strip()
+
+    def read_feed(self, tip):
+        if subprocess.run(["git", "cat-file", "-e", tip], capture_output=True).returncode:
+            git("fetch", "--quiet", "--no-tags", "origin", tip)
+        return git("show", f"{tip}:latest.json"), json.loads(git("show", f"{tip}:source.json"))
+
+    def switch(self, before, after):
+        # GitHub replaces a release asset by deleting it first. A Git ref has no such gap.
+        # Leases keep both promotion and recovery from overwriting another publisher.
+        git("push", "--atomic", f"--force-with-lease={EDGE_TAG}:{before[0] or ''}",
+            f"--force-with-lease={FEED_REF}:{before[1] or ''}", "origin",
+            f"{after[0] or ''}:{EDGE_TAG}", f"{after[1] or ''}:{FEED_REF}")
 
     def compare(self, base, head):
         return self._gh("api", f"repos/{self.repo}/compare/{base}...{head}", "--jq", ".status").decode().strip()
@@ -242,6 +325,74 @@ class GitHub:
     def finish(self, version, sha, notes):
         self._gh("release", "edit", self.tag, "--title", f"Vibe Edit {version}", "--notes-file", str(notes),
                  "--target", sha, "--prerelease", "--latest=false", "--draft=false")
+
+
+def prepare_release(gh, version, sha, notes, rollback):
+    # Only a successful listing can establish absence. A failed lookup is not an empty feed.
+    records = gh.releases()
+    matches = [item for item in records if item["tag_name"] == gh.tag]
+    if len(matches) > 1:
+        raise ValueError("More than one release uses this tag. Check the drafts.")
+    if gh.tag == "edge":
+        if not gh.eligible(sha, rollback):
+            raise ValueError("Choose a current main build or an approved rollback.")
+        if not matches and gh.refs() != (None, None):
+            raise ValueError("The edge release is missing. Check the existing feed and tag.")
+    else:
+        check_stable_order(gh, version, sha, records)
+    if not matches:
+        gh.create(sha, version, notes)
+    if gh.tag != "edge":
+        draft = gh.release()
+        if not draft["draft"] or draft["prerelease"] or draft["tag_name"] != gh.tag:
+            raise ValueError("Expected a draft for this release tag.")
+        notes.write_text(draft["body"] or "")
+
+
+def check_stable_order(gh, version, sha, records):
+    if gh.tag != "v" + version or not re.fullmatch(r"\d+\.\d+\.\d+", version) or gh.stable_sha() != sha:
+        raise ValueError("The release tag does not match this build.")
+    candidate = tuple(map(int, version.split(".")))
+    for record in records:
+        if record["draft"] or record["prerelease"]:
+            continue
+        tag = record["tag_name"]
+        if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or tuple(map(int, tag[1:].split("."))) >= candidate:
+            raise ValueError(f"Releases already serves {tag}. Check the release version.")
+
+
+def upload_missing(gh, release, paths):
+    # Reuse verified files on retry. A lost reply is safe only if the upload can be read back.
+    existing = asset_ids(release)
+    for path in paths:
+        if path.name not in existing:
+            try:
+                gh.upload(path)
+            except (subprocess.CalledProcessError, OSError, ValueError):
+                verify_files(gh.release(), [path], gh.download)
+
+
+def publish_stable(gh, version, sha, assets):
+    check_stable_order(gh, version, sha, gh.releases())
+    draft = gh.release()
+    if draft["tag_name"] != gh.tag or not draft["draft"] or draft["prerelease"]:
+        raise ValueError("Expected an unpublished release draft.")
+    upload_missing(gh, draft, sorted(assets.iterdir()))
+    staged = gh.release()
+    verify_upload(staged, assets, gh.tag, gh.download)
+    if staged["id"] != draft["id"] or staged["prerelease"]:
+        raise ValueError("The release draft changed during upload.")
+    check_stable_order(gh, version, sha, gh.releases())
+    try:
+        gh.publish_draft()
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    published = gh.release()
+    if (published["id"] != draft["id"] or published["draft"] or published["prerelease"]
+            or published["tag_name"] != gh.tag or gh.stable_sha() != sha or gh.latest_id() != draft["id"]
+            or asset_ids(published) != asset_ids(staged)):
+        raise ValueError("Could not confirm the latest release. Check its tag and draft status.")
+    verify_files(published, assets.iterdir(), gh.download)
 
 
 def edge_generation(version):
@@ -256,7 +407,9 @@ def check_edge_order(live_version, live_sha, version, sha, compare, rollback=Fal
     if live_version is None:
         return
     live = edge_generation(live_version)
-    if live is not None and edge_generation(version) <= live:
+    if live is None or not live_sha:
+        raise ValueError("The published edge version or tag is missing. Check the edge release.")
+    if edge_generation(version) <= live:
         raise ValueError(f"Edge already serves {live_version}, so {version} would move it backward. "
                          "Run the Desktop every update workflow again instead of rerunning an older run.")
     if live_sha and live_sha != sha and not rollback:
@@ -277,94 +430,249 @@ def uninterrupted():
             signal.signal(sig, handler)
 
 
-def publish_edge(gh, version, sha, notes, assets, rollback=False):
-    """Publish the edge feed so clients always see a complete, verified build.
+def asset_ids(release):
+    return {a["name"]: a["id"] for a in release["assets"] if a["state"] == "uploaded" and a["size"]}
 
-    Versioned files go up first and are checked while the old feed stays live. The new manifest is
-    staged beside the old one, swapped in without interruption and checked where clients read it.
-    The old manifest and files stay until then, and come back if the check fails.
-    """
+
+def legacy_feed(gh, release):
+    """Recover an interrupted two-rename publication by the prior release title and asset ID."""
+    ids = asset_ids(release)
+    version = release["name"].removeprefix("Vibe Edit ")
+    saved = ids.get("latest.json") or ids.get(f"latest-{version}.json")
+    if saved is None or edge_generation(version) is None:
+        raise ValueError("The public edge feed is missing. Restore its last verified manifest.")
+    data = gh.download(saved)
+    feed = json.loads(data)
+    if (feed["version"] != version or "commit" in feed or not feed.get("platforms")
+            or any(p["url"].split("/")[-1] not in ids for p in feed["platforms"].values())):
+        raise ValueError("The edge feed is missing or does not match the published release.")
+    if "latest.json" in ids:
+        return data, saved
+    try:
+        gh.rename(saved, "latest.json")
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        # The rename may have succeeded even if the response was lost.
+        pass
+    restored = gh.release()
+    if restored["id"] != release["id"] or asset_ids(restored).get("latest.json") != saved or gh.download(saved) != data:
+        raise ValueError("Could not restore the previous edge manifest. Check the release assets.")
+    return data, saved
+
+
+def edge_state(gh):
+    release = gh.release()
+    if release["tag_name"] != "edge" or not release["prerelease"]:
+        raise ValueError("Edge must be a prerelease")
+    tag, tip = gh.refs()
+    ids = asset_ids(release)
+    if not tag and (tip or not release["draft"]):
+        raise ValueError("Missing edge tag. Check the published build.")
+    # A first publication makes the files public before the first feed ref exists.
+    # Its receipt also lets a later run finish that step after an interruption.
+    version = release["name"].removeprefix("Vibe Edit ")
+    receipt = ids.get(f"first-{version}.json") if not release["draft"] else None
+    if tip or receipt:
+        if tip:
+            data, source = gh.read_feed(tip)
+        else:
+            source = json.loads(gh.download(receipt))
+            data = gh.download(source["assets"][f"latest-{version}.json"])
+        saved = source["assets"]
+        if source["sha"] != tag or source["release"] != release["id"] or any(ids.get(k) != v for k, v in saved.items()):
+            raise ValueError("The edge tag or files changed. Check the published build.")
+        name = f"latest-{json.loads(data)['version']}.json"
+        if gh.download(saved[name]) != data:
+            raise ValueError("The published edge manifest does not match its upload.")
+    elif not release["draft"] or "latest.json" in ids:
+        data, original = legacy_feed(gh, release)
+        saved = {"latest.json": original}
+    else:
+        return release, (tag, tip), None, {}
+    feed = json.loads(data)
+    if not feed.get("platforms") or not edge_generation(feed["version"]) or not tag or feed.get("commit", tag) != tag:
+        raise ValueError("Check the published edge version and source tag.")
+    for platform in feed["platforms"].values():
+        name = platform["url"].split("/")[-1]
+        if name not in ids or ((tip or receipt) and name not in saved):
+            raise ValueError(f"Missing edge package: {name}")
+        saved[name] = ids[name]
+    if not tip and receipt:
+        tip = gh.prepare_feed(None, data, source)
+        confirm_switch(gh, (tag, None), (tag, tip))
+        if gh.read_feed(tip) != (data, source):
+            raise ValueError("Could not verify the first edge feed. Check its commit.")
+    return release, (tag, tip), data, saved
+
+
+def confirm_switch(gh, before, after):
+    """A failed push may have updated both refs. Never replay it on an unknown state."""
+    try:
+        gh.switch(before, after)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        pass
+    try:
+        actual = gh.refs()
+    except (subprocess.CalledProcessError, OSError):
+        # Retry only the read after a possible write. Order checks fail on the first error.
+        actual = gh.refs()
+    if actual != after:
+        raise ValueError("The edge feed or tag did not switch. Check both refs.")
+
+
+def finish_edge(gh, version, sha, notes, release_id):
+    try:
+        gh.finish(version, sha, notes)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        pass
+    published = gh.release()
+    if (published["id"] != release_id or published["draft"] or not published["prerelease"]
+            or published["name"] != f"Vibe Edit {version}"):
+        raise ValueError("The release edit did not finish. Check the release before retrying.")
+
+
+def publish_edge(gh, version, sha, notes, assets, rollback=False):
     manifest_file = assets / "latest.json"
-    expected = json.loads(manifest_file.read_text())
-    if expected["version"] != version:
+    data = manifest_file.read_bytes()
+    expected = json.loads(data)
+    if expected["version"] != version or edge_generation(version) is None or expected.get("commit", sha) != sha:
         raise ValueError("latest.json does not match this build")
     files = sorted(p for p in assets.iterdir() if p.name != "latest.json")
+    prefixes = (f"Vibe.Edit_{version}_", f"Vibe.Edit_{version}.")
+    packages = {p.name for p in files}
+    if (not expected["platforms"] or any(not name.startswith(prefixes) for name in packages)
+            or any(p["url"].split("/")[-1] not in packages for p in expected["platforms"].values())):
+        raise ValueError("A package does not match this build. Check the desktop artifacts.")
 
-    def live():
-        release = gh.release()
-        feed = next((a for a in release["assets"] if a["name"] == "latest.json"), None)
-        current = json.loads(gh.download(feed["id"]))["version"] if feed else None
-        return release, feed, current
-
-    _, _, current = live()
-    check_edge_order(current, gh.tag_sha(), version, sha, gh.compare, rollback)
-    for path in files:
-        gh.upload(path)
-    verify_files(gh.release(), files)
+    release, before, previous, prior_ids = edge_state(gh)
+    current = json.loads(previous)["version"] if previous else None
+    resume = release["draft"] and current == version and before[0] == sha
+    if not resume:
+        check_edge_order(current, before[0], version, sha, gh.compare, rollback)
+    if not gh.eligible(sha, rollback):
+        raise ValueError("This build is no longer current on main. Run Desktop every update again.")
 
     with tempfile.TemporaryDirectory() as tmp:
-        staged_path = Path(tmp) / f"latest-{version}.json"
-        shutil.copyfile(manifest_file, staged_path)
-        gh.upload(staged_path)
-        verify_files(gh.release(), [staged_path])
+        staged = Path(tmp) / f"latest-{version}.json"
+        staged.write_bytes(data)
+        paths = files + [staged]
+        if not resume:
+            upload_missing(gh, release, paths)
+        elif not before[1]:
+            # An older draft has latest.json but no versioned copy or feed branch yet.
+            if dict(json.loads(previous), commit=sha) != dict(expected, commit=sha):
+                raise ValueError("The draft manifest does not match this build.")
+            upload_missing(gh, release, [staged])
+        fresh, refs, live, ids = edge_state(gh)
+        if not resume:
+            check_edge_order(json.loads(live)["version"] if live else None, refs[0], version, sha, gh.compare, rollback)
+        if (refs, live, ids, fresh["id"], fresh["draft"]) != (before, previous, prior_ids, release["id"], release["draft"]):
+            raise ValueError("The edge release changed during upload. Check the published build.")
+        verify_files(fresh, paths, gh.download)
+        uploaded = asset_ids(fresh)
+        candidate = {p.name: uploaded[p.name] for p in paths}
+        if resume and before[1] and (data != previous or candidate != prior_ids):
+            raise ValueError("This draft belongs to another build. Check its files.")
+        if not gh.eligible(sha, rollback):
+            raise ValueError("Another commit reached main. Run Desktop every update again.")
+        source = {"sha": sha, "release": release["id"], "assets": candidate}
+        if fresh["draft"] and not before[1]:
+            # Never expose private draft URLs through the public feed. Bind the first
+            # edit to this exact run, tag and set of IDs so a retry cannot substitute files.
+            if before[0] and before[0] != sha:
+                raise ValueError("The draft points at another commit. Check the edge tag.")
+            receipt = Path(tmp) / f"first-{version}.json"
+            receipt.write_text(json.dumps(source, sort_keys=True))
+            upload_missing(gh, fresh, [receipt])
+            ready = gh.release()
+            verify_files(ready, [receipt], gh.download)
+            if not ready["draft"] or ready["id"] != release["id"] or not gh.eligible(sha, rollback):
+                raise ValueError("The draft or main changed. Check the selected build.")
+            with uninterrupted():
+                finish_edge(gh, version, sha, notes, release["id"])
+                actual, refs, feed, ids = edge_state(gh)
+                if refs[0] != sha or not refs[1] or feed != data or ids != candidate:
+                    raise ValueError("Could not confirm the first edge feed. Check its tag and files.")
+                verify_files(actual, paths, gh.download)
+            return
 
-    # Check again just before the swap: a newer build may have been published meanwhile.
-    release, feed, current = live()
-    old_sha = gh.tag_sha()
-    check_edge_order(current, old_sha, version, sha, gh.compare, rollback)
-    staged = next(a for a in release["assets"] if a["name"] == staged_path.name)
-    keep_as = f"latest-{current}.json"
-    for asset in release["assets"]:
-        if feed and asset["name"] == keep_as:
-            gh.delete(asset["id"])
+        after = before if resume else (sha, gh.prepare_feed(before[1], data, source))
 
-    with uninterrupted():
-        undo = []
-        try:
-            if feed:
-                gh.rename(feed["id"], keep_as)
-                undo.append(lambda: gh.rename(feed["id"], "latest.json"))
-            gh.rename(staged["id"], "latest.json")
-            undo.append(lambda: gh.rename(staged["id"], staged_path.name))
-            gh.move_tag(sha)
-            if old_sha:
-                undo.append(lambda: gh.move_tag(old_sha))
-            served = next((a for a in gh.release()["assets"] if a["name"] == "latest.json"), None)
-            ok = served is not None and json.loads(gh.download(served["id"])) == expected
-        except (subprocess.CalledProcessError, ValueError, KeyError):
-            ok = False
-        if not ok:
-            for step in reversed(undo):
-                step()
-            raise ValueError("The new edge feed did not verify. The previous feed is live again.")
+        def verify():
+            actual, refs, feed, ids = edge_state(gh)
+            if actual["id"] != release["id"] or (refs, feed, ids) != (after, data, candidate):
+                raise ValueError("The published edge feed changed. Check its files and tag.")
+            verify_files(actual, paths, gh.download)
+            return actual
 
-    gh.finish(version, sha, notes)
-    keep = {p.name for p in files} | {"latest.json"}
-    for asset in gh.release()["assets"]:
-        if asset["name"] not in keep:
-            gh.delete(asset["id"])
+        with uninterrupted():
+            if not resume:
+                confirm_switch(gh, before, after)
+            try:
+                verify()
+            except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as error:
+                if resume:
+                    raise
+                confirm_switch(gh, after, before)
+                restored, refs, feed, ids = edge_state(gh)
+                if not restored["draft"] and (refs, feed, ids) == (before, previous, prior_ids):
+                    raise ValueError("The new edge feed did not verify. The previous feed is live again.") from error
+                raise ValueError("The new edge feed did not verify. Check the draft and tag.") from error
+
+            finish_edge(gh, version, sha, notes, release["id"])
+            verify()
+
+        # Leave the previous complete generation available to clients that just read it.
+        keep = set(candidate.values()) | set(prior_ids.values())
+        legacy = asset_ids(release).get("latest.json")
+        if legacy:
+            legacy_feed_data = json.loads(gh.download(legacy))
+            keep.update(uploaded[p["url"].split("/")[-1]] for p in legacy_feed_data["platforms"].values())
+        for asset in release["assets"]:
+            name = asset["name"]
+            if asset["id"] in keep or not name.startswith(("Vibe.Edit_", "latest-", "first-")):
+                continue
+            match = re.search(r"-edge\.(\d+)[_.]", name)
+            if match and current and int(match[1]) < edge_generation(current):
+                try:
+                    gh.delete(asset["id"])
+                except (subprocess.CalledProcessError, OSError):
+                    if any(a["id"] == asset["id"] for a in gh.release()["assets"]):
+                        print(f"Kept an older release file: {name}. Check release storage.", file=sys.stderr)
 
 
 if __name__ == "__main__":
     action = sys.argv[1]
+    rollback = os.environ.get("ROLLBACK") == "true"
+    if action == "revision":
+        head = git("rev-parse", "HEAD").decode().strip()
+        print(choose_revision(head, rollback, os.environ.get("REVISION", "")))
+        sys.exit()
     version = os.environ["VERSION"]
     assets = Path("dist/desktop")
     if action == "configure":
-        configure(version)
+        configure(version, os.environ.get("GITHUB_REPOSITORY"))
     elif action == "collect":
         collect(version, sys.argv[2], assets)
-    elif action == "publish-edge":
-        publish_edge(GitHub(os.environ["GITHUB_REPOSITORY"], "edge"), version, os.environ["GITHUB_SHA"],
-                     Path(sys.argv[2]), assets, rollback=os.environ.get("ROLLBACK") == "true")
+    elif action in ("prepare", "publish-edge", "publish-stable"):
+        gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["TAG"])
+        revision, notes = os.environ["REVISION"], Path(sys.argv[2])
+        if action == "prepare":
+            prepare_release(gh, version, revision, notes, rollback)
+        elif action == "publish-edge":
+            publish_edge(gh, version, revision, notes, assets, rollback)
+        else:
+            publish_stable(gh, version, revision, assets)
     elif action in ("manifest", "verify"):
         tag = os.environ["TAG"]
         expected = manifest(version, os.environ["GITHUB_REPOSITORY"], tag, Path(sys.argv[2]).read_text(), assets)
+        if tag == "edge" and os.environ.get("REVISION"):
+            expected["commit"] = os.environ["REVISION"]
         latest = assets / "latest.json"
         if action == "manifest":
             latest.write_text(json.dumps(expected, indent=2) + "\n")
         else:
             if json.loads(latest.read_text()) != expected:
                 raise ValueError("Unexpected updater manifest")
-            verify_upload(json.load(sys.stdin), assets, tag)
+            verify_upload(json.load(sys.stdin), assets, tag, GitHub(os.environ["GITHUB_REPOSITORY"], tag).download)
     else:
         raise ValueError("Unknown release step")

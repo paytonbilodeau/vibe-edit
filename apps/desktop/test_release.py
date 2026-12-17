@@ -1,5 +1,6 @@
 """Check both feeds and fail closed on a partial build, a bad signature or an upload problem."""
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -201,7 +202,8 @@ class DesktopRelease(unittest.TestCase):
 
     def test_publish_requires_manifest_and_all_uploaded_signatures(self):
         (self.assets / "latest.json").write_text(json.dumps(self.manifest()))
-        assets = [{"name": p.name, "state": "uploaded", "size": p.stat().st_size} for p in self.assets.iterdir()]
+        assets = [{"name": p.name, "state": "uploaded", "size": p.stat().st_size,
+                   "digest": "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()} for p in self.assets.iterdir()]
         info = {"tag_name": "edge", "draft": False, "prerelease": True, "assets": assets}
         release.verify_upload(info, self.assets, "edge")
         for item in assets:
@@ -227,7 +229,10 @@ class FakeGitHub:
 
     def __init__(self, version=None, sha=None):
         self.assets, self.next_id, self.tag, self.draft = {}, 1, sha, version is None
-        self.status, self.finished, self.feeds, self.on_rename = "ahead", None, [], None
+        self.status, self.finished, self.feeds = "ahead", None, []
+        self.tip, self.commits, self.main = None, {}, None
+        self.title = f"Vibe Edit {version}" if version else "Draft"
+        self.on_switch = None
         if version:
             for name in [f"Vibe.Edit_{version}.dmg", f"Vibe.Edit_{version}.tar.gz"]:
                 self.put(name, name.encode())
@@ -246,7 +251,7 @@ class FakeGitHub:
 
     def record(self):
         names = {a["name"]: a for a in self.assets.values()}
-        feed = names.get("latest.json")
+        feed = self.feed()
         if not feed:
             self.feeds.append(None)
             return
@@ -256,7 +261,7 @@ class FakeGitHub:
 
     def release(self):
         assets = [{k: v for k, v in a.items() if k != "data"} for a in self.assets.values()]
-        return {"tag_name": "edge", "draft": self.draft, "prerelease": True, "assets": assets}
+        return {"id": 42, "name": self.title, "tag_name": "edge", "draft": self.draft, "prerelease": True, "assets": assets}
 
     def upload(self, path):
         self.put(path.name, path.read_bytes())
@@ -268,8 +273,6 @@ class FakeGitHub:
         if any(a["name"] == name for a in self.assets.values()):
             raise ValueError("name taken")
         self.assets[asset_id]["name"] = name
-        if self.on_rename:
-            self.on_rename(asset_id, name)
         self.record()
 
     def delete(self, asset_id):
@@ -279,20 +282,47 @@ class FakeGitHub:
     def tag_sha(self):
         return self.tag
 
-    def move_tag(self, sha):
-        self.tag = sha
+    def refs(self):
+        return self.tag_sha(), self.tip
+
+    def eligible(self, sha, rollback):
+        return rollback or self.main is None or sha == self.main
+
+    def prepare_feed(self, parent, data, source):
+        tip = f"commit-{len(self.commits)}"
+        self.commits[tip] = (data, source)
+        return tip
+
+    def read_feed(self, tip):
+        return self.commits[tip]
+
+    def switch(self, before, after):
+        if self.refs() != before:
+            raise ValueError("Feed changed")
+        self.tag, self.tip = after
+        self.record()
+        if self.on_switch:
+            self.on_switch()
+
+    def feed(self):
+        if self.tip:
+            return {"data": self.commits[self.tip][0]}
+        return next((a for a in self.assets.values() if a["name"] == "latest.json"), None)
 
     def compare(self, base, head):
         return self.status
 
     def finish(self, version, sha, notes):
+        if self.draft and not self.tag:
+            self.tag = sha
         self.draft, self.finished = False, (version, sha)
+        self.title = f"Vibe Edit {version}"
 
     def names(self):
         return sorted(a["name"] for a in self.assets.values())
 
     def live(self):
-        feed = next((a for a in self.assets.values() if a["name"] == "latest.json"), None)
+        feed = self.feed()
         return json.loads(feed["data"])["version"] if feed else None
 
 
@@ -312,6 +342,8 @@ class EdgePublishing(unittest.TestCase):
 
     def publish(self, gh, version, sha, rollback=False):
         self.build(version)
+        manifest = self.assets / "latest.json"
+        manifest.write_text(json.dumps(dict(json.loads(manifest.read_text()), commit=sha)))
         release.publish_edge(gh, version, sha, self.assets / "notes", self.assets, rollback)
 
     def test_new_build_replaces_the_feed_without_a_gap_or_a_dangling_file(self):
@@ -320,11 +352,10 @@ class EdgePublishing(unittest.TestCase):
         self.assertEqual(gh.live(), "3.1.0-edge.11")
         self.assertEqual(gh.tag, "b")
         self.assertEqual(gh.finished, ("3.1.0-edge.11", "b"))
-        self.assertEqual(gh.names(), ["Vibe.Edit_3.1.0-edge.11.dmg", "Vibe.Edit_3.1.0-edge.11.tar.gz", "latest.json"])
-        # Every state a client could read: the old complete feed, one swap, then the new complete feed.
-        served = [f for f in gh.feeds if f is not None]
-        self.assertTrue(all(complete for _, complete in served))
-        self.assertLessEqual(gh.feeds.count(None), 1)
+        self.assertIn("latest-3.1.0-edge.11.json", gh.names())
+        self.assertIn("Vibe.Edit_3.1.0-edge.10.tar.gz", gh.names())
+        self.assertNotIn(None, gh.feeds)
+        self.assertTrue(all(complete for _, complete in gh.feeds))
         old_until = max(i for i, f in enumerate(gh.feeds) if f and f[0] == "3.1.0-edge.10")
         self.assertTrue(all(f is None or f[0] == "3.1.0-edge.11" for f in gh.feeds[old_until + 1:]))
 
@@ -357,7 +388,10 @@ class EdgePublishing(unittest.TestCase):
         def race(path):
             upload(path)
             if path.name.startswith("latest-"):
-                gh.put("latest.json", json.dumps({"version": "3.1.0-edge.12", "platforms": {}}).encode())
+                gh.title = "Vibe Edit 3.1.0-edge.12"
+                gh.put("Vibe.Edit_3.1.0-edge.12.tar.gz", b"new")
+                gh.put("latest.json", json.dumps({"version": "3.1.0-edge.12", "platforms": {
+                    "darwin": {"url": "https://example.invalid/edge/Vibe.Edit_3.1.0-edge.12.tar.gz"}}}).encode())
         gh.upload = race
         with self.assertRaisesRegex(ValueError, "backward"):
             self.publish(gh, "3.1.0-edge.11", "b")
@@ -384,9 +418,359 @@ class EdgePublishing(unittest.TestCase):
 
     def test_cancelling_during_the_swap_does_not_stop_it(self):
         gh = FakeGitHub("3.1.0-edge.10", "a")
-        gh.on_rename = lambda *_: os.kill(os.getpid(), signal.SIGINT)
+        gh.on_switch = lambda: os.kill(os.getpid(), signal.SIGINT)
         self.publish(gh, "3.1.0-edge.11", "b")
         self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.11", "b"))
+
+
+    def test_interrupted_rename_is_repaired_before_rejecting_an_older_run(self):
+        gh = FakeGitHub("3.1.0-edge.10", "b")
+        old_id = gh.next_id - 1
+        gh.rename(old_id, "latest-3.1.0-edge.10.json")
+        gh.put("latest-3.1.0-edge.11.json", b'{"version":"3.1.0-edge.11"}')
+        rename = gh.rename
+
+        def lost_reply(asset_id, name):
+            rename(asset_id, name)
+            raise subprocess.CalledProcessError(1, "rename")
+        gh.rename = lost_reply
+        with self.assertRaisesRegex(ValueError, "backward"):
+            self.publish(gh, "3.1.0-edge.9", "a")
+        self.assertEqual(gh.assets[old_id]["name"], "latest.json")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.10", "b"))
+
+    def test_missing_public_state_and_failed_tag_reads_stop_publication(self):
+        for missing in ("manifest", "tag", "read", "second read"):
+            gh = FakeGitHub("3.1.0-edge.10", "a")
+            if missing == "manifest":
+                gh.delete(gh.next_id - 1)
+            elif missing == "tag":
+                gh.tag = None
+            else:
+                reads = iter(["a", None, "a"] if missing == "second read" else [None, None, "a"])
+                gh.tag_sha = lambda: next(reads, "a")
+            with self.subTest(missing), self.assertRaises(ValueError):
+                self.publish(gh, "3.1.0-edge.11", "b")
+            self.assertIsNone(gh.finished)
+            self.assertIsNone(gh.tip)
+
+    def test_stale_main_stops_before_and_after_upload(self):
+        for before in (True, False):
+            gh = FakeGitHub("3.1.0-edge.10", "a")
+            gh.main = "c" if before else "b"
+            upload = gh.upload
+
+            def advance(path):
+                upload(path)
+                gh.main = "c"
+            gh.upload = advance
+            with self.subTest(before), self.assertRaisesRegex(ValueError, "main"):
+                self.publish(gh, "3.1.0-edge.11", "b")
+            self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.10", "a"))
+
+    def test_digestless_equal_size_corruption_is_rejected_on_both_channels(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        upload = gh.upload
+
+        def corrupt(path):
+            upload(path)
+            if path.suffix == ".dmg":
+                item = gh.assets[gh.next_id - 1]
+                item["data"] = b"x" * item["size"]
+                del item["digest"]
+        gh.upload = corrupt
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.10", "a"))
+        for f in self.assets.iterdir():
+            if f.suffix != ".dmg":
+                upload(f)
+        stable = dict(gh.release(), draft=True, tag_name="v3.1.0", prerelease=False)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            release.verify_upload(stable, self.assets, "v3.1.0", gh.download)
+
+    def test_lost_switch_and_final_edit_replies_are_checked_by_id(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        finish = gh.finish
+
+        def lost_reply():
+            raise subprocess.CalledProcessError(1, "reply lost")
+
+        def edit(*args):
+            finish(*args)
+            lost_reply()
+        gh.on_switch, gh.finish = lost_reply, edit
+        self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag, gh.draft), ("3.1.0-edge.11", "b", False))
+        self.assertNotIn(None, gh.feeds)
+
+    def test_interrupted_switch_leaves_prior_generation_intact_for_retry(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        self.publish(gh, "3.1.0-edge.11", "b")
+        before = gh.refs()
+        with patch.object(gh, "switch", side_effect=subprocess.CalledProcessError(1, "push")):
+            with self.assertRaises(ValueError):
+                self.publish(gh, "3.1.0-edge.12", "c")
+        self.assertEqual(gh.refs(), before)
+        self.publish(gh, "3.1.0-edge.12", "c")
+        self.assertNotIn(None, gh.feeds)
+        self.assertIn("Vibe.Edit_3.1.0-edge.11.tar.gz", gh.names())
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.12", "c"))
+
+    def test_replaced_asset_id_after_switch_cannot_report_success(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+
+        def replace():
+            name = "latest-3.1.0-edge.11.json"
+            gh.put(name, (self.assets / "latest.json").read_bytes())
+        gh.on_switch = replace
+        with self.assertRaises(ValueError):
+            self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag, gh.finished), ("3.1.0-edge.10", "a", None))
+
+    def test_failed_final_edit_resumes_only_the_same_verified_draft(self):
+        gh = FakeGitHub()
+        version = "3.1.0-edge.12"
+        with patch.object(gh, "finish", side_effect=subprocess.CalledProcessError(1, "edit")):
+            with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                self.publish(gh, version, "a")
+        self.assertTrue(gh.draft)
+        self.assertIsNone(gh.tip, "The public feed must not point to files on a private draft")
+        ids = set(gh.assets)
+        with self.assertRaises(ValueError):
+            self.publish(gh, version, "b")
+        self.publish(gh, version, "a")
+        self.assertEqual(set(gh.assets), ids)
+        self.assertEqual((gh.live(), gh.tag, gh.draft), (version, "a", False))
+        with self.assertRaisesRegex(ValueError, "backward"):
+            self.publish(gh, version, "a")
+
+    def test_rollback_requires_a_prior_main_commit_and_a_fresh_generation(self):
+        current, old = "b" * 40, "a" * 40
+        ancestor = lambda sha, main: sha == old and main == current
+        for revision in ["", "main", "-x", old[:7], current, "c" * 40]:
+            with self.subTest(revision), self.assertRaises(ValueError):
+                release.choose_revision(current, True, revision, ancestor)
+        with self.assertRaises(ValueError):
+            release.choose_revision(current, False, old, ancestor)
+        selected = release.choose_revision(current, True, old, ancestor)
+        self.assertEqual(selected, old)
+        gh = FakeGitHub("3.1.0-edge.10", current)
+        with self.assertRaisesRegex(ValueError, "backward"):
+            self.publish(gh, "3.1.0-edge.10", selected, rollback=True)
+        self.publish(gh, "3.1.0-edge.11", selected, rollback=True)
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.11", old))
+
+
+    def test_generated_build_config_uses_the_atomic_feed_on_both_channels(self):
+        with patch.object(release, "TAURI", self.assets):
+            (self.assets / "runtime").mkdir()
+            (self.assets / "runtime/package.json").write_text("{}")
+            for version in ["3.2.0", "3.2.0-edge.20"]:
+                release.configure(version, "example/editor")
+                config = json.loads((self.assets / "target/ci.json").read_text())
+                self.assertEqual(config["plugins"]["updater"]["endpoints"], [
+                    "https://github.com/example/editor/releases/latest/download/latest.json",
+                    "https://raw.githubusercontent.com/example/editor/refs/heads/desktop-edge-feed/latest.json",
+                ])
+
+    def test_atomic_git_push_refuses_a_stale_lease_without_moving_either_ref(self):
+        # Isolate all refs and credentials. This transport can only reach a local directory.
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.assets), "GIT_ALLOW_PROTOCOL": "file",
+               "GIT_CONFIG_NOSYSTEM": "1"}
+        with patch.dict(os.environ, env, clear=True), contextlib.chdir(self.assets):
+            git = release.git
+            git("init", "--bare", "-q", "remote")
+            git("init", "-q", "local")
+            with contextlib.chdir("local"):
+                git("remote", "add", "origin", str(self.assets / "remote"))
+                gh = release.GitHub("example/editor", "edge")
+                first = gh.prepare_feed(None, b'{"version":"3.1.0-edge.1"}', {})
+                second = gh.prepare_feed(first, b'{"version":"3.1.0-edge.2"}', {})
+                third = gh.prepare_feed(second, b'{"version":"3.1.0-edge.3"}', {})
+                git("push", "-q", "origin", f"{second}:refs/heads/main")
+                self.assertTrue(gh.eligible(second, False))
+                self.assertTrue(gh.eligible(first, True))
+                self.assertFalse(gh.eligible(first, False))
+                self.assertFalse(gh.eligible(third, True))
+                self.assertEqual(release.choose_revision(second, True, first), first)
+                gh.switch((None, None), (first, second))
+                self.assertEqual(gh.refs(), (first, second))
+                self.assertEqual(json.loads(gh.read_feed(second)[0])["version"], "3.1.0-edge.2")
+                with self.assertRaises(subprocess.CalledProcessError):
+                    gh.switch((first, first), (second, third))
+                self.assertEqual(gh.refs(), (first, second))
+                gh.switch((first, second), (second, third))
+                self.assertEqual(gh.refs(), (second, third))
+
+    def test_lost_upload_responses_are_reconciled_without_replacing_assets(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        upload = gh.upload
+
+        def lose_reply(path):
+            upload(path)
+            raise subprocess.CalledProcessError(1, "upload")
+        gh.upload = lose_reply
+        self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.11", "b"))
+        self.assertNotIn(None, gh.feeds)
+
+    def test_invalid_live_manifest_cannot_be_treated_as_no_release(self):
+        for payload in [b"truncated", b'{"version":"3.1.0-edge.10","platforms":{}}']:
+            gh = FakeGitHub("3.1.0-edge.10", "a")
+            gh.assets[gh.next_id - 1]["data"] = payload
+            with self.subTest(payload), self.assertRaises(ValueError):
+                self.publish(gh, "3.1.0-edge.11", "b")
+            self.assertEqual((gh.tag, gh.tip, gh.finished), ("a", None, None))
+
+    def test_obsolete_file_cleanup_loses_reply_without_replaying_a_publish(self):
+        gh = FakeGitHub()
+        self.publish(gh, "3.1.0-edge.10", "a")
+        self.publish(gh, "3.1.0-edge.11", "b")
+        delete = gh.delete
+
+        def lose_reply(asset_id):
+            delete(asset_id)
+            raise subprocess.CalledProcessError(1, "delete")
+        gh.delete = lose_reply
+        self.publish(gh, "3.1.0-edge.12", "c")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.12", "c"))
+        self.assertIn("Vibe.Edit_3.1.0-edge.11.tar.gz", gh.names())
+        self.assertNotIn("Vibe.Edit_3.1.0-edge.10.tar.gz", gh.names())
+
+    def test_preparation_cannot_create_a_draft_on_failed_reads(self):
+        gh = release.GitHub("example/editor", "edge")
+        for failed in ["releases", "refs"]:
+            with self.subTest(failed), patch.object(gh, "eligible", return_value=True), \
+                    patch.object(gh, "releases", return_value=[]), patch.object(gh, "create") as create, \
+                    patch.object(gh, failed, side_effect=subprocess.CalledProcessError(1, failed)):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    release.prepare_release(gh, "3.1.0-edge.11", "b", None, False)
+                create.assert_not_called()
+
+    def test_legacy_draft_keeps_the_same_files_and_publishes_on_retry(self):
+        version = "3.1.0-edge.11"
+        gh = FakeGitHub(version, "b")
+        gh.draft = True
+        original = set(gh.assets)
+        with self.assertRaises(ValueError):
+            self.publish(gh, version, "c")
+        self.publish(gh, version, "b")
+        self.assertFalse(gh.draft)
+        self.assertTrue(original.issubset(gh.assets))
+        self.assertEqual((gh.live(), gh.tag), (version, "b"))
+
+    def test_unavailable_tag_read_after_a_lost_push_reply_is_rechecked(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        tag = gh.tag_sha
+
+        def lost_reply():
+            def unavailable():
+                gh.tag_sha = tag
+                raise subprocess.CalledProcessError(1, "read")
+            gh.tag_sha = unavailable
+            raise subprocess.CalledProcessError(1, "push")
+        gh.on_switch = lost_reply
+        self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.11", "b"))
+        self.assertNotIn(None, gh.feeds)
+
+    def test_first_push_interrupted_after_publication_recovers_the_verified_build(self):
+        gh = FakeGitHub()
+        with patch.object(gh, "switch", side_effect=subprocess.CalledProcessError(1, "push")):
+            with self.assertRaises(ValueError):
+                self.publish(gh, "3.1.0-edge.12", "a")
+        self.assertFalse(gh.draft)
+        with self.assertRaisesRegex(ValueError, "backward"):
+            self.publish(gh, "3.1.0-edge.11", "a")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.12", "a"))
+
+    def test_draft_retry_rejects_a_replaced_archive(self):
+        gh = FakeGitHub()
+        version = "3.1.0-edge.12"
+        with patch.object(gh, "finish", side_effect=subprocess.CalledProcessError(1, "edit")):
+            with self.assertRaises(ValueError):
+                self.publish(gh, version, "a")
+        archive = f"Vibe.Edit_{version}.tar.gz"
+        gh.put(archive, (self.assets / archive).read_bytes())
+        with self.assertRaises(ValueError):
+            self.publish(gh, version, "a")
+        self.assertTrue(gh.draft)
+
+    def test_mismatched_public_tag_or_missing_feed_is_not_first_publication(self):
+        for missing in ["tag", "feed"]:
+            gh = FakeGitHub("3.1.0-edge.10", "a")
+            self.publish(gh, "3.1.0-edge.11", "b")
+            if missing == "tag":
+                gh.tag = "a"
+            else:
+                gh.tip = None
+            with self.subTest(missing), self.assertRaises(ValueError):
+                self.publish(gh, "3.1.0-edge.12", "c")
+
+    def test_failed_recovery_never_claims_the_old_feed_is_live(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        download, switch = gh.download, gh.switch
+        gh.download = lambda aid: b"damaged" if gh.tag == "b" else download(aid)
+
+        def fail_restore(before, after):
+            if after[0] == "a":
+                raise subprocess.CalledProcessError(1, "restore")
+            switch(before, after)
+        gh.switch = fail_restore
+        with self.assertRaisesRegex(ValueError, "did not switch"):
+            self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag, gh.finished), ("3.1.0-edge.11", "b", None))
+        self.assertNotIn(None, gh.feeds)
+
+    def test_lost_restore_reply_checks_the_previous_feed_and_tag(self):
+        gh = FakeGitHub("3.1.0-edge.10", "a")
+        download, switch = gh.download, gh.switch
+        gh.download = lambda aid: b"damaged" if gh.tag == "b" else download(aid)
+
+        def lose_restore_reply(before, after):
+            switch(before, after)
+            if after[0] == "a":
+                raise subprocess.CalledProcessError(1, "restore")
+        gh.switch = lose_restore_reply
+        with self.assertRaisesRegex(ValueError, "previous feed is live again"):
+            self.publish(gh, "3.1.0-edge.11", "b")
+        self.assertEqual((gh.live(), gh.tag), ("3.1.0-edge.10", "a"))
+
+    def test_tagged_release_checks_order_tag_and_final_edit(self):
+        self.build("3.2.0")
+        gh = FakeGitHub()
+        gh.tag = "v3.2.0"
+        gh.stable_sha = lambda: "a"
+        gh.latest_id = lambda: 42
+        info = gh.release
+        gh.release = lambda: dict(info(), tag_name=gh.tag, prerelease=False)
+        prior = {"tag_name": "v3.3.0", "draft": False, "prerelease": False}
+        gh.releases = lambda: [prior, gh.release()]
+        with self.assertRaisesRegex(ValueError, "already serves"):
+            release.publish_stable(gh, "3.2.0", "a", self.assets)
+        prior["tag_name"] = "v3.1.0"
+        with self.assertRaisesRegex(ValueError, "tag"):
+            release.publish_stable(gh, "3.2.0", "b", self.assets)
+        self.assertFalse(gh.assets)
+
+        def edit():
+            raise subprocess.CalledProcessError(1, "edit")
+        gh.publish_draft = edit
+        with self.assertRaisesRegex(ValueError, "draft"):
+            release.publish_stable(gh, "3.2.0", "a", self.assets)
+        self.assertTrue(gh.draft)
+        ids = set(gh.assets)
+
+        def lost_reply():
+            gh.draft = False
+            edit()
+        gh.publish_draft = lost_reply
+        release.publish_stable(gh, "3.2.0", "a", self.assets)
+        self.assertEqual(set(gh.assets), ids)
+        self.assertFalse(gh.draft)
+        with self.assertRaisesRegex(ValueError, "already serves"):
+            release.publish_stable(gh, "3.2.0", "a", self.assets)
 
 
 if __name__ == "__main__":

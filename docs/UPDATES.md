@@ -25,7 +25,23 @@ The desktop workflows add [the updater configuration](../apps/desktop/src-tauri/
 
 Both workflows build for Apple silicon and Intel Macs, Windows x64 and Linux x64. Windows uses a numeric MSI package version. The running app, server and signed update use the full version. The workflow publishes one `latest.json` per channel with a matching signature and URL for each package. Before anything is uploaded, it checks every signature against its package, the updater public key and the version.
 
-The edge feed never moves backward. A rerun of an older run, or a commit that `main` has moved past, stops before it changes anything. To go back on purpose, run **Desktop every update** from the Actions tab with **rollback** turned on. Edge publishing uploads and checks the new packages first, then swaps `latest.json` and checks it. The previous feed stays until the new one passes, and comes back if it does not. A running edge build is never cancelled by a newer push.
+**Releases** uses the latest published release on GitHub. An older or repeated version cannot replace it. The workflow verifies the tag and every upload before publishing the draft. If GitHub omits a checksum, the workflow downloads the file and checks its SHA-256 hash.
+
+**Every update** uses `latest.json` on the `desktop-edge-feed` branch. The workflows set this endpoint in the generated build configuration for both channels. If you have a development build that still reads the old `edge/latest.json` release asset, install a current signed build once to switch endpoints.
+
+Each run uploads the packages and a versioned manifest to the `edge` prerelease. On the first run, the workflow publishes the verified draft before exposing the feed. On later runs, it moves the feed branch and the `edge` tag together in one atomic Git push. The previous packages stay available for downloads already in progress. The publisher checks the resulting tag, feed and file IDs even if it loses the response. A newer push waits for a running build.
+
+An older run cannot replace a published update. A normal run also stops if another eligible commit has reached `main`. If the first release is still a draft after a failed edit, rerun the failed job for that same run and commit. The publisher checks the staged files before finishing the draft.
+
+### Roll back Every update
+
+1. Copy the full 40-character SHA of an earlier commit on `main` that supports desktop updates.
+2. In **Actions**, open **Desktop every update** and choose **Run workflow** on `main`.
+3. Turn on **rollback**, paste the SHA into **revision**, and start a new run.
+
+The workflow checks that the commit is an ancestor of `main`. It uses that revision for the app, release notes and tag, with a fresh run number. Rerunning the original build keeps its old number and cannot replace a newer update. Rollback leaves **Releases** unchanged.
+
+### Local checks
 
 Run the publishing checks from the repository root and the native tests from the desktop crate.
 
