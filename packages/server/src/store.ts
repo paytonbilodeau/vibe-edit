@@ -3,8 +3,9 @@ import { EventEmitter } from "node:events";
 import { createReadStream, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { FeedbackNote, ProjectConfig, ProjectState, QAReport, VersionRecord } from "@vibe-edit/shared";
+import type { CutRange, FeedbackNote, ProjectConfig, ProjectState, QAReport, VersionRecord } from "@vibe-edit/shared";
 import { probeMedia } from "./media.js";
+import { pruneJoinDismissals } from "./review-dismiss.js";
 import type { Paths } from "./paths.js";
 
 export function nextStep(qa?: QAReport): string | undefined {
@@ -213,7 +214,13 @@ export class ProjectStore extends EventEmitter {
     return this.withProjectLock(id, async (p) => {
       const words = p.words;
       const active = p.activeVersionId;
+      const cut = p.cutRanges;
       await fn(p);
+      if (p.cutRanges !== cut && p.reviewDismissals?.some((d) => d.kind === "join")) {
+        // A dismissed join that left the cut is checked again if a later cut makes it again.
+        const base = p.cutsPending ? (await this.readSide<{ ranges?: CutRange[] }>(id, "pending-base.json", {})).ranges : undefined;
+        p.reviewDismissals = pruneJoinDismissals(p.reviewDismissals, p.cutRanges, base);
+      }
       if (p.words !== words && active === p.activeVersionId && p.sourceDurationSec > 0 &&
           p.words.some(w => w.end > p.sourceDurationSec + 0.001)) {
         throw new Error("Transcript times exceed the recording. Choose an earlier end time.");

@@ -87,8 +87,10 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const known = check ? [...check.repeats, ...check.dismissed] : [];
     let message = "";
     const project = await ctx.store.update(id, async (proj) => {
+      // While edits are pending, a dismissal of a join in the rendered cut still applies to it.
+      const base = proj.cutsPending ? (await ctx.store.readSide<{ ranges?: CutRange[] }>(id, "pending-base.json", {})).ranges : undefined;
       try {
-        const next = updateDismissals(proj, b, new Date().toISOString(), known);
+        const next = updateDismissals(proj, b, new Date().toISOString(), known, base);
         proj.reviewDismissals = next.dismissals;
         message = next.message;
       } catch (e) {

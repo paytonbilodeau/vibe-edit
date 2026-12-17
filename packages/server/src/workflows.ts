@@ -53,10 +53,14 @@ const lastQA = new WeakMap<ProjectStore, {
   sha256: string; settings: string; report: QAReport; filename: string;
 }>();
 
-/** The cached verdict includes a join audit on the source, transcript and cut. */
+/**
+ * The cached verdict includes a join audit on the source, transcript and cut, and the joins a
+ * person dismissed with their reasons: a dismiss, an undo or a new reason checks again.
+ */
 function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string, layoutHash?: string): string {
+  const joinMarks = (p.reviewDismissals ?? []).filter((d) => d.kind === "join").map((d) => [d.srcOutSec, d.srcInSec, d.reason]);
   return createHash("sha256").update(JSON.stringify([
-    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash,
+    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash, joinMarks,
   ])).digest("hex");
 }
 

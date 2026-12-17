@@ -110,3 +110,47 @@ test("re-export checks joins after transcript and range changes", async () => {
   assert.equal(ranges.reused, false);
   assert.match(ranges.qa.notes.join(" "), /inside sound/);
 });
+
+test("an identical MP4 export checks again after a join is dismissed, given a new reason or undone", async () => {
+  const { id } = await project([r("a", 0, 0.5, true), r("b", 0.5, 2.5, false, 0.5), r("c", 2.5, 3, true, 0.5)]);
+  const exportQa = async () => {
+    const done = await jobs.wait(jobs.start(id, "export_nle", async j => { await exportDeliverable(ctx, id, j, "mp4"); }).id);
+    assert.equal(done.status, "succeeded", done.error);
+    return { qa: (done.result as { qa: QAReport }).qa, reused: done.logs.some(l => /Reused QA/.test(l)) };
+  };
+  const mark = (reason?: string) => store.update(id, p => {
+    p.reviewDismissals = reason ? [{ kind: "join", srcOutSec: 0.5, srcInSec: 2.5, reason, at: "" }] : [];
+  });
+  assert.equal((await exportQa()).qa.passed, false);
+  await mark("The tone runs on; it sounds right.");
+  const dismissed = await exportQa();
+  assert.equal(dismissed.reused, false);
+  assert.equal(dismissed.qa.passed, true, dismissed.qa.notes.join(" "));
+  assert.match(dismissed.qa.notes.join(" "), /dismissed: The tone runs on/);
+  await mark("Played it twice; clean.");
+  const reason = await exportQa();
+  assert.match(reason.qa.notes.join(" "), /dismissed: Played it twice/);
+  assert.doesNotMatch(reason.qa.notes.join(" "), /The tone runs on/);
+  await mark();
+  const undone = await exportQa();
+  assert.equal(undone.reused, false);
+  assert.equal(undone.qa.passed, false);
+  assert.match(undone.qa.failures?.join(" ") ?? "", /inside sound/);
+});
+
+test("a dismissed join that a recut removes is checked again when a later cut makes it again", async () => {
+  const ranges = [r("a", 0, 0.5, true), r("b", 0.5, 2.5, false, 0.5), r("c", 2.5, 3, true, 0.5)];
+  const { id } = await project(ranges);
+  const mark = { kind: "join" as const, srcOutSec: 0.5, srcInSec: 2.5, reason: "Clean.", at: "" };
+  await store.update(id, p => { p.reviewDismissals = [mark]; });
+  // A pending edit that removes the join keeps the mark while the rendered cut still has the join.
+  await store.writeSide(id, "pending-base.json", { version: "v1", ranges, locked: false });
+  await store.update(id, p => { p.cutRanges = [r("a", 0, 3, true)]; p.cutsPending = true; });
+  assert.equal((await store.get(id))!.reviewDismissals?.length, 1);
+  // Rendered without the join: the mark goes.
+  await store.update(id, p => { p.cutRanges = [r("a", 0, 3, true)]; p.cutsPending = false; });
+  assert.deepEqual((await store.get(id))!.reviewDismissals, []);
+  await store.update(id, p => { p.cutRanges = ranges; });
+  const contacts = await joinContacts(ctx, (await store.get(id))!);
+  assert.ok(Array.isArray(contacts) && contacts.length === 1 && !contacts[0].dismissed, JSON.stringify(contacts));
+});

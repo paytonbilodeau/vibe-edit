@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CutRange, ProjectState } from "@vibe-edit/shared";
-import { applyJoinDismissals, applyRepeatDismissals, cutJoins, updateDismissals } from "../review-dismiss.js";
+import { applyJoinDismissals, applyRepeatDismissals, cutJoins, pruneJoinDismissals, updateDismissals } from "../review-dismiss.js";
 
 const r = (s: number, e: number, kept: boolean): CutRange => ({ id: `r${s}`, srcStart: s, srcEnd: e, recStart: 0, duration: e - s, kept });
 const cut = [r(0, 2, true), r(2, 2.5, true), r(2.5, 4, false), r(4, 6, true)];
@@ -50,4 +50,51 @@ test("a dismissed repeat no longer fails the repeat check", () => {
   assert.deepEqual(check.repeats, []);
   assert.equal(check.dismissed[0].reason, "Said twice on purpose.");
   assert.equal(applyRepeatDismissals({ repeats, shortClips: [{}] }, { reviewDismissals: dismissals }).passed, false);
+});
+
+test("a join moved by one frame is a different join, and a one-frame piece never borrows the next join's mark", () => {
+  const fps60 = [r(0, 2.5, true), r(2.5, 4, false), r(4, 6, true)];
+  const { dismissals } = updateDismissals({ cutRanges: fps60, reviewDismissals: [] }, { kind: "join", atSec: 2.5, reason: "Clean." }, "t");
+  const moved = [r(0, 2.516667, true), r(2.516667, 4, false), r(4, 6, true)];
+  const item = { atSec: 2.517, kind: "tail_contact", severity: "fix", message: "A word may still be sounding at this cut." };
+  assert.equal(applyJoinDismissals({ items: [item] }, { reviewDismissals: dismissals }, moved).items.length, 1);
+  // Times reported to the millisecond still name their join.
+  assert.equal(applyJoinDismissals({ items: [{ ...item, atSec: 2.5 }] }, { reviewDismissals: dismissals }, fps60).dismissed.length, 1);
+  // A one-frame kept piece at 60 fps: the item at the second join's out edge is that join's, even
+  // though the first join's in edge is under 20 ms away.
+  const island = [r(0, 2, true), r(2, 3, false), r(3, 3.016667, true), r(3.016667, 4, false), r(4, 6, true)];
+  const first = updateDismissals({ cutRanges: island, reviewDismissals: [] }, { kind: "join", atSec: 3, reason: "Fine." }, "t").dismissals;
+  const at = applyJoinDismissals({ items: [{ ...item, atSec: 3.017 }] }, { reviewDismissals: first }, island);
+  assert.deepEqual([at.items.length, at.dismissed.length], [1, 0]);
+  const pick = updateDismissals({ cutRanges: island, reviewDismissals: [] }, { kind: "join", atSec: 3.017, reason: "Fine." }, "t").dismissals;
+  assert.deepEqual(pick.map((d) => [d.srcOutSec, d.srcInSec]), [[3.016667, 4]]);
+});
+
+test("a dismissed join that leaves the cut is dropped, so making it again checks it again", () => {
+  const { dismissals } = updateDismissals(state(), { kind: "join", atSec: 2.5, reason: "Heard it." }, "t");
+  const other = [r(0, 2, true), r(2, 2.5, true), r(2.5, 4, false), r(4, 5, true), r(5, 5.5, false), r(5.5, 6, true)];
+  // A cut elsewhere keeps the mark on the untouched join.
+  assert.equal(pruneJoinDismissals(dismissals, other).length, 1);
+  // The join is gone from the cut: the mark goes too.
+  const gone = [r(0, 6, true)];
+  assert.deepEqual(pruneJoinDismissals(dismissals, gone), []);
+  // While edits are pending, a join of the rendered cut keeps its mark.
+  assert.equal(pruneJoinDismissals(dismissals, gone, cut).length, 1);
+  const repeat = { kind: "repeat" as const, phrase: "open the door", secondSrcStart: 4.2, reason: "x", at: "t" };
+  assert.deepEqual(pruneJoinDismissals([repeat], gone), [repeat]);
+});
+
+test("a repeat dismissal holds only for the same phrase said at the same two places", () => {
+  const repeats = [{ phrase: "open the door", firstSrcStart: 1.0, secondSrcStart: 5 }];
+  const { dismissals } = updateDismissals(state(), { kind: "repeat", atSec: 5, reason: "Said twice on purpose." }, "t", repeats);
+  assert.equal(dismissals[0].firstSrcStart, 1.0);
+  assert.equal(applyRepeatDismissals({ repeats }, { reviewDismissals: dismissals }).passed, true);
+  // Case and punctuation do not make a new phrase.
+  assert.equal(applyRepeatDismissals({ repeats: [{ ...repeats[0], phrase: "Open the door." }] }, { reviewDismissals: dismissals }).passed, true);
+  // The words were corrected at the same times: a new phrase is checked again.
+  const drawer = applyRepeatDismissals({ repeats: [{ ...repeats[0], phrase: "open the drawer" }] }, { reviewDismissals: dismissals });
+  assert.deepEqual([drawer.passed, drawer.repeats.length], [false, 1]);
+  // A recut made another saying the first one.
+  const moved = applyRepeatDismissals({ repeats: [{ ...repeats[0], firstSrcStart: 2.4 }] }, { reviewDismissals: dismissals });
+  assert.equal(moved.passed, false);
 });
