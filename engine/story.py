@@ -49,12 +49,7 @@ _ORDINALS = {"first", "firstly", "second", "secondly", "third", "thirdly", "four
 _NUMBER_WORDS = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
                  "twenty", "thirty", "fifty", "hundred", "thousand", "million", "billion", "percent", "half",
                  "double", "twice", "times"}
-_IMPERATIVES = {"use", "try", "open", "click", "go", "make", "start", "stop", "add", "set", "put", "pick", "write",
-                "run", "turn", "keep", "check", "take", "get", "build", "save", "avoid", "don't", "dont", "never",
-                "remember", "look", "find", "do", "call", "ask", "choose", "record", "film", "cut", "export",
-                "upload", "post", "drop", "move", "watch", "read", "learn", "test", "skip", "plan", "follow",
-                "search", "tell", "give", "subscribe", "comment", "share", "download", "install", "visit", "grab",
-                "join", "type", "paste", "copy", "head", "hit"}
+_IMPERATIVES = dialogue.IMPERATIVE_VERBS
 _TRANSITIONS = {"so", "and", "but", "now", "okay", "alright", "anyway", "also", "then"}
 _HOOK_WORDS = {"secret", "mistake", "mistakes", "wrong", "never", "nobody", "everyone", "stop", "only", "best",
                "worst", "fastest", "biggest", "first", "free", "instead", "actually", "truth", "problem",
@@ -176,10 +171,19 @@ def closing_call_to_action(sents: list[dict[str, Any]]) -> int:
     the sign-off are never dropped to make a target length.
     """
     n = len(sents)
+
+    def asks(i: int) -> bool:
+        toks = sents[i]["tokens"]
+        return dialogue.is_call_to_action(sents[i]["text"]) or bool(toks and toks[0] in _IMPERATIVES)
+
     first = max(0, int(n * (1.0 - CLOSING_SHARE)))
     for i in range(first, n):
-        toks = sents[i]["tokens"]
-        if dialogue.is_call_to_action(sents[i]["text"]) or (toks and toks[0] in _IMPERATIVES):
+        if asks(i):
+            # A step said just before the window belongs to the same closing: walk back over the
+            # steps that run straight into it, but never into the first half of the talk.
+            floor = n // 2
+            while i - 1 >= floor and asks(i - 1):
+                i -= 1
             return i
     return n
 

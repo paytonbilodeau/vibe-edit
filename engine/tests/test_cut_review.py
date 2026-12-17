@@ -30,18 +30,9 @@ def cut(rid, s, e, rec):
 
 
 # Closing lines of a short talk: a call to action in several steps, then the sign-off.
-CLOSING = [("So", 102.72, 103.22), ("definitely", 103.22, 103.6), ("check", 103.6, 103.88), ("out", 103.88, 104.06),
-           ("Clip", 104.06, 104.48), ("Box,", 104.48, 104.74), ("not", 104.84, 105.02), ("sponsored.", 105.02, 105.44),
-           ("Just", 105.64, 105.78), ("a", 105.78, 105.98), ("phenomenal,", 105.98, 106.66), ("free,", 106.96, 107.32),
-           ("open-source,", 107.56, 107.9), ("amazing", 108.28, 108.68), ("product.", 108.68, 109.02),
-           ("Search", 109.32, 109.7), ("it", 109.7, 109.84), ("up.", 109.84, 110.0), ("Clip", 110.1, 110.44),
-           ("Box", 110.44, 110.74), ("GitHub.", 110.74, 111.04), ("Give", 111.36, 111.7), ("your", 111.7, 111.84),
-           ("AI", 111.84, 112.06), ("the", 112.06, 112.26), ("URL.", 112.26, 112.6), ("Tell", 112.76, 112.84),
-           ("it", 112.84, 112.98), ("to", 112.98, 113.08), ("download", 113.08, 113.4), ("and", 113.4, 113.64),
-           ("get", 113.64, 113.8), ("everything", 113.8, 114.1), ("set", 114.1, 114.34), ("up", 114.34, 114.56),
-           ("and", 114.56, 114.74), ("walk", 114.74, 114.94), ("you", 114.94, 115.06), ("through", 115.06, 115.22),
-           ("it.", 115.22, 115.42), ("And", 115.5, 115.78), ("you'll", 115.78, 115.92), ("be", 115.92, 116.04),
-           ("up", 116.04, 116.3), ("and", 116.3, 116.56), ("running.", 116.56, 116.92)]
+CLOSING_LINES = ["So definitely check out Tidy Notes, not sponsored.", "Just a handy, free, open-source, simple tool.",
+                 "Search it up.", "Tidy Notes GitHub.", "Give your AI the link.",
+                 "Tell it to install it and set everything up and show you around.", "And you'll be ready to go."]
 
 
 def talk(lines, t0=0.0, dur=0.25, gap=0.08, pause=0.6):
@@ -53,6 +44,8 @@ def talk(lines, t0=0.0, dur=0.25, gap=0.08, pause=0.6):
         t += pause
     return out
 
+
+CLOSING = [(w["word"], w["start"], w["end"]) for w in talk(CLOSING_LINES, t0=102.72, dur=0.24, gap=0.06, pause=0.25)]
 
 OPENING = ["If you have more than one AI plan, you need this one place.", "It is one window for every model you pay for.",
            "It's so seamless.", "I pay for all the big ones and switch between them all day.",
@@ -77,6 +70,12 @@ class TakeProposalTest(unittest.TestCase):
         self.assertEqual(removed, [], removed)
         self.assertFalse(any("GitHub" in t["text"] for g in groups for t in g["takes"]), groups)
 
+    def test_two_closing_steps_with_different_verbs_are_not_takes(self):
+        words = talk(OPENING + ["Use the free template from the website.",
+                                "Download the free template from the website.", "See you tomorrow."], pause=2.0)
+        spans, groups = self.detect(words)
+        self.assertEqual((spans, groups), ([], []))
+
     def test_complete_line_said_again_is_still_a_proposal(self):
         words = talk(["If you want to grow your channel, post every single day.",
                       "If you want to grow your channel, post every day."], pause=2.0)
@@ -95,10 +94,21 @@ class FitClosingTest(unittest.TestCase):
                    "reason": "speech"}]
         res = story.fit_length(ranges, words, end - 8.0)
         dropped = " ".join(d["text"] for d in res["drops"])
-        for line in ("Search it up.", "Give your AI", "Tell it to download", "Clip Box GitHub", "check out Clip Box"):
+        for line in ("Search it up.", "Give your AI", "Tell it to install", "Tidy Notes GitHub", "check out Tidy Notes"):
             self.assertNotIn(line, dropped)
         self.assertTrue(any("Search it up." in p["text"] for p in res["protected"]), res["protected"])
         self.assertTrue(res["drops"], "the opening still has lines to drop")
+
+    def test_a_closing_step_just_before_the_last_part_is_kept(self):
+        words = talk(["Here is a free tool for writers.", "It checks your text for spelling errors.",
+                      "You can run it on a phone.", "The privacy controls keep your drafts on your device.",
+                      "It takes a few seconds to start.", "Search it up.", "Choose the free edition.",
+                      "Download the installer.", "Open the file.", "See you tomorrow."])
+        end = words[-1]["end"] + 0.2
+        res = story.fit_length([kept("r1", 0, end, 0)], words, 20)
+        dropped = [d["text"] for d in res["drops"]]
+        self.assertNotIn("Search it up.", dropped)
+        self.assertTrue(dropped, "a line before the closing can still go")
 
     def test_call_to_action_lines(self):
         for text in ("Search it up.", "Tell it to download and set it up.", "So definitely check it out.",

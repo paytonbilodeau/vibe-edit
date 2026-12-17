@@ -50,6 +50,15 @@ _CALL_TO_ACTION = [
 ]
 
 
+# Verbs that open an instruction to the viewer ("Open the file.", "Search it up.").
+IMPERATIVE_VERBS = {"use", "try", "open", "click", "go", "make", "start", "stop", "add", "set", "put", "pick", "write",
+                    "run", "turn", "keep", "check", "take", "get", "build", "save", "avoid", "don't", "dont", "never",
+                    "remember", "look", "find", "do", "call", "ask", "choose", "record", "film", "cut", "export",
+                    "upload", "post", "drop", "move", "watch", "read", "learn", "test", "skip", "plan", "follow",
+                    "search", "tell", "give", "subscribe", "comment", "share", "download", "install", "visit", "grab",
+                    "join", "type", "paste", "copy", "head", "hit"}
+
+
 def is_call_to_action(text: str) -> bool:
     """True for a line that asks the viewer to do something: search it up, check it out, tell it to."""
     low = text.lower().replace("’", "'")
