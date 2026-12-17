@@ -8,6 +8,7 @@ import { runEngine } from "./engine.js";
 import { accessMessage, assertReadable, protectedFolder } from "./folder-access.js";
 import type { JobContext } from "./jobs.js";
 import { pidAlive } from "./live.js";
+import { safeJoinReal } from "./media.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
 import { withLock, writeNew } from "./setup-files.js";
 import { assertEditCurrent, lockedMaster, nextStep, sha256File, type StoredVersion } from "./store.js";
@@ -154,6 +155,7 @@ export function updateMix(p: ProjectState, mix: Mix, body: MixUpdate): void {
     mix.aspect = body.width && body.height && !body.aspect ? aspectOf(size.width, size.height) : aspect;
     Object.assign(mix, size);
     delete mix.lastRender;
+    delete mix.lastFinal;
   }
   mix.updatedAt = new Date().toISOString();
 }
@@ -405,6 +407,7 @@ export async function stepHistory(ctx: Ctx, id: string, direction: "undo" | "red
       const now = current.find((m) => m.id === mix.id);
       if (!now) continue;
       if (now.lastRender) mix.lastRender = now.lastRender;
+      mix.lastFinal = now.lastFinal;
       for (const e of mix.plan.edits) {
         const live = now.plan.edits.find((x) => x.id === e.id);
         if (live?.preview && isDeepStrictEqual(live.params, e.params) && live.srcStart === e.srcStart && live.srcEnd === e.srcEnd) {
@@ -857,6 +860,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
     // Prepare independent bytes outside the downloads folder. Publish only under the project lock.
     const download = path.join(work, "download.mp4");
     if (final && !range) await fs.copyFile(out, download, fs.constants.COPYFILE_FICLONE);
+    const sha256 = final && !range && !saveVersion ? await sha256File(out) : undefined;
     const publish = async (current: ProjectState, version?: VersionRecord) => {
       await checkInputs();
       if (version) {
@@ -872,8 +876,13 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
         exportFile = dest;
       }
       const m = findMix(ensureMixes(current), mix.id);
+      if (final && !range) delete m.lastFinal;
+      else if (m.lastRender?.mode === "final" && !m.lastRender.partial) m.lastFinal = m.lastRender;
       m.lastRender = {
         url, path: filePath, mode: opts.mode, renderedAt: new Date().toISOString(), edits: res.rendered.length,
+        versionId: version?.id ?? p.activeVersionId ?? undefined, partial: !!range,
+        ...(exportFile ? { downloadName: path.basename(exportFile), sha256: version?.sha256 ?? sha256,
+          revision, includeProposed: opts.includeProposed, problems } : {}),
         editsAt: editStarts(res), ...(qa ? { qa, nextStep: nextStep(qa) } : {}),
         ...(res.captionTiming ? { captionTiming: res.captionTiming } : {}),
       };
@@ -983,7 +992,39 @@ export async function previewEdit(
 
 const PLAN_EXPORTS = new Set(["mp4", "fcpxml", "otio", "srt", "vtt"]);
 
-EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels, source) => {
+function fullFinal(mix: Mix) {
+  const latest = mix.lastRender;
+  return latest?.mode === "final" && !latest.partial ? latest : mix.lastFinal;
+}
+
+async function mixExport(ctx: Ctx, p: ProjectState, mixId: string) {
+  const mix = findMix(mixesOf(p), mixId);
+  const render = fullFinal(mix);
+  const again = new Error(`No current full final for this mix. Run vibe_render_plan { projectId: "${p.id}", mixId: "${mixId}", mode: "final" }.`);
+  const active = p.versions.find(v => v.id === p.activeVersionId);
+  if (!render || render.mode !== "final" || render.partial ||
+      (render.versionId ? render.versionId !== p.activeVersionId : active && Date.parse(render.renderedAt) < Date.parse(active.createdAt))) throw again;
+  const root = ctx.store.dir(p.id);
+  const rel = path.relative(root, render.path);
+  const file = await safeJoinReal(root, rel);
+  if (!file || !/^(renders|versions[\\/]objects)[\\/][^\\/]+\.mp4$/i.test(rel) || !(await fs.lstat(file).catch(() => null))?.isFile()) throw again;
+  const assertCurrent = async (current: ProjectState) => {
+    const live = findMix(mixesOf(current), mixId);
+    if (fullFinal(live)?.path !== render.path) throw again;
+    if (render.revision && (await planRevision(ctx, current, live, {
+      mode: "final", previewHeight: 540, includeProposed: render.includeProposed,
+    })).revision !== render.revision) throw again;
+  };
+  await assertCurrent(p);
+  const layout = layoutPathFor(file);
+  return {
+    video: { videoPath: file, sha256: render.sha256 ?? await sha256File(file) },
+    layout: existsSync(layout) ? layout : undefined, problems: render.problems, assertCurrent,
+  };
+}
+
+EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels, source, mixId) => {
+  if (mixId) return mixExport(ctx, p, mixId);
   const mix = findMix(mixesOf(p));
   const active: StoredVersion | undefined = p.versions.find(v => v.id === p.activeVersionId);
   const saved = active?.renderedPlan;

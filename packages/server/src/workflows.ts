@@ -758,8 +758,9 @@ export async function inspectDeliverable(file: string) {
 
 /** A hook may render the file or just guard the normal export against stale inputs. */
 export type ExportHook = (
-  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo", source?: "active" | "plan",
+  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo", source?: "active" | "plan", mixId?: string,
 ) => Promise<{
+  video?: { videoPath: string; sha256: string };
   label?: string; warning?: string; qa?: QAReport; loudness?: unknown;
   layout?: string; problems?: string[];
   assertCurrent?: (current: ProjectState) => void | Promise<void>;
@@ -771,12 +772,13 @@ export async function exportDeliverable(
   id: string,
   job: JobContext,
   format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem",
-  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone"; source?: "active" | "plan" } = {},
+  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone"; source?: "active" | "plan"; mixId?: string } = {},
 ): Promise<string> {
   const { signal } = job;
   signal.throwIfAborted();
   const p = await mustGet(ctx, id);
   if (p.cutsPending) throw new Error("Render or reset the pending cut changes before exporting.");
+  if (opts.mixId !== undefined && (format !== "mp4" || opts.source || !opts.mixId)) throw new Error("Choose MP4 and omit source to export a mix.");
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   const dir = path.join(ctx.store.dir(id), "exports");
   await ensureDiskSpace(dir);
@@ -785,7 +787,7 @@ export async function exportDeliverable(
   const stage = await fs.mkdtemp(path.join(ctx.paths.home, ".export-"));
   const base = `${p.id}-${stamp()}-${path.basename(stage).slice(-6)}`;
   const suffix = opts.preset ? `-${opts.preset}.mp4` : format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
-  const dest = path.join(dir, base + suffix);
+  let dest = path.join(dir, base + suffix);
   const output = path.join(stage, base + suffix);
   let label = EXPORT_LABELS[format];
   let qaReport: QAReport | undefined;
@@ -797,23 +799,29 @@ export async function exportDeliverable(
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
   try {
     let hooked: Awaited<ReturnType<ExportHook>> = null;
-    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels, opts.source))) break;
+    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels, opts.source, opts.mixId))) break;
+    if (opts.mixId && !hooked?.video) throw new Error("Could not load the mix for export.");
+    if (hooked?.video) {
+      // Keep the render name at the end so notes on this copy identify its timeline.
+      dest = path.join(dir, `${base}${opts.preset ? "-" + opts.preset : ""}-${path.basename(hooked.video.videoPath)}`);
+    }
     if (hooked?.label) {
       label = hooked.label;
       qaReport = hooked.qa;
       loudness = hooked.loudness;
       if (hooked.warning) job.job.exportWarning = hooked.warning;
     } else if (format === "mp4") {
-      if (!active) throw new Error("Render a version before exporting MP4.");
+      const video = hooked?.video ?? active;
+      if (!video) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
       const staged = opts.channels ? path.join(stage, "input.mp4") : output;
-      await pipeline(createReadStream(active.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
-      if (await sha256File(staged) !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
+      await pipeline(createReadStream(video.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
+      if (await sha256File(staged) !== video.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
       if (opts.channels) {
         await runEngine(ctx.paths, "video_ops", ["channels", staged, "--out", output, "--channels", opts.channels],
           undefined, {}, signal);
       }
-      const sha256 = opts.channels ? await sha256File(output) : active.sha256;
+      const sha256 = opts.channels ? await sha256File(output) : video.sha256;
       signal.throwIfAborted();
       const profile = p.audioMetrics?.profile;
       const denoiser = p.audioMetrics?.denoiser ?? "bypass";
@@ -898,6 +906,7 @@ export async function exportDeliverable(
   const size = await fs.stat(dest).then((st) => (st.isFile() ? st.size : null)).catch(() => null);
   job.job.result = {
     outputPath: dest, filename: path.basename(dest), format, label, sizeBytes: size,
+    ...(opts.mixId ? { mixId: opts.mixId } : {}),
     ...(copy ? { ...copy, preset: opts.preset, qaScope: "original" } : {}),
     ...(channelCount !== undefined ? { channelCount } : {}),
     ...(channelCount === 1 || channelCount === 2 ? { channels: channelCount === 1 ? "mono" : "stereo" }

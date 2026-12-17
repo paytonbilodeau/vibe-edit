@@ -862,6 +862,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   const exportRequest = S.exportBody.safeExtend({ source: S.exportSource.optional() })
+    .refine(b => !b.source || !b.mixId, "Choose either mixId or source for MP4.")
     .refine(b => !b.source || b.format === "mp4", "Choose MP4 to select the active version or the plan.");
   app.post("/api/projects/:id/export", async (c) => {
     const id = c.req.param("id");

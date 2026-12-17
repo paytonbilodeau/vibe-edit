@@ -55,6 +55,56 @@ async function project(filePath = a) {
 const deliver = (id: string, format: Parameters<typeof exportDeliverable>[3]) =>
   jobs.wait(jobs.start(id, "export_nle", async (j) => { await exportDeliverable(ctx, id, j, format); }).id);
 
+test("mix exports use the full portrait final even after another preview", async () => {
+  const id = await project();
+  const post = (route: string, body: object) => app.request(`/api/projects/${id}/${route}`, { method: "POST", body: JSON.stringify(body) });
+  const run = async (route: string, body: object) => {
+    const res = await post(route, body);
+    assert.equal(res.status, 202, await res.clone().text());
+    const { job } = await res.json() as { job: { id: string } };
+    return jobs.wait(job.id);
+  };
+  const mixId = "portrait";
+  assert.equal((await post("mixes", { name: "Portrait", aspect: "9:16", reframe: "center" })).status, 201);
+  assert.equal((await post("export", { format: "srt", mixId })).status, 400);
+  assert.equal((await post("export", { format: "mp4", mixId, source: "active" })).status, 400);
+  const copy = (preset?: string) => run("export", { format: "mp4", mixId, preset });
+  const render = (mode: string, range?: string) => run("plan/render", { mixId, mode, range });
+  const missing = async () => {
+    const job = await copy();
+    assert.equal(job.status, "failed");
+    assert.ok(job.error?.includes(`vibe_render_plan { projectId: "${id}", mixId: "portrait", mode: "final" }`), job.error);
+  };
+  await missing();
+  const partial = await render("final", "0-0.3");
+  assert.equal(partial.status, "succeeded", partial.error);
+  await missing();
+  const final = await render("final");
+  assert.equal(final.status, "succeeded", final.error);
+  const file = (final.result as { path: string }).path;
+  const preview = await render("preview");
+  assert.equal(preview.status, "succeeded", preview.error);
+  for (const preset of [undefined, "review", "phone"]) {
+    const job = await copy(preset);
+    assert.equal(job.status, "succeeded", job.error);
+    const result = job.result as { outputPath: string; mixId: string; qa: unknown };
+    assert.equal(result.mixId, mixId);
+    assert.ok(result.outputPath.endsWith("-" + path.basename(file)));
+    assert.ok(result.qa);
+    if (!preset) assert.deepEqual(readFileSync(result.outputPath), readFileSync(file));
+    const size = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+      "-of", "csv=p=0", result.outputPath], { encoding: "utf8" }).trim().split(",").map(Number);
+    assert.ok(size[1] > size[0], size.join("x"));
+  }
+  await store.update(id, p => { p.mixes!.find(m => m.id === mixId)!.reframe = "fit"; });
+  await missing();
+  await store.update(id, p => { p.mixes!.find(m => m.id === mixId)!.reframe = "center"; });
+  writeFileSync(file, readFileSync(a));
+  assert.match((await copy()).error ?? "", /checksum mismatch/i);
+  rmSync(file);
+  await missing();
+});
+
 test("restoring motion from branch A after locking B re-renders A's picture, sound and graphics", async () => {
   const id = await project();
   const master = await store.addVersion(id, {
