@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { existsSync } from "node:fs";
-import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
+import { keptRangeForWord, type CutRange, type ProjectState, type WordTiming } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { applySpanWithBounds, cutChange, frameTime, SLIVER_SEC, sliversNear, type EdgeWindow } from "./cut-span.js";
 import { workDir, type Ctx } from "./workflows.js";
@@ -51,15 +51,19 @@ export async function placeQuietEdges(ctx: Ctx, p: ProjectState, edges: EdgeWind
 
 const sec = (t: number) => `${t.toFixed(3)} s`;
 
-/** What the edges really are, in one or two plain sentences. Says nothing it did not measure. */
-export function edgeSentence(placed: PlacedEdge[], applied: { srcStart: number; srcEnd: number }): string {
-  if (!placed.length) return "";
-  if (placed.some((e) => !e.measured)) return "";
+/**
+ * What the edges really are, in one or two plain sentences. Says nothing it did not measure, and
+ * nothing about an edge with no kept footage beside it (`live` false), which makes no join.
+ */
+export function edgeSentence(placed: PlacedEdge[], applied: { srcStart: number; srcEnd: number }, live: readonly boolean[] = []): string {
+  const shown = placed.map((e, k) => ({ e, k })).filter(({ k }) => live[k] !== false);
+  if (!shown.length) return "";
+  if (shown.some(({ e }) => !e.measured)) return "";
   const names = ["start", "end"];
   const at = [applied.srcStart, applied.srcEnd];
   const parts: string[] = [];
   const loud: string[] = [];
-  placed.forEach((e, k) => {
+  shown.forEach(({ e, k }) => {
     if (Math.abs(e.t - at[k]) > 0.001) {
       parts.push(`The ${names[k]} edge moved to ${sec(at[k])} to take a piece under one frame with it.`);
       return;
@@ -68,15 +72,17 @@ export function edgeSentence(placed: PlacedEdge[], applied: { srcStart: number; 
       loud.push(`the ${names[k]} edge at ${sec(e.t)} is in sound (${Math.round(e.speechDbfs - e.levelDbfs)} dB under the speech near it)`);
     }
   });
-  placed.forEach((e, k) => {
+  shown.forEach(({ e, k }) => {
     if (e.bySound && Math.abs(e.t - at[k]) <= 0.001) {
       parts.push(`The word labels were off at the ${names[k]} edge, so it went to the quiet the sound shows at ${sec(e.t)}.`);
     }
   });
-  const quiet = placed.filter((e, k) => e.quiet && Math.abs(e.t - at[k]) <= 0.001);
-  if (!loud.length && quiet.length === placed.length) {
-    const under = quiet.map((e) => Math.round((e.speechDbfs ?? 0) - (e.levelDbfs ?? 0)));
-    parts.unshift(`Both edges sit on the quietest frame between the words (${under.join(" and ")} dB under the speech near them).`);
+  const quiet = shown.filter(({ e, k }) => e.quiet && Math.abs(e.t - at[k]) <= 0.001);
+  if (!loud.length && quiet.length === shown.length) {
+    const under = quiet.map(({ e }) => Math.round((e.speechDbfs ?? 0) - (e.levelDbfs ?? 0)));
+    parts.unshift(shown.length === 1
+      ? `The ${names[shown[0].k]} edge sits on the quietest frame between the words (${under[0]} dB under the speech near it).`
+      : `Both edges sit on the quietest frame between the words (${under.join(" and ")} dB under the speech near them).`);
   } else if (loud.length) {
     parts.unshift(`No quiet frame was found there: ${loud.join("; ")}. Check it with vibe_audit_joins, or move the edge with vibe_cut_span.`);
   }
@@ -96,6 +102,8 @@ export function cutSummary(
     silent?: SilentPieces;
     /** The edges the cut really has once it joins the ranges around it (see measureEdgesAfterMerge). */
     edges?: [number, number];
+    /** False for an edge with no kept footage beside it: it makes no join, so it is not judged. */
+    live?: [boolean, boolean];
   } = {},
 ) {
   const fps = after.sourceFps;
@@ -105,7 +113,8 @@ export function cutSummary(
   const what = extra.text ? `"${extra.text.length > 80 ? `${extra.text.slice(0, 77)}...` : extra.text}"` : "the span";
   const lines = [`${applied.kept ? "Kept" : "Cut"} ${what} from ${s.sec.toFixed(6)} to ${e.sec.toFixed(6)} s.`];
   const at = extra.edges ?? [applied.srcStart, applied.srcEnd];
-  const edges = extra.placed ? edgeSentence(extra.placed, { srcStart: at[0], srcEnd: at[1] }) : "";
+  const live = extra.live ?? [true, true];
+  const edges = extra.placed ? edgeSentence(extra.placed, { srcStart: at[0], srcEnd: at[1] }, live) : "";
   if (edges) lines.push(edges);
   if (extra.note) lines.push(extra.note);
   if (extra.sliversMerged?.length) {
@@ -116,8 +125,8 @@ export function cutSummary(
   }
   const review = [
     ...(extra.placed ?? [])
-      .map((p, k) => ({ p, at: at[k] }))
-      .filter(({ p, at }) => p.measured && p.quiet === false && Math.abs(p.t - at) <= 0.001)
+      .map((p, k) => ({ p, at: at[k], live: live[k] }))
+      .filter(({ p, at, live }) => live && p.measured && p.quiet === false && Math.abs(p.t - at) <= 0.001)
       .map(({ p }) => ({
         srcSec: Number(p.t.toFixed(3)),
         kind: "edge_in_sound",
@@ -166,8 +175,8 @@ export function cutBounds(ranges: CutRange[]): { lo: number; hi: number } {
   return { lo: list[0]?.srcStart ?? 0, hi: list[list.length - 1]?.srcEnd ?? 0 };
 }
 
-/** Kept pieces this long or shorter, left between two cuts, are checked for voice. */
-const SILENT_PIECE_MAX_SEC = 1.0;
+/** Kept pieces this long or shorter, left between two cuts, are checked for voice. Longer ones are not. */
+export const SILENT_PIECE_MAX_SEC = 1.0;
 
 type Span = { srcStart: number; srcEnd: number };
 export interface SilentPieces {
@@ -199,8 +208,19 @@ export function piecesBesideCut(ranges: CutRange[], cut: Span): Span[] {
     .map(({ srcStart, srcEnd }) => ({ srcStart, srcEnd }));
 }
 
-const wordsIn = (words: WordTiming[], s: Span) =>
-  words.filter((w) => s.srcStart <= (w.start + w.end) / 2 && (w.start + w.end) / 2 < s.srcEnd && w.word.trim());
+/**
+ * The words a kept piece plays after the cut, by the rule the captions use: the kept run holding a
+ * word's middle, else the one keeping the most of it when that is at least 80 ms. A word whose
+ * middle went with the cut can still be heard in the piece.
+ */
+function wordsIn(words: WordTiming[], after: CutRange[], s: Span): WordTiming[] {
+  const runs = keptRuns(after);
+  return words.filter((w) => {
+    if (!w.word.trim()) return false;
+    const run = keptRangeForWord(runs, w);
+    return !!run && Math.abs(run.srcStart - s.srcStart) <= 1e-4 && Math.abs(run.srcEnd - s.srcEnd) <= 1e-4;
+  });
+}
 
 /**
  * After a cut, measure the voice in the kept pieces it leaves between two cuts. A piece with no
@@ -222,7 +242,7 @@ export async function silentPieces(ctx: Ctx, p: ProjectState, after: CutRange[],
     const out: SilentPieces = { merged: [], review: [] };
     for (const s of res.spans) {
       if (s.voicedSec >= Math.min(res.minVoicedSec, (s.srcEnd - s.srcStart) / 2)) continue;
-      const labels = wordsIn(p.words ?? [], s);
+      const labels = wordsIn(p.words ?? [], after, s);
       if (!labels.length) {
         out.merged.push({ srcStart: s.srcStart, srcEnd: s.srcEnd });
         continue;
@@ -293,19 +313,34 @@ export function edgesAfterMerge(ranges: CutRange[], applied: Span & { kept: bool
 }
 
 /**
+ * Which edges of a cut have kept footage beside them. A cut that reaches the start or the end of
+ * the recording, or of the cut, has kept footage on one side only: its other edge makes no join.
+ */
+export function edgesBorderKept(ranges: CutRange[], edges: [number, number], kept: boolean): [boolean, boolean] {
+  if (kept) return [true, true];
+  const keptRanges = ranges.filter((r) => r.kept);
+  return [
+    keptRanges.some((r) => Math.abs(r.srcEnd - edges[0]) <= 1e-4),
+    keptRanges.some((r) => Math.abs(r.srcStart - edges[1]) <= 1e-4),
+  ];
+}
+
+/**
  * Measure the edges that exist after the merge in place of span edges that fell inside a region
- * already cut (or kept), so the reply warns about real joins only.
+ * already cut (or kept), so the reply warns about real joins only. An edge with no kept footage
+ * beside it is neither measured nor judged (`live` false).
  */
 export async function measureEdgesAfterMerge(ctx: Ctx, after: ProjectState, applied: Span & { kept: boolean },
-                                             placed?: PlacedEdge[]): Promise<{ placed?: PlacedEdge[]; edges: [number, number] }> {
+                                             placed?: PlacedEdge[]): Promise<{ placed?: PlacedEdge[]; edges: [number, number]; live: [boolean, boolean] }> {
   const edges = edgesAfterMerge(after.cutRanges, applied);
+  const live = edgesBorderKept(after.cutRanges, edges, applied.kept);
   const own = [applied.srcStart, applied.srcEnd];
-  const moved = [0, 1].filter((k) => Math.abs(edges[k] - own[k]) > 1e-3);
-  if (!placed || !moved.length) return { placed, edges };
+  const moved = [0, 1].filter((k) => live[k] && Math.abs(edges[k] - own[k]) > 1e-3);
+  if (!placed || !moved.length) return { placed, edges, live };
   const res = await placeQuietEdges(ctx, after, moved.map((k) => ({
     t: edges[k], lo: edges[k], hi: edges[k], center: edges[k], round: "nearest" as const, mode: "keep" as const,
   })));
   const next = [...placed];
   moved.forEach((k, n) => { next[k] = { ...res.edges[n], t: edges[k] }; });
-  return { placed: next, edges };
+  return { placed: next, edges, live };
 }

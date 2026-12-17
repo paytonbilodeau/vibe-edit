@@ -439,6 +439,9 @@ export interface EdgeWindow {
   reach?: number;
   /** The time a person gave: the edge never moves to a louder frame than this one. */
   from?: number;
+  /** A move outside the window never puts the edge before minT or after maxT. */
+  minT?: number;
+  maxT?: number;
 }
 
 /** How far outside the label gap a word-cut edge may look for the quiet the sound shows. */
@@ -489,14 +492,31 @@ export function gapWindow(
   return { t: t ?? Math.min(hi, Math.max(lo, center)), lo, hi, center: Math.min(hi, Math.max(lo, center)) };
 }
 
-/** The two edge windows for cutting (or keeping) words a to b, as vibe_cut_words picks them. */
+/**
+ * The two edge windows for cutting (or keeping) words a to b, as vibe_cut_words picks them. When
+ * the labels are off, an edge may look outside its window, but never past the middle of the words
+ * it must cover: quiet found there belongs to another gap.
+ */
 export function wordEdgeWindows(words: WordTiming[], a: number, b: number, kept: boolean, bounds: { lo: number; hi: number }): [EdgeWindow, EdgeWindow] {
   const first = gapWindow(words[a - 1], words[a], bounds);
   const last = gapWindow(words[b], words[b + 1], bounds);
   return [
-    { ...first, round: kept ? "down" : "up", mode: "min", reach: LABEL_REACH_SEC },
-    { ...last, round: kept ? "up" : "down", mode: "min", reach: LABEL_REACH_SEC },
+    { ...first, round: kept ? "down" : "up", mode: "min", reach: LABEL_REACH_SEC, maxT: mid(words[a]) },
+    { ...last, round: kept ? "up" : "down", mode: "min", reach: LABEL_REACH_SEC, minT: mid(words[b]) },
   ];
+}
+
+/**
+ * Both measured edges of a word cut, checked together: the span runs forward and reaches the
+ * middle of the first and the last word it must cover. Returns why not, or null when it does.
+ */
+export function wordEdgesMiss(words: WordTiming[], a: number, b: number, edges: [number, number], fps?: number): string | null {
+  const frame = fps && Number.isFinite(fps) && fps > 1 ? 1 / fps : MIN_SPAN_SEC;
+  const [s, e] = edges;
+  if (e - s < frame - 1e-6) return "the two edges cross or meet";
+  if (s > mid(words[a]) + FRAME_TOLERANCE_SEC) return `the start edge at ${s.toFixed(3)} s is past the middle of "${words[a].word}"`;
+  if (e < mid(words[b]) - FRAME_TOLERANCE_SEC) return `the end edge at ${e.toFixed(3)} s is before the middle of "${words[b].word}"`;
+  return null;
 }
 
 /**

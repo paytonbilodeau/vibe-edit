@@ -241,6 +241,24 @@ class LabelsOffEdgeTest(unittest.TestCase):
         self.assertNotIn("bySound", edge)
         self.assertTrue(1.02 <= edge["t"] <= 1.18)
 
+    def test_never_moves_past_the_middle_of_a_word_the_cut_must_take(self):
+        # Speech runs from 0.5 through the short word "it" (1.00-1.10), then quiet until 1.40. The
+        # start edge of a cut of "it" finds no quiet before the word; the quiet after it belongs to
+        # the next gap, and an edge there would cut only silence.
+        db = _db([(0.5, 1.1), (1.4, 1.8)])
+        edge = {"t": 1.0, "lo": 0.92, "hi": 1.05, "center": 1.0, "round": "up", "mode": "min", "reach": 0.15}
+        free = cut_engine._place_quiet_edge(db, 0.0, edge, 30.0, 3.0)
+        self.assertTrue(free.get("bySound") and free["t"] > 1.1, free)  # what the limit prevents
+        held = cut_engine._place_quiet_edge(db, 0.0, {**edge, "maxT": 1.05}, 30.0, 3.0)
+        self.assertNotIn("bySound", held)
+        self.assertFalse(held["quiet"])
+        self.assertTrue(0.92 <= held["t"] <= 1.05, held)
+        # The far side of a word, for the end edge, the same way round.
+        end = {"t": 1.25, "lo": 1.15, "hi": 1.3, "center": 1.2, "round": "down", "mode": "min", "reach": 0.15}
+        db2 = _db([(0.0, 1.0), (1.1, 1.8)])
+        self.assertLess(cut_engine._place_quiet_edge(db2, 0.0, end, 30.0, 3.0)["t"], 1.1)
+        self.assertNotIn("bySound", cut_engine._place_quiet_edge(db2, 0.0, {**end, "minT": 1.15}, 30.0, 3.0))
+
 
 
 class SnapNeverLouderTest(unittest.TestCase):

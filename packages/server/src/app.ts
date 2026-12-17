@@ -18,7 +18,7 @@ import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
-import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
+import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
 import { cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, placeQuietEdges, silentPiecesFor, type PlacedEdge } from "./cut-edges.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
@@ -399,7 +399,7 @@ export function createApp(ctx: AppContext): Hono {
     await store.logDecision(id, `Span ${applied!.srcStart.toFixed(3)}-${applied!.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
     const real = await measureEdgesAfterMerge(wf, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, placed);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, {
-      placed: real.placed, edges: real.edges, note, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
+      placed: real.placed, edges: real.edges, live: real.live, note, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
     });
     return c.json({ project: updated, ...summary });
   });
@@ -420,6 +420,12 @@ export function createApp(ctx: AppContext): Hono {
     }
     const kept = q.keep ?? false;
     const { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, cutBounds(before.cutRanges)));
+    // Never save, or report as done, a span that misses the words asked for.
+    const miss = wordEdgesMiss(before.words, picked.startWord, picked.endWord, [placed[0].t, placed[1].t], before.sourceFps);
+    if (miss) {
+      throw new HTTPException(400, { message: `Nothing changed: the measured edges do not cover "${picked.text}" (${miss}). ` +
+        `Listen there and ${kept ? "keep" : "cut"} it by time with vibe_cut_span.` });
+    }
     let prior = before.cutRanges;
     let applied: ReturnType<typeof applySpanWithBounds> | undefined;
     const silent = await silentPiecesFor(wf, before, { srcStart: placed[0].t, srcEnd: placed[1].t, kept });
@@ -461,7 +467,7 @@ export function createApp(ctx: AppContext): Hono {
     await store.logDecision(id, `Words ${picked.startWord}-${picked.endWord} "${picked.text.slice(0, 60)}" ${kept ? "kept" : "cut"}`);
     const real = await measureEdgesAfterMerge(wf, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, placed);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, {
-      placed: real.placed, edges: real.edges, note, text: picked.text, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
+      placed: real.placed, edges: real.edges, live: real.live, note, text: picked.text, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
     });
     return c.json({
       project: updated,

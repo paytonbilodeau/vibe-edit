@@ -222,3 +222,90 @@ describe("kept pieces with no voice between cuts", () => {
     assert.ok(body.project.cutRanges.some((x) => x.kept && x.srcStart === 1.6));
   });
 });
+
+describe("word cuts that must cover their words, and edges with nothing kept beside them", () => {
+  let tmp: string;
+  let ctx: AppContext;
+  let app: ReturnType<typeof createApp>;
+  const send = (method: string, p: string, body?: unknown) =>
+    app.request(p, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const clip = (name: string, spans: Array<[number, number]>) => {
+    const file = path.join(tmp, `${name}.mov`);
+    const on = spans.map(([a, b]) => `between(t,${a},${b})`).join("+");
+    const expr = `0.3*sin(2*PI*220*t)*(${on})+0.0005*(random(0)-0.5)`;
+    const res = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3",
+      "-f", "lavfi", "-i", `aevalsrc='${expr}':s=48000:d=3`,
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest", file]);
+    assert.equal(res.status, 0, res.stderr?.toString());
+    return file;
+  };
+  const make = async (file: string, words: WordTiming[], ranges: CutRange[]) => {
+    const { project } = await (await send("POST", "/api/projects", { name: "Edges", sourceVideoPath: file })).json() as { project: ProjectState };
+    await ctx.store.update(project.id, (p) => { p.words = words; p.cutRanges = ranges; });
+    return project.id;
+  };
+  type Reply = {
+    message: string; span: { srcStart: number; srcEnd: number };
+    review: Array<{ kind: string; srcSec: number; message: string }>; silentMerged?: unknown[]; project: ProjectState;
+  };
+
+  before(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-word-cover-"));
+    const paths = resolvePaths({ home: path.join(tmp, ".vibe-edit"), userHome: path.join(tmp, "home") });
+    mkdirSync(paths.userHome, { recursive: true });
+    ctx = createContext(paths, 0);
+    app = createApp(ctx);
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  test("a word cut with no quiet before the word stays on the word and flags the edge, never cutting only the pause after it", async () => {
+    // Speech runs from 0.5 s through "it" (1.00-1.10), then quiet until 1.40 s.
+    const file = clip("it", [[0.5, 1.1], [1.4, 1.8], [2.2, 2.8]]);
+    const words: WordTiming[] = [
+      { word: "Well", start: 0.5, end: 1.0 }, { word: "it", start: 1.0, end: 1.1 },
+      { word: "works", start: 1.4, end: 1.8 }, { word: "fine.", start: 2.2, end: 2.8 },
+    ];
+    const id = await make(file, words, [r("a", 0, 3, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "it" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    assert.ok(body.span.srcStart <= 1.05 && body.span.srcEnd >= 1.1, JSON.stringify(body.span));
+    assert.ok(body.review.some((x) => x.kind === "edge_in_sound"), JSON.stringify(body.review));
+    assert.doesNotMatch(body.message, /Both edges sit on the quietest frame/);
+    assert.match(body.message, /No quiet frame was found there/);
+  });
+
+  test("a cut that joins a cut from the start of the recording judges only the edge with footage beside it", async () => {
+    // Loud from the first frame, and 0-1 s is already cut.
+    const file = clip("lead", [[0, 0.85], [1.15, 1.6], [2.0, 2.8]]);
+    const words: WordTiming[] = [
+      { word: "Um", start: 0.1, end: 0.8 }, { word: "so", start: 1.1, end: 1.6 }, { word: "yes.", start: 2.0, end: 2.8 },
+    ];
+    const id = await make(file, words, [r("a", 0, 1, false), r("b", 1, 3, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "so" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    assert.ok(body.span.srcStart < 1, JSON.stringify(body.span));
+    assert.deepEqual(body.review.filter((x) => x.kind === "edge_in_sound"), [], JSON.stringify(body.review));
+    assert.match(body.message, /The end edge sits on the quietest frame/);
+    assert.doesNotMatch(body.message, /0\.000 s/);
+  });
+
+  test("a quiet piece that still plays most of a word's label is a fix item, even when the word's middle was cut", async () => {
+    const file = clip("overlap", [[0, 0.5], [2.0, 2.8]]);
+    // "there" is labelled 1.1-1.9 but has no voice; its middle (1.5 s) goes with the cut, 0.3 s of it stays.
+    const words: WordTiming[] = [
+      { word: "Hi", start: 0.1, end: 0.4 }, { word: "there", start: 1.1, end: 1.9 }, { word: "now.", start: 2.1, end: 2.7 },
+    ];
+    const id = await make(file, words, [r("a", 0, 0.5, true), r("b", 0.5, 1, false), r("c", 1, 3, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/span`, { srcStart: 1.4, srcEnd: 2.0, kept: false });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    const item = body.review.find((x) => x.kind === "silent_piece");
+    assert.ok(item, JSON.stringify(body.review));
+    assert.match(item.message, /holds "there" but no voice/);
+    assert.equal(body.silentMerged, undefined);
+    assert.ok(body.project.cutRanges.some((x) => x.kept && x.srcStart === 1 && x.srcEnd === 1.4), JSON.stringify(body.project.cutRanges));
+  });
+});

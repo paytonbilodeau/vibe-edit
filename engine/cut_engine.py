@@ -2449,8 +2449,13 @@ def _place_quiet_edge(dbs: list[float], a: float, e: dict[str, Any], fps: float,
             i0, i1 = int((min(x, y) - a) / win), int(math.ceil((max(x, y) - a) / win))
             return sum(1 for v in dbs[max(0, i0):max(0, i1)] if v > bar) * win
         tol = fps * 0.0006
+        # minT and maxT keep the edge on its side of the words a word cut must cover: quiet found past
+        # the middle of such a word belongs to another gap, and cutting there would leave the word in.
+        lim_lo = float(e["minT"]) if e.get("minT") is not None else -math.inf
+        lim_hi = float(e["maxT"]) if e.get("maxT") is not None else math.inf
         outside = [k2 / fps for k2 in range(math.ceil((lo - reach) * fps - tol), math.floor((hi + reach) * fps + tol) + 1)
-                   if not lo - 1e-9 <= k2 / fps <= hi + 1e-9 and 0 <= k2 / fps <= (dur or math.inf)]
+                   if not lo - 1e-9 <= k2 / fps <= hi + 1e-9 and 0 <= k2 / fps <= (dur or math.inf)
+                   and lim_lo - 1e-9 <= k2 / fps <= lim_hi + 1e-9]
         ok = [t for t in outside if level(t) <= bar and loud_between(t, lo if t < lo else hi) <= LABEL_OFF_MAX_SOUND_SEC]
         if ok:
             best = min(ok, key=lambda t: (round(abs(t - center), 6), t))
@@ -2469,8 +2474,8 @@ def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict
     nearest `center` among equals. Quiet means at least 24 dB under the nearby speech: the cut clips
     nothing. With `reach`, an edge that finds no quiet frame between lo and hi (the word labels are
     off) may move up to `reach` seconds outside, to a quiet frame past at most 0.1 s of sound, and is
-    marked bySound. With `from` (a time a person gave), the edge never lands on a louder frame than
-    the one at that time.
+    marked bySound, never before `minT` or after `maxT` when given. With `from` (a time a person
+    gave), the edge never lands on a louder frame than the one at that time.
     """
     dur = float(probe(src).get("durationSec") or 0.0)
     out = []
