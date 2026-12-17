@@ -760,7 +760,7 @@ export type ExportHook = (
 ) => Promise<{
   label?: string; warning?: string; qa?: QAReport; loudness?: unknown;
   layout?: string; problems?: string[];
-  assertCurrent?: (current: ProjectState) => void;
+  assertCurrent?: (current: ProjectState) => void | Promise<void>;
 } | null>;
 export const EXPORT_HOOKS: ExportHook[] = [];
 
@@ -882,7 +882,7 @@ export async function exportDeliverable(
     channelCount ??= qaReport?.audioMetrics?.channels;
     await ctx.store.withProjectLock(id, async (current) => {
       assertEditCurrent(current, p);
-      hooked?.assertCurrent?.(current);
+      await hooked?.assertCurrent?.(current);
       signal.throwIfAborted();
       await fs.rename(output, dest);
     });

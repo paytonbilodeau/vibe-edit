@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -188,6 +188,62 @@ test("silent and short plan finals return JSON with a measurement reason", async
 
 const videoInfo = (file: string) => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
   "-show_entries", "stream=width,height,duration", "-of", "json", file], { encoding: "utf8" })).streams[0];
+
+async function overlayProject(large = false) {
+  const id = await project();
+  const png = path.join(home, `${id}.png`);
+  function paint(color: string) {
+    // With compression off, changing the bottom stripe only affects the last MiB of the large PNG.
+    const source = large ? `color=c=black:s=1280x720,drawbox=y=680:h=40:c=${color}:t=fill` : `color=c=${color}:s=320x180`;
+    execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i", source,
+      "-frames:v", "1", "-compression_level", "0", png]);
+    utimesSync(png, 1700000000, 1700000000);
+  }
+  paint("red");
+  await post(id, "plan/edits", { kind: "overlay", srcStart: 0, srcEnd: 2, status: "kept",
+    params: { path: png, mode: "full" } }, 201);
+  return { id, png, paint };
+}
+
+test("MP4 uses a replaced overlay even when its size and modification time match", async () => {
+  const { id, png, paint } = await overlayProject();
+  const rgb = (video: string) => execFileSync("ffmpeg", ["-loglevel", "error", "-ss", "0.5", "-i", video,
+    "-vf", "scale=1:1:flags=area,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "-"]);
+  const saved = await finish(id, "plan/render", { mode: "final" });
+  const before = rgb(saved.exportPath);
+  assert.ok(before[0] > 240 && before[2] < 15, before.join(","));
+  const original = statSync(png);
+  paint("blue");
+  assert.equal(statSync(png).size, original.size);
+  assert.equal(statSync(png).mtimeMs, original.mtimeMs);
+  const after = rgb((await finish(id, "export", { format: "mp4" })).outputPath);
+  assert.ok(after[2] > 240 && after[0] < 15, after.join(","));
+  await finish(id, "ops/punch-in", { autoFace: false });
+  assert.match((await run(id, "export", { format: "mp4" })).error ?? "", /active.*plan/i);
+});
+
+for (const stage of ["Saving version", "Rendering Main (final)", "Staging MP4"]) {
+  test(`an overlay replaced during ${stage} stops publication`, async t => {
+    const { id, paint } = await overlayProject(stage === "Staging MP4");
+    if (stage === "Staging MP4") await finish(id, "plan/render", { mode: "final" });
+    const exports = path.join(store.dir(id), "exports");
+    const downloads = () => existsSync(exports) ? readdirSync(exports) : [];
+    const before = downloads();
+    const active = (await store.get(id))!.activeVersionId;
+    const replace = (job: JobStatus) => {
+      if (job.projectId !== id || job.stageLabel !== stage) return;
+      jobs.off("job", replace);
+      paint("blue");
+    };
+    jobs.on("job", replace);
+    t.after(() => { jobs.off("job", replace); });
+    const result = stage === "Saving version" ? await run(id, "plan/render", { mode: "final" })
+      : await run(id, "export", { format: "mp4" });
+    assert.match(result.error ?? "", /stale|changed/i);
+    assert.equal((await store.get(id))!.activeVersionId, active);
+    assert.deepEqual(downloads(), before);
+  });
+}
 
 test("MP4 defaults to the saved portrait mix until the main mix has kept edits", async () => {
   const id = await project();
