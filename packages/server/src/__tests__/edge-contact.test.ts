@@ -77,13 +77,20 @@ test("re-export checks joins after transcript and range changes", async () => {
   const check = async () => {
     const done = await jobs.wait(jobs.start(id, "export_nle", async j => { await exportDeliverable(ctx, id, j, "mp4"); }).id);
     assert.equal(done.status, "succeeded", done.error);
-    return (done.result as { qa: QAReport }).qa;
+    return { qa: (done.result as { qa: QAReport }).qa, reused: done.logs.some(l => /Reused QA/.test(l)) };
   };
-  assert.equal((await check()).passed, true);
+  assert.equal((await check()).qa.passed, true);
+  assert.equal((await check()).reused, true);
+  // A word label that runs past a cut in silence is checked again, and passes: the edge is measured, not the label.
   await store.update(id, p => { p.words = [{ word: "hold", start: 1.18, end: 1.41 }]; });
-  assert.match((await check()).notes.join(" "), /inside sound/);
+  const words = await check();
+  assert.equal(words.reused, false);
+  assert.equal(words.qa.passed, true, words.qa.notes.join(" "));
+  // A cut moved into the tone is in sound.
   await store.update(id, p => {
-    p.cutRanges = [r("a", 0, 1.6, true), r("b", 1.6, 1.7, false, 1.6), r("c", 1.7, 3, true, 1.6)];
+    p.cutRanges = [r("a", 0, 0.5, true), r("b", 0.5, 2.5, false, 0.5), r("c", 2.5, 3, true, 0.5)];
   });
-  assert.equal((await check()).passed, true);
+  const ranges = await check();
+  assert.equal(ranges.reused, false);
+  assert.match(ranges.qa.notes.join(" "), /inside sound/);
 });
