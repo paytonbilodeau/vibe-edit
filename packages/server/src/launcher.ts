@@ -1,4 +1,4 @@
-import { existsSync, promises as fs } from "node:fs";
+import { existsSync, promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Paths } from "./paths.js";
 import { tempName, writeNew } from "./setup-files.js";
@@ -179,4 +179,33 @@ export async function launcherTarget(file: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** A Vibe Edit install a CLI path belongs to: its folder and version, or null when it is not one. */
+export function vibeEditCopy(cliPath: string): { root: string; version: string } | null {
+  if (!existsSync(cliPath)) return null;
+  const root = path.resolve(path.dirname(cliPath), "..", "..", "..");
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { name?: string; version?: string };
+    if (pkg.name !== "vibe-edit" || typeof pkg.version !== "string") return null;
+    if (!existsSync(path.join(root, "engine", "cut_engine.py"))) return null;
+    return { root, version: pkg.version };
+  } catch {
+    return null;
+  }
+}
+
+/** Compare two Vibe Edit versions such as 3.2.0, 3.2.1 and 3.2.1-edge.4. A release sorts after its edge builds. */
+export function compareVersions(a: string, b: string): number {
+  const parse = (v: string) => {
+    const [core, pre = ""] = v.trim().replace(/^v/, "").split("-", 2);
+    const nums = core.split(".").map((n) => Number.parseInt(n, 10) || 0);
+    const run = /(\d+)$/.exec(pre);
+    return { nums: [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0], pre, run: run ? Number(run[1]) : 0 };
+  };
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] < y.nums[i] ? -1 : 1;
+  if (!x.pre !== !y.pre) return x.pre ? -1 : 1;
+  return x.run === y.run ? 0 : x.run < y.run ? -1 : 1;
 }

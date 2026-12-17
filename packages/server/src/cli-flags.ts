@@ -54,13 +54,20 @@ const singleMedia = new Set([
 ]);
 const multipleMedia = new Set(["sync", "duck", "pip", "transition", "split-edit", "multicam"]);
 
-export async function validateFlags(cmd: string, args: string[]) {
+/** The options one command accepts, without the leading dashes: those that take a value, then switches. */
+export function commandFlags(cmd: string): { values: string[]; switches: string[] } {
   if (cmd === "connect-mcp") cmd = "connect";
   const spec = Object.hasOwn(flags, cmd) ? flags[cmd] : "";
   const [values, switches = ""] = spec.split("/");
-  const names = (s: string) => s.split(" ").filter(Boolean).map(n => "--" + n);
-  const takesValue = names(values);
-  const allowed = [...takesValue, ...names(switches), "--json"];
+  const names = (s: string) => s.split(" ").filter(Boolean);
+  return { values: names(values), switches: names(switches) };
+}
+
+export async function validateFlags(cmd: string, args: string[]) {
+  if (cmd === "connect-mcp") cmd = "connect";
+  const accepted = commandFlags(cmd);
+  const takesValue = accepted.values.map(n => "--" + n);
+  const allowed = [...takesValue, ...accepted.switches.map(n => "--" + n), "--json"];
   const opts = new Map<string, string>();
   const pos: string[] = [];
   for (let i = 0; i < args.length; i++) {
