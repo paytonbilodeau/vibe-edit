@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import {
+  existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fsp, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync,
+  symlinkSync, utimesSync, writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import { Worker } from "node:worker_threads";
+import { launcherEntry } from "../launcher.js";
+import { resolvePaths, type Paths } from "../paths.js";
+import { connectClient, repairClients } from "../setup-clients.js";
+import { acquireLock, releaseLock } from "../setup-files.js";
+import { installSkillSet } from "../skills-install.js";
+
+/**
+ * Who may write a file, and what is kept when two programs write at once: new files and lock files that never replace
+ * one another's, a put-back that never lands on a newer save, a replaced file that could not be read back, one owner
+ * per lock, and skill backups that keep links as they were. Every test runs in a throwaway home and injects the timing
+ * or the file error at the exact step; no real client config, installed app or network is used.
+ */
+
+let tmp: string;
+let base: Paths;
+const posix = process.platform !== "win32";
+const LINUX = { platform: "linux" as const, envPath: "" };
+const CELLAR = "/opt/homebrew/Cellar/node/26.14.0_2/bin/node";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+before(() => {
+  tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-ownership-"));
+  base = resolvePaths({ home: path.join(tmp, "lib"), userHome: path.join(tmp, "home") });
+});
+
+after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+let n = 0;
+function sandbox(): Paths {
+  n++;
+  const p = { ...base, home: path.join(tmp, `lib-${n}`), userHome: path.join(tmp, `home-${n}`) };
+  mkdirSync(p.userHome, { recursive: true });
+  return p;
+}
+
+function write(file: string, text: string | Buffer): string {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  return file;
+}
+
+/** Swap fs.promises methods for the length of `fn`. */
+async function patched(impls: Partial<Record<keyof typeof fsp, unknown>>, fn: () => Promise<void>): Promise<void> {
+  const orig: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(impls)) {
+    orig[k] = (fsp as Record<string, unknown>)[k];
+    (fsp as Record<string, unknown>)[k] = v;
+  }
+  try {
+    await fn();
+  } finally {
+    for (const [k, v] of Object.entries(orig)) (fsp as Record<string, unknown>)[k] = v;
+  }
+}
+
+type AnyFn = (...a: unknown[]) => Promise<unknown>;
+const real = {
+  rename: fsp.rename as unknown as AnyFn,
+  link: fsp.link as unknown as AnyFn,
+  copyFile: fsp.copyFile as unknown as AnyFn,
+  readFile: fsp.readFile as unknown as AnyFn,
+};
+
+const errno = (code: string) => Object.assign(new Error(`${code}: injected`), { code });
+
+function cursorFile(p: Paths, servers: Record<string, unknown>): string {
+  return write(path.join(p.userHome, ".cursor", "mcp.json"), `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`);
+}
+
+const stale = (p: Paths) => ({ command: CELLAR, args: [p.cliPath, "mcp"] });
+const servers = (file: string) => Object.keys((JSON.parse(readFileSync(file, "utf8")) as { mcpServers: object }).mcpServers).sort();
+const hidden = (file: string) => readdirSync(path.dirname(file)).filter((f) => f.startsWith(".")).sort();
+
+/** A process that stays alive, standing in for another Vibe Edit process. */
+function liveProcess(): ChildProcess {
+  return spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+}
+
+/** A PID that no longer runs. */
+function deadPid(): number {
+  const r = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
+  return Number(r.stdout);
+}
+
+const owner = (pid: number, token: string) => `${JSON.stringify({ pid, token, host: os.hostname() })}\n`;
+
+describe("new files on a volume without hard links", () => {
+  test("a config another program creates at the moment of publishing is never replaced", async () => {
+    const p = sandbox();
+    const file = path.join(p.userHome, ".cursor", "mcp.json");
+    mkdirSync(path.dirname(file), { recursive: true });
+    const theirs = `${JSON.stringify({ mcpServers: { theirs: { command: "/usr/bin/true", args: [] } } }, null, 2)}\n`;
+    let created = false;
+    // The other program creates the file after Vibe Edit found the name free, right before it publishes its own.
+    const createFirst = (dest: unknown) => {
+      if (!created && String(dest) === file) {
+        created = true;
+        writeFileSync(file, theirs);
+      }
+    };
+    await patched({
+      link: (async () => {
+        throw errno("ENOTSUP");
+      }) as unknown,
+      rename: (async (a: unknown, b: unknown) => {
+        createFirst(b);
+        return real.rename(a, b);
+      }) as unknown,
+      copyFile: (async (a: unknown, b: unknown, mode?: unknown) => {
+        createFirst(b);
+        return real.copyFile(a, b, mode);
+      }) as unknown,
+    }, async () => {
+      const res = await connectClient("cursor", p, { skills: false, env: LINUX, launcher: false });
+      assert.ok(created, "the other program created the file at the publish step");
+      assert.equal(res.ok, true, res.message);
+      assert.ok(res.backupPath && readFileSync(res.backupPath, "utf8") === theirs, "its file was backed up before the update");
+    });
+    assert.deepEqual(servers(file), ["theirs", "vibe-edit"], "the other program's server is still there");
+  });
+
+  test("a lock another process creates at the moment of publishing is never replaced", { skip: !posix && "POSIX processes" }, async () => {
+    const p = sandbox();
+    const lock = path.join(p.userHome, "dir", "file.vibe-edit-lock");
+    mkdirSync(path.dirname(lock), { recursive: true });
+    const other = liveProcess();
+    const theirs = owner(other.pid!, "theirs");
+    let created = false;
+    const createFirst = (dest: unknown) => {
+      if (!created && String(dest) === lock) {
+        created = true;
+        writeFileSync(lock, theirs);
+      }
+    };
+    try {
+      await patched({
+        link: (async () => {
+          throw errno("ENOTSUP");
+        }) as unknown,
+        rename: (async (a: unknown, b: unknown) => {
+          createFirst(b);
+          return real.rename(a, b);
+        }) as unknown,
+        copyFile: (async (a: unknown, b: unknown, mode?: unknown) => {
+          createFirst(b);
+          return real.copyFile(a, b, mode);
+        }) as unknown,
+      }, async () => {
+        await assert.rejects(acquireLock(lock, { busy: "busy", timeoutMs: 300 }), /busy/);
+      });
+      assert.ok(created);
+      assert.equal(readFileSync(lock, "utf8"), theirs, "the other process still owns its lock");
+      assert.deepEqual(hidden(lock), [], "no temporary lock file left");
+    } finally {
+      other.kill();
+    }
+  });
+});
+
+describe("one owner per lock", () => {
+  test("a lock with this process's PID and a token it does not hold is busy", async () => {
+    const p = sandbox();
+    const lock = write(path.join(p.userHome, "f.vibe-edit-lock"), owner(process.pid, "another-thread"));
+    await assert.rejects(acquireLock(lock, { busy: "busy", timeoutMs: 200 }), /busy/);
+    assert.equal(readFileSync(lock, "utf8"), owner(process.pid, "another-thread"));
+  });
+
+  test("a worker thread cannot take a lock the main thread holds", async () => {
+    const p = sandbox();
+    const lock = path.join(p.userHome, "w", "f.vibe-edit-lock");
+    const h = await acquireLock(lock, { busy: "busy" });
+    try {
+      const code = `
+        const { workerData, parentPort } = require("node:worker_threads");
+        import(workerData.url)
+          .then((m) => m.acquireLock(workerData.lock, { busy: "busy", timeoutMs: 300 }))
+          .then(() => parentPort.postMessage("acquired"), (e) => parentPort.postMessage("refused: " + e.message));`;
+      const w = new Worker(code, { eval: true, workerData: { url: new URL("../setup-files.js", import.meta.url).href, lock } });
+      const got = await new Promise<string>((resolve, reject) => {
+        w.once("message", resolve);
+        w.once("error", reject);
+      });
+      await w.terminate();
+      assert.equal(got, "refused: busy");
+      assert.ok(readFileSync(lock, "utf8").includes(h.token), "the main thread still owns the lock");
+    } finally {
+      assert.equal(await releaseLock(h), undefined);
+    }
+    assert.equal(existsSync(lock), false);
+  });
+
+  test("a live writer that takes the lock after a dead owner was seen keeps it", { skip: !posix && "POSIX processes" }, async () => {
+    const p = sandbox();
+    const dead = deadPid();
+    const lock = write(path.join(p.userHome, "r", "f.vibe-edit-lock"), owner(dead, "dead"));
+    const w = liveProcess();
+    const writer = owner(w.pid!, "writer");
+    const kill = process.kill;
+    let raced = false;
+    // Right after this contender finds the owner gone, another one takes the lock over and a live writer takes it.
+    process.kill = ((pid: number, sig?: string | number) => {
+      if (!raced && pid === dead) {
+        raced = true;
+        writeFileSync(lock, writer);
+      }
+      return kill.call(process, pid, sig as number);
+    }) as typeof process.kill;
+    try {
+      await patched({
+        link: (async (a: unknown, b: unknown) => {
+          // A third acquisition lands before any put-back of a lock that was moved by mistake.
+          if (String(b) === lock && String(a).includes(".stale-")) writeFileSync(lock, owner(w.pid!, "third"));
+          return real.link(a, b);
+        }) as unknown,
+      }, async () => {
+        await assert.rejects(acquireLock(lock, { busy: "busy", timeoutMs: 300 }), /busy/);
+      });
+      assert.ok(raced);
+      assert.equal(readFileSync(lock, "utf8"), writer, "the live writer still owns the lock");
+      assert.deepEqual(readdirSync(path.dirname(lock)), [path.basename(lock)], "no takeover guard or moved lock left");
+    } finally {
+      process.kill = kill;
+      w.kill();
+    }
+  });
+
+  test("a takeover guard left by a process that exited does not block the takeover", async () => {
+    const p = sandbox();
+    const lock = write(path.join(p.userHome, "g", "f.vibe-edit-lock"), owner(deadPid(), "dead"));
+    const guard = write(`${lock}.takeover`, owner(deadPid(), "guard"));
+    const old = (Date.now() - 60_000) / 1000;
+    utimesSync(guard, old, old);
+    const h = await acquireLock(lock, { busy: "busy", timeoutMs: 2000 });
+    assert.ok(readFileSync(lock, "utf8").includes(h.token));
+    assert.equal(await releaseLock(h), undefined);
+    assert.deepEqual(readdirSync(path.dirname(lock)), [], "no guard, lock or moved file left");
+  });
+});
