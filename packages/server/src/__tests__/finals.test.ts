@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdtempSync, promises as fs, readdirSync, r
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import type { JobStatus, QAReport } from "@vibe-edit/shared";
 import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
@@ -301,6 +302,57 @@ test("an unreadable overlay only blocks exports that need it", async t => {
     assert.ok(done.error?.includes(active), done.error);
     assert.match(done.error ?? "", /permission/i);
   }
+});
+
+test("four other mixes cannot evict a card while a preview is using it", { skip: process.platform === "win32" }, async () => {
+  const id = await project();
+  await post(id, "plan/edits", { kind: "graphic", srcStart: 0, srcEnd: 1, status: "kept", params: { text: "Hello" } }, 201);
+  const gate = path.join(home, "wait-for-card");
+  // Hold the encode just before FFmpeg opens the generated card as an input.
+  await fs.writeFile(gate, `#!/bin/sh
+for arg do
+  case "$arg" in
+    */card-*.mov) if [ -f "$arg" ]; then
+      printf '%s' "$arg" > "$0.tmp" && mv "$0.tmp" "$0.waiting"
+      n=0
+      while [ ! -f "$0.resume" ] && [ "$n" -lt 600 ]; do sleep 0.05; n=$((n+1)); done
+    fi ;;
+  esac
+done
+exec ffmpeg "$@"
+`, { mode: 0o755 });
+  const previous = process.env.VIBE_FFMPEG;
+  process.env.VIBE_FFMPEG = gate;
+  const preview = run(id, "plan/render", { mode: "preview" });
+  let card: string;
+  let owner;
+  let done: JobStatus;
+  try {
+    for (let i = 0; i < 400 && !existsSync(gate + ".waiting"); i++) await delay(25);
+    card = readFileSync(gate + ".waiting", "utf8");
+    const marker = readdirSync(path.dirname(card)).find(file => file.startsWith("in-use-"));
+    if (marker) owner = JSON.parse(readFileSync(path.join(path.dirname(card), marker), "utf8"));
+    const old = new Date(Date.now() - 2 * 3600_000);
+    utimesSync(path.dirname(card), old, old);
+    for (let i = 0; i < 4; i++) {
+      const mixId = `other-${i}`;
+      const png = path.join(home, `${mixId}.png`);
+      execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "color=blue:s=320x180", "-frames:v", "1", png]);
+      await post(id, "mixes", { name: mixId, aspect: "16:9", copyEdits: false }, 201);
+      await post(id, "plan/edits", { mixId, kind: "overlay", srcStart: 0, srcEnd: 1, status: "kept", params: { path: png } }, 201);
+      await finish(id, "plan/render", { mixId, mode: "preview" });
+    }
+  } finally {
+    if (previous === undefined) delete process.env.VIBE_FFMPEG;
+    else process.env.VIBE_FFMPEG = previous;
+    await fs.writeFile(gate + ".resume", "");
+    done = await preview;
+  }
+  assert.equal(done.status, "succeeded", done.error);
+  assert.equal(owner?.pid, process.pid);
+  assert.ok(owner.startedAt > 0);
+  assert.ok(existsSync(card));
+  assert.ok(!readdirSync(path.dirname(card)).some(file => file.startsWith("in-use")));
 });
 
 test("MP4 defaults to the saved portrait mix until the main mix has kept edits", async () => {

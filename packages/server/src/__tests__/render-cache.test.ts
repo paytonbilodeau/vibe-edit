@@ -5,14 +5,16 @@ import path from "node:path";
 import { test } from "node:test";
 import { renderCache } from "../wf-plan.js";
 
-test("render caches keep only the most recently used input sets", async () => {
+test("cache pruning skips live and recent renders and keeps four older input sets", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "vibe-cache-"));
   try {
-    const keys = ["0000000000000001", "0000000000000002", "0000000000000003", "0000000000000004", "0000000000000005"];
+    const keys = Array.from({ length: 7 }, (_, i) => String(i).padStart(16, "0"));
     keys.forEach((key, i) => {
       mkdirSync(path.join(root, key));
       writeFileSync(path.join(root, key, "frame.png"), "x");
-      const at = new Date(Date.UTC(2026, 0, 1, 0, i));
+      if (i < 2) writeFileSync(path.join(root, key, "in-use-a"), JSON.stringify({ pid: 2147483647, startedAt: 1 }));
+      if (i === 0) writeFileSync(path.join(root, key, "in-use-b"), JSON.stringify({ pid: process.pid, startedAt: 2 }));
+      const at = new Date(Date.now() - (i === 6 ? 30 : 120 - i) * 60_000);
       utimesSync(path.join(root, key), at, at);
     });
     mkdirSync(path.join(root, "notes"));
@@ -20,13 +22,11 @@ test("render caches keep only the most recently used input sets", async () => {
 
     const dir = await renderCache(root, "00000000000000ff");
     assert.equal(dir, path.join(root, "00000000000000ff"));
-    assert.deepEqual(readdirSync(root).sort(),
-      ["0000000000000003", "0000000000000004", "0000000000000005", "00000000000000ff", "loudness.json", "notes"]);
+    const kept = [keys[0], ...keys.slice(2), "00000000000000ff", "loudness.json", "notes"];
+    assert.deepEqual(readdirSync(root).sort(), kept);
 
-    await renderCache(root, "0000000000000003");
-    assert.deepEqual(readdirSync(root).sort(),
-      ["0000000000000003", "0000000000000004", "0000000000000005", "00000000000000ff", "loudness.json", "notes"],
-      "reusing a kept cache removes nothing");
+    await renderCache(root, keys[3]);
+    assert.deepEqual(readdirSync(root).sort(), kept, "reusing a kept cache removes nothing");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

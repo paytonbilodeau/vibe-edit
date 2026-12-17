@@ -7,7 +7,9 @@ import type { z } from "zod";
 import { runEngine } from "./engine.js";
 import { accessMessage, assertReadable, protectedFolder } from "./folder-access.js";
 import type { JobContext } from "./jobs.js";
+import { pidAlive } from "./live.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
+import { withLock, writeNew } from "./setup-files.js";
 import { assertEditCurrent, lockedMaster, nextStep, sha256File, type StoredVersion } from "./store.js";
 import { EXPORT_HOOKS, checkFinal, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, withPlanProblems, workDir, type Ctx } from "./workflows.js";
 
@@ -694,20 +696,39 @@ function renderInputs(p: ProjectState, mix: Mix, channels?: RenderPlanOptions["c
 }
 
 const KEEP_CACHES = 4;
+const CACHE_GRACE_MS = 60 * 60_000;
 
-/** One cache folder per set of plan inputs. Only the few most recently used stay on disk. */
+async function idleCache(dir: string, cutoff: number) {
+  try {
+    const { mtimeMs } = await fs.stat(dir);
+    if (mtimeMs >= cutoff) return null;
+    for (const file of await fs.readdir(dir)) {
+      if (file !== "in-use" && !file.startsWith("in-use-")) continue;
+      const marker = JSON.parse(await fs.readFile(path.join(dir, file), "utf8"));
+      if (pidAlive(marker.pid)) return null;
+    }
+    return { dir, at: mtimeMs };
+  } catch {
+    return null; // Leave the cache alone if a marker changed or could not be read.
+  }
+}
+
+/** Keep four idle caches in addition to all recent and running renders. */
 export async function renderCache(root: string, key: string) {
   const dir = path.join(root, key);
   await fs.mkdir(dir, { recursive: true });
   const now = new Date();
   await fs.utimes(dir, now, now);
   const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
-  const others = await Promise.all(entries
+  const others = (await Promise.all(entries
     .filter(e => e.isDirectory() && e.name !== key && /^[0-9a-f]{16}$/.test(e.name))
-    .map(async e => ({ name: e.name, at: (await fs.stat(path.join(root, e.name)).catch(() => null))?.mtimeMs ?? 0 })));
+    .map(e => idleCache(path.join(root, e.name), now.getTime() - CACHE_GRACE_MS))))
+    .filter(entry => entry !== null);
   others.sort((a, b) => b.at - a.at);
-  for (const old of others.slice(KEEP_CACHES - 1)) {
-    await fs.rm(path.join(root, old.name), { recursive: true, force: true }).catch(() => undefined);
+  for (const old of others.slice(KEEP_CACHES)) {
+    // A finishing render can remove its marker during the scan and make the folder recent again.
+    if ((await fs.stat(old.dir).catch(() => null))?.mtimeMs !== old.at) continue;
+    await fs.rm(old.dir, { recursive: true, force: true }).catch(() => undefined);
   }
   return dir;
 }
@@ -723,9 +744,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   if (final && media === "master" && await sha256File(doc.source) !== lockedMaster(p).sha256) {
     throw new Error("Master checksum mismatch. Restore or render the master again.");
   }
-  // The engine caches HTML graphics and audio measurements by path and modification time.
-  const cache = await renderCache(path.join(rendersDir(ctx, p.id), "cache"), mediaKey.slice(0, 16));
-  const args = ["render", await writeDoc(work, doc), "--out", out, "--cache", cache, "--layout", layout];
+  const args = ["render", await writeDoc(work, doc), "--out", out, "--layout", layout];
   if (wav) args.push("--wav", wav);
   if (range) args.push("--range", range);
   if (!final) args.push("--preview", String(opts.previewHeight));
@@ -738,8 +757,24 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
     if (!check) problems.push("The caption transcript check could not run. Check the transcript and render again.");
     else if (check.count) problems.push(`Check the transcript for ${check.count} caption problem(s) before delivery.`);
   }
-  job.progress(2, `Rendering ${mix.name} (${opts.mode})`);
-  const res = await runEngine<ComposeResult>(ctx.paths, "compose", args, engineLogger(job, 0, 88), {}, signal);
+  // Serialize pruning and pin creation across processes, never the renders themselves.
+  const root = path.join(rendersDir(ctx, p.id), "cache");
+  const { value: marker, leftover } = await withLock(path.join(root, ".prune.lock"),
+    { busy: "The render cache is busy. Try again in a moment." }, async () => {
+      const cache = await renderCache(root, mediaKey.slice(0, 16));
+      args.push("--cache", cache);
+      const file = path.join(cache, `in-use-${randomUUID()}`);
+      await writeNew(file, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+      return file;
+    });
+  let res: ComposeResult;
+  try {
+    if (leftover) job.log(leftover);
+    job.progress(2, `Rendering ${mix.name} (${opts.mode})`);
+    res = await runEngine<ComposeResult>(ctx.paths, "compose", args, engineLogger(job, 0, 88), {}, signal);
+  } finally {
+    await fs.rm(marker, { force: true }).catch(() => job.log(`Could not remove the render cache marker ${marker}.`));
+  }
   signal.throwIfAborted();
   let qa: QAReport | undefined;
   if (final) {
