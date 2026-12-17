@@ -9,7 +9,7 @@ Use this when the user hands back notes: a vibe-note JSON file from [Vibe Feedba
 
 ## 1. Bring the notes in
 
-- **A vibe-note file:** `vibe_import_feedback { projectId, path }` (or `document` with the JSON itself). Each note lands on the active cut at the words it quotes, and at its time when it has no quote. Read the reply: `placed`, `byQuote`, `outOfRange`, `skipped` and `warnings`. A warning that the notes name another cut or another length means the reviewer watched a different version; say so before you change anything.
+- **A vibe-note file:** `vibe_import_feedback { projectId, path }` (or `document` with the JSON itself). Each note lands on the active cut at its time when the notes match this cut. After a recut, or when its time falls past the end, it follows the words it quotes. Read the reply: `placed`, `byQuote`, `outOfRange`, `skipped` and `warnings`. A warning that the notes name another cut or another length means the reviewer watched a different version; say so before you change anything.
 - **Studio notes:** `vibe_call` with `vibe_list_notes { projectId, unresolvedOnly: true }`.
 - **A pasted list:** add each note with `vibe_call` and `vibe_add_note { projectId, timestampSec, text, category }` so it can be resolved later.
 - To send notes back out: `vibe_call` with `vibe_export_notes { projectId }` returns the same format.

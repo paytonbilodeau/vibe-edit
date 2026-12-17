@@ -74,7 +74,7 @@ Rules for fixing:
 
 - A fast review copy: `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }` (1080p or 720p, the original frame rate, mono). For a phone: `preset: "phone"` keeps the file under 30 MB.
 - To watch and mark the cut: `vibe_open_studio { projectId }`.
-- Notes from Vibe Feedback or another reviewer arrive as a vibe-note JSON file: `vibe_import_feedback { projectId, path }` places each note on the active cut by its quote, then its time. Then follow the `vibe-edit-feedback` skill.
+- Notes from Vibe Feedback or another reviewer arrive as a vibe-note JSON file: `vibe_import_feedback { projectId, path }` places each note on the active cut: at its time when the notes match this cut, and at the words it quotes after a recut. Then follow the `vibe-edit-feedback` skill.
 
 ### 7. Lock and master
 

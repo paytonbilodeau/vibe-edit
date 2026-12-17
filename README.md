@@ -147,7 +147,7 @@ Set `VIBE_EDIT_HOME` to use another folder. When no server is running, the MCP s
 Notes move between them in one shared format, [vibe-note](docs/vibe-note-format.md). To bring notes into Vibe Edit:
 
 - **Studio:** drop the notes `.json` file anywhere on the open project.
-- **Your AI:** `vibe_import_feedback { projectId, path }`. Each note is placed on the active cut by its quote first, then its time. Then the `vibe-edit-feedback` skill works through them.
+- **Your AI:** `vibe_import_feedback { projectId, path }`. Each note keeps its time when the notes match the active cut and follows the words it quotes after a recut. Then the `vibe-edit-feedback` skill works through them.
 - **Terminal:** `vibe-edit tool vibe_import_feedback '{"projectId":"<id>","path":"notes.json"}'`
 
 `vibe_export_notes` returns a version's notes in the same format.
