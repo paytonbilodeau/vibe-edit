@@ -1648,6 +1648,37 @@ def looks_like_permission_error(text: str) -> bool:
 _ACTIVE: set[subprocess.Popen] = set()
 _ACTIVE_LOCK = threading.Lock()
 CANCEL_GRACE_SEC = 1.5
+# Threads inside a section that holds _ACTIVE_LOCK (starting a step and listing it, or unlisting it). A cancel
+# signal handler runs on the main thread between two Python steps, possibly inside that section, so it must never
+# wait for the lock there. It records the signal instead and the section delivers the cancel when it leaves.
+# Both are changed without a lock: a set add or discard and a list item store are single steps in CPython.
+_IN_SECTION: set[int] = set()
+_PENDING_CANCEL: list[int] = []
+_CANCELLING: list[bool] = []
+
+
+def _taskkill_tree(pid: int, force: bool, run: Callable[[list[str]], int | None]) -> str | None:
+    """Windows: end a step and everything it started with taskkill /T. Exit 0 means stopped and 128 means
+    nothing was left to stop. A polite request that fails is repeated with /F. Returns a plain warning when the
+    forced request fails too. `run` gives taskkill's exit code, or None if it could not start."""
+    def args(f: bool) -> list[str]:
+        return ["taskkill", "/PID", str(pid), "/T", *(["/F"] if f else [])]
+
+    code = run(args(force))
+    if code not in (0, 128) and not force:
+        code = run(args(True))
+    if code in (0, 128):
+        return None
+    outcome = "did not start" if code is None else f"exited {code}"
+    return (f"Could not stop process {pid} and the processes it started (taskkill {outcome}). "
+            "If they keep running, end them in Task Manager.")
+
+
+def _run_taskkill(cmd: list[str]) -> int | None:  # pragma: no cover - windows only
+    try:
+        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode
+    except OSError:
+        return None
 
 
 def _end_group(proc: subprocess.Popen, force: bool) -> None:
@@ -1655,11 +1686,25 @@ def _end_group(proc: subprocess.Popen, force: bool) -> None:
         if os.name == "posix":
             os.killpg(proc.pid, 9 if force else 15)
         else:  # pragma: no cover - windows only
-            # taskkill /T walks the children the step started; /F once the polite request had its chance.
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", *(["/F"] if force else [])],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            warning = _taskkill_tree(proc.pid, force, _run_taskkill)
+            if warning:
+                log(warning)
     except OSError:
         pass
+
+
+class _Registry:
+    """Hold _ACTIVE_LOCK while marking this thread as inside the section, then deliver a deferred cancel."""
+
+    def __enter__(self) -> None:
+        _IN_SECTION.add(threading.get_ident())
+        _ACTIVE_LOCK.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        _ACTIVE_LOCK.release()
+        _IN_SECTION.discard(threading.get_ident())
+        if _PENDING_CANCEL:
+            _cancel_now(_PENDING_CANCEL[0])
 
 
 def stop_installers(grace: float = CANCEL_GRACE_SEC) -> None:
@@ -1683,18 +1728,34 @@ def stop_installers(grace: float = CANCEL_GRACE_SEC) -> None:
             pass
 
 
+def _cancel_now(signum: int) -> None:
+    # A second signal, or another thread, during the cancel must not start a second one: stop_installers may be
+    # holding the lock on this very thread.
+    if _CANCELLING:
+        return
+    _CANCELLING.append(True)
+    stop_installers()
+    os._exit(128 + signum)
+
+
+def _cancel_handler(signum: int, _frame: Any) -> None:
+    if not _PENDING_CANCEL:
+        _PENDING_CANCEL.append(signum)
+    # Interrupted inside the section: this thread holds the lock, so waiting for it here would never end.
+    # Leaving the section delivers the cancel, after the step it was starting is listed and can be stopped.
+    if threading.get_ident() in _IN_SECTION:
+        return
+    _cancel_now(_PENDING_CANCEL[0])
+
+
 def install_cancel_handlers() -> None:
     """On a cancel (SIGTERM, SIGINT, SIGHUP or Ctrl+Break), end every installer step first, then exit."""
-    def handler(signum: int, _frame: Any) -> None:
-        stop_installers()
-        os._exit(128 + signum)
-
     for name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue
         try:
-            signal.signal(sig, handler)
+            signal.signal(sig, _cancel_handler)
         except (OSError, ValueError):
             pass
 
@@ -1715,7 +1776,10 @@ class StepRunner:
         else:  # pragma: no cover - windows only
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
-            with _ACTIVE_LOCK:
+            with _Registry():
+                if _PENDING_CANCEL:
+                    # Cancelled while waiting for the lock: start nothing new. Leaving the section stops the rest.
+                    return {"code": 130, "tail": ["Cancelled"], "prompt": False, "timedOut": False}
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         cwd=cwd, env=env, **kwargs)
                 _ACTIVE.add(proc)
@@ -1726,7 +1790,7 @@ class StepRunner:
         try:
             return self._follow(proc)
         finally:
-            with _ACTIVE_LOCK:
+            with _Registry():
                 _ACTIVE.discard(proc)
 
     def _follow(self, proc: subprocess.Popen) -> dict[str, Any]:
