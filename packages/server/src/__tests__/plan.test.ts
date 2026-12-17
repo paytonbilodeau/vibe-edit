@@ -256,8 +256,12 @@ describe("edit plan routes", () => {
     const text = readFileSync(srt.out, "utf8");
     assert.doesNotMatch(text, /removed/);
     // "friend" ends at 3.2 s in the source: 1.9 s after the cut and the 0.3 s dip, plus the 0.25 s hold.
-    // The cut separates the two cues.
-    assert.match(text, /hello\s+2\s+00:00:01,000 --> [\d:,]+\s+there friend/);
+    // The cut separates the two cues. The join lands within a few frames of 1 s: the source is one
+    // steady tone across the cut, so the quietest point the cut snaps to varies with the FFmpeg build.
+    const second = /hello\s+2\s+00:00:(\d\d),(\d{3}) --> [\d:,]+\s+there friend/.exec(text);
+    assert.ok(second, `the cut separates "hello" from "there friend":\n${text}`);
+    const secondStart = Number(second[1]) + Number(second[2]) / 1000;
+    assert.ok(secondStart >= 0.9 && secondStart <= 1.05, `second cue starts at the join near 1 s, got ${secondStart}`);
     assert.match(text, /--> 00:00:02,1\d\d/);
     const otio = await exportJob("otio");
     assert.match(readFileSync(otio.out, "utf8"), /Marker\.2/);
