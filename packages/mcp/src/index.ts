@@ -32,7 +32,7 @@ Skills: vibe_list_skills and vibe_get_skill load step-by-step playbooks (dialogu
 
 /** Build the MCP server. Fast analysis calls return immediately; renders return a job id. */
 export function createMcpServer(api: VibeApi = new HttpVibeClient(), profile = process.env.VIBE_EDIT_MCP): McpServer {
-  const server = new McpServer({ name: "vibe-edit", version: "3.1.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "vibe-edit", version: "3.2.0" }, { instructions: INSTRUCTIONS });
   // Discovery may be small, but a saved workflow can still call every registered name.
   server.server.registerCapabilities({ tools: {} });
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: advertised(TOOLS, profile) }));
