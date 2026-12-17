@@ -82,6 +82,38 @@ test("an engine that fails keeps its group listed until the helper it left has s
   }
 });
 
+// The same failing engine, but its helper inherits the engine's stdout, so the output stays open after the engine
+// exits.
+const holding = script("holding-engine", `#!/bin/sh
+/bin/sh -c 'trap "" TERM; : > "$VIBE_TEST_PIDS.ready"; exec /bin/sleep 60' </dev/null 2>/dev/null &
+while [ ! -e "$VIBE_TEST_PIDS.ready" ]; do /bin/sleep 0.02; done
+echo "$$ $!" > "$VIBE_TEST_PIDS.tmp" && mv "$VIBE_TEST_PIDS.tmp" "$VIBE_TEST_PIDS"
+exit 2
+`);
+
+test("a helper that keeps the engine's output open is stopped from the engine's exit, and the result follows", posix, async () => {
+  const home = mkdtempSync(path.join(root, "holding-"));
+  const pidFile = path.join(home, "pids");
+  const { file, listed } = workerList(home);
+  listWorkersIn(file, "launch-holding");
+  const paths = { ...resolvePaths({ home, userHome: root }), python: holding };
+  const grace = 2000; // the default for an engine without its own grace period
+  let pids: number[] = [];
+  try {
+    const run = runEngine(paths, "levels", ["even"], undefined, { VIBE_TEST_PIDS: pidFile }).then(() => "finished", (e: Error) => e.message);
+    pids = await readPids(pidFile);
+    const [leader, helper] = pids;
+    assert.deepEqual(await waitForExit([leader], 3000), [], "the stand-in engine did not exit");
+    // The helper ignores a polite stop, so it ends at the forced stop once the grace period is over.
+    assert.deepEqual(await waitForExit([helper], grace + 1500), [], "the helper outlived the grace period");
+    assert.match(await Promise.race([run, delay(2000).then(() => "still pending")]), /exited 2/);
+    assert.deepEqual(listed(), []);
+  } finally {
+    listWorkersIn(undefined);
+    stopGroups(pids);
+  }
+});
+
 // A stand-in setup engine that starts an installer in its own session, reports its group the way the setup
 // engine does, then keeps running until it is stopped.
 const hungEngine = path.join(bin, "hung_engine.py");

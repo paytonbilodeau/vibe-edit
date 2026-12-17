@@ -126,8 +126,10 @@ export function runEngine<T = unknown>(
         }
       }
     };
-    // Ask first (the engine stops its own installers when asked), then force everything still running.
+    // Ask first (the engine stops its own installers when asked), then force everything still running. A cancel and
+    // the engine's exit share one timer.
     const escalate = () => {
+      if (killTimer) return;
       killAt = Date.now() + grace;
       killTimer = setTimeout(() => {
         signalTree("SIGKILL");
@@ -178,47 +180,72 @@ export function runEngine<T = unknown>(
       signal?.removeEventListener("abort", onAbort);
       reject(err);
     });
-    child.once("exit", () => (leaderExited = true));
+    // The result is reported once the engine's output is read (close) and the groups it left are cleaned up.
+    let exitCode: number | null = null;
+    let outputDone = false;
+    let cleanupDone = false;
+    const settle = () => {
+      if (!outputDone || !cleanupDone) return;
+      untrack();
+      for (const done of installers.values()) done();
+      installers.clear();
+      if (killTimer) clearTimeout(killTimer);
+      if (cancelled) {
+        reject(new Error(`engine.${module} cancelled`));
+        return;
+      }
+      if (exitCode !== 0) {
+        reject(new Error(`engine.${module} exited ${exitCode}: ${errTail.slice(-8).join("\n")}`));
+        return;
+      }
+      const last = stdout.trim().split(/\r?\n/).pop() ?? "";
+      try {
+        resolve(JSON.parse(last) as T);
+      } catch {
+        reject(new Error(`engine.${module} returned ${last ? "invalid JSON" : "no JSON result"}. Check the engine output and retry.`));
+      }
+    };
+    // An engine can exit (cancelled, failed or finished) before a process it started: a helper in its group or an
+    // installer it reported, which may still hold the engine's output open. From the engine's exit, those groups
+    // are stopped (forced once the grace period ends) and stay listed until they are empty. Checks go on until the
+    // output is read too, so an installer reported in the engine's last lines is stopped as well.
+    let giveUp = 0;
+    let poll: NodeJS.Timeout | undefined;
+    const survivors = () => detached && Boolean(child.pid) && (groupAlive(child.pid!) || [...installers.keys()].some(groupAlive));
+    const cleaned = () => {
+      if (!survivors()) return outputDone;
+      if (!giveUp) {
+        if (!cancelled) {
+          signalTree("SIGTERM");
+          signalInstallers("SIGTERM");
+        }
+        escalate();
+        giveUp = Math.max(killAt, Date.now()) + SURVIVOR_LIMIT_MS;
+      }
+      return Date.now() >= giveUp;
+    };
+    const sweep = () => {
+      if (cleanupDone) return;
+      if (!cleaned()) {
+        poll ??= setInterval(sweep, SURVIVOR_POLL_MS);
+        return;
+      }
+      clearInterval(poll);
+      cleanupDone = true;
+      settle();
+    };
+    child.once("exit", (code) => {
+      leaderExited = true;
+      exitCode = code;
+      sweep();
+    });
     child.on("close", (code) => {
       leaderExited = true;
+      exitCode ??= code;
       signal?.removeEventListener("abort", onAbort);
-      const settle = () => {
-        untrack();
-        for (const done of installers.values()) done();
-        installers.clear();
-        if (killTimer) clearTimeout(killTimer);
-        if (cancelled) {
-          reject(new Error(`engine.${module} cancelled`));
-          return;
-        }
-        if (code !== 0) {
-          reject(new Error(`engine.${module} exited ${code}: ${errTail.slice(-8).join("\n")}`));
-          return;
-        }
-        const last = stdout.trim().split(/\r?\n/).pop() ?? "";
-        try {
-          resolve(JSON.parse(last) as T);
-        } catch {
-          reject(new Error(`engine.${module} returned ${last ? "invalid JSON" : "no JSON result"}. Check the engine output and retry.`));
-        }
-      };
-      // An engine can exit (cancelled, failed or finished) before a process it started: a helper in its
-      // group or an installer it reported. Keep those groups listed and stopped (forced once the grace period
-      // ends) until they are empty, then report the result.
-      const pid = child.pid;
-      const survivors = () => groupAlive(pid!) || [...installers.keys()].some(groupAlive);
-      if (!detached || !pid || !survivors()) return settle();
-      if (!cancelled) {
-        signalTree("SIGTERM");
-        signalInstallers("SIGTERM");
-        escalate();
-      }
-      const giveUp = Math.max(killAt, Date.now()) + SURVIVOR_LIMIT_MS;
-      const poll = setInterval(() => {
-        if (survivors() && Date.now() < giveUp) return;
-        clearInterval(poll);
-        settle();
-      }, SURVIVOR_POLL_MS);
+      outputDone = true;
+      if (cleanupDone) settle();
+      else sweep();
     });
   });
 }
