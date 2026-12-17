@@ -165,6 +165,8 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
     Object.assign(target, Object.fromEntries(Object.entries(reviewed).filter(([, value]) => value !== undefined)));
   }
   const rows = [];
+  const unmapped = [];
+  let compare: NoteMedia | undefined;
   for (const n of notes) {
     let frameImage = n.frameImage;
     if (n.annotatedFramePath) {
@@ -175,6 +177,7 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
     const previous = p.versions.find(x => x.id === n.versionId);
     let atSec = n.timestampSec, endSec = n.endTimestampSec, markedAtSec = n.markedAtSec, frame = n.frame;
     let quoteStatus: "removed" | "not_found" | undefined;
+    let separate: NoteMedia | undefined;
     if (previous && previous.sha256 !== v.sha256) {
       const old = timeline(p, previous);
       const duration = target.durationSec ?? v.durationSec;
@@ -201,17 +204,25 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
         if (endSec <= atSec) endSec = undefined;
       }
       if (markedAtSec !== undefined) markedAtSec = seconds(move(markedAtSec));
+    } else if (n.reviewedMixId && !n.reviewedVersionId && n.reviewedMedia?.name && n.reviewedMedia.name !== reviewed?.name) {
+      separate = n.reviewedMedia;
     }
-    rows.push({
+    const row = {
       id: n.id, atSec, endSec, markedAtSec, frame, quoteStatus, reviewedMedia: n.reviewedMedia,
       category: n.category, text: n.text, quote: n.spokenQuote,
       resolved: Boolean(n.resolvedInVersion), author: n.author, rule: n.rule ?? n.bikeMethod, frameImage,
       marks: n.marks.map(({ kind, points, color }) => ({ kind, points, color })),
-    });
+    };
+    // A notes file has room for two clocks. Keep any further files off both timelines.
+    if (separate?.name) {
+      compare ??= separate;
+      const other = { ...row, sourceCut: separate.name };
+      if (separate.name === compare.name) rows.push(other);
+      else unmapped.push(other);
+    } else rows.push(row);
   }
-  // All exported rows use this version's clock. Only a different cut can remain the comparison.
-  const compare = notes.find(n => n.compare && (!n.sourceCut || n.sourceCut !== n.compare.name))?.compare;
+  compare ??= notes.find(n => n.compare && (!n.sourceCut || n.sourceCut !== n.compare.name))?.compare;
   const appVersion: string = JSON.parse(await fs.readFile(new URL("../../../package.json", import.meta.url), "utf8")).version;
   return { format: "vibe-note", version: 1, source: { app: "Vibe Edit", appVersion, exportedAt: new Date().toISOString() },
-    media: target, compare, notes: rows.sort((a, b) => a.atSec - b.atSec) };
+    media: target, compare, notes: rows.sort((a, b) => a.atSec - b.atSec), ...(unmapped.length ? { unmapped } : {}) };
 }

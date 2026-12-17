@@ -196,6 +196,34 @@ test("replacing a mix on the same cut keeps notes on the named video", async () 
   assert.deepEqual([out.notes[0].atSec, out.notes[0].markedAtSec, out.notes[0].frame], [8, 8.1, 243]);
 });
 
+test("notes on two renders of the same mix keep each video's timing on export", async () => {
+  const projectId = await project();
+  const normal = { ...media, durationSec: 10 };
+  const fast = { ...media, name: "fast.mp4", durationSec: 5, fps: 25 };
+  for (const video of [normal, fast]) {
+    await ctx.store.update(projectId, p => { p.mixes![0].lastRender!.path = path.join(home, video.name); });
+    const atSec = video.durationSec * 0.8;
+    await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: video,
+      notes: [{ id: video.name, text: "Hold here", atSec, markedAtSec: atSec, frame: atSec * video.fps }] } });
+  }
+  const out = await dump.handler(api, { projectId }) as {
+    media: typeof normal; compare: typeof fast; notes: (typeof sample & { sourceCut?: string })[];
+  };
+  assert.deepEqual([out.media, out.compare], [normal, fast]);
+  assert.deepEqual(out.notes.map(n => [n.sourceCut ?? out.media.name, n.atSec, n.markedAtSec, n.frame]),
+    [[fast.name, 4, 4, 100], [normal.name, 8, 8, 240]]);
+  const imported = await add.handler(api, { projectId, document: out }) as { added: number; otherCut: { id: string }[] };
+  assert.equal(imported.added, 1);
+  assert.equal(imported.otherCut[0].id, normal.name);
+
+  const slow = { ...media, name: "slow.mp4", durationSec: 20 };
+  await ctx.store.update(projectId, p => { p.mixes![0].lastRender!.path = path.join(home, slow.name); });
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: slow,
+    notes: [{ text: "Watch", atSec: 16 }] } });
+  const more = await dump.handler(api, { projectId }) as { unmapped: { sourceCut: string; atSec: number }[] };
+  assert.deepEqual(more.unmapped.map(n => [n.sourceCut, n.atSec]), [[slow.name, 16]]);
+});
+
 test("a legacy video name still identifies a mix after a new render", async () => {
   const projectId = await project();
   await add.handler(api, { projectId, document: { schemaVersion: "1.2.0", videoName: media.name, durationSec: 10,
