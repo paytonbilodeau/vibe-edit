@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
+import path from "node:path";
 import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
-import { keptRangeForWord, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
+import { keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
 import { catalog } from "./catalog.js";
@@ -46,6 +47,25 @@ const colorLook = z
 const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
 const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 const enc = encodeURIComponent;
+
+/** Only a user-selected file gives relative frame images a local base directory. */
+async function readFeedback(file: string) {
+  const doc = JSON.parse(await fs.readFile(file, "utf8"));
+  const dir = await fs.realpath(path.dirname(file));
+  const images = new Set(parseNotesFile(doc).notes.map(n => n.frameImage));
+  for (const note of doc.notes) {
+    const ref = note?.frameImage;
+    if (!ref || !images.has(ref) || ref.startsWith("data:")) continue;
+    const image = await fs.realpath(path.join(dir, ref));
+    const rel = path.relative(dir, image);
+    if (path.isAbsolute(rel) || rel.startsWith(".." + path.sep)) throw new Error("Keep frame images inside the notes folder.");
+    const stat = await fs.stat(image);
+    if (!stat.isFile() || stat.size > 25 * 1024 * 1024) throw new Error("Choose a frame image under 25 MB.");
+    const type = path.extname(ref).slice(1).toLowerCase().replace(/^jpg$/, "jpeg");
+    note.frameImage = `data:image/${type};base64,${await fs.readFile(image, "base64")}`;
+  }
+  return doc;
+}
 
 const read = (title: string): ToolAnnotations => ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
 const write = (title: string, idempotent = false, openWorld = false): ToolAnnotations => ({
@@ -221,19 +241,19 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_import_feedback",
-    description: "Place feedback on the active cut by quote, then time. Give a local JSON path or the notes document.",
+    description: "Place feedback on the active cut. Give a local JSON path to copy nearby frame images, or a document with embedded images.",
     inputSchema: { projectId: id, path: z.string().min(1).optional(), document: z.record(z.string(), z.unknown()).optional() },
     annotations: write("Import feedback"),
     handler: async (api, a) => {
       if (Boolean(a.path) === Boolean(a.document)) throw new Error("Give either path or document.");
-      const doc = a.path ? JSON.parse(await fs.readFile(String(a.path), "utf8")) : a.document;
+      const doc = a.path ? await readFeedback(String(a.path)) : a.document;
       const { project, ...report } = await api.request<Record<string, unknown>>("POST", `/api/projects/${enc(String(a.projectId))}/notes/import`, doc);
       return report;
     },
   },
   {
     name: "vibe_export_notes",
-    description: "Return active version notes as a vibe-note JSON document with time ranges, drawings and marked frames.",
+    description: "Export notes from all versions on the active cut. Includes resolutions, drawings, marked frames and quoteStatus when quoted words were removed or could not be found.",
     inputSchema: { projectId: id },
     annotations: read("Export notes"),
     handler: async (api, a) => api.request("GET", `/api/projects/${enc(String(a.projectId))}/notes/export`),
