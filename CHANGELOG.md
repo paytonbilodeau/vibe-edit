@@ -42,7 +42,7 @@ All notable user-facing releases of Vibe Edit are documented here.
 - MP4 export uses the saved active version when the main mix has no kept edits of its own, such as a vertical version made from its own mix.
 - MP4 exports notice a replaced overlay, graphic, audio or LUT file even when its name, size and modification time stay the same, and a file replaced during the render stops the export instead of shipping the old picture.
 - An overlay that cannot be read only blocks the exports that use it. The saved video, audio stems and captions still export.
-- Render caches keep the four most recently used sets of inputs per project and never remove one a running render is using.
+- Render cache pruning keeps the caches a running render is using, the caches touched within the last hour and the four most recent older sets of inputs per project.
 - Exports return their file path. The FCPXML export is named by its format and still opens in DaVinci Resolve and Final Cut Pro.
 
 ### Studio
