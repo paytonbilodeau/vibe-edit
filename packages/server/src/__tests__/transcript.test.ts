@@ -182,3 +182,16 @@ test("a dismissal of a word at a cut holds only while the cut next to the word s
   const bare = [{ ...ws[1], dismissedIssues: { silent_word: "Heard it." } }];
   assert.deepEqual(wordsForCheck(bare, at11)[0].dismissedIssues, {});
 });
+
+test("one dismissal counts as one changed word, and repeating it changes nothing", () => {
+  const r = (s: number, e: number, kept: boolean): CutRange => ({ id: `r${s}`, srcStart: s, srcEnd: e, recStart: 0, duration: e - s, kept });
+  const cut = [r(0, 1.1, true), r(1.1, 3.6, false), r(3.6, 9, true)];
+  const ws: WordTiming[] = [{ word: "one", start: 0.5, end: 0.95 }, { word: "long", start: 1.0, end: 1.6 }];
+  const first = applyTranscriptEdits(ws, [{ op: "dismiss", index: 1, kind: "silent_word", reason: "Heard it." }], cut);
+  assert.equal(first.changed, 1);
+  const again = applyTranscriptEdits(first.words, [{ op: "dismiss", index: 1, kind: "silent_word", reason: "Heard it." }], cut);
+  assert.equal(again.changed, 0);
+  // The same reason on a new cut next to the word is one change.
+  const moved = [r(0, 1.3, true), r(1.3, 3.6, false), r(3.6, 9, true)];
+  assert.equal(applyTranscriptEdits(first.words, [{ op: "dismiss", index: 1, kind: "silent_word", reason: "Heard it." }], moved).changed, 1);
+});

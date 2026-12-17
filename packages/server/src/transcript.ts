@@ -147,14 +147,12 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
         const reason = cleanWord(e.reason ?? "") || "Reviewed";
         applied.push(`Dismissed ${kind} on word ${at}. ${reason}`);
         const word = words[at];
-        if (word.dismissedIssues?.[kind] !== reason) changed++;
+        // Checked by ear on this cut: a new cut next to the word checks it again.
+        const cut = CUT_SCOPED_ISSUES.has(kind) ? keptSpansNear(ranges, word) : undefined;
+        // One dismissal is one changed word, whether its reason, its cut or both are new.
+        if (word.dismissedIssues?.[kind] !== reason || (cut !== undefined && word.dismissedCut?.[kind] !== cut)) changed++;
         word.dismissedIssues = { ...word.dismissedIssues, [kind]: reason };
-        if (CUT_SCOPED_ISSUES.has(kind)) {
-          // Checked by ear on this cut: a new cut next to the word checks it again.
-          const cut = keptSpansNear(ranges, word);
-          if (word.dismissedCut?.[kind] !== cut) changed++;
-          word.dismissedCut = { ...word.dismissedCut, [kind]: cut };
-        }
+        if (cut !== undefined) word.dismissedCut = { ...word.dismissedCut, [kind]: cut };
         return;
       }
       case "replace":
