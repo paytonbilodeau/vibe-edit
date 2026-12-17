@@ -56,9 +56,18 @@ async function readFeedback(file: string) {
   for (const note of doc.notes) {
     const ref = note?.frameImage;
     if (!ref || !images.has(ref) || ref.startsWith("data:")) continue;
-    const image = await fs.realpath(path.join(dir, ref));
-    const rel = path.relative(dir, image);
-    if (path.isAbsolute(rel) || rel.startsWith(".." + path.sep)) throw new Error("Keep frame images inside the notes folder.");
+    const inside = (p: string) => {
+      const rel = path.relative(dir, p);
+      return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
+    };
+    if (!inside(path.resolve(dir, ref))) throw new Error("Keep frame images inside the notes folder.");
+    // A missing image costs only that note its picture: the note keeps the file name and the import says so.
+    const image = await fs.realpath(path.join(dir, ref)).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT" || e.code === "ENOTDIR") return null;
+      throw e;
+    });
+    if (!image) continue;
+    if (!inside(image)) throw new Error("Keep frame images inside the notes folder.");
     const stat = await fs.stat(image);
     if (!stat.isFile() || stat.size > 25 * 1024 * 1024) throw new Error("Choose a frame image under 25 MB.");
     const type = path.extname(ref).slice(1).toLowerCase().replace(/^jpg$/, "jpeg");

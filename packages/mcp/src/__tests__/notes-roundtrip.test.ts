@@ -70,6 +70,35 @@ test("round trip preserves ids, reviewed mix, app version and an independent fra
   assert.deepEqual([out.media.name, out.media.width, out.media.height], [media.name, 1080, 1920]);
 });
 
+test("a missing frame image costs only that note its picture, and export keeps the reference", async () => {
+  const projectId = await project();
+  const dir = mkdtempSync(path.join(home, "copied-"));
+  const json = path.join(dir, "feedback.json");
+  writeFileSync(json, JSON.stringify({ format: "vibe-note", version: 1, media, notes: [
+    { ...sample, frameImage: "n3-frame.jpg" }, { ...sample, id: "plain", atSec: 2.6 }] }));
+  const report = await add.handler(api, { projectId, path: json }) as { added: number; warnings: string[] };
+  assert.equal(report.added, 2);
+  assert.ok(report.warnings.some((w) => /n3-frame\.jpg/.test(w)), report.warnings.join(" "));
+  const out = await dump.handler(api, { projectId }) as { notes: Array<{ id: string; frameImage?: string }> };
+  assert.equal(out.notes.find((n) => n.id === sample.id)?.frameImage, "n3-frame.jpg");
+});
+
+test("before the mix is rendered again, export names the active cut, not the old render", async () => {
+  const projectId = await project();
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [sample] } });
+  const later = new Date(Date.now() + 60_000).toISOString();
+  await ctx.store.update(projectId, p => {
+    const v = p.versions[0];
+    p.versions.push({ ...v, id: "v2", sha256: "recut", createdAt: later });
+    p.activeVersionId = "v2";
+  });
+  const stale = await dump.handler(api, { projectId }) as { media: { name: string } };
+  assert.equal(stale.media.name, "Talk-v2.mp4");
+  await ctx.store.update(projectId, p => { p.mixes![0].lastRender!.renderedAt = new Date(Date.now() + 120_000).toISOString(); });
+  const fresh = await dump.handler(api, { projectId }) as { media: { name: string } };
+  assert.equal(fresh.media.name, media.name);
+});
+
 test("export after a recut maps notes, identifies removed words and keeps resolutions", async () => {
   const projectId = await project();
   await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [

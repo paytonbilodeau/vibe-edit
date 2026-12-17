@@ -87,7 +87,9 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
         note.annotatedFramePath = saved.filePath;
         note.annotatedFrameUrl = saved.url;
       } else if (n.frameImage) {
-        warnings.push(`Frame image for ${n.id} was not embedded. Import the JSON by path to include it.`);
+        // Keep the reference so an export hands it back; only the picture itself is missing here.
+        note.frameImage = n.frameImage;
+        warnings.push(`Frame image ${n.frameImage} for ${n.id} was not included. To include it, import the notes file by path from the folder that holds the image.`);
       }
       ids.add(note.id);
       p.notes.push(note);
@@ -110,12 +112,13 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
   const target = media(p, v);
   if (origin?.reviewedMedia && origin.versionId === v.id) {
     Object.assign(target, Object.fromEntries(Object.entries(origin.reviewedMedia).filter(([, value]) => value !== undefined)));
-  } else if (mix?.lastRender) {
+  } else if (mix?.lastRender && Date.parse(mix.lastRender.renderedAt) >= Date.parse(v.createdAt)) {
+    // Name a mix render only when it was made from the active cut; before the next render the active version is the video.
     Object.assign(target, { name: path.basename(mix.lastRender.path), label: mix.name, width: mix.width, height: mix.height });
   }
   const rows = [];
   for (const n of notes) {
-    let frameImage = n.frameImage?.startsWith("data:") ? n.frameImage : undefined;
+    let frameImage = n.frameImage;
     if (n.annotatedFramePath) {
       const file = await safeJoinReal(store.dir(p.id), `annotations/${path.basename(n.annotatedFramePath)}`);
       if (file && /\.(png|jpeg|webp)$/.test(file))
