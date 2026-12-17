@@ -12,7 +12,7 @@ Use this when the user hands back notes: a vibe-note JSON file from [Vibe Feedba
 - **A vibe-note file:** `vibe_import_feedback { projectId, path }` (or `document` with the JSON itself). Each note lands on the active cut at its time when the notes match this cut. After a recut, or when its time falls past the end, it follows the words it quotes. Read the reply: `placed`, `byQuote`, `outOfRange`, `skipped` and `warnings`. A warning that the notes name another cut or another length means the reviewer watched a different version; say so before you change anything.
 - **Studio notes:** `vibe_call` with `vibe_list_notes { projectId, unresolvedOnly: true }`.
 - **A pasted list:** add each note with `vibe_call` and `vibe_add_note { projectId, timestampSec, text, category }` so it can be resolved later.
-- To send notes back out: `vibe_call` with `vibe_export_notes { projectId }` returns the same format.
+- To send notes back out: `vibe_call` with `vibe_export_notes { projectId }` returns the same format (see step 5).
 
 ## 2. Read every note
 
@@ -46,12 +46,14 @@ Change only what the notes ask for. Never drop spoken words the user asked to ke
 
 - Cut changes: `vibe_apply_cut_feedback { projectId }` renders every pending cut edit as one new version. Leave out `noteIds`: with note ids it hands the notes to the AI app set up in the Studio instead of using the edits you made.
 - Mix changes: `vibe_render_plan { projectId, mixId, mode: "preview" }`, and `mode: "final"` when approved.
+- **A cut note ends the lock.** If the cut was locked, applying any cut change (words, a span, a take, tighter pauses) makes a new version that is not locked. Run `vibe_lock_cut_and_master { projectId, micProfile }` again once the user approves the new cut, before any final mix render or export. Without it the final uses the unmastered cut.
 
 ## 5. Check every noted moment
 
-- Look again at each noted time on the new version (`vibe_call` with `vibe_extract_frame` or `vibe_sound_picture`). Confirm the change is there and nothing new broke near it: no clipped word, no flash frame, no caption moved into the face.
+- Look again at each noted time on the new version (`vibe_call` with `vibe_extract_frame` or `vibe_sound_picture`; pass `mixId` to look at the latest render of a mix). Confirm the change is there and nothing new broke near it: no clipped word, no flash frame, no caption moved into the face.
 - `vibe_review_cut { projectId }` after any cut change.
 - Mark each note done: `vibe_call` with `vibe_resolve_note { projectId, noteId }`. Tell the user which notes you changed, which you could not, and why.
+- Export the notes after applying them: `vibe_call` with `vibe_export_notes { projectId }` returns every note with its resolution, placed on the active cut, in the same vibe-note format. Give that file to the user for the reviewer, so they can check each change at the right moment.
 
 ## 6. Save lasting rules
 

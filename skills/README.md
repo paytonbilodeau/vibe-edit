@@ -17,7 +17,7 @@ Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they 
 
 | Skill (slash name) | What it does | Studio |
 | --- | --- | --- |
-| [`vibe-edit`](vibe-edit/SKILL.md) | The whole edit loop: first look, pace, first cut, takes and fillers as proposals, exact word and span cuts, review copies, notes, lock and master, captions and music on a mix, loudness, delivery. | |
+| [`vibe-edit`](vibe-edit/SKILL.md) | The whole edit loop: first look, pace, first cut, takes and fillers as proposals, exact word and span cuts, review copies, notes, lock and master, captions and music on a mix, loudness, delivery. Loads any recipe, such as `vibe-edit-short`, with `vibe_get_skill`. | |
 | [`vibe-edit-dialogue-pass`](vibe-edit-dialogue-pass/SKILL.md) | The cut itself: pauses, breaths, false starts, takes, fillers and every join, without clipping words. | |
 | [`vibe-edit-audio-cleanup`](vibe-edit-audio-cleanup/SKILL.md) | Measure, pick the mic profile, master the voice once to -16 LUFS and -1 dBTP in mono, and check the encoded file. | `/audio-cleanup` |
 | [`vibe-edit-captions`](vibe-edit-captions/SKILL.md) | Fix the transcript, then captions timed on the voice, one short line on vertical video, inside the safe zone. SRT and WebVTT files too. | `/captions`, `/fix-words` |
@@ -28,7 +28,7 @@ Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they 
 
 | Skill (slash name) | What it does | Studio |
 | --- | --- | --- |
-| [`vibe-edit-short`](vibe-edit-short/SKILL.md) | A standalone 9:16 short: hook on the first frame, tight cuts, voice locked first, one-line captions, punch-ins on existing cuts, a quiet bed, loudness and QA on the final file. | `/short` |
+| [`vibe-edit-short`](vibe-edit-short/SKILL.md) | A standalone 9:16 short: face detection checked first, hook on the first frame, tight cuts, voice locked again after every cut change, captions over the whole short in the clear band, punch-ins that hold, a hook card and simple beat graphics, a licensed music bed, loudness and QA on the final file. | `/short` |
 | [`vibe-edit-talking-head`](vibe-edit-talking-head/SKILL.md) | A long talking-head video: protect the opening, compare whole takes, a second pass inside every phrase, a fast review copy, then finishing on the locked timing. | |
 | [`vibe-edit-tutorial`](vibe-edit-tutorial/SKILL.md) | A screen-recording tutorial: action and result on the spoken beat, waits cut or sped up, readable frames, private details checked. | |
 | [`vibe-edit-clips`](vibe-edit-clips/SKILL.md) | Standalone vertical clips from a finished long video, without touching the main edit. | |

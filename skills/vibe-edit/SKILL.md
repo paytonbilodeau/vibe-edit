@@ -19,6 +19,25 @@ Core tools: `vibe_status`, `vibe_list_projects`, `vibe_create_project`, `vibe_ge
 
 If a tool fails or something is missing: `vibe_status`, then `vibe_call` with `vibe_setup_check`. For a report the user can share: `vibe_call` with `vibe_diagnostics`.
 
+## Recipes
+
+This skill is the loop every edit shares. A recipe adds the steps and checks for one kind of job. Load one with `vibe_call` and `vibe_get_skill { name: "vibe-edit-short" }`; `vibe_call` with `vibe_list_skills` lists every recipe. In apps that read skill folders, the six core skills are installed by setup, and `vibe-edit install-skills all` adds the rest.
+
+| Job | Recipe |
+| --- | --- |
+| A vertical 9:16 short | `vibe-edit-short` |
+| Notes from a reviewer | `vibe-edit-feedback` |
+| The check before export | `vibe-edit-final-review` |
+| The cut itself, join by join | `vibe-edit-dialogue-pass` |
+| Voice level and noise | `vibe-edit-audio-cleanup` |
+| Captions and subtitle files | `vibe-edit-captions` |
+| A long talking-head video | `vibe-edit-talking-head` |
+| A screen-recording tutorial | `vibe-edit-tutorial` |
+| Vertical clips from a long video | `vibe-edit-clips` |
+| Punch-ins, music under the voice, the opening hook | `vibe-edit-punch-in`, `vibe-edit-music-duck`, `vibe-edit-hook-fit` |
+
+Load the recipe before you start the job, follow it over the general steps below, and finish with `vibe-edit-final-review`.
+
 ## The edit loop
 
 ### 1. First look
@@ -80,12 +99,16 @@ Rules for fixing:
 
 When the user approves the cut: `vibe_lock_cut_and_master { projectId, micProfile }`. Mic profiles: `no_mic` (phone or laptop), `wireless` (clip-on), `dynamic`, `shotgun`, `podcast`, `broadcast`, `off`. This processes the voice once: hum notch, denoise, mic EQ and dynamics, an exact gain to the loudness target, mono 48 kHz. It also applies the colour grade and runs QA. Never master audio that is already mastered.
 
+**Lock again after any cut change.** A word cut, a span, a take or a note applied with `vibe_apply_cut_feedback` after the lock makes a new version that is not locked. Run `vibe_lock_cut_and_master` again once the user approves it, before any final render or export.
+
 ### 8. Captions, zooms, music and graphics on a mix
 
 Build finishing work as reviewable edits on a mix, then render once.
 
-1. For a vertical version: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. It follows the face and sets the caption safe zone.
+1. For a vertical version: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. It follows the face when face detection is installed (check with `vibe_call` and `vibe_detect_faces`; `method: "fallback"` means a fixed center crop) and sets the caption safe zone. For a short, load the `vibe-edit-short` recipe.
 2. `vibe_edit_add { projectId, mixId, edits }` with `captions`, `zoom`, `music`, `sfx`, `title`, `overlay`, `graphic` and other kinds. Times are source seconds unless `timeBase: "output"`. New edits are proposed.
+   - A `captions` edit with no `srcEnd` runs to the end of the video. Its params place and size it: `position` with `offsetY` (a fraction of the height, positive moves down, kept inside the safe zone), `size`, and `firstCueAtZero: true` to show the first caption from frame 0.
+   - A `zoom` edit holds from `srcStart` to `srcEnd`; put both on cuts. `face: true` pivots on the eyes.
 3. `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }` for the edits the user approves. `vibe_plan_get` shows the plan; `vibe_call` with `vibe_plan_validate` finds anchors the cut removed, overlaps and offscreen placement.
 4. `vibe_render_plan { projectId, mixId, mode: "preview" }` while reviewing, then `mode: "final"`. The final render measures and corrects loudness on the encoded mix, checks caption timing against the voice and the transcript, and runs QA with the safe-zone check.
 

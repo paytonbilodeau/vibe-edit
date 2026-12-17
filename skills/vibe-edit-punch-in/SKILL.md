@@ -9,7 +9,7 @@ Use this to make jump cuts feel chosen and to lift a key line. Tools that are no
 
 ## Rules
 
-- **Subtle.** About 1.04 to 1.06 when the frame is already tight (for example a 9:16 crop of a wide shot). About 1.10 to 1.14 on a wide frame. Sharpness drops past about 1.15 on 1080p footage.
+- **Big enough to see, then held.** On a 9:16 crop, about 1.12 to 1.2; smaller pushes read as no change in motion. About 1.10 to 1.14 on a wide frame. Sharpness drops past about 1.15 on 1080p footage, so on a 1080p source prefer the low end and check a frame. Hold each punch-in to a later cut instead of snapping back out.
 - **On a cut or a strong line.** Change scale on an existing jump cut, or ease in on a strong point. Never on a timer, never inside a word, and never to hide a clipped word.
 - **Return later.** Go back out on a later cut, or reverse the same eased move. Hold each framing for about 3 s or more.
 - **Eyes stay put.** Choose one base frame per camera setup with the eyes near the upper third. Every scale pivots on the measured eye line, so the eyes do not move during a push, a hold or the return. No re-centering during a move.
