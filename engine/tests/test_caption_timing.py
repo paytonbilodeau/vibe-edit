@@ -87,6 +87,54 @@ class EqualStartCues(unittest.TestCase):
             for (a0, b0, _), (a1, b1, _) in zip(events, events[1:]):
                 self.assertLessEqual(b0, a1 + 1e-9, (highlight, events))
 
+    RUN3 = [{"word": "Go.", "start": 1.0, "end": 1.2}, {"word": "Now.", "start": 1.0, "end": 1.5},
+            {"word": "Run", "start": 1.0, "end": 1.1}]
+
+    def assert_in_frame_order(self, cues, fps=30.0):
+        frames = [round(c["start"] * fps) for c in cues]
+        self.assertEqual(frames, sorted(set(frames)), cues)
+        for prev, cue in zip(cues, cues[1:]):
+            self.assertLessEqual(prev["end"], cue["start"] + 1e-9, cues)
+        for c in cues:
+            self.assertGreater(round(c["end"] * fps), round(c["start"] * fps), cues)
+
+    def burned(self, cues, highlight):
+        import tempfile
+        ctx = self.ctx()
+        style = compose._caption_style(ctx, {"wordHighlight": highlight})
+        with tempfile.TemporaryDirectory() as tmpd:
+            out = Path(tmpd) / "cap.ass"
+            compose.write_ass(ctx, cues, style, out)
+            return self.events(out.read_text())
+
+    def test_third_equal_start_never_moves_back(self):
+        for hold in (0.25, 0.0):
+            cues = compose.build_cues([dict(w) for w in self.RUN3], 32, 2, hold=hold, fps=30.0)
+            self.assertEqual([c["lines"][0] for c in cues], ["Go.", "Now.", "Run"])
+            self.assert_in_frame_order(cues)
+            for c in cues:
+                self.assertGreaterEqual(c["end"] - c["start"], 0.1, cues)  # long enough to read, not a flash
+        for highlight in (False, True):
+            events = self.burned(compose.build_cues([dict(w) for w in self.RUN3], 32, 2, fps=30.0), highlight)
+            for word in ("GO.", "NOW.", "RUN"):
+                self.assertTrue(any(word in t.upper() for _, _, t in events), (word, events))
+            for (a0, b0, _), (a1, b1, _) in zip(events, events[1:]):
+                self.assertLess(a0, b0)
+                self.assertLessEqual(b0, a1 + 1e-9, (highlight, events))
+
+    def test_too_few_frames_share_one_cue(self):
+        for nxt, expect in ((1.04, [["Go.", "Now.", "Run."], ["Stop"]]), (1.07, [["Go."], ["Now.", "Run."], ["Stop"]])):
+            ws = [{"word": "Go.", "start": 1.0, "end": 1.2}, {"word": "Now.", "start": 1.0, "end": 1.5},
+                  {"word": "Run.", "start": 1.0, "end": 1.1}, {"word": "Stop", "start": nxt, "end": 1.6}]
+            cues = compose.build_cues(ws, 32, 2, fps=30.0)
+            self.assertEqual([[w["word"] for w in c["words"]] for c in cues], expect)
+            self.assertEqual(sum(c["counts"][i] for c in cues for i in range(len(c["counts"]))), 4)
+            self.assert_in_frame_order(cues)
+            events = self.burned(cues, False)
+            self.assertEqual(len(events), len(cues), events)
+            for (a0, b0, _), (a1, b1, _) in zip(events, events[1:]):
+                self.assertLessEqual(b0, a1 + 1e-9, events)
+
 
 class TrimmedWordMapping(unittest.TestCase):
     def _ctx(self, pieces):

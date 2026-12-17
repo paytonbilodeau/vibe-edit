@@ -1417,12 +1417,12 @@ def offset_words(words: list[dict[str, Any]], offset: float) -> list[dict[str, A
 def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int = 2,
                max_sec: float = 3.0, pause: float = 0.6, *, max_words: int | None = None,
                joins: list[float] | None = None, hold: float = 0.25,
-               first_cue_at_zero: bool = False) -> list[dict[str, Any]]:
+               first_cue_at_zero: bool = False, fps: float = 30.0) -> list[dict[str, Any]]:
     """Group output words into caption cues of at most max_lines lines of max_chars.
 
     A cue never holds more than max_words words, never leaves one word alone on a line it
     broke for length, never holds words from both sides of a cut join, and never stays on screen
-    past the next join.
+    past the next join. Cues timed to start together take turns, each from its own frame at fps.
     """
     marks = sorted(joins or [])
     cues: list[dict[str, Any]] = []
@@ -1464,20 +1464,58 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
     _no_widows(cues, max_chars, limit)
     if cues and first_cue_at_zero:
         cues[0]["start"] = 0.0
-    for prev, cue in zip(cues, cues[1:]):
-        if cue["start"] <= prev["start"] + 1e-6:
-            # Timed to start with the cue before it: that one shows first and this one follows, so the two
-            # never share the screen.
-            cue["start"] = min(prev["end"], (prev["start"] + cue["end"]) / 2.0)
+    _take_turns(cues, marks, fps, max_chars, max_lines)
     for i, c in enumerate(cues):
         nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
         cut = next((j for j in marks if j >= c["end"] - 1e-6), math.inf)
         c["end"] = max(c["end"], min(nxt, c["end"] + hold, cut))
+        if c["end"] <= c["start"]:
+            c["end"] = min(nxt, c["start"] + 1.0 / fps)  # moved past its own words: show it for a frame
         # A next cue whose first word starts before this one's last word ends takes over at its start,
         # so two caption lines never share a frame.
-        if c["start"] < nxt < c["end"]:
-            c["end"] = nxt
+        c["end"] = min(c["end"], nxt)
     return cues
+
+
+def _take_turns(cues: list[dict[str, Any]], marks: list[float], fps: float, max_chars: int, max_lines: int) -> None:
+    """Cues timed to start together show one after another in their order, each from a later frame.
+
+    The first keeps its start. The group is spoken until its last word ends, so no cue in it ends before the
+    one shown ahead of it. Each next one starts where the one before it ends, or halfway through its own
+    words if that comes first, and never before the frame after the previous start. When the frames before
+    the next cue or join are fewer than the cues, the last ones share one cue so none is dropped or overlapped.
+    """
+    i = 0
+    while i < len(cues):
+        j = i + 1
+        while j < len(cues) and cues[j]["start"] <= cues[i]["start"] + 1e-6:
+            j += 1
+        if j - i > 1:
+            s = cues[i]["start"]
+            stop = min([m for m in marks if m > s + 1e-6] + ([cues[j]["start"]] if j < len(cues) else []),
+                       default=math.inf)
+            f0 = round(s * fps)
+            room = round(stop * fps) - f0 if stop < math.inf else j - i
+            keep = max(1, min(j - i, room))
+            if keep < j - i:
+                head = cues[i + keep - 1]
+                for extra in cues[i + keep:j]:
+                    ws = head["words"] + extra["words"]
+                    lined = _relines(ws, max_chars, max_lines)
+                    lines, counts = lined if lined else (head["lines"] + extra["lines"], head["counts"] + extra["counts"])
+                    head.update(words=ws, lines=lines, counts=counts, end=max(head["end"], extra["end"]))
+                del cues[i + keep:j]
+                j = i + keep
+            last = f0
+            for k in range(i + 1, j):
+                prev, cue = cues[k - 1], cues[k]
+                cue["end"] = max(cue["end"], prev["end"])
+                want = min(prev["end"], (prev["start"] + cue["end"]) / 2.0)
+                hi = round(stop * fps) - (j - k) if stop < math.inf else math.inf
+                f = min(max(round(want * fps), last + 1), hi)
+                cue["start"] = want if round(want * fps) == f else f / fps
+                last = f
+        i = j
 
 
 def _relines(words: list[dict[str, Any]], max_chars: int, max_lines: int) -> tuple[list[str], list[int]] | None:
@@ -2141,7 +2179,8 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 raise EngineError("No timed words to caption. Transcribe the recording first.")
             _, _, fits = caption_lane(ctx, style)
             cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
-                              joins=_hard_joins(tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"])
+                              joins=_hard_joins(tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"],
+                              fps=ctx.fps)
             ass = ctx.tmp / "captions.ass"
             cue_count = write_ass(ctx, cues, style, ass, shift=shift, limit=end_frame / fps, boxes=layout_boxes)
             if cue_count:
@@ -2506,7 +2545,8 @@ def caption_file(doc: dict[str, Any], out: Path, fmt: str, *, source: Path | Non
             raise EngineError("No timed words to caption. Transcribe the recording first.")
         _, _, fits = caption_lane(ctx, style)
         cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
-                          joins=_hard_joins(plan.tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"])
+                          joins=_hard_joins(plan.tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"],
+                          fps=plan.tl.fps)
     fps = plan.tl.fps
     lines = ["WEBVTT\n"] if fmt == "vtt" else []
     prev = 0
