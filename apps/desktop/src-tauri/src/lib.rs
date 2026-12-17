@@ -49,6 +49,9 @@ impl WorkerList {
 
 /// How long the server gets to cancel jobs and stop their workers before the app ends it.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+/// How long listed worker groups get to stop after a polite request, before they are forced. The
+/// setup engine uses this time to stop the installers it started in their own sessions.
+const WORKER_GRACE: Duration = Duration::from_secs(6);
 
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "mkv", "mxf", "webm"];
 
@@ -285,24 +288,34 @@ fn taskkill_tree(id: u64, force: bool, mut run: impl FnMut(&[String]) -> Option<
 
 /// End the worker groups a server listed, for a server that did not shut down by itself. Only the
 /// list this launch's own server wrote is used and removed; another instance's list is left alone.
-fn stop_worker_groups(list: &WorkerList, owner: u32) {
+fn stop_worker_groups(list: &WorkerList, owner: u32, grace: Duration) {
     let Some(groups) = list.groups_of(owner) else {
         return;
     };
     // Never 0 or 1: as process groups those mean this app's own group and every process.
-    for id in groups.into_iter().filter(|id| *id > 1 && *id <= i32::MAX as u64) {
-        #[cfg(unix)]
-        {
-            let _ = Command::new("/bin/kill")
-                .args(["-KILL", "--", &format!("-{id}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+    let groups: Vec<u64> = groups.into_iter().filter(|id| *id > 1 && *id <= i32::MAX as u64).collect();
+    #[cfg(unix)]
+    {
+        // Ask first: the setup engine stops the installers it started when it gets TERM.
+        for id in &groups {
+            signal_group(*id, "-TERM");
         }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && groups.iter().any(|id| signal_group(*id, "-0")) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        for id in &groups {
+            if signal_group(*id, "-0") {
+                signal_group(*id, "-KILL");
+            }
+        }
+    }
+    // Windows: windowless engines refuse a polite taskkill, so each listed tree is ended at once.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = grace;
+        for id in groups {
             let result = taskkill_tree(id, true, |args| {
                 Command::new("taskkill")
                     .args(args)
@@ -322,9 +335,22 @@ fn stop_worker_groups(list: &WorkerList, owner: u32) {
     let _ = std::fs::remove_file(&list.file);
 }
 
+/// Send `signal` (such as -TERM, or -0 to test) to process group `id`. True when the group exists.
+#[cfg(unix)]
+fn signal_group(id: u64, signal: &str) -> bool {
+    Command::new("/bin/kill")
+        .args([signal, "--", &format!("-{id}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 /// Closing the server's stdin starts the same shutdown as Ctrl-C: it cancels jobs and stops their
 /// workers. If it is still running after `grace`, end it and any worker groups it listed.
-fn shutdown(mut server: OwnedServer, grace: Duration) -> Option<std::process::ExitStatus> {
+fn shutdown(mut server: OwnedServer, grace: Duration, worker_grace: Duration) -> Option<std::process::ExitStatus> {
     let owner = server.child.id();
     drop(server.child.stdin.take());
     let deadline = Instant::now() + grace;
@@ -335,7 +361,7 @@ fn shutdown(mut server: OwnedServer, grace: Duration) -> Option<std::process::Ex
         let _ = server.child.kill();
     }
     let status = server.child.wait().ok();
-    stop_worker_groups(&server.workers, owner);
+    stop_worker_groups(&server.workers, owner, worker_grace);
     status
 }
 
@@ -343,7 +369,7 @@ fn shutdown(mut server: OwnedServer, grace: Duration) -> Option<std::process::Ex
 fn stop_server(app: &tauri::AppHandle) {
     let server = app.state::<ServerProcess>().0.lock().ok().and_then(|mut guard| guard.take());
     if let Some(server) = server {
-        shutdown(server, SHUTDOWN_GRACE);
+        shutdown(server, SHUTDOWN_GRACE, WORKER_GRACE);
     }
 }
 
@@ -525,7 +551,7 @@ mod tests {
         let server = server("cat >/dev/null; exit 3", &dir);
         write_list(&server.workers, server.child.id(), &server.workers.token.clone(), &[]);
         let file = server.workers.file.clone();
-        let status = shutdown(server, Duration::from_secs(10)).unwrap();
+        let status = shutdown(server, Duration::from_secs(10), Duration::from_millis(500)).unwrap();
         assert_eq!(status.code(), Some(3));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(!file.exists());
@@ -540,14 +566,33 @@ mod tests {
         let server = server("trap '' TERM; while :; do sleep 1; done", &dir);
         write_list(&server.workers, server.child.id(), &server.workers.token.clone(), &[worker.id()]);
         let file = server.workers.file.clone();
-        let status = shutdown(server, Duration::from_millis(300)).unwrap();
+        let status = shutdown(server, Duration::from_millis(300), Duration::from_millis(500)).unwrap();
         assert_eq!(status.signal(), Some(9));
         let ended = wait_for(&mut worker, Duration::from_secs(5)).expect("the listed worker group kept running");
-        assert_eq!(ended.signal(), Some(9));
+        assert_eq!(ended.signal(), Some(15), "a listed worker gets a polite stop first");
         assert!(unlisted.try_wait().unwrap().is_none(), "a group the server did not list was stopped");
         let _ = unlisted.kill();
         let _ = unlisted.wait();
         assert!(!file.exists());
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_worker_group_that_ignores_the_polite_stop_is_forced_after_the_grace() {
+        let dir = scratch("stubborn");
+        let mut stubborn = Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; exec /bin/sleep 30"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let server = server("cat >/dev/null; exit 0", &dir);
+        write_list(&server.workers, server.child.id(), &server.workers.token.clone(), &[stubborn.id()]);
+        let started = Instant::now();
+        shutdown(server, Duration::from_secs(10), Duration::from_millis(400)).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(400), "the group was forced before its grace ran out");
+        let ended = wait_for(&mut stubborn, Duration::from_secs(5)).expect("the group that ignored TERM kept running");
+        assert_eq!(ended.signal(), Some(9));
         let _ = std::fs::remove_dir(&dir);
     }
 
@@ -567,13 +612,13 @@ mod tests {
         let b_file = b.workers.file.clone();
         let b_list = std::fs::read(&b_file).unwrap();
 
-        shutdown(a, Duration::from_secs(10)).unwrap();
+        shutdown(a, Duration::from_secs(10), Duration::from_millis(500)).unwrap();
         assert!(wait_for(&mut worker_a, Duration::from_secs(5)).is_some(), "A's own worker kept running");
         std::thread::sleep(Duration::from_millis(200));
         assert!(worker_b.try_wait().unwrap().is_none(), "closing A stopped B's worker");
         assert_eq!(std::fs::read(&b_file).unwrap(), b_list, "closing A changed B's worker list");
 
-        shutdown(b, Duration::from_secs(10)).unwrap();
+        shutdown(b, Duration::from_secs(10), Duration::from_millis(500)).unwrap();
         assert!(wait_for(&mut worker_b, Duration::from_secs(5)).is_some(), "B's own worker kept running");
         assert!(!b_file.exists());
         let _ = std::fs::remove_dir(&dir);
@@ -590,7 +635,7 @@ mod tests {
             let pid = if pid == 0 { server.child.id() } else { pid };
             write_list(&server.workers, pid, &token, &[worker.id()]);
             let file = server.workers.file.clone();
-            shutdown(server, Duration::from_millis(200)).unwrap();
+            shutdown(server, Duration::from_millis(200), Duration::from_millis(500)).unwrap();
             std::thread::sleep(Duration::from_millis(200));
             assert!(worker.try_wait().unwrap().is_none(), "a group listed by another server or launch was stopped");
             assert!(file.exists(), "another server's worker list was removed");
