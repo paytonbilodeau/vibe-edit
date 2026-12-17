@@ -1079,10 +1079,11 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ HTML / Three.js & Blender 3D renderers
   {
     name: "vibe_render_html_graphic",
-    description: "Deterministically render an HTML/CSS/Canvas/Three.js graphic (calling window.vibeSeek(sec) per frame via Playwright/Chromium) into a ProRes 4444 alpha .mov or .mp4. Pass previewOnly: true (with optional checkTimes and overSec to composite over the project's footage) to audit layout, overflow, clipping, fonts and errors in seconds before committing to a full render.",
+    description: "Render an HTML/CSS/Canvas/Three.js graphic to a ProRes 4444 alpha .mov or .mp4. Install Playwright first with vibe-edit setup playwright --confirm. Chromium calls window.vibeSeek(sec) per frame. Use previewOnly with checkTimes to check layout, clipping and fonts. overSec uses the active or selected version. Check placement on a vertical mix with vibe_extract_frame after rendering the mix.",
     inputSchema: {
       projectId: id,
       htmlPath: z.string().min(1),
+      label: z.string().trim().min(1).max(120).optional().describe("Name for the rendered file. Defaults to the HTML file name."),
       width: z.number().int().min(128).max(3840).default(1920),
       height: z.number().int().min(128).max(3840).default(1080),
       fps: z.number().min(12).max(120).default(30),

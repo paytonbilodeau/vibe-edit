@@ -1502,12 +1502,19 @@ export async function extractClips(
   job.progress(100, "Clips extracted");
 }
 
+export function graphicFilename(htmlPath: string, label: string | undefined, alpha: boolean): string {
+  const title = label?.trim() || path.parse(htmlPath).name;
+  const stem = title.replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 48).replace(/^-+|-+$/g, "");
+  return `graphic-${stem || "plate"}-${stamp()}${alpha ? ".mov" : ".mp4"}`;
+}
+
 export async function renderHtmlGraphic(
   ctx: Ctx,
   id: string,
   job: JobContext,
   opts: {
     htmlPath: string;
+    label?: string;
     width: number;
     height: number;
     fps: number;
@@ -1543,8 +1550,7 @@ export async function renderHtmlGraphic(
     job.progress(100, res.ok ? "Graphic layout preview clean" : "Graphic layout preview found issues");
     return;
   }
-  const ext = opts.alpha ? ".mov" : ".mp4";
-  const out = await exportPath(ctx, id, `graphic-${stamp()}${ext}`);
+  const out = await exportPath(ctx, id, graphicFilename(opts.htmlPath, opts.label, opts.alpha));
   const args = [
     "html-graphic", path.resolve(opts.htmlPath), "--out", out,
     "--width", String(opts.width), "--height", String(opts.height),

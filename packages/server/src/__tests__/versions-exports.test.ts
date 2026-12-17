@@ -8,7 +8,7 @@ import type { AudioMetrics, MotionBeat } from "@vibe-edit/shared";
 import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
 import { exportNotes, importFeedback } from "../feedback.js";
-import { exportDeliverable, renderMotion } from "../workflows.js";
+import { exportDeliverable, graphicFilename, renderMotion } from "../workflows.js";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-version-test-"));
 const paths = resolvePaths({ home: tmp, userHome: path.join(tmp, "home") });
@@ -40,6 +40,11 @@ before(() => {
   }
 });
 after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+test("graphic files use a safe label or HTML name followed by the render time", () => {
+  assert.match(graphicFilename("cards/Trail map.html", undefined, true), /^graphic-Trail-map-\d{4}-.*Z\.mov$/);
+  assert.match(graphicFilename("index.html", "../Badge: 2", false), /^graphic-Badge-2-\d{4}-.*Z\.mp4$/);
+});
 
 async function project(filePath = a) {
   const { id } = await store.create({ name: "Example", sourceVideoPath: filePath });
