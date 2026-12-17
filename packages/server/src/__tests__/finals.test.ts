@@ -189,6 +189,18 @@ test("silent and short plan finals return JSON with a measurement reason", async
 const videoInfo = (file: string) => JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0",
   "-show_entries", "stream=width,height,duration", "-of", "json", file], { encoding: "utf8" })).streams[0];
 
+test("MP4 defaults to the saved portrait mix until the main mix has kept edits", async () => {
+  const id = await project();
+  await post(id, "mixes", { name: "Portrait", aspect: "9:16", reframe: "center" }, 201);
+  const saved = await finish(id, "plan/render", { mixId: "portrait", mode: "final", saveVersion: true });
+  assert.equal((await store.get(id))!.activeVersionId, saved.versionId);
+  const exported = await finish(id, "export", { format: "mp4" });
+  const { width, height } = videoInfo(exported.outputPath);
+  assert.deepEqual([width, height], [180, 320]);
+  await post(id, "plan/edits", { kind: "zoom", srcStart: 0, srcEnd: 1, status: "kept", params: { scale: 1.1 } }, 201);
+  assert.match((await run(id, "export", { format: "mp4" })).error ?? "", /active.*plan/i);
+});
+
 test("MP4 retains effects after the plan and asks when the plan also changes", async () => {
   const id = await project();
   await post(id, "plan/edits", { kind: "speed", srcStart: 0, srcEnd: 2, status: "kept", params: { speed: 0.5 } }, 201);

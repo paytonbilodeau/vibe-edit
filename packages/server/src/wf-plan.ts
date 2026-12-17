@@ -842,12 +842,13 @@ EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels, source) => {
   if (format === "mp4") {
     const active: StoredVersion | undefined = p.versions.find(v => v.id === p.activeVersionId);
     const saved = active?.renderedPlan;
-    if (source === "active" || (!source && saved?.revision === revision)) {
+    // Removing the last kept edit still changes a saved main render. A separate mix has no such edit to undo.
+    const useActive = saved?.revision === revision || (!kept && saved?.mixId !== mix.id);
+    if (source === "active" || (!source && useActive)) {
       const layout = active && saved && !saved.laterEffects ? layoutPathFor(active.videoPath) : undefined;
       return { assertCurrent, problems: saved?.problems, layout: layout && existsSync(layout) ? layout : undefined };
     }
     if (!source) {
-      if (!saved && !kept) return { assertCurrent };
       // Older finals have no plan history. Never replace their effects on a guess.
       const hasEffects = saved ? saved.laterEffects || saved.mixId !== mix.id :
         active?.stage === "final" || active?.stage === "motion_draft";
