@@ -21,7 +21,7 @@ const flags: Record<string, string> = {
   clips: "out-dir cut count min-sec max-sec aspect / burn-subs",
   "render-html": "out width height fps duration / opaque",
   "render-blender": "out blend script start-frame end-frame fps / alpha",
-  qa: "mic", export: "preset",
+  qa: "mic", export: "preset source",
   levels: "version", "even-levels": "out max-boost max-cut strength version",
   review: "ranges", "cut-words": "occurrence near words / keep", "cut-span": "from to / keep snap-words",
   tighten: "from to max-pause ranges / preview", fit: "seconds keep-first keep-last ranges / apply",
@@ -82,7 +82,8 @@ export async function validateFlags(cmd: string, args: string[]) {
   if (pos[0] && (singleMedia.has(cmd) || (opts.has("--ranges") && ["review", "tighten"].includes(cmd)))) files.add(pos[0]);
   for (const flag of ["--ref", "--video", "--source", "--wav"]) {
     const file = opts.get(flag);
-    if (file) files.add(file);
+    // On export, --source names a result (active or plan), not a file.
+    if (file && !(cmd === "export" && flag === "--source")) files.add(file);
   }
   await Promise.all([...files].map((file) => assertReadable(file)));
 

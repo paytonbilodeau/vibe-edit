@@ -32,6 +32,10 @@ test("direct media commands check all inputs before any probe or engine work", a
     await assert.rejects(validateFlags(cmd, args), { code: "FOLDER_ACCESS" }, cmd);
   }
   await validateFlags("cut-words", ["project", blocked]);
+  // On export, --source picks the result to export and is never opened as a file.
+  for (const source of ["active", "plan"]) await validateFlags("export", ["project", "--source", source]);
+  await validateFlags("export", ["project", "--preset", "review", "--source", "active"]);
+  await assert.rejects(validateFlags("export", ["project", "--source"]), /--source needs a value/);
 });
 
 test("unknown and incomplete flags stop the command before it writes anything", async () => {
