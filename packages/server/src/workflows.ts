@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { probeMedia } from "./media.js";
+import { checkProjectTimes, checkTimes } from "./time-input.js";
 import { mediaTool } from "./toolchain.js";
 import { keptRangeForWord, MIN_WORD_OVERLAP_SEC, notesForVersion } from "@vibe-edit/shared";
 import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
@@ -1099,16 +1101,30 @@ export async function extractAudioClip(ctx: Ctx, id: string, opts: { startSec: n
   ]);
 }
 
+async function reviewVideoPath(p: ProjectState, opts: Parameters<typeof checkProjectTimes>[1] & { mixId?: string }) {
+  if (opts.mixId === undefined) {
+    checkProjectTimes(p, opts);
+    return targetVideoPath(p, opts.versionId);
+  }
+  if (opts.versionId !== undefined) throw new Error("Choose either mixId or versionId.");
+  const mix = p.mixes?.find(m => m.id === opts.mixId);
+  if (!mix) throw new Error("Mix not found. Choose a mix from vibe_mix_list.");
+  const file = mix.lastRender?.path;
+  if (!file || !existsSync(file)) throw new Error("No render found for this mix. Run vibe_render_plan first.");
+  checkTimes(opts, (await probeMedia(file)).durationSec);
+  return file;
+}
+
 export async function contactSheet(
   ctx: Ctx,
   id: string,
-  opts: { startSec: number; endSec?: number; count: number; mode: string; focusSec?: number; columns: number; versionId?: string; includeBase64: boolean },
+  opts: { startSec: number; endSec?: number; count: number; mode: string; focusSec?: number; columns: number; versionId?: string; mixId?: string; includeBase64: boolean },
 ): Promise<unknown> {
-  const p = await mustGet(ctx, id);
+  const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "sheet");
   const out = path.join(dir, "sheet.jpg");
   const args = [
-    "sheet", targetVideoPath(p, opts.versionId), "--out", out,
+    "sheet", media, "--out", out,
     "--start", String(opts.startSec), "--count", String(opts.count),
     "--mode", opts.mode, "--columns", String(opts.columns),
   ];
@@ -1121,12 +1137,12 @@ export async function contactSheet(
 export async function extractFrame(
   ctx: Ctx,
   id: string,
-  opts: { atSec: number; crop?: [number, number, number, number]; maxWidth: number; versionId?: string; includeBase64: boolean },
+  opts: { atSec: number; crop?: [number, number, number, number]; maxWidth: number; versionId?: string; mixId?: string; includeBase64: boolean },
 ): Promise<unknown> {
-  const p = await mustGet(ctx, id);
+  const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "frame");
   const out = path.join(dir, "frame.jpg");
-  const args = ["frame", targetVideoPath(p, opts.versionId), "--at", String(opts.atSec), "--out", out, "--max-width", String(opts.maxWidth)];
+  const args = ["frame", media, "--at", String(opts.atSec), "--out", out, "--max-width", String(opts.maxWidth)];
   if (opts.crop) args.push("--crop", opts.crop.join(","));
   if (opts.includeBase64) args.push("--base64");
   return runEngine(ctx.paths, "inspect_media", args);
@@ -1135,13 +1151,13 @@ export async function extractFrame(
 export async function soundPicture(
   ctx: Ctx,
   id: string,
-  opts: { atSec: number; windowSec: number; count: number; versionId?: string },
+  opts: { atSec: number; windowSec: number; count: number; versionId?: string; mixId?: string },
 ): Promise<unknown> {
-  const p = await mustGet(ctx, id);
+  const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "soundpic");
   const out = path.join(dir, "sound-picture.jpg");
   return runEngine(ctx.paths, "inspect_media", [
-    "sound-picture", targetVideoPath(p, opts.versionId), "--at", String(opts.atSec),
+    "sound-picture", media, "--at", String(opts.atSec),
     "--window", String(opts.windowSec), "--count", String(opts.count), "--out", out,
   ]);
 }

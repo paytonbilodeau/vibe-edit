@@ -623,19 +623,16 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/inspect/sheet", async (c) => {
     const opts = S.inspectSheetBody.parse(await body(c));
-    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.contactSheet(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/frame", async (c) => {
     const opts = S.inspectFrameBody.parse(await body(c));
-    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.extractFrame(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/sound-picture", async (c) => {
     const opts = S.inspectSoundPictureBody.parse(await body(c));
-    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.soundPicture(wf, c.req.param("id"), opts));
   });
 

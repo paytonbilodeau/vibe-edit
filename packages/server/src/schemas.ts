@@ -291,6 +291,7 @@ export const inspectSheetBody = requestObject({
   focusSec: z.number().min(0).optional(),
   columns: z.number().int().min(1).max(6).default(3),
   versionId: z.string().optional(),
+  mixId: z.string().min(1).optional(),
   includeBase64: z.boolean().default(false),
 });
 
@@ -299,6 +300,7 @@ export const inspectFrameBody = requestObject({
   crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
   maxWidth: z.number().int().min(160).max(3840).default(1280),
   versionId: z.string().optional(),
+  mixId: z.string().min(1).optional(),
   includeBase64: z.boolean().default(false),
 });
 
@@ -307,6 +309,7 @@ export const inspectSoundPictureBody = requestObject({
   windowSec: z.number().min(0.4).max(10).default(2.0),
   count: z.number().int().min(2).max(12).default(6),
   versionId: z.string().optional(),
+  mixId: z.string().min(1).optional(),
 });
 
 export const punchInBody = requestObject({
