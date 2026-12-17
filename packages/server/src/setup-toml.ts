@@ -44,6 +44,29 @@ const BARE = /^[A-Za-z0-9_-]+/;
 const DATE = /^(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})?)?|\d{2}:\d{2}:\d{2}(?:\.\d+)?)/;
 const FLOAT_OR_INT = /^[+-]?(?:\d(?:_?\d)*)(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d(?:_?\d)*)?/;
 
+/**
+ * Why a date or time that has the right shape cannot exist (month 13, February 30, 25:66:66, offset +24:00), or
+ * null when it is a real date and time. Seconds go up to 59, as in Python's reader.
+ */
+export function impossibleDate(raw: string): string | null {
+  let rest = raw;
+  const d = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (d) {
+    const [y, mo, day] = [Number(d[1]), Number(d[2]), Number(d[3])];
+    if (mo < 1 || mo > 12) return "month out of range";
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+    if (day < 1 || day > days) return "day out of range";
+    rest = raw.slice(10).replace(/^[Tt ]/, "");
+  }
+  if (!rest) return null;
+  const t = /^(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|[+-](\d{2}):(\d{2}))?$/.exec(rest);
+  if (!t) return "bad time";
+  if (Number(t[1]) > 23 || Number(t[2]) > 59 || Number(t[3]) > 59) return "time out of range";
+  if (t[4] !== undefined && (Number(t[4]) > 23 || Number(t[5]) > 59)) return "time offset out of range";
+  return null;
+}
+
 export function parseToml(text: string): TomlDoc {
   let i = 0;
   const root: TomlTable = {};
@@ -291,6 +314,8 @@ export function parseToml(text: string): TomlDoc {
     }
     const date = DATE.exec(rest);
     if (date) {
+      const bad = impossibleDate(date[0]);
+      if (bad) fail(bad);
       i += date[0].length;
       return new TomlDate(date[0]);
     }
