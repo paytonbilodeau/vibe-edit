@@ -964,7 +964,11 @@ export async function checkTranscript(ctx: Ctx, id: string): Promise<TranscriptC
   await fs.writeFile(wf, JSON.stringify({ words: p.words }));
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges }));
   try {
-    return await runEngine<TranscriptCheck>(ctx.paths, "captions", ["check", "--words", wf, ...(p.cutRanges.length ? ["--ranges", rf] : [])]);
+    // The source's sound lets the check flag kept words nobody hears; without it the check still runs.
+    const media = p.sourceVideoPath && existsSync(p.sourceVideoPath)
+      ? ["--media", p.sourceVideoPath, "--cache", path.join(ctx.store.dir(id), "work", "sound-levels")] : [];
+    return await runEngine<TranscriptCheck>(ctx.paths, "captions",
+      ["check", "--words", wf, ...(p.cutRanges.length ? ["--ranges", rf] : []), ...media]);
   } finally {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

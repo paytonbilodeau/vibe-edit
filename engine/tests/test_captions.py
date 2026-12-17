@@ -114,6 +114,25 @@ class OnsetSnapTests(unittest.TestCase):
                 self.assertGreater(report["transcriptWords"], 180)
                 self.assertEqual(report["passed"], delay == 0)
 
+    def test_check_command_reads_the_source_sound(self) -> None:
+        import json
+        import subprocess
+        words = [{"word": "Open", "start": 0.62, "end": 1.0}, {"word": "And", "start": 1.02, "end": 1.28},
+                 {"word": "then", "start": 1.31, "end": 1.61}, {"word": "close.", "start": 1.88, "end": 2.43}]
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.29, "kept": True}, {"srcStart": 1.29, "srcEnd": 1.85, "kept": False},
+                  {"srcStart": 1.85, "srcEnd": 9.5, "kept": True}]
+        (self.tmp / "w.json").write_text(json.dumps({"words": words}))
+        (self.tmp / "r.json").write_text(json.dumps({"cutRanges": ranges}))
+        base = [sys.executable, "-m", "engine.captions", "check", "--words", str(self.tmp / "w.json"),
+                "--ranges", str(self.tmp / "r.json")]
+        root = str(Path(__file__).resolve().parents[2])
+        run = lambda extra: json.loads(subprocess.run(base + extra, cwd=root, capture_output=True, text=True,
+                                                      check=True).stdout)
+        with_sound = run(["--media", str(self.wav), "--cache", str(self.tmp)])
+        self.assertEqual([(x["kind"], x["index"]) for x in with_sound["issues"] if x["kind"] == "silent_word"],
+                         [("silent_word", 1)])
+        self.assertNotIn("silent_word", run([])["kinds"])
+
     def test_envelope_is_cached(self) -> None:
         self.assertTrue(list(self.tmp.glob("env-*.f32")))
         again = captions.envelope_for(self.wav, self.tmp)
@@ -164,6 +183,72 @@ class TranscriptCheckTests(unittest.TestCase):
         check = captions.check_transcript(words)
         self.assertEqual([(x["kind"], x["index"]) for x in check["issues"]],
                          [("possible_ghost", 0), ("split_word", 2), ("split_word", 5)])
+
+
+def voice_levels(spans: list[tuple[float, float]], total: float = 3.0) -> list[float]:
+    """5 ms levels: -20 dBFS inside the spans, room tone elsewhere."""
+    n = int(round(total / 0.005))
+    return [-20.0 if any(a <= k * 0.005 < b for a, b in spans) else -70.0 for k in range(n)]
+
+
+class TranscriptGhostTests(unittest.TestCase):
+    """Words the captions show but nobody hears, and words a cut edge splits."""
+
+    def w(self, text: str, start: float, end: float, **extra: object) -> dict:
+        return {"word": text, "start": start, "end": end, **extra}
+
+    def kinds(self, report: dict) -> set[tuple[str, int]]:
+        return {(x["kind"], x["index"]) for x in report["issues"]}
+
+    def test_a_word_kept_by_overlap_is_still_checked(self) -> None:
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("Maybe", 1.0, 1.6, confidence=0.27),
+                 self.w("Start", 2.0, 2.4), self.w("now.", 2.4, 2.8)]
+        # The cut takes the midpoint of "Maybe" but keeps 0.12 s of it, so the captions still show it.
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.12, "kept": True}, {"srcStart": 1.12, "srcEnd": 1.9, "kept": False},
+                  {"srcStart": 1.9, "srcEnd": 3.0, "kept": True}]
+        self.assertIn(("possible_ghost", 2), self.kinds(captions.check_transcript(words, ranges)))
+
+    def test_a_kept_word_with_no_voice_next_to_a_cut_is_flagged(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.0, 2.8)]))
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("And", 1.2, 1.5),
+                 self.w("start", 2.0, 2.4), self.w("now.", 2.4, 2.8)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.55, "kept": True}, {"srcStart": 1.55, "srcEnd": 1.95, "kept": False},
+                  {"srcStart": 1.95, "srcEnd": 3.0, "kept": True}]
+        report = captions.check_transcript(words, ranges, env=env)
+        self.assertIn(("silent_word", 2), self.kinds(report))
+        self.assertEqual([x for x in report["issues"] if x["kind"] == "silent_word" and x["index"] != 2], [])
+        # Without the sound levels the word cannot be judged, and a dismissal is honoured.
+        self.assertNotIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges)))
+        words[2]["dismissedIssues"] = {"silent_word": "Heard it at the join."}
+        self.assertNotIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+
+    def test_a_quiet_word_inside_uncut_speech_is_not_flagged(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.0, 2.8)]))
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("of", 1.2, 1.3),
+                 self.w("start", 2.0, 2.4), self.w("now.", 2.4, 2.8)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 3.0, "kept": True}]
+        self.assertEqual(self.kinds(captions.check_transcript(words, ranges, env=env)), set())
+        # A label that runs past the edge into the next kept piece still finds its voice there.
+        words[2] = self.w("so", 1.7, 1.95)  # shown: 0.1 s of it is kept before the cut
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (1.98, 2.8)]))
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.8, "kept": True}, {"srcStart": 1.8, "srcEnd": 1.9, "kept": False},
+                  {"srcStart": 1.9, "srcEnd": 3.0, "kept": True}]
+        self.assertNotIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.2, 2.8)]))
+        self.assertIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+
+    def test_only_an_edge_inside_the_voice_splits_a_word(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.0, 2.8)]))
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.95), self.w("Start", 2.0, 2.4),
+                 self.w("now.", 2.4, 2.8)]
+        quiet_edge = [{"srcStart": 0.0, "srcEnd": 0.85, "kept": True}, {"srcStart": 0.85, "srcEnd": 1.95, "kept": False},
+                      {"srcStart": 1.95, "srcEnd": 3.0, "kept": True}]
+        self.assertNotIn(("cut_edge_word", 1), self.kinds(captions.check_transcript(words, quiet_edge, env=env)))
+        in_voice = [{"srcStart": 0.0, "srcEnd": 0.6, "kept": True}, {"srcStart": 0.6, "srcEnd": 1.95, "kept": False},
+                    {"srcStart": 1.95, "srcEnd": 3.0, "kept": True}]
+        report = captions.check_transcript(words, in_voice, env=env)
+        self.assertIn(("cut_edge_word", 1), self.kinds(report))
+        self.assertIn("0.60 s", next(x["message"] for x in report["issues"] if x["kind"] == "cut_edge_word"))
 
 
 class CueTests(unittest.TestCase):

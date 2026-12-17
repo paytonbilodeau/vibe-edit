@@ -148,3 +148,12 @@ test("explicit insert times must fit the original gap", () => {
   const edit = { op: "insert", index: 0, text: "the", startSec: 0.42, endSec: 0.44 } as const;
   assert.deepEqual(applyTranscriptEdits(original, [edit]).words[1], { word: "the", start: 0.42, end: 0.44 });
 });
+
+test("silent and cut-edge words from the check can be dismissed with a reason", async () => {
+  const { transcriptEdit } = await import("../schemas.js");
+  for (const kind of ["silent_word", "cut_edge_word"] as const) {
+    const edit = transcriptEdit.parse({ op: "dismiss", index: 1, kind, reason: "Heard it at the join." });
+    const out = applyTranscriptEdits(words(["one", "two"]), [edit]);
+    assert.equal(out.words[1].dismissedIssues?.[kind], "Heard it at the join.");
+  }
+});

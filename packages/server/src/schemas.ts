@@ -203,7 +203,7 @@ export const selectTakeBody = requestObject({
 });
 
 export const transcriptIssueKind = z.enum(["low_confidence", "possible_ghost", "split_word", "end_punctuation",
-  "comma_before_capital", "word_with_space", "hidden_character", "empty_word"]);
+  "comma_before_capital", "word_with_space", "hidden_character", "empty_word", "silent_word", "cut_edge_word"]);
 
 export const transcriptEdit = requestObject({
   /** replace (default), delete, insert, merge or split. An empty replace deletes; a replace with spaces splits. */

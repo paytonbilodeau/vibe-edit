@@ -18,12 +18,14 @@ A timing check then reports how far the caption starts sit from the sound
 
 The transcript check flags problems that reach burned captions: hidden characters,
 empty words, words that contain a space, a comma before a capital, a sentence that
-ends without punctuation and low-confidence words. Every flag carries the word index
-and a one-line fix.
+ends without punctuation, low-confidence words, words a cut edge splits and (with
+--media) kept words with no voice under them. It checks every word the captions show,
+including a word whose midpoint was cut but which keeps enough of itself to show.
+Every flag carries the word index and a one-line fix.
 
 Usage:
   python3 -m engine.captions snap MEDIA --words words.json [--out snapped.json]
-  python3 -m engine.captions check --words words.json [--ranges cut.json]
+  python3 -m engine.captions check --words words.json [--ranges cut.json] [--media SOURCE] [--cache DIR]
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from engine import sounddet
-from engine.common import EngineError, emit, extract_wav
+from engine.common import EngineError, emit, extract_wav, log
 
 WIN_SEC = sounddet.WINDOW_MS / 1000.0
 ENV_RATE = 8000
@@ -88,6 +90,17 @@ class Envelope:
 
     def any_sound(self, a: float, b: float) -> bool:
         return any(self.loud(k) for k in range(self.idx(a), self.idx(b) + 1))
+
+    def voiced_sec(self, a: float, b: float) -> float:
+        """Seconds of sound above the line between a and b."""
+        if b <= a:
+            return 0.0
+        return sum(1 for k in range(self.idx(a), self.idx(b - 1e-9) + 1) if self.loud(k)) * self.win
+
+    def in_sound(self, t: float) -> bool:
+        """The voice runs across t: the windows on both sides of it are above the line."""
+        k = self.idx(t)
+        return self.loud(k - 1) and self.loud(k)
 
 
 def envelope_for(media: Path, cache: Path | None = None) -> Envelope:
@@ -236,18 +249,57 @@ def _join_after(words: list[dict[str, Any]], ranges: list[dict[str, Any]]) -> se
     return out
 
 
+GHOST_CONFIDENCE = 0.3  # below this a word may not have been spoken at all
+EDGE_CUT_SEC = 0.05  # a cut edge that takes at least this much of a kept word splits it
+MIN_VOICED_SEC = 0.04  # a kept word needs this much sound under it to be heard
+LABEL_SLACK_SEC = 0.1  # word labels can end before the voice does
+
+
+def _near_cut(ws: float, we: float, ranges: list[dict[str, Any]], kept: list[dict[str, Any]]) -> bool:
+    """A cut lies within LABEL_SLACK_SEC of the word, so a kept piece of it may hold no voice."""
+    lo = min(float(r["srcStart"]) for r in ranges)
+    hi = max(float(r["srcEnd"]) for r in ranges)
+    a, b = max(lo, ws - LABEL_SLACK_SEC), min(hi, we + LABEL_SLACK_SEC)
+    covered = sum(max(0.0, min(b, r["srcEnd"]) - max(a, r["srcStart"])) for r in kept)
+    return covered < (b - a) - 1e-6
+
+
+def _heard_sec(env: "Envelope", ws: float, we: float, kept: list[dict[str, Any]]) -> float:
+    """Seconds of voice the cut keeps under a word, allowing for a label that ends early."""
+    return sum(env.voiced_sec(max(ws, r["srcStart"]), min(we + LABEL_SLACK_SEC, r["srcEnd"])) for r in kept
+               if r["srcStart"] < we + LABEL_SLACK_SEC and r["srcEnd"] > ws)
+
+
+def _kept_part(w: dict[str, Any], kept: list[dict[str, Any]]) -> tuple[float, float] | None:
+    """The source span of a word that plays after the cut, by the caption rule (midpoint kept, or at
+    least MIN_WORD_OVERLAP_SEC of it kept). None when the captions drop the word."""
+    from engine.motion_render import range_for_word
+    if not kept:
+        return float(w["start"]), float(w["end"])
+    r = range_for_word(kept, {"start": float(w["start"]), "end": float(w["end"])})
+    if r is None:
+        return None
+    a, b = max(float(w["start"]), float(r["srcStart"])), min(float(w["end"]), float(r["srcEnd"]))
+    return (a, b) if b > a else None
+
+
 def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] | None = None, *,
-                     pause: float = 0.6, min_confidence: float = 0.5, limit: int = 40) -> dict[str, Any]:
-    """Problems that would show in captions, each with the word index and a one-line fix."""
+                     pause: float = 0.6, min_confidence: float = 0.5, limit: int = 40,
+                     env: "Envelope | None" = None) -> dict[str, Any]:
+    """Problems that would show in captions, each with the word index and a one-line fix.
+
+    A word is checked when the captions show it: its midpoint is kept, or enough of it is kept
+    (the same rule the captions use). With env (the source's sound levels), a kept word next to a
+    cut with no voice under it is flagged as not heard, and a cut edge inside a word's voice is
+    flagged as splitting it."""
     issues: list[dict[str, Any]] = []
     joins = _join_after(words, ranges or []) if ranges else set()
-    kept_ranges = [r for r in (ranges or []) if r.get("kept")]
+    kept_ranges = sorted(({**r, "srcStart": float(r["srcStart"]), "srcEnd": float(r["srcEnd"])}
+                          for r in (ranges or []) if r.get("kept")), key=lambda r: r["srcStart"])
+    parts = {i: _kept_part(w, kept_ranges) for i, w in enumerate(words)}
 
-    def heard(w: dict[str, Any]) -> bool:
-        if not kept_ranges:
-            return True
-        mid = (float(w["start"]) + float(w["end"])) / 2
-        return any(float(r["srcStart"]) <= mid < float(r["srcEnd"]) for r in kept_ranges)
+    def heard(i: int) -> bool:
+        return parts[i] is not None
 
     def add(i: int, kind: str, message: str, fix: str) -> None:
         w = words[i]
@@ -256,11 +308,26 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
         issues.append({"index": i, "word": str(w.get("word", "")), "startSec": round(float(w.get("start", 0.0)), 3),
                        "kind": kind, "message": message, "fix": fix})
 
-    order = [i for i, w in enumerate(words) if heard(w)]
+    order = [i for i in range(len(words)) if heard(i)]
+    use_sound = env is not None and env.reliable
     for pos, i in enumerate(order):
         w = words[i]
         raw = str(w.get("word", ""))
         text = clean_word(raw)
+        a, b = parts[i]  # type: ignore[misc]
+        ws, we = float(w["start"]), float(w["end"])
+        # Only next to a cut: a soft word inside uncut speech is still spoken, and confidence covers the rest.
+        silent = (bool(text) and use_sound and kept_ranges and _near_cut(ws, we, ranges or [], kept_ranges)
+                  and _heard_sec(env, ws, we, kept_ranges) < min(MIN_VOICED_SEC, (we - ws) / 2))  # type: ignore[arg-type]
+        if silent:
+            add(i, "silent_word", f'"{text}" has no voice under it in the cut, so the caption shows a word nobody hears.',
+                f"Listen at {a:.2f} s. Cut that piece with vibe_cut_span or delete the word.")
+        elif text and use_sound and kept_ranges:
+            # Labels often run into the quiet around a word, so only an edge inside the voice splits it.
+            edges = [t for t, part in ((a, a - ws), (b, we - b)) if part >= EDGE_CUT_SEC and env.in_sound(t)]  # type: ignore[union-attr]
+            if edges:
+                add(i, "cut_edge_word", f'A cut edge at {edges[0]:.2f} s lands inside "{text}", so only part of it plays.',
+                    f"Listen at {edges[0]:.2f} s. Keep or cut the whole word with vibe_cut_span, or dismiss if it sounds whole.")
         if raw != text and text and (HIDDEN.search(raw) or any(unicodedata.category(c)[0] == "C" for c in raw if c not in " \t")):
             add(i, "hidden_character", "This word holds a hidden character that shows as extra space.",
                 "Save the transcript again with vibe_fix_transcript; hidden characters are removed on save.")
@@ -271,7 +338,7 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
             add(i, "word_with_space", f"\"{text}\" is two words in one slot, so the caption highlight drifts.",
                 f"Split it: {{\"index\": {i}, \"op\": \"split\", \"replace\": \"{text}\"}}.")
         conf = w.get("confidence", w.get("probability"))
-        if isinstance(conf, (int, float)) and conf < 0.3:
+        if isinstance(conf, (int, float)) and conf < GHOST_CONFIDENCE:
             add(i, "possible_ghost", f'"{text}" may not have been spoken ({conf:.2f}).',
                 f"Listen at {float(w['start']):.2f} s. Delete the word only if it is absent.")
         elif isinstance(conf, (int, float)) and conf < min_confidence:
@@ -327,6 +394,8 @@ def main() -> None:
     c = sub.add_parser("check")
     c.add_argument("--words", required=True)
     c.add_argument("--ranges")
+    c.add_argument("--media", help="source media; kept words with no voice under them are flagged")
+    c.add_argument("--cache", help="folder for the cached sound levels")
     args = ap.parse_args()
     try:
         words = _load_words(args.words)
@@ -343,7 +412,13 @@ def main() -> None:
             if args.ranges:
                 data = json.loads(Path(args.ranges).read_text())
                 ranges = data.get("cutRanges") if isinstance(data, dict) else data
-            emit(check_transcript(words, ranges))
+            env = None
+            if args.media and Path(args.media).is_file():
+                try:
+                    env = envelope_for(Path(args.media), Path(args.cache) if args.cache else None)
+                except (EngineError, OSError) as exc:
+                    log(f"Sound levels unavailable, so silent words are not checked: {exc}")
+            emit(check_transcript(words, ranges, env=env))
     except (EngineError, OSError, ValueError) as exc:
         raise SystemExit(f"ERROR {exc}")
 
