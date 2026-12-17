@@ -1,0 +1,443 @@
+"""Cut model: pacing modes, pause floors, markers, takes, repeats, decisions and tightening."""
+from __future__ import annotations
+
+import json
+import os
+import random
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("VIBE_EDIT_TRANSCRIBER", "none")  # tests never download Whisper models
+
+from engine import cut_engine, dialogue, sounddet  # noqa: E402
+from engine.common import ffmpeg, probe  # noqa: E402
+
+HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+WIN = 0.005
+
+
+class FrameEdges(unittest.TestCase):
+    def test_single_frames_survive_snapping_and_serialization(self):
+        for fps in (24, 30, 30000 / 1001, 60):
+            for i in range(int(3 * fps)):
+                span = [i / fps, (i + 1) / fps]
+                rounded = [round(t, 6) for t in span]
+                for edges in (span, rounded):
+                    self.assertEqual(cut_engine.snap_to_frames([edges], fps, 3), [rounded])
+
+
+def W(word, start, end):
+    return {"word": word, "start": start, "end": end, "confidence": 0.9}
+
+
+def words_from(text, t0=0.0, gaps=None, dur=0.25, gap=0.08):
+    """Words for `text`, one every dur + gap seconds; gaps maps a word index to the pause before it."""
+    out, t = [], t0
+    for i, word in enumerate(text.split()):
+        t += (gaps or {}).get(i, gap if i else 0.0)
+        out.append(W(word, round(t, 3), round(t + dur, 3)))
+        t += dur
+    return out
+
+
+def envelope(duration, speech, breaths=()):
+    """5 ms levels: room tone near -72 dBFS, speech near -22, breaths near -47 with almost no highs."""
+    rnd = random.Random(7)
+    n = int(duration / WIN)
+    full = [-72 + rnd.uniform(-1.5, 1.5) for _ in range(n)]
+    hf = [-90 + rnd.uniform(-1.5, 1.5) for _ in range(n)]
+    for a, b in speech:
+        for i in range(int(a / WIN), int(b / WIN)):
+            full[i], hf[i] = -22 + rnd.uniform(-2, 2), -34 + rnd.uniform(-2, 2)
+    for a, b in breaths:
+        for i in range(int(a / WIN), int(b / WIN)):
+            full[i], hf[i] = -47 + rnd.uniform(-1, 1), -75 + rnd.uniform(-1, 1)
+    return full, hf
+
+
+# Two lines. Pauses: 0.05 and 0.2 s inside the first, 0.5 s before "things.", 1.5 s with an inhale
+# between the lines, then 0.25 and 0.4 s inside the second.
+SPANS = [(0.5, 0.9), (0.95, 1.3), (1.5, 1.9), (2.4, 2.8), (4.3, 4.7), (4.75, 5.2), (5.45, 5.8), (6.2, 6.6)]
+TEXT = ["Today", "we", "build", "things.", "Then", "we", "ship", "them."]
+BREATH = (3.6, 3.9)
+
+
+def plan_level(level, **kw):
+    full, hf = envelope(7.5, SPANS, [BREATH])
+    levels = sounddet.analyze_levels(full, WIN)
+    words = [W(t, a, b) for (a, b), t in zip(SPANS, TEXT)]
+    return cut_engine.plan(levels, full, hf, words, 7.5, 30.0, level, ["cut cut"], **kw)
+
+
+def kept_spans(res):
+    return [(r["srcStart"], r["srcEnd"]) for r in res["cutRanges"] if r["kept"]]
+
+
+def kept_total(res):
+    return sum(b - a for a, b in kept_spans(res))
+
+
+def kept_air(res, left, right):
+    """Seconds of the quiet between two words that stay in the cut."""
+    return sum(max(0.0, min(b, right) - max(a, left)) for a, b in kept_spans(res))
+
+
+class PacingModesTest(unittest.TestCase):
+    def test_pause_floor_per_mode(self):
+        tight, balanced, conservative = (plan_level(x) for x in ("tight", "balanced", "conservative"))
+        # 0.2 s pause: cut in Tight (floor 0.15), kept in Balanced and Conservative
+        self.assertLess(kept_air(tight, 1.3, 1.5), 0.1)
+        self.assertAlmostEqual(kept_air(balanced, 1.3, 1.5), 0.2, delta=0.01)
+        self.assertAlmostEqual(kept_air(conservative, 1.3, 1.5), 0.2, delta=0.01)
+        # 0.5 s pause: Tight keeps only edge margins, Balanced leaves a short beat, Conservative keeps it
+        self.assertLess(kept_air(tight, 1.9, 2.4), 0.1)
+        self.assertGreater(kept_air(balanced, 1.9, 2.4), 0.15)
+        self.assertLess(kept_air(balanced, 1.9, 2.4), 0.3)
+        self.assertAlmostEqual(kept_air(conservative, 1.9, 2.4), 0.5, delta=0.01)
+        # the modes differ clearly in length
+        self.assertLess(kept_total(tight) + 1.0, kept_total(balanced))
+        self.assertLess(kept_total(balanced) + 0.5, kept_total(conservative))
+
+    def test_breaths_per_mode(self):
+        tight, balanced, conservative = (plan_level(x) for x in ("tight", "balanced", "conservative"))
+        self.assertEqual([(b["start"], b["end"]) for b in tight["breaths"]], [BREATH])
+        self.assertLess(kept_air(tight, *BREATH), 0.05)
+        # Balanced keeps a breath that leads into a new thought after a full stop
+        self.assertAlmostEqual(kept_air(balanced, *BREATH), 0.3, delta=0.01)
+        self.assertAlmostEqual(kept_air(conservative, *BREATH), 0.3, delta=0.01)
+
+    def test_breath_mid_sentence_goes_in_balanced(self):
+        spans = [(0.5, 0.9), (1.6, 2.0)]
+        full, hf = envelope(3.0, spans, [(1.05, 1.35)])
+        levels = sounddet.analyze_levels(full, WIN)
+        words = [W("Because", 0.5, 0.9), W("then", 1.6, 2.0)]
+        res = cut_engine.plan(levels, full, hf, words, 3.0, 30.0, "balanced", [])
+        self.assertLess(kept_air(res, 1.05, 1.35), 0.05)
+
+    def test_loud_noise_is_not_a_breath(self):
+        sounds = [{"start": 0.5, "end": 1.0, "peakDbfs": -20.0, "meanDbfs": -24.0},
+                  {"start": 1.2, "end": 1.5, "peakDbfs": -24.0, "meanDbfs": -26.0},
+                  {"start": 1.7, "end": 2.2, "peakDbfs": -20.0, "meanDbfs": -24.0}]
+        full = [-80.0] * 600
+        hf = [-100.0] * 600
+        unsure = []
+        self.assertEqual(cut_engine.classify_breaths(sounds, [], full, hf, WIN, unsure), [])
+        self.assertEqual(unsure, [])
+
+    def test_open_and_end_air(self):
+        for level, most in (("tight", 0.08), ("balanced", 0.32), ("conservative", 0.32)):
+            res = plan_level(level)
+            first, last = kept_spans(res)[0], kept_spans(res)[-1]
+            self.assertLessEqual(0.5 - first[0], 0.04, level)  # opens on the first word
+            self.assertLessEqual(last[1] - 6.6, most + 1 / 30, level)
+            self.assertGreaterEqual(last[1], 6.6, level)
+
+    def test_summary_names_each_level(self):
+        res = plan_level("conservative")
+        self.assertEqual(res["pacing"]["level"], "conservative")
+        self.assertIn("Mistakes only", res["pacing"]["summary"])
+        for text in cut_engine.LEVEL_SUMMARY.values():
+            self.assertNotIn("\u2014", text)
+
+    def test_no_kept_piece_shorter_than_eight_frames_made_by_splitting(self):
+        res = plan_level("tight")
+        merged = cut_engine._merged_kept(res["cutRanges"])
+        for a, b in merged[1:]:
+            self.assertGreaterEqual(b - a, cut_engine.MIN_PIECE_FRAMES / 30.0 - 1e-6)
+
+
+class MarkerTest(unittest.TestCase):
+    def markers(self, words):
+        return cut_engine.find_markers(words, ["cut cut", "full stop restart"])
+
+    def test_content_mention_stays(self):
+        self.assertEqual(self.markers(words_from("So we cut the video here and move on.")), [])
+
+    def test_doubled_marker_heard_as_cut_to_cut(self):
+        spans = self.markers(words_from("This is the wrong line. Cut to cut. This is the right line.",
+                                        gaps={5: 0.5, 8: 0.6}))
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        self.assertEqual(spans[0]["start"], 0.0)
+        self.assertLess(spans[1]["end"], 3.1)
+
+    def test_single_cue_needs_a_redo(self):
+        # "Cut." said alone with nothing redone after it is part of the line
+        words = words_from("We film it all in one go. Cut. That is the whole trick.", gaps={7: 0.5, 8: 0.5})
+        self.assertEqual(self.markers(words), [])
+        # ... and acts when the next line says the broken-off attempt again
+        words = words_from("The best way to start is Cut. The best way to start is simple.", gaps={6: 0.5, 7: 0.5})
+        spans = self.markers(words)
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+
+    def test_slate_before_the_first_line_is_removed(self):
+        spans = self.markers(words_from("Cut. Welcome back to the channel.", gaps={1: 0.8}))
+        self.assertEqual([(s["reason"], s["start"]) for s in spans], [("retake", 0.0)])
+
+    def test_marker_never_drops_a_long_stretch_without_a_note(self):
+        long = ("First we talk about pricing models and revenue targets for agencies, then onboarding flows, "
+                "client contracts and weekly reporting dashboards for everyone involved")
+        n = len(long.split())
+        words = words_from(long + ", cut cut. So pricing matters.", gaps={n: 0.5, n + 2: 0.6})
+        spans = self.markers(words)
+        mistake = next(s for s in spans if s["reason"] == "mistake")
+        self.assertIn("reviewNote", mistake)
+        self.assertGreater(mistake["start"], 2.0)  # the opening clauses stay
+        self.assertLessEqual(mistake["end"] - mistake["start"], cut_engine.MARKER_MAX_DROP_SEC)
+
+
+class TakeTest(unittest.TestCase):
+    def detect(self, words, **kw):
+        return cut_engine.detect_retakes_and_mistakes(words, [], WIN, [], sounds=None, **kw)
+
+    LINES = "If you want to grow your channel, post every single day. If you want to grow your channel, post every day."
+
+    def test_complete_take_said_again_is_a_proposal(self):
+        spans, groups = self.detect(words_from(self.LINES, gaps={11: 2.0}), retakes="auto")
+        self.assertEqual(len(groups), 1)
+        self.assertTrue(spans[0]["proposed"])
+        self.assertIn("Kept for you to check", spans[0]["proposal"])
+        self.assertTrue(groups[0]["proposed"])
+        self.assertNotIn("selectedTake", groups[0])
+        self.assertEqual(groups[0]["recommendedTake"], 2)
+
+    def test_blanket_removal_when_asked(self):
+        spans, groups = self.detect(words_from(self.LINES, gaps={11: 2.0}), retakes="remove")
+        self.assertFalse(spans[0].get("proposed"))
+        self.assertEqual(groups[0]["selectedTake"], 2)
+        self.assertEqual(groups[0]["selectedIndex"], 2)
+
+    def test_false_start_is_removed(self):
+        words = words_from("Today we are Today we are building the editor.", gaps={3: 0.8})
+        words[2]["word"] = "are"
+        spans, groups = self.detect(words, retakes="auto")
+        self.assertEqual([(s["reason"], s.get("proposed", False)) for s in spans], [("mistake", False)])
+        self.assertEqual(groups[0]["selectedTake"], 2)
+
+    def test_lines_that_share_only_an_opener_are_not_takes(self):
+        spans, groups = self.detect(
+            words_from("So the first thing is pricing. So the second thing is the offer itself.", gaps={6: 1.5}),
+            retakes="auto")
+        self.assertEqual((spans, groups), ([], []))
+
+    def test_lines_far_apart_are_not_takes(self):
+        words = words_from(self.LINES, gaps={11: 40.0})
+        self.assertEqual(self.detect(words, retakes="remove"), ([], []))
+
+    def test_similarity_scores(self):
+        a = "if you want to grow your channel post every day".split()
+        self.assertGreater(cut_engine.take_similarity(a, a + ["now"]), 0.9)
+        self.assertLess(cut_engine.take_similarity("we built the audio engine".split(),
+                                                   "we built the color pipeline".split()), 0.55)
+
+
+class RepeatTest(unittest.TestCase):
+    def detect(self, words, **kw):
+        return cut_engine.detect_retakes_and_mistakes(words, [], WIN, [], sounds=None, **kw)
+
+    def test_emphasis_repeats_stay(self):
+        for text in ("Yep, yep, yep. That works.", "No no, that is wrong.", "It is very very fast."):
+            spans, _ = self.detect(words_from(text, gap=0.05), retakes="auto")
+            self.assertEqual(spans, [], text)
+
+    def test_chant_stays(self):
+        spans, groups = self.detect(words_from("Do it. Do it. Do it. Then rest."), retakes="auto")
+        self.assertEqual((spans, groups), ([], []))
+
+    def test_stutter_goes_unless_repeats_are_kept(self):
+        words = words_from("I think the the plan works.", gap=0.05)
+        spans, _ = self.detect(words, retakes="auto")
+        self.assertEqual([(s["reason"], s["start"]) for s in spans], [("mistake", 0.6)])
+        self.assertEqual(self.detect(words, retakes="auto", keep_repeats=True)[0], [])
+        spans, _ = self.detect(words, retakes="propose")
+        self.assertTrue(spans[0]["proposed"])
+
+    def test_fillers_are_proposals_by_default(self):
+        words = words_from("So um this is uh the plan.", gaps={1: 0.3, 2: 0.3, 4: 0.3, 5: 0.3})
+        spans, _ = self.detect(words, fillers="propose")
+        self.assertEqual([s["reason"] for s in spans], ["filler", "filler"])
+        self.assertTrue(all(s["proposed"] for s in spans))
+        spans, _ = self.detect(words, fillers="remove")
+        self.assertFalse(any(s.get("proposed") for s in spans))
+
+    def test_plan_keeps_proposals_as_rows(self):
+        spans = [(0.5, 0.9), (1.25, 1.45), (1.8, 2.2), (2.25, 2.7)]
+        full, hf = envelope(3.5, spans)
+        levels = sounddet.analyze_levels(full, WIN)
+        words = [W("So", 0.5, 0.9), W("um", 1.25, 1.45), W("this", 1.8, 2.2), W("works.", 2.25, 2.7)]
+        res = cut_engine.plan(levels, full, hf, words, 3.5, 30.0, "tight", [])
+        row = next(r for r in res["cutRanges"] if r["reason"] == "filler")
+        self.assertTrue(row["kept"])
+        self.assertTrue(row["proposed"])
+        self.assertTrue(any(i["kind"] == "proposal" for i in res["review"]["items"]))
+        # the proposal row splits a kept piece without making a join
+        self.assertEqual(res["joinMetrics"]["joins"], len(cut_engine._merged_kept(res["cutRanges"])) - 1)
+        res = cut_engine.plan(levels, full, hf, words, 3.5, 30.0, "tight", [], fillers="remove")
+        row = next(r for r in res["cutRanges"] if r["reason"] == "filler")
+        self.assertFalse(row["kept"])
+
+
+class PiledWordsTest(unittest.TestCase):
+    def test_pile_with_speech_is_spread(self):
+        words = [W("One", 0.5, 0.8), W("two", 1.0, 1.0), W("three", 1.0, 1.0), W("four.", 1.6, 1.9)]
+        sounds = [{"start": 0.45, "end": 1.95}]
+        out, repaired, dropped = cut_engine.repair_piled_words(words, sounds)
+        self.assertEqual((repaired, dropped), (2, 0))
+        self.assertTrue(all(w["end"] - w["start"] >= 0.05 for w in out))
+        self.assertEqual([w["word"] for w in out], ["One", "two", "three", "four."])
+
+    def test_pile_over_room_tone_is_dropped(self):
+        words = [W("One.", 0.5, 0.8), W("ghost", 3.0, 3.0), W("words", 3.0, 3.0)]
+        out, repaired, dropped = cut_engine.repair_piled_words(words, [{"start": 0.45, "end": 0.85}])
+        self.assertEqual((repaired, dropped), (0, 2))
+        self.assertEqual([w["word"] for w in out], ["One."])
+
+
+class DecisionTest(unittest.TestCase):
+    def ranges(self, spec):
+        return [{"id": f"r{i}", "srcStart": a, "srcEnd": b, "kept": k, "reason": why, **extra}
+                for i, (a, b, k, why, extra) in enumerate(spec)]
+
+    def test_removed_rows_between_kept_ones_are_one_decision(self):
+        rs = cut_engine.assign_decisions(self.ranges([
+            (0, 1, True, "speech", {}), (1, 1.2, False, "silence", {}), (1.2, 1.5, False, "breath", {}),
+            (1.5, 1.7, False, "silence", {}), (1.7, 3, True, "speech", {}),
+        ]))
+        ids = {r.get("decisionId") for r in rs if not r["kept"]}
+        self.assertEqual(len(ids), 1)
+        self.assertTrue(all("decisionId" not in r for r in rs if r["kept"]))
+
+    def test_two_takes_in_one_run_stay_two_decisions(self):
+        rs = cut_engine.assign_decisions(self.ranges([
+            (0, 1, True, "speech", {}), (1, 1.2, False, "silence", {}),
+            (1.2, 2, False, "retake", {"takeGroupId": "tg001", "takeIndex": 1}),
+            (2, 2.1, False, "silence", {}),
+            (2.1, 3, False, "filler", {}), (3, 4, True, "speech", {}),
+        ]))
+        removed = [r for r in rs if not r["kept"]]
+        self.assertEqual(len({r["decisionId"] for r in removed}), 2)
+        self.assertEqual(removed[0]["decisionReason"], "retake")
+        self.assertEqual(removed[-1]["decisionReason"], "filler")
+
+
+class ReviewTest(unittest.TestCase):
+    def test_touching_kept_ranges_make_no_join(self):
+        ranges = [{"id": "a", "srcStart": 0.0, "srcEnd": 1.0, "kept": True, "reason": "speech"},
+                  {"id": "b", "srcStart": 1.0, "srcEnd": 1.2, "kept": True, "reason": "filler", "proposed": True,
+                   "proposal": "Filler 'um'. Kept for you to check."},
+                  {"id": "c", "srcStart": 1.2, "srcEnd": 2.0, "kept": True, "reason": "speech"}]
+        out = dialogue.review_cut(ranges, [], [], WIN, -70.0, -54.0, 2.0)
+        self.assertEqual(out["joins"], 0)
+        self.assertEqual([i["kind"] for i in out["items"]], ["proposal"])
+
+    def test_cut_pauses_takes_a_head_per_pause(self):
+        out = dialogue.cut_pauses([[0.0, 3.0]], [(1.0, 2.0, 0.01, 0.04)])
+        self.assertEqual(out, [[0.0, 1.01], [1.96, 3.0]])
+
+    def test_wordless_piece_between_cuts_is_flagged(self):
+        ranges = [{"id": "a", "srcStart": 0.0, "srcEnd": 1.0, "kept": True},
+                  {"id": "b", "srcStart": 1.0, "srcEnd": 2.0, "kept": False, "reason": "silence"},
+                  {"id": "c", "srcStart": 2.0, "srcEnd": 2.45, "kept": True},
+                  {"id": "d", "srcStart": 2.45, "srcEnd": 3.0, "kept": False, "reason": "silence"},
+                  {"id": "e", "srcStart": 3.0, "srcEnd": 4.0, "kept": True}]
+        out = dialogue.review_cut(ranges, [W("one", 0.2, 0.6), W("two", 3.2, 3.6)], [], WIN, -70.0, -54.0, 4.0)
+        short = [i for i in out["items"] if i["kind"] == "short_piece"]
+        self.assertEqual(len(short), 1)
+        self.assertIn("no words", short[0]["message"])
+
+    def test_cut_sound_with_no_words_is_flagged(self):
+        full, hf = envelope(7.5, SPANS + [(7.0, 7.3)], [BREATH])
+        words = [W(t, a, b) for (a, b), t in zip(SPANS, TEXT)]
+        res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 7.5, 30.0, "tight", ["cut cut"])
+        kinds = [(i["kind"], i["atSec"]) for i in res["review"]["items"]]
+        self.assertIn(("unheard_sound", 7.0), kinds)
+        # the breath between the lines is not reported as missed speech
+        self.assertEqual(sum(1 for k, _ in kinds if k == "unheard_sound"), 1)
+
+
+class PunchInTest(unittest.TestCase):
+    def test_strength_follows_the_frame(self):
+        from engine import video_ops
+        self.assertEqual(video_ops.punch_zoom_for(0.42), (1.05, "tight"))
+        self.assertEqual(video_ops.punch_zoom_for(0.18), (1.12, "wide"))
+        self.assertEqual(video_ops.punch_zoom_for(None), (1.12, "wide"))
+        lo, hi = 1.04, 1.06
+        self.assertTrue(lo <= video_ops.PUNCH_TIGHT_ZOOM <= hi)
+        self.assertTrue(1.10 <= video_ops.PUNCH_WIDE_ZOOM <= 1.14)
+
+    def test_window_lands_on_cuts_and_phrase_edges(self):
+        from engine import video_ops
+        words = words_from("This is the claim that matters, and here is why it works.", t0=1.0)
+        # near a cut: start moves onto it
+        start, end, notes = video_ops.snap_punch_window(0.8, 3.0, [0.9], words, 10.0)
+        self.assertEqual(start, 0.9)
+        # inside a phrase: the end moves on to the end of the phrase ("matters,"), never mid-phrase
+        start, end, notes = video_ops.snap_punch_window(1.7, 2.2, [], words, 10.0)
+        last = next(w for w in words if w["word"] == "matters,")
+        self.assertAlmostEqual(end, last["end"] + 0.05, places=3)
+        first = next(w for w in words if w["word"] == "This")
+        self.assertAlmostEqual(start, first["start"] - 0.02, places=3)
+        self.assertGreaterEqual(end - start, video_ops.PUNCH_MIN_HOLD_SEC)
+
+
+def _tones(path, spans, duration):
+    gate = "+".join(f"between(t,{a},{b})" for a, b in spans)
+    graph = (f"aevalsrc='0.22*(sin(2*PI*180*t)+0.5*sin(2*PI*360*t)+0.3*sin(2*PI*540*t))*({gate})'"
+             f":s=48000:d={duration}[v];anoisesrc=c=white:a=0.0015:r=48000:d={duration}[n];"
+             f"[v][n]amix=inputs=2:normalize=0[a]")
+    ffmpeg(["-f", "lavfi", "-i", f"testsrc2=s=320x240:r=30:d={duration}", "-filter_complex", graph,
+            "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-shortest", str(path)])
+    return path
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "FFmpeg not installed")
+class EndToEndTest(unittest.TestCase):
+    # speech-like tones with pauses of 0.2, 0.5, 0.8 and 1.5 s
+    SPANS = [(0.4, 1.4), (1.6, 2.6), (3.1, 4.1), (4.9, 5.9), (7.4, 8.4)]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="vibe-cut-model-"))
+        cls.src = _tones(cls.tmp / "talk.mp4", cls.SPANS, 9.0)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_tight_and_conservative_give_clearly_different_lengths(self):
+        tight = cut_engine.first_cut(self.src, self.tmp / "tight", "tight")
+        cons = cut_engine.first_cut(self.src, self.tmp / "cons", "conservative")
+        self.assertGreater(cons["outputDurationSec"] - tight["outputDurationSec"], 1.5)
+        speech = sum(b - a for a, b in self.SPANS)
+        self.assertGreater(tight["outputDurationSec"], speech - 0.1)  # no word clipped
+        info = probe(tight["outputPath"])
+        self.assertLess(abs(info["audioDuration"] - info["videoDuration"]), 0.05)
+        self.assertEqual(tight["pacing"]["level"], "tight")
+
+    def test_tighten_cuts_a_pause_across_touching_ranges_and_only_moves_inward(self):
+        base = cut_engine.first_cut(self.src, self.tmp / "base", "conservative", do_render=False)
+        # one kept piece covering two lines, split in two right inside the 0.5 s pause
+        ranges = [{"id": "a", "srcStart": 0.0, "srcEnd": 2.8, "kept": True, "reason": "speech"},
+                  {"id": "b", "srcStart": 2.8, "srcEnd": 4.3, "kept": True, "reason": "speech"},
+                  {"id": "c", "srcStart": 4.3, "srcEnd": 9.0, "kept": False, "reason": "silence"}]
+        self.assertTrue(base["cutRanges"])
+        out = cut_engine.tighten_range(self.src, ranges, [], 0.0, 9.0)
+        kept = [(r["srcStart"], r["srcEnd"]) for r in out["cutRanges"] if r["kept"]]
+        self.assertGreaterEqual(out["pausesShortened"], 2)
+        self.assertGreater(out["removedSec"], 0.4)
+        self.assertTrue(all(a >= 0.0 and b <= 4.3 for a, b in kept))
+        # the pause at the shared edge is cut to small margins
+        self.assertLess(sum(max(0.0, min(b, 3.1) - max(a, 2.6)) for a, b in kept), 0.12)
+        # with a maximum pause, longer pauses keep that much air
+        out = cut_engine.tighten_range(self.src, ranges, [], 0.0, 9.0, max_pause=0.3)
+        kept = [(r["srcStart"], r["srcEnd"]) for r in out["cutRanges"] if r["kept"]]
+        air = sum(max(0.0, min(b, 3.1) - max(a, 2.6)) for a, b in kept)
+        self.assertGreater(air, 0.25)
+        self.assertLess(air, 0.45)
+        json.dumps(out)
+
+
+if __name__ == "__main__":
+    unittest.main()

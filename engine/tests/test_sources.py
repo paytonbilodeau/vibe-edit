@@ -762,6 +762,32 @@ class CaptionTests(unittest.TestCase):
         back = deliver.cues_to_source([{"start": 1.5, "end": 2.5, "text": "across the join"}], CUT)
         self.assertEqual([(c["start"], c["end"]) for c in back], [(1.5, 2.0), (4.0, 4.5)])
 
+    def test_export_then_import_keeps_one_cue_at_a_join(self) -> None:
+        # A cue across the join is split in two on import; the next export joins the halves again.
+        exported = [{"start": 1.5, "end": 2.5, "text": "across the join"}, {"start": 3.0, "end": 3.5, "text": "next"}]
+        imported = deliver.cues_to_source(exported, CUT)
+        self.assertEqual(len(imported), 3)
+        again = deliver.cues_to_output(imported, CUT)
+        self.assertEqual([(c["start"], c["end"], c["text"]) for c in again],
+                         [(1.5, 2.5, "across the join"), (3.0, 3.5, "next")])
+        # The same text said twice with a real gap stays two cues.
+        twice = deliver.merge_split_cues([{"start": 0.0, "end": 0.5, "text": "go"}, {"start": 1.0, "end": 1.4, "text": "go"}])
+        self.assertEqual(len(twice), 2)
+
+    def test_short_lines_export(self) -> None:
+        words = [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.25} for i, w in
+                 enumerate("this is a much longer sentence that would never fit on one short line.".split())]
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "s.srt"
+            res = deliver.export_captions({"words": words}, out, "srt", short_lines=True)
+            cues = deliver.parse_captions(out.read_text())["cues"]
+            self.assertEqual(res["cues"], len(cues))
+            for c in cues:
+                self.assertNotIn("\n", c["text"])
+                self.assertLessEqual(len(c["text"].split()), 4)
+                self.assertGreaterEqual(len(c["text"].split()), 2, c["text"])
+            self.assertEqual(sum(len(c["text"].split()) for c in cues), len(words))
+
     def test_range_export(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "r.srt"
@@ -1038,6 +1064,79 @@ class ProbeTests(unittest.TestCase):
             lut = Path(d) / "l.cube"
             lut.write_text("LUT_3D_SIZE 2\n" + "0 0 0\n" * 8)
             self.assertEqual(sources.probe_asset(lut)["kind"], "lut")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg required")
+class BrandIconTests(unittest.TestCase):
+    SVG = b'<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h24v24H0z"/></svg>'
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = Path(tempfile.mkdtemp(prefix="vibe-brand-test-"))
+        small = make_png(cls.tmp / "small.png", "32x32").read_bytes()
+        big = make_png(cls.tmp / "big.png", "192x192").read_bytes()
+        page = (b'<html><head><link rel="icon" href="/favicon-32.png" sizes="32x32">'
+                b'<link rel="apple-touch-icon" href="/touch.png" sizes="192x192">'
+                b'<link rel="icon" type="image/svg+xml" href="/logo.svg"></head></html>')
+        plain = b'<html><head><link rel="shortcut icon" href="/favicon-32.png"></head></html>'
+        fixtures = {
+            "/nodedotjs/3c873a": (cls.SVG, "image/svg+xml"),
+            "/vector/": (page, "text/html"),
+            "/logo.svg": (cls.SVG, "image/svg+xml"),
+            "/touch.png": (big, "image/png"),
+            "/favicon-32.png": (small, "image/png"),
+            "/plain/": (plain, "text/html"),
+        }
+
+        def fetch(url, *args):
+            item = fixtures.get(urlparse(url).path)
+            if not item:
+                raise EngineError("No icon")
+            return item[0], url, item[1]
+
+        cls.site = "https://example.org"
+        icons = mock.patch.object(sources, "_fetch", side_effect=fetch)
+        icons.start()
+        cls.addClassCleanup(icons.stop)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def test_slug_rules(self) -> None:
+        self.assertEqual(sources.simple_icons_slug("Node.js"), "nodedotjs")
+        self.assertEqual(sources.simple_icons_slug("C++"), "cplusplus")
+        self.assertEqual(sources.simple_icons_slug("  Ark & Co. "), "arkandcodot")
+
+    def test_vector_from_simple_icons_with_license(self) -> None:
+        res = sources.brand_icon("Node.js", self.tmp / "a", color="#3c873a")
+        self.assertEqual(res["source"], "simple-icons")
+        self.assertTrue(res["vector"])
+        self.assertEqual(res["license"], "CC0-1.0")
+        svg = Path(res["path"]).read_text()
+        self.assertIn('fill="#3c873a"', svg)
+        self.assertIn("CC0-1.0", Path(res["attributionPath"]).read_text())
+        self.assertFalse(res["needsReview"])
+
+    def test_falls_back_to_the_sites_vector_icon(self) -> None:
+        res = sources.brand_icon("Unknown Brand", self.tmp / "b", site=f"{self.site}/vector/")
+        self.assertEqual(res["source"], "site-icon")
+        self.assertTrue(res["vector"], res)
+        self.assertTrue(res["path"].endswith(".svg"))
+        self.assertTrue(res["needsReview"])
+
+    def test_small_site_icon_is_flagged(self) -> None:
+        res = sources.brand_icon("Unknown Brand", self.tmp / "c", site=f"{self.site}/plain/")
+        self.assertFalse(res["vector"])
+        self.assertTrue(res["lowResolution"])
+        self.assertIn("32x32", res["note"])
+
+    def test_no_icon_and_no_site_says_what_to_do(self) -> None:
+        with self.assertRaises(EngineError) as ctx:
+            sources.brand_icon("Unknown Brand", self.tmp / "d")
+        self.assertIn("site", str(ctx.exception))
+        with self.assertRaises(EngineError):
+            sources.brand_icon("Node.js", self.tmp / "e", color="green")
 
 
 if __name__ == "__main__":

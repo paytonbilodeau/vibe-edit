@@ -14,12 +14,25 @@ import {
   StepForward,
   ArrowLeftRight,
   Frame,
+  Square,
 } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
-import { editable, timecode } from "./studio";
+import { api, timecode } from "./studio";
+import { ignoreShortcut } from "./keys";
+import { guideWindow, versionTitle } from "./format";
+import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
 
 type GuideMode = "off" | "9:16" | "16:9";
+
+/** Play a stretch of the original recording with picture and sound, then return to the edit. */
+export interface PlayerCommand {
+  kind: "source";
+  start: number;
+  end: number;
+  label: string;
+  nonce: number;
+}
 
 export function Player({
   project: p,
@@ -31,6 +44,8 @@ export function Player({
   onPause,
   onPlayingChange,
   onSourceTime,
+  command,
+  simple = false,
 }: {
   project: ProjectState;
   version?: VersionRecord;
@@ -41,8 +56,16 @@ export function Player({
   onPause?: (t: number) => void;
   onSourceTime?: (time: number | null) => void;
   onPlayingChange?: (playing: boolean) => void;
+  command?: PlayerCommand;
+  /** Hide Compare when there is only the source to show. */
+  simple?: boolean;
 }) {
-  const [speed, setSpeed] = useState(1),
+  const [crop, setCrop] = useState<{
+      key: string;
+      win: { left: number; top: number; width: number; height: number };
+      onFace: boolean;
+    } | null>(null),
+    [speed, setSpeed] = useState(1),
     [rawTime, setRawTime] = useState(0),
     [playing, setPlaying] = useState(false),
     [compare, setCompare] = useState(false),
@@ -50,7 +73,8 @@ export function Player({
     [showRaw, setShowRaw] = useState(false),
     [flashAfter, setFlashAfter] = useState(false),
     [guide, setGuide] = useState<GuideMode>("off"),
-    [skipToast, setSkipToast] = useState("");
+    [skipToast, setSkipToast] = useState(""),
+    [original, setOriginal] = useState<{ end: number; back: number; label: string } | null>(null);
   const other = useRef<HTMLVideoElement>(null);
   const pendingSeek = useRef<{ time: number; play: boolean } | null>(null);
   const prevTime = useRef(0);
@@ -122,6 +146,42 @@ export function Player({
       setFlashAfter(false);
     }
   }
+  /** Show the original recording from `start` and play it until `end`. */
+  function playSource(cmd: PlayerCommand) {
+    const v = video.current;
+    if (!v) return;
+    if (!canFlipRaw || !version) {
+      v.currentTime = Math.max(0, cmd.start);
+      void v.play().catch(() => {});
+      return;
+    }
+    setOriginal({ end: cmd.end, back: recordTime(cmd.start, version), label: cmd.label });
+    setFlashAfter(false);
+    if (showRaw) {
+      v.currentTime = Math.max(0, cmd.start);
+      void v.play().catch(() => {});
+      return;
+    }
+    pendingSeek.current = { time: Math.max(0, cmd.start), play: true };
+    setRawTime(cmd.start);
+    onSourceTime?.(cmd.start);
+    setShowRaw(true);
+  }
+  /** Leave the original and go back to the edit where the cut is. */
+  function stopOriginal() {
+    const v = video.current;
+    const back = original?.back ?? 0;
+    setOriginal(null);
+    if (v) v.pause();
+    if (!showRaw) return;
+    pendingSeek.current = { time: back, play: false };
+    onSourceTime?.(null);
+    setShowRaw(false);
+  }
+  const commandNonce = command?.nonce;
+  useEffect(() => {
+    if (command) playSource(command);
+  }, [commandNonce]);
   function cycleGuide() {
     setGuide((g) => (g === "off" ? "9:16" : g === "9:16" ? "16:9" : "off"));
   }
@@ -153,14 +213,7 @@ export function Player({
   }, [compare, against, version, video, refVer, showRaw]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (
-        editable(e.target) ||
-        e.altKey ||
-        e.ctrlKey ||
-        e.metaKey ||
-        document.querySelector("dialog[open]")
-      )
-        return;
+      if (ignoreShortcut(e)) return;
       const v = video.current;
       if (!v) return;
       if (
@@ -173,7 +226,10 @@ export function Player({
         if (e.key === "k") v.pause();
         if (e.key === "j") step(-fps);
         if (e.key === "l") void v.play().catch(() => {});
-        if (e.key === "\\") flipRaw();
+        if (e.key === "\\") {
+          setOriginal(null);
+          flipRaw();
+        }
       }
     }
     window.addEventListener("keydown", key);
@@ -197,12 +253,50 @@ export function Player({
     if (showRaw) {
       setRawTime(cur);
       onSourceTime?.(cur);
+      if (original && cur >= original.end) {
+        stopOriginal();
+        return;
+      }
     }
     prevTime.current = cur;
     onTime(showRaw && version ? recordTime(cur, version) : cur);
   }
 
   const displayTime = showRaw ? rawTime : time;
+  const frameW = (showRaw ? p.sourceWidth : version?.width) || p.sourceWidth || version?.width || 16;
+  const frameH = (showRaw ? p.sourceHeight : version?.height) || p.sourceHeight || version?.height || 9;
+  // On wide footage the 9:16 guide shows the window the engine would crop, centered on the face.
+  const cropKey = showRaw || !version ? "source" : version.id;
+  const wantsCrop = guide === "9:16" && frameW / frameH > 9 / 16 + 0.01;
+  const pausedAt = Math.round(displayTime * 2) / 2;
+  useEffect(() => {
+    if (!wantsCrop || playing) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      api<{ crop916?: { x: number; y: number; w: number; h: number }; method?: string; facesDetected?: number }>(
+        "projects/" + encodeURIComponent(p.id) + "/inspect/faces",
+        "POST",
+        { atSec: pausedAt, versionId: cropKey },
+      )
+        .then((res) => {
+          const pct = cropWindowPct(res.crop916);
+          if (active && pct) setCrop({ key: cropKey, win: pct, onFace: res.method !== "fallback" && (res.facesDetected ?? 0) > 0 });
+        })
+        .catch(() => undefined); // Keep the centered guide when the check is not available.
+    }, 350);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [wantsCrop, playing, cropKey, pausedAt, p.id]);
+  const engineCrop = wantsCrop && crop?.key === cropKey ? crop : null;
+  const win =
+    guide === "off"
+      ? null
+      : engineCrop?.win ?? guideWindow(frameW, frameH, guide === "9:16" ? 9 / 16 : 16 / 9);
+  const cropped = !!win && (win.width < 99.5 || win.height < 99.5);
+  const leftLabel = showRaw ? "Raw footage" : version ? `${version.id} · ${versionTitle(version)}` : "Edit";
+  const rightLabel = refVer ? `${refVer.id} · ${versionTitle(refVer)}` : "Raw footage";
 
   return (
     <div className="player">
@@ -250,11 +344,17 @@ export function Player({
               }}
               onEnded={() => updatePlaying(false)}
             />
-            {guide !== "off" && (
+            {win && (
               <div
-                className={"safe-guide safe-" + guide.replace(":", "-")}
+                className={"safe-guide safe-" + guide.replace(":", "-") + (cropped ? " cropped" : "")}
+                style={{ left: win.left + "%", top: win.top + "%", width: win.width + "%", height: win.height + "%" }}
                 aria-hidden="true"
               >
+                {cropped && (
+                  <span className="sg-crop-label">
+                    {guide} crop{engineCrop ? (engineCrop.onFace ? " · on the face" : " · centered") : ""}
+                  </span>
+                )}
                 {guide === "9:16" ? (
                   <>
                     <div className="sg-band sg-top">Top 14% header</div>
@@ -272,25 +372,37 @@ export function Player({
                 )}
               </div>
             )}
-            {(showRaw || flashAfter) && (
-              <span
-                className={"before-after-pill " + (showRaw ? "raw" : "edited")}
-              >
-                {showRaw ? "BEFORE · RAW" : `AFTER · ${version?.id || "EDIT"}`}
+            {original && showRaw ? (
+              <span className="before-after-pill raw original-pill" role="status">
+                ORIGINAL · {original.label}
+                <button type="button" aria-label="Stop and go back to the edit" onClick={stopOriginal}>
+                  <Square size={10} /> Stop
+                </button>
               </span>
+            ) : (
+              (showRaw || flashAfter) && (
+                <span className={"before-after-pill " + (showRaw ? "raw" : "edited")}>
+                  {showRaw ? "BEFORE · RAW" : `AFTER · ${version?.id || "EDIT"}`}
+                </span>
+              )
             )}
+            {compare && !showRaw && !flashAfter && <span className="pane-badge">{leftLabel}</span>}
             {skipToast && <span className="skip-toast">{skipToast}</span>}
             {!showRaw && overlay}
           </div>
         </div>
         {compare && (
           <div className="screen">
-            <video
-              playsInline
-              ref={other}
-              muted
-              src={refVer?.videoUrl || p.sourceVideoUrl}
-            />
+            <div
+              className="video-wrap"
+              style={{
+                aspectRatio:
+                  (refVer?.width || p.sourceWidth || 16) + " / " + (refVer?.height || p.sourceHeight || 9),
+              }}
+            >
+              <video playsInline ref={other} muted src={refVer?.videoUrl || p.sourceVideoUrl} />
+              <span className="pane-badge">{rightLabel}</span>
+            </div>
           </div>
         )}
       </div>
@@ -375,7 +487,10 @@ export function Player({
             type="button"
             aria-pressed={showRaw}
             title="Press \ to flip instantly between raw and edited"
-            onClick={flipRaw}
+            onClick={() => {
+              setOriginal(null);
+              flipRaw();
+            }}
           >
             <ArrowLeftRight size={14} />
             {showRaw ? "Before (Raw)" : "After (Edit)"}
@@ -391,12 +506,15 @@ export function Player({
           <Frame size={14} />
           {guide === "off" ? "Safe guides" : `Guide · ${guide}`}
         </button>
-        <button aria-pressed={compare} onClick={() => setCompare(!compare)}>
-          <Columns2 size={15} />
-          Compare
-        </button>
-        {compare && (
+        {!simple && (
+          <button aria-pressed={compare} onClick={() => setCompare(!compare)}>
+            <Columns2 size={15} />
+            Compare
+          </button>
+        )}
+        {compare && !simple && (
           <select
+            className="compare-select"
             aria-label="Compare with"
             value={against}
             onChange={(e) => setAgainst(e.target.value)}
@@ -406,7 +524,7 @@ export function Player({
               .filter((v) => v.id !== version?.id && v.id !== "raw")
               .map((v) => (
                 <option key={v.id} value={v.id}>
-                  {v.id} · {v.title}
+                  {v.id} · {versionTitle(v)}
                 </option>
               ))}
           </select>

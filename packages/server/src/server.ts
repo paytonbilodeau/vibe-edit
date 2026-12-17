@@ -1,11 +1,19 @@
 import type { Server } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { serve } from "@hono/node-server";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { WebSocketServer, type WebSocket } from "ws";
-import { createApp, createContext, isAllowedLoopbackOrigin, VERSION, type AppContext } from "./app.js";
+import { createApp, createContext, isLoopbackHost, isAllowedLoopbackOrigin, VERSION, type AppContext } from "./app.js";
+import { KILL_GRACE_MS } from "./engine.js";
 import { runServerStartHooks } from "./extensions.js";
 import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
+import { admitEngines, listWorkersIn, stopAllPasses, stopEngineGroups } from "./runners.js";
+
+/** How long shutdown waits for a cancelled job: the longest engine grace period plus time to report. */
+const JOB_STOP_MS = Math.max(2000, ...Object.values(KILL_GRACE_MS)) + 2000;
+/** How long requests still in progress get to answer once the jobs have stopped. */
+const DRAIN_MS = 1000;
 
 export interface RunningServer {
   ctx: AppContext;
@@ -20,10 +28,20 @@ export interface RunningServer {
  * and watches the library so changes made by other processes reach open Studios.
  */
 export async function startServer(opts: { port?: number; host?: string; paths?: Paths; announce?: boolean; watchMs?: number } = {}): Promise<RunningServer> {
+  // Settings from the desktop app for this server only. Its children (agents, an MCP server they
+  // start, a background serve) must not inherit them.
+  const exitWithStdin = process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE === "1";
+  const workersFile = process.env.VIBE_EDIT_WORKERS_FILE;
+  const workersToken = process.env.VIBE_EDIT_WORKERS_TOKEN;
+  delete process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE;
+  delete process.env.VIBE_EDIT_WORKERS_FILE;
+  delete process.env.VIBE_EDIT_WORKERS_TOKEN;
   const paths = opts.paths ?? resolvePaths();
   const host = opts.host ?? "127.0.0.1";
   const ctx = createContext(paths, opts.port ?? 4173);
   const app = createApp(ctx);
+  if (workersFile) listWorkersIn(workersFile, workersToken);
+  admitEngines(true);
   const server = await new Promise<Server>((resolve, reject) => {
     const s = serve({ fetch: app.fetch, port: opts.port ?? 4173, hostname: host }, () => resolve(s as Server)) as Server;
     s.once("error", reject);
@@ -36,7 +54,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://x").pathname !== "/ws") return socket.destroy();
     const origin = req.headers.origin;
-    if (req.headers["sec-fetch-site"] === "cross-site" || (origin && !isAllowedLoopbackOrigin(origin))) {
+    if (!isLoopbackHost(req.headers.host) || req.headers["sec-fetch-site"] === "cross-site" || (origin && !isAllowedLoopbackOrigin(origin))) {
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return socket.destroy();
     }
@@ -76,27 +94,47 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   heartbeat.unref();
   if (!announce) clearInterval(heartbeat);
 
-  return {
-    ctx,
-    port,
-    url: `http://${host}:${port}`,
-    close: async () => {
-      clearInterval(watcher);
-      clearInterval(heartbeat);
-      // Engine jobs run in their own process group, so a terminal Ctrl-C does not reach them.
-      // Cancel them here: the abort stops each job's whole process tree along with the server.
-      for (const j of ctx.jobs.list()) ctx.jobs.cancel(j.id);
-      await stopHooks();
-      ctx.jobs.off("job", onJob);
-      ctx.store.off("project", onProject);
-      ctx.store.off("delete", onDelete);
-      if (announce) await removeServerInfo(paths.home);
-      await new Promise<void>((resolve) => {
-        for (const c of wss.clients) c.terminate();
-        wss.close();
-        server.close(() => resolve());
-        server.closeAllConnections?.();
-      });
-    },
-  };
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= (async () => {
+    // Stop admitting jobs before taking the list to cancel, so nothing starts in between. A late
+    // request gets a 503. Stop listening too; requests already in progress may finish, but none of
+    // them can start an engine after the last sweep below.
+    ctx.jobs.close();
+    admitEngines(false);
+    const drained = new Promise<void>((resolve) => server.close(() => resolve()));
+    server.closeIdleConnections?.();
+    clearInterval(watcher);
+    clearInterval(heartbeat);
+    // Engine jobs run in their own process group, so a terminal Ctrl-C does not reach them.
+    // Cancel them here: the abort stops each job's whole process tree along with the server.
+    await Promise.all(ctx.jobs.list().filter(j => j.status === "running" || j.status === "queued").map(j => {
+      ctx.jobs.cancel(j.id);
+      return ctx.jobs.wait(j.id, JOB_STOP_MS).catch(() => undefined);
+    }));
+    // Then end any AI pass still running, including one that outlived its job.
+    await stopAllPasses();
+    // Engine processes started outside any job (a request's quick check) stop with the server too.
+    await stopEngineGroups();
+    if (workersFile) listWorkersIn(undefined);
+    await stopHooks();
+    ctx.jobs.off("job", onJob);
+    ctx.store.off("project", onProject);
+    ctx.store.off("delete", onDelete);
+    if (announce) await removeServerInfo(paths.home);
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    // Give requests still in progress a moment to answer, then end their connections.
+    await Promise.race([drained, delay(DRAIN_MS)]);
+    server.closeAllConnections?.();
+    await drained;
+  })());
+
+  // The desktop app holds this server's stdin open. When the app quits, restarts for an update or
+  // crashes, the pipe closes: shut down like Ctrl-C so jobs and their workers stop first.
+  if (exitWithStdin) {
+    const exit = () => void close().finally(() => process.exit(0));
+    process.stdin.once("end", exit).once("close", exit).once("error", exit).resume();
+  }
+
+  return { ctx, port, url: `http://${host}:${port}`, close };
 }

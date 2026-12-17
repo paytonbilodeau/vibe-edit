@@ -1,12 +1,21 @@
+import { randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, promises as fs, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ensureLauncher, launcherEntry, launcherPath, launcherTarget, type LauncherResult } from "./launcher.js";
 import type { Paths } from "./paths.js";
 import { getPath, hasInlineTomlEntry, readJsonc, readTomlEntry, upsertJsonc, upsertTomlTable } from "./setup-config-edit.js";
+import { linkUnsupported, publishNew, serialize, tempName, withLock, writeNew } from "./setup-files.js";
+import {
+  checkCancelled, CORE_SKILLS, describeSkillDir, installSkillSet, SetupCancelled, type SkillDirResult, type SkillSet,
+} from "./skills-install.js";
 
 /**
- * AI clients that can run Vibe Edit's MCP server, each in its own documented config format.
- * Connecting is idempotent, backs the file up before any write, and never touches other servers.
+ * AI clients that can run Vibe Edit's MCP server, each in the config location and format its own documentation
+ * gives today. Every entry runs the Vibe Edit launcher (<Vibe Edit home>/bin/vibe-edit mcp), never a versioned
+ * Node path, so it keeps working after Node or Vibe Edit updates. Connecting is idempotent and never touches other
+ * servers. A write backs up the exact bytes it read, runs one at a time per file, and stops if another program
+ * changed the file in the meantime. Only a missing file counts as empty; any other read error stops the change.
  */
 
 export const SERVER_NAME = "vibe-edit";
@@ -24,20 +33,34 @@ export interface ClientEnv {
   envPath: string;
 }
 
+type Cmd = { command: string; args: string[] };
+
+/** A config file that can hold our entry. */
+interface ConfigTarget {
+  file: string;
+  format: ConfigFormat;
+  /** Key path of our entry inside the JSON document (TOML uses [mcp_servers.vibe-edit]). */
+  keyPath?: (doc: unknown) => string[];
+  entry: (cmd: string, args: string[], doc: unknown) => unknown;
+}
+
 interface ClientDef {
   id: ClientId;
   name: string;
   format: ConfigFormat;
   docsUrl: string;
   configPath: (e: ClientEnv) => string;
-  /** Key path of our entry inside the JSON document (TOML uses [mcp_servers.vibe-edit]). */
   keyPath?: (doc: unknown) => string[];
   entry: (cmd: string, args: string[], doc: unknown) => unknown;
+  /** Older locations this client still reads. Updated only when they already hold a vibe-edit entry. */
+  legacy?: (e: ClientEnv) => ConfigTarget[];
   skillsDir: ((e: ClientEnv) => string) | null;
   bins: string[];
   apps: (e: ClientEnv) => string[];
   dirs: (e: ClientEnv) => string[];
   restart: string;
+  /** Extra manual step shown with the result, when the documentation leaves a choice to the user. */
+  note?: (e: ClientEnv, cmd: Cmd) => string;
 }
 
 const cfgHome = (e: ClientEnv) => e.env.XDG_CONFIG_HOME || path.join(e.home, ".config");
@@ -47,7 +70,10 @@ const macApp = (e: ClientEnv, name: string) =>
   e.platform === "darwin" ? [path.join("/Applications", `${name}.app`), path.join(e.home, "Applications", `${name}.app`)] : [];
 const codexHome = (e: ClientEnv) => e.env.CODEX_HOME || path.join(e.home, ".codex");
 const grokHome = (e: ClientEnv) => e.env.GROK_HOME || path.join(e.home, ".grok");
+const copilotHome = (e: ClientEnv) => e.env.COPILOT_HOME || path.join(e.home, ".copilot");
 const claudeDir = (e: ClientEnv) => e.env.CLAUDE_CONFIG_DIR || null;
+const devinDir = (e: ClientEnv) => (e.platform === "win32" ? path.join(appData(e), "devin") : path.join(e.home, ".config", "devin"));
+const windsurfDir = (e: ClientEnv) => path.join(e.home, ".codeium", "windsurf");
 
 function vscodeUserDir(e: ClientEnv): string {
   if (e.platform === "darwin") return path.join(e.home, "Library", "Application Support", "Code", "User");
@@ -66,12 +92,13 @@ function claudeDesktopDir(e: ClientEnv): string {
 }
 
 const mcpServers = (cmd: string, args: string[]) => ({ command: cmd, args });
+const mcpKey = () => ["mcpServers", SERVER_NAME];
 
 const CLIENTS: ClientDef[] = [
   {
     id: "claude", name: "Claude Code", format: "json", docsUrl: "https://code.claude.com/docs/en/mcp",
     configPath: (e) => (claudeDir(e) ? path.join(claudeDir(e)!, ".claude.json") : path.join(e.home, ".claude.json")),
-    keyPath: () => ["mcpServers", SERVER_NAME],
+    keyPath: mcpKey,
     entry: (cmd, args) => ({ type: "stdio", command: cmd, args, env: {} }),
     skillsDir: (e) => path.join(claudeDir(e) ?? path.join(e.home, ".claude"), "skills"),
     bins: ["claude"], apps: () => [], dirs: (e) => [path.join(e.home, ".claude")],
@@ -81,11 +108,12 @@ const CLIENTS: ClientDef[] = [
     id: "claude-desktop", name: "Claude Desktop", format: "json",
     docsUrl: "https://modelcontextprotocol.io/docs/develop/connect-local-servers",
     configPath: (e) => path.join(claudeDesktopDir(e), "claude_desktop_config.json"),
-    keyPath: () => ["mcpServers", SERVER_NAME],
+    keyPath: mcpKey,
     entry: mcpServers, skillsDir: null,
     bins: [], apps: (e) => [...macApp(e, "Claude"), ...(e.platform === "win32" ? [path.join(localAppData(e), "AnthropicClaude")] : [])],
     dirs: (e) => [claudeDesktopDir(e)],
     restart: "Quit Claude Desktop fully and open it again.",
+    note: () => "Claude Desktop loads skills as uploads: zip a skill folder from the repo's skills/ folder and add it in Customize > Skills.",
   },
   {
     id: "codex", name: "Codex", format: "toml", docsUrl: "https://developers.openai.com/codex/mcp",
@@ -99,7 +127,7 @@ const CLIENTS: ClientDef[] = [
     id: "antigravity", name: "Antigravity", format: "json",
     docsUrl: "https://antigravity.google/docs/mcp",
     configPath: (e) => path.join(e.home, ".gemini", "config", "mcp_config.json"),
-    keyPath: () => ["mcpServers", SERVER_NAME],
+    keyPath: mcpKey,
     entry: mcpServers,
     skillsDir: (e) => path.join(e.home, ".gemini", "config", "skills"),
     bins: ["agy", "antigravity"], apps: (e) => macApp(e, "Antigravity"),
@@ -110,7 +138,7 @@ const CLIENTS: ClientDef[] = [
     id: "gemini", name: "Gemini CLI", format: "jsonc",
     docsUrl: "https://geminicli.com/docs/tools/mcp-server/",
     configPath: (e) => path.join(e.home, ".gemini", "settings.json"),
-    keyPath: () => ["mcpServers", SERVER_NAME],
+    keyPath: mcpKey,
     entry: mcpServers,
     skillsDir: (e) => path.join(e.home, ".gemini", "skills"),
     bins: ["gemini"], apps: () => [], dirs: () => [],
@@ -119,7 +147,7 @@ const CLIENTS: ClientDef[] = [
   {
     id: "cursor", name: "Cursor", format: "json", docsUrl: "https://cursor.com/docs/context/mcp",
     configPath: (e) => path.join(e.home, ".cursor", "mcp.json"),
-    keyPath: () => ["mcpServers", SERVER_NAME],
+    keyPath: mcpKey,
     entry: (cmd, args) => ({ type: "stdio", command: cmd, args }),
     skillsDir: (e) => path.join(e.home, ".cursor", "skills"),
     bins: ["cursor", "cursor-agent"], apps: (e) => [...macApp(e, "Cursor"), ...macApp(e, "Cursor Pro")],
@@ -142,31 +170,39 @@ const CLIENTS: ClientDef[] = [
     restart: "Start a new OpenCode session.",
   },
   {
-    id: "grok", name: "Grok Build", format: "toml", docsUrl: "https://docs.x.ai/docs/grok-build",
+    id: "grok", name: "Grok Build", format: "toml", docsUrl: "https://docs.grok.com/build/features/mcp-servers",
     configPath: (e) => path.join(grokHome(e), "config.toml"),
     entry: mcpServers,
     skillsDir: (e) => path.join(grokHome(e), "skills"),
     bins: ["grok"], apps: (e) => macApp(e, "Grok Build"), dirs: (e) => [grokHome(e)],
-    restart: "Start a new Grok Build session, then run /mcp to see vibe-edit.",
+    restart: "Start a new Grok Build session, then run /mcps to see vibe-edit.",
   },
   {
-    id: "vscode", name: "VS Code (Copilot)", format: "jsonc",
-    docsUrl: "https://code.visualstudio.com/docs/copilot/customization/mcp-servers",
-    configPath: (e) => path.join(vscodeUserDir(e), "mcp.json"),
-    keyPath: () => ["servers", SERVER_NAME],
-    entry: (cmd, args) => ({ type: "stdio", command: cmd, args }),
-    skillsDir: (e) => path.join(e.home, ".copilot", "skills"),
-    bins: ["code"], apps: (e) => macApp(e, "Visual Studio Code"), dirs: (e) => [vscodeUserDir(e)],
-    restart: "Run MCP: List Servers in VS Code and start vibe-edit.",
-  },
-  {
-    id: "windsurf", name: "Windsurf", format: "json", docsUrl: "https://docs.windsurf.com/windsurf/cascade/mcp",
-    configPath: (e) => path.join(e.home, ".codeium", "windsurf", "mcp_config.json"),
-    keyPath: () => ["mcpServers", SERVER_NAME],
+    id: "vscode", name: "VS Code (Copilot)", format: "json",
+    docsUrl: "https://code.visualstudio.com/docs/agents/reference/mcp-configuration",
+    configPath: (e) => path.join(copilotHome(e), "mcp-config.json"),
+    keyPath: mcpKey,
     entry: mcpServers,
-    skillsDir: (e) => path.join(e.home, ".codeium", "windsurf", "skills"),
-    bins: ["windsurf"], apps: (e) => macApp(e, "Windsurf"), dirs: (e) => [path.join(e.home, ".codeium", "windsurf")],
-    restart: "Refresh the MCP list in Windsurf settings, or restart the app.",
+    legacy: (e) => [{
+      file: path.join(vscodeUserDir(e), "mcp.json"), format: "jsonc",
+      keyPath: () => ["servers", SERVER_NAME], entry: (cmd, args) => ({ type: "stdio", command: cmd, args }),
+    }],
+    skillsDir: (e) => path.join(copilotHome(e), "skills"),
+    bins: ["code"], apps: (e) => macApp(e, "Visual Studio Code"), dirs: (e) => [copilotHome(e), vscodeUserDir(e)],
+    restart: "Run MCP: List Servers in VS Code and start vibe-edit.",
+    note: (e, cmd) => `If your VS Code still reads the editor file, run MCP: Open User Configuration and add under "servers": "${SERVER_NAME}": ${JSON.stringify({ type: "stdio", ...cmd })}. File: ${path.join(vscodeUserDir(e), "mcp.json")}`,
+  },
+  {
+    id: "windsurf", name: "Devin Desktop (formerly Windsurf)", format: "json", docsUrl: "https://docs.devin.ai/desktop/cascade/mcp",
+    configPath: (e) => path.join(devinDir(e), "mcp_config.json"),
+    keyPath: mcpKey,
+    entry: mcpServers,
+    legacy: (e) => [{ file: path.join(windsurfDir(e), "mcp_config.json"), format: "json", keyPath: mcpKey, entry: mcpServers }],
+    skillsDir: (e) => path.join(devinDir(e), "skills"),
+    bins: ["devin", "windsurf"], apps: (e) => [...macApp(e, "Devin"), ...macApp(e, "Windsurf")],
+    dirs: (e) => [devinDir(e), windsurfDir(e)],
+    restart: "Refresh the MCP list in the Cascade settings, or restart the app.",
+    note: (e) => `Older Windsurf builds read ${path.join(windsurfDir(e), "mcp_config.json")}. If vibe-edit does not appear, add the same entry there.`,
   },
   {
     id: "zed", name: "Zed", format: "jsonc", docsUrl: "https://zed.dev/docs/ai/mcp",
@@ -181,7 +217,10 @@ const CLIENTS: ClientDef[] = [
 ];
 
 export const CLIENT_IDS: ClientId[] = CLIENTS.map((c) => c.id);
-const ALIASES: Record<string, ClientId> = { "claude-code": "claude", copilot: "vscode", "vs-code": "vscode", devin: "windsurf" };
+const ALIASES: Record<string, ClientId> = {
+  "claude-code": "claude", copilot: "vscode", "vs-code": "vscode", devin: "windsurf", "devin-desktop": "windsurf",
+  "grok-build": "grok",
+};
 
 export function resolveClientId(id: string): ClientId | null {
   const k = id.toLowerCase();
@@ -195,7 +234,7 @@ export function resolveClientId(id: string): ClientId | null {
  */
 export function clientEnv(paths: Paths, overrides: Partial<ClientEnv> = {}): ClientEnv {
   const realHome = paths.userHome === os.homedir();
-  const keep = ["XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR"];
+  const keep = ["XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "GROK_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"];
   const env: NodeJS.ProcessEnv = {};
   if (realHome) for (const k of keep) if (process.env[k]) env[k] = process.env[k];
   return { home: paths.userHome, platform: process.platform, env, envPath: process.env.PATH ?? "", ...overrides };
@@ -219,9 +258,9 @@ function whichIn(bin: string, e: ClientEnv): string | null {
 }
 
 /**
- * The Node binary to write into client configs. A package manager often runs Node from a versioned folder
- * (a Homebrew Cellar path, for example) that disappears on upgrade, so prefer the first PATH entry that
- * resolves to this same binary. Shims that resolve elsewhere are skipped.
+ * A Node path that survives upgrades: the first PATH entry that resolves to this same binary, instead of the
+ * versioned folder (a Homebrew Cellar path, for example) it really lives in. Client entries use the launcher;
+ * this stays for callers that still need a Node path.
  */
 export function stableNodePath(execPath = process.execPath, envPath = process.env.PATH ?? "", platform = process.platform): string {
   let real: string;
@@ -245,9 +284,28 @@ export function stableNodePath(execPath = process.execPath, envPath = process.en
   return execPath;
 }
 
-/** The command every client runs: this Node binary with the Vibe Edit CLI in MCP mode. */
-export function mcpCommand(paths: Paths): { command: string; args: string[] } {
-  return { command: stableNodePath(), args: [paths.cliPath, "mcp"] };
+/** The command every client runs: the Vibe Edit launcher in MCP mode. */
+export function mcpCommand(paths: Pick<Paths, "home">, platform: NodeJS.Platform = process.platform): Cmd {
+  return launcherEntry(paths, platform);
+}
+
+/** A generic entry for any MCP client that is not listed. */
+export function genericEntry(paths: Pick<Paths, "home">, platform: NodeJS.Platform = process.platform): string {
+  return JSON.stringify({ mcpServers: { [SERVER_NAME]: mcpCommand(paths, platform) } }, null, 2);
+}
+
+export interface LauncherStatus {
+  path: string;
+  exists: boolean;
+  /** The CLI the launcher runs, when it is ours. */
+  target: string | null;
+  current: boolean;
+}
+
+export async function launcherStatus(paths: Pick<Paths, "home" | "cliPath">, platform: NodeJS.Platform = process.platform): Promise<LauncherStatus> {
+  const file = launcherPath(paths, platform);
+  const target = await launcherTarget(file);
+  return { path: file, exists: existsSync(file), target, current: target === paths.cliPath };
 }
 
 export interface ClientStatus {
@@ -259,51 +317,100 @@ export interface ClientStatus {
   configExists: boolean;
   format: ConfigFormat;
   configured: boolean;
-  /** True when the entry points at this install of Vibe Edit. */
+  /** True when every vibe-edit entry runs the launcher and the launcher runs this install. */
   current: boolean;
+  /** Configured but not current: `vibe-edit setup-mcp --repair` fixes it. */
+  stale: boolean;
+  /** Why the entry will not work as it stands, in plain words. */
+  problem?: string;
+  /** Older config files that also hold a vibe-edit entry. */
+  legacyPaths: string[];
   configError?: string;
   skillsDir: string | null;
+  /** True when the core skills are in the client's skills folder. */
   skillsInstalled: boolean;
   docsUrl: string;
   restart: string;
+  note?: string;
 }
 
-async function readText(file: string): Promise<string | null> {
+interface ConfigBytes {
+  bytes: Buffer;
+  text: string;
+}
+
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Read a config file. Only a missing file is absent (null); any other failure throws, so it is never taken as empty.
+ * A file that is not valid UTF-8 is refused before any change is planned, so no byte of it is rewritten.
+ */
+async function readConfig(file: string): Promise<ConfigBytes | null> {
+  let bytes: Buffer;
   try {
-    return await fs.readFile(file, "utf8");
+    bytes = await fs.readFile(file);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return null;
+    throw new Error(`Could not read ${file} (${code ?? (err as Error).message}).`);
+  }
+  try {
+    return { bytes, text: utf8.decode(bytes) };
   } catch {
-    return null;
+    throw new Error(`Could not read ${file}: it is not valid UTF-8 text. Save it as UTF-8, then try again.`);
   }
 }
 
-function currentEntry(def: ClientDef, text: string): { entry: unknown; error?: string } {
+/** Text of a config file for a status read: null when missing, an error message for any other failure. */
+async function readText(file: string): Promise<{ text: string | null; error?: string }> {
   try {
-    if (def.format === "toml") return { entry: readTomlEntry(text, "mcp_servers", SERVER_NAME) ?? undefined };
+    return { text: (await readConfig(file))?.text ?? null };
+  } catch (err) {
+    return { text: null, error: (err as Error).message };
+  }
+}
+
+function readEntry(t: Pick<ConfigTarget, "format" | "keyPath">, text: string): { entry: unknown; error?: string } {
+  try {
+    if (t.format === "toml") return { entry: readTomlEntry(text, "mcp_servers", SERVER_NAME) ?? undefined };
     const doc = readJsonc(text);
-    return { entry: getPath(doc, def.keyPath!(doc)) };
+    return { entry: getPath(doc, t.keyPath!(doc)) };
   } catch (err) {
     return { entry: undefined, error: (err as Error).message };
   }
 }
 
-function entryMatches(def: ClientDef, entry: unknown, cmd: { command: string; args: string[] }): boolean {
-  if (!entry || typeof entry !== "object") return false;
+/** Command and args of an entry in any of the client formats. */
+function entryCommand(entry: unknown): { command?: string; args: string[]; off: boolean } {
+  if (!entry || typeof entry !== "object") return { args: [], off: false };
   const e = entry as Record<string, unknown>;
-  if (def.id === "opencode") return JSON.stringify(e.command) === JSON.stringify([cmd.command, ...cmd.args]) && e.enabled !== false && e.disabled !== true;
-  return e.command === cmd.command && JSON.stringify(e.args) === JSON.stringify(cmd.args) && e.enabled !== false && e.disabled !== true;
-}
-
-async function bundledSkills(paths: Paths): Promise<string[]> {
-  try {
-    const entries = await fs.readdir(paths.skillsDir, { withFileTypes: true });
-    return entries.filter((d) => d.isDirectory() && !d.name.startsWith(".") && existsSync(path.join(paths.skillsDir, d.name, "SKILL.md")))
-      .map((d) => d.name).sort();
-  } catch {
-    return [];
+  const off = e.enabled === false || e.disabled === true;
+  if (Array.isArray(e.command)) {
+    const [command, ...args] = e.command.map(String);
+    return { command, args, off };
   }
+  return { command: typeof e.command === "string" ? e.command : undefined, args: Array.isArray(e.args) ? e.args.map(String) : [], off };
 }
 
-export async function clientStatus(def: ClientDef, paths: Paths, e: ClientEnv, skills?: string[]): Promise<ClientStatus> {
+/** Why an entry is not current, or undefined when it runs this install's launcher. */
+function entryProblem(entry: unknown, want: Cmd, launcher: LauncherStatus, paths: Pick<Paths, "cliPath">): string | undefined {
+  const { command, args, off } = entryCommand(entry);
+  if (!command) return "The vibe-edit entry has no command.";
+  if (command === want.command && JSON.stringify(args) === JSON.stringify(want.args)) {
+    if (off) return "The vibe-edit entry is switched off.";
+    if (!launcher.exists) return `The launcher ${launcher.path} is missing.`;
+    if (!launcher.current) return "The launcher runs another copy of Vibe Edit.";
+    return undefined;
+  }
+  if (path.isAbsolute(command) && !existsSync(command)) return `It runs ${command}, which no longer exists.`;
+  const script = args.find((a) => /\.(c|m)?js$/.test(a));
+  if (script && path.isAbsolute(script) && !existsSync(script)) return `It runs ${script}, which no longer exists.`;
+  if (script && path.resolve(script) !== paths.cliPath) return "It runs another copy of Vibe Edit.";
+  if (off) return "The vibe-edit entry is switched off.";
+  return "It names a Node binary directly, which breaks when Node is upgraded or moved.";
+}
+
+export async function clientStatus(def: ClientDef, paths: Paths, e: ClientEnv, launcher?: LauncherStatus): Promise<ClientStatus> {
   const evidence: string[] = [];
   for (const b of def.bins) {
     const p = whichIn(b, e);
@@ -311,34 +418,59 @@ export async function clientStatus(def: ClientDef, paths: Paths, e: ClientEnv, s
   }
   for (const a of def.apps(e)) if (existsSync(a)) evidence.push(a);
   for (const d of def.dirs(e)) if (existsSync(d)) evidence.push(d);
+  const want = mcpCommand(paths, e.platform);
+  const launch = launcher ?? (await launcherStatus(paths, e.platform));
   const configPath = def.configPath(e);
-  const text = await readText(configPath);
-  const cur = text === null ? { entry: undefined } : currentEntry(def, text);
-  const cmd = mcpCommand(paths);
-  const list = skills ?? (await bundledSkills(paths));
+  const { text, error: readError } = await readText(configPath);
+  const cur = text === null ? { entry: undefined } : readEntry(def, text);
+  const errors = [readError ?? (cur.error ? `${configPath}: ${cur.error}` : undefined)].filter((x): x is string => Boolean(x));
+  const problems: string[] = [];
+  let configured = Boolean(cur.entry);
+  if (cur.entry) {
+    const p = entryProblem(cur.entry, want, launch, paths);
+    if (p) problems.push(p);
+  }
+  const legacyPaths: string[] = [];
+  for (const t of def.legacy?.(e) ?? []) {
+    const { text: lt, error: le0 } = await readText(t.file);
+    if (le0) errors.push(le0);
+    if (lt === null) continue;
+    const le = readEntry(t, lt);
+    if (le.error) errors.push(`${t.file}: ${le.error}`);
+    if (!le.entry) continue;
+    legacyPaths.push(t.file);
+    configured = true;
+    const p = entryProblem(le.entry, want, launch, paths);
+    if (p) problems.push(`${t.file}: ${p}`);
+  }
   const skillsDir = def.skillsDir ? def.skillsDir(e) : null;
+  const current = configured && !problems.length;
   return {
     id: def.id,
     name: def.name,
-    detected: evidence.length > 0 || text !== null,
+    detected: evidence.length > 0 || text !== null || errors.length > 0 || legacyPaths.length > 0,
     evidence,
     configPath,
-    configExists: text !== null,
+    configExists: text !== null || Boolean(readError),
     format: def.format,
-    configured: Boolean(cur.entry),
-    current: entryMatches(def, cur.entry, cmd),
-    ...(cur.error ? { configError: cur.error } : {}),
+    configured,
+    current,
+    stale: configured && !current,
+    ...(problems.length ? { problem: problems.join(" ") } : {}),
+    legacyPaths,
+    ...(errors.length ? { configError: errors.join(" ") } : {}),
     skillsDir,
-    skillsInstalled: Boolean(skillsDir && list.length && list.every((s) => existsSync(path.join(skillsDir, s, "SKILL.md")))),
+    skillsInstalled: Boolean(skillsDir && CORE_SKILLS.every((s) => existsSync(path.join(skillsDir, s, "SKILL.md")))),
     docsUrl: def.docsUrl,
     restart: def.restart,
+    ...(def.note ? { note: def.note(e, want) } : {}),
   };
 }
 
 export async function listClients(paths: Paths, overrides: Partial<ClientEnv> = {}): Promise<ClientStatus[]> {
   const e = clientEnv(paths, overrides);
-  const skills = await bundledSkills(paths);
-  return Promise.all(CLIENTS.map((d) => clientStatus(d, paths, e, skills)));
+  const launcher = await launcherStatus(paths, e.platform);
+  return Promise.all(CLIENTS.map((d) => clientStatus(d, paths, e, launcher)));
 }
 
 // ------------------------------------------------------------------------------------ writes
@@ -348,26 +480,60 @@ function stamp(d = new Date()): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+const errCode = (err: unknown) => (err as NodeJS.ErrnoException).code ?? (err as Error).message;
+
+/**
+ * Save these exact bytes to `<file>.vibe-edit-backup-<time>`, never overwriting an older backup. The bytes go to a
+ * hidden file first and the backup gets its name only once every byte is written; a failed write leaves nothing.
+ */
+async function backupBytes(file: string, bytes: Buffer, mode = 0o600): Promise<string> {
+  const when = stamp();
+  const partial = tempName(file, "partial");
+  await writeNew(partial, bytes, mode);
+  try {
+    for (let n = 0; ; n++) {
+      const dest = `${file}.vibe-edit-backup-${when}${n ? `-${n}` : ""}`;
+      try {
+        await publishNew(partial, dest, bytes, mode);
+        return dest;
+      } catch (err) {
+        if (errCode(err) !== "EEXIST" || n > 1000) throw err;
+      }
+    }
+  } finally {
+    await fs.rm(partial, { force: true }).catch(() => undefined);
+  }
+}
+
 /** Copy the file to `<file>.vibe-edit-backup-<time>` (never overwriting an older backup). */
 export async function backupFile(file: string): Promise<string> {
-  let dest = `${file}.vibe-edit-backup-${stamp()}`;
-  for (let n = 1; existsSync(dest); n++) dest = `${file}.vibe-edit-backup-${stamp()}-${n}`;
-  await fs.copyFile(file, dest);
-  return dest;
+  const target = await fs.realpath(file);
+  return backupBytes(file, await fs.readFile(target), (await fs.stat(target)).mode & 0o777);
+}
+
+/** The real file behind any symlinks, and its permission bits (0600 for a new file). */
+async function realTarget(file: string): Promise<{ target: string; mode: number }> {
+  try {
+    const target = await fs.realpath(file);
+    return { target, mode: (await fs.stat(target)).mode & 0o777 };
+  } catch (err) {
+    if (errCode(err) !== "ENOENT") throw err;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    return { target: file, mode: 0o600 };
+  }
+}
+
+/** A new temporary file beside the target, created exclusively. A failed write removes it. */
+async function writeTemp(target: string, text: string | Buffer, mode: number): Promise<string> {
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.vibe-edit-${process.pid}-${randomUUID().slice(0, 8)}.tmp`);
+  await writeNew(tmp, text, mode);
+  return tmp;
 }
 
 /** Write through symlinks to the real file, atomically, keeping its permission bits. */
 export async function writeAtomic(file: string, text: string): Promise<void> {
-  let target = file;
-  let mode = 0o600;
-  try {
-    target = await fs.realpath(file);
-    mode = (await fs.stat(target)).mode & 0o777;
-  } catch {
-    await fs.mkdir(path.dirname(file), { recursive: true });
-  }
-  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.vibe-edit-${process.pid}-${Date.now()}.tmp`);
-  await fs.writeFile(tmp, text, { mode });
+  const { target, mode } = await realTarget(file);
+  const tmp = await writeTemp(target, text, mode);
   try {
     await fs.rename(tmp, target);
   } catch (err) {
@@ -376,11 +542,333 @@ export async function writeAtomic(file: string, text: string): Promise<void> {
   }
 }
 
+interface Swap {
+  /** Another program saved the file between the last read and the swap. */
+  conflict?: {
+    /** Its version was put back in place of Vibe Edit's. */
+    restored: boolean;
+    /** When it was not put back: every version kept beside the file, what the file itself holds now, and whether that is Vibe Edit's version. */
+    kept?: { path: string; what: string }[];
+    holds?: string;
+    changed?: boolean;
+  };
+  /** The file the swap replaced could not be read back, so it is not known whether it held the planned bytes. */
+  unread?: { error: string; recovery: string };
+}
+
+/**
+ * Put `back` (another program's save that the swap displaced) in place of Vibe Edit's version, only while the file
+ * still holds exactly `mine`. The file gets a second name first, so a save written into it at the last moment is kept
+ * under that name instead of being lost. When it cannot get one, the file is left alone. A program that replaces the
+ * whole file in the instant between the last check and the rename is not covered: Node has no atomic exchange to
+ * close it.
+ */
+async function putBack(target: string, back: string, mine: Buffer): Promise<{ restored: boolean; moved: boolean; latest?: string }> {
+  const current = tempName(target, "current");
+  try {
+    await fs.link(target, current);
+  } catch {
+    return { restored: false, moved: false };
+  }
+  let keep = false;
+  try {
+    if (!(await fs.readFile(current)).equals(mine)) return { restored: false, moved: false };
+    await fs.rename(back, target);
+    let after: Buffer | null = null;
+    try {
+      after = await fs.readFile(current);
+    } catch {
+      /* kept below */
+    }
+    if (!after?.equals(mine)) {
+      keep = true;
+      return { restored: false, moved: true, latest: current };
+    }
+    return { restored: true, moved: true };
+  } finally {
+    if (!keep) await fs.rm(current, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Replace `target` with `tmp` and prove that the file it displaced held `expected`, the bytes the change was planned
+ * from. Right before the rename, the current file is hard-linked (or, where links are not available, copied) to a
+ * hidden recovery name. After the rename that copy is compared with `expected`. If another program saved the file in
+ * between, its version is put back only where the live file can keep a second name and has not changed again;
+ * otherwise the live file is left alone and every version is kept and reported.
+ */
+async function swapChecked(target: string, tmp: string, expected: Buffer, mine: Buffer): Promise<Swap> {
+  const recovery = tempName(target, "displaced");
+  let linked = true;
+  try {
+    await fs.link(target, recovery);
+  } catch (err) {
+    if (!linkUnsupported(err)) throw err;
+    linked = false;
+    await writeNew(recovery, await fs.readFile(target), 0o600);
+  }
+  try {
+    await fs.rename(tmp, target);
+  } catch (err) {
+    await fs.rm(recovery, { force: true }).catch(() => undefined);
+    throw err;
+  }
+  let displaced: Buffer;
+  try {
+    displaced = await fs.readFile(recovery);
+  } catch (err) {
+    // Not a mismatch: the caller reads the file back and reports what it holds.
+    return { unread: { error: errCode(err), recovery } };
+  }
+  if (displaced.equals(expected)) {
+    await fs.rm(recovery, { force: true }).catch(() => undefined);
+    return {};
+  }
+  // Another program saved at the last moment. Put its version back, unless the file changed yet again. Without hard
+  // links, a save written into the live file during the put-back would be lost, so it stays where it is.
+  let put: Awaited<ReturnType<typeof putBack>> = { restored: false, moved: false };
+  try {
+    if (linked) put = await putBack(target, recovery, mine);
+  } catch {
+    /* reported below with every path */
+  }
+  if (put.restored) {
+    await fs.rm(recovery, { force: true }).catch(() => undefined);
+    return { conflict: { restored: true } };
+  }
+  const kept: { path: string; what: string }[] = [];
+  if (!put.moved) kept.push({ path: recovery, what: "the save Vibe Edit replaced" });
+  if (put.latest) kept.push({ path: put.latest, what: "a later save" });
+  const now = await fs.readFile(target).catch(() => null);
+  if (!now?.equals(mine)) {
+    const ours = tempName(target, "ours");
+    try {
+      await writeNew(ours, mine, 0o600);
+      kept.push({ path: ours, what: "Vibe Edit's version" });
+    } catch {
+      /* the repair makes it again */
+    }
+  }
+  const holds = !now ? undefined : now.equals(mine) ? "Vibe Edit's version" : now.equals(displaced) ? "the save Vibe Edit replaced" : "a newer save";
+  return { conflict: { restored: false, kept, ...(holds ? { holds, changed: now!.equals(mine) } : {}) } };
+}
+
+interface EntryWrite {
+  ok: boolean;
+  action?: "create" | "update" | "unchanged";
+  changed?: boolean;
+  /** The entry Vibe Edit generates (command and args). Never the user's own keys or env values. */
+  entry?: unknown;
+  backupPath?: string;
+  /** Where another program's save is kept when it could not be put back. */
+  conflictPath?: string;
+  /** Every version kept beside the file after a conflict. */
+  conflictPaths?: string[];
+  /** Problems after a finished write, such as a lock file that could not be removed. */
+  warnings?: string[];
+  message?: string;
+}
+
+interface EntryPlan {
+  next: string;
+  changed: boolean;
+  /** An entry was there before. */
+  had: boolean;
+  want: unknown;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+/** The new file text with our entry created or updated. Throws when the file cannot be edited safely. */
+function planEntry(t: ConfigTarget, cmd: Cmd, existing: string): EntryPlan {
+  if (t.format === "toml") {
+    if (hasInlineTomlEntry(existing, "mcp_servers", SERVER_NAME)) {
+      throw new Error(`${t.file} defines ${SERVER_NAME} inline. Replace it with a [mcp_servers.${SERVER_NAME}] table, then connect again`);
+    }
+    const had = Boolean(existing.trim()) && readTomlEntry(existing, "mcp_servers", SERVER_NAME) !== null;
+    const res = upsertTomlTable(existing, "mcp_servers", SERVER_NAME, cmd);
+    return { next: res.text, changed: res.changed, had, want: { command: cmd.command, args: cmd.args } };
+  }
+  const doc = readJsonc(existing);
+  const keyPath = t.keyPath!(doc);
+  const prev = getPath(doc, keyPath);
+  const want = t.entry(cmd.command, cmd.args, doc) as Record<string, unknown>;
+  // Keep keys the user added to our entry (env, timeouts), but switch it back on.
+  const old = isObj(prev) ? prev : null;
+  const merged: Record<string, unknown> = old ? { ...old, ...want } : want;
+  if (old?.env && "env" in want) merged.env = old.env;
+  if (merged.disabled === true) delete merged.disabled;
+  if (merged.enabled === false) merged.enabled = true;
+  const res = upsertJsonc(existing, keyPath, merged);
+  // A strict JSON file must stay strict JSON; JSONC files must still parse.
+  let strict = t.format === "json";
+  if (strict && existing.trim()) {
+    try {
+      JSON.parse(existing);
+    } catch {
+      strict = false;
+    }
+  }
+  if (strict) JSON.parse(res.text);
+  else readJsonc(res.text);
+  return { next: res.text, changed: res.changed, had: prev !== undefined, want };
+}
+
+/** Why the entry just written would not start, or undefined when it runs the command we wrote. */
+function writtenProblem(t: ConfigTarget, text: string, cmd: Cmd): string | undefined {
+  const { entry, error } = readEntry(t, text);
+  if (error) return `the file no longer reads as ${t.format.toUpperCase()} (${error})`;
+  const got = entryCommand(entry);
+  if (got.command !== cmd.command || JSON.stringify(got.args) !== JSON.stringify(cmd.args)) return `the ${SERVER_NAME} entry does not hold the new command`;
+  if (got.off) return `the ${SERVER_NAME} entry is still switched off`;
+  return undefined;
+}
+
+interface WriteOptions {
+  dryRun: boolean;
+  /** Repair only: the entry must still be there; never create it. */
+  requireEntry?: boolean;
+  signal?: AbortSignal;
+}
+
+/**
+ * Create or update our entry in one config file. Other servers, comments and user keys stay as they are. The
+ * exact bytes read are backed up, the new text is checked against the file again right before it replaces it, the
+ * file it displaces is compared with those bytes after the swap, and the entry is read back afterwards. A save by
+ * another program at the last moment is put back and reported as a conflict.
+ */
+async function writeEntry(t: ConfigTarget, cmd: Cmd, opts: WriteOptions): Promise<EntryWrite> {
+  return serialize(path.resolve(t.file), async () => {
+    const warnings: string[] = [];
+    const warn = (w: EntryWrite): EntryWrite => (warnings.length ? { ...w, warnings: [...new Set(warnings)] } : w);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      checkCancelled(opts.signal);
+      let before: ConfigBytes | null;
+      let plan: EntryPlan;
+      try {
+        before = await readConfig(t.file);
+        plan = planEntry(t, cmd, before?.text ?? "");
+      } catch (err) {
+        const msg = (err as Error).message.replace(/\.$/, "");
+        return warn({ ok: false, message: `${/^Could not read /.test(msg) ? msg : `Could not update ${t.file}: ${msg}`}. Nothing was changed.` });
+      }
+      if (opts.requireEntry && !plan.had) {
+        return warn({ ok: false, message: `${t.file} no longer has a ${SERVER_NAME} entry, so there was nothing to repair. Nothing was changed.` });
+      }
+      const action = !before?.text.trim() ? "create" : plan.changed ? "update" : "unchanged";
+      if (opts.dryRun || !plan.changed) return warn({ ok: true, action, changed: plan.changed, entry: plan.want });
+      const text = plan.next.endsWith("\n") ? plan.next : `${plan.next}\n`;
+      const mine = Buffer.from(text, "utf8");
+      let outcome: EntryWrite | "retry";
+      try {
+        const { target, mode } = await realTarget(t.file);
+        const locked = await withLock(`${target}.vibe-edit-lock`, { busy: `Another Vibe Edit process is updating ${t.file}. Try again in a moment.` },
+          async (): Promise<EntryWrite | "retry"> => {
+            let backupPath: string | undefined;
+            let tmp: string | undefined;
+            let keepBackup = false;
+            try {
+              if (before?.bytes.length) backupPath = await backupBytes(t.file, before.bytes, mode);
+              tmp = await writeTemp(target, mine, mode);
+              // Another program may have changed the file since it was read: start again from its new bytes.
+              const now = await readConfig(t.file);
+              const same = now === null ? before === null : before !== null && now.bytes.equals(before.bytes);
+              if (!same) return "retry";
+              checkCancelled(opts.signal);
+              const done: EntryWrite = { ok: true, action, changed: true, entry: plan.want, ...(backupPath ? { backupPath } : {}) };
+              if (before === null) {
+                // A new file appears only if nothing else has created one in the meantime.
+                try {
+                  await publishNew(tmp, target, mine, mode);
+                } catch (err) {
+                  if (errCode(err) === "EEXIST") return "retry";
+                  throw err;
+                }
+                return done;
+              }
+              const swap = await swapChecked(target, tmp, before.bytes, mine);
+              keepBackup = true;
+              const saved = backupPath ? ` The file as it was before is at ${backupPath}.` : "";
+              if (swap.unread) {
+                // The update went in, but whether another program saved at the same moment is unknown: say what the
+                // file holds now and where both copies are.
+                const { error, recovery } = swap.unread;
+                const copies = `${saved} The file the update replaced is at ${recovery}.`;
+                let holdsMine: boolean | undefined;
+                let readErr = "";
+                try {
+                  holdsMine = (await fs.readFile(target)).equals(mine);
+                } catch (err) {
+                  readErr = errCode(err);
+                }
+                const unreadMsg = `Vibe Edit could not read the file its update replaced (${error})`;
+                return {
+                  ok: false, action, entry: plan.want, ...(backupPath ? { backupPath } : {}), conflictPath: recovery,
+                  ...(holdsMine === undefined ? {} : { changed: holdsMine }),
+                  message: holdsMine === undefined
+                    ? `${unreadMsg} or read ${t.file} back (${readErr}), so it is not known whether ${t.file} holds the update.${copies} Check ${t.file}, then run the repair again.`
+                    : holdsMine
+                      ? `Updated ${t.file}, but ${unreadMsg}, so it cannot confirm that no other program saved ${t.file} at the same moment.${copies} If ${t.file} is missing a change you made, copy it from the file the update replaced.`
+                      : `${unreadMsg}, and ${t.file} no longer holds the update.${copies} Compare them with ${t.file}, then run the repair again.`,
+                };
+              }
+              if (!swap.conflict) return done;
+              const kept = swap.conflict.kept ?? [];
+              const recovery = kept.find((k) => k.what === "the save Vibe Edit replaced")?.path;
+              const changed = swap.conflict.restored ? false : swap.conflict.changed;
+              return {
+                ok: false, action, ...(changed === undefined ? {} : { changed }), entry: plan.want, ...(backupPath ? { backupPath } : {}),
+                ...(recovery ? { conflictPath: recovery } : {}), ...(kept.length ? { conflictPaths: kept.map((k) => k.path) } : {}),
+                message: swap.conflict.restored
+                  ? `Another program saved ${t.file} while Vibe Edit was updating it. Its version was put back, so the ${SERVER_NAME} entry was not changed.${saved} Run the repair again.`
+                  : `Another program saved ${t.file} while Vibe Edit was updating it${changed === true
+                    ? ", and its version could not be put back."
+                    : changed === false ? " and again while that save was being put back, so Vibe Edit kept every version." : ", so Vibe Edit kept every version."}${swap.conflict.holds ? ` ${t.file} holds ${swap.conflict.holds}.` : ""}${kept.map((k) => ` ${k.what[0].toUpperCase()}${k.what.slice(1)} is at ${k.path}.`).join("")}${saved} Compare them with ${t.file}, then run the repair again.`,
+              };
+            } catch (err) {
+              if (err instanceof SetupCancelled) throw err;
+              return { ok: false, entry: plan.want, message: `Could not update ${t.file} (${errCode(err)}). Nothing was changed.` };
+            } finally {
+              if (tmp) await fs.rm(tmp, { force: true }).catch(() => undefined);
+              if (backupPath && !keepBackup) await fs.rm(backupPath, { force: true }).catch(() => undefined);
+            }
+          });
+        outcome = locked.value;
+        if (locked.leftover) warnings.push(locked.leftover);
+      } catch (err) {
+        if (err instanceof SetupCancelled) throw err;
+        const msg = err instanceof Error && /^Another Vibe Edit process/.test(err.message) ? err.message : `Could not update ${t.file} (${errCode(err)}).`;
+        return warn({ ok: false, message: `${msg} Nothing was changed.` });
+      }
+      if (outcome === "retry") continue;
+      if (!outcome.ok) return warn(outcome);
+      // Read it back: the entry must hold the new command and be switched on.
+      let problem: string | undefined;
+      try {
+        problem = writtenProblem(t, (await readConfig(t.file))?.text ?? "", cmd);
+      } catch (err) {
+        problem = (err as Error).message;
+      }
+      if (problem) {
+        return warn({ ...outcome, ok: false, message: `Updated ${t.file}, but ${problem}.${outcome.backupPath ? ` The previous file is at ${outcome.backupPath}.` : ""}` });
+      }
+      return warn(outcome);
+    }
+    return warn({ ok: false, message: `${t.file} kept changing while Vibe Edit tried to update it. Close the app that writes it, then try again. Nothing was changed.` });
+  });
+}
+
 export interface ConnectOptions {
   dryRun?: boolean;
-  /** Install bundled skills into the client's skills folder (default true). */
+  /** Install skills into the client's skills folder (default true). */
   skills?: boolean;
+  /** Which skills: the core set (default) or all of them. */
+  skillSet?: SkillSet;
   env?: Partial<ClientEnv>;
+  /** Write or refresh the launcher first (default true). */
+  launcher?: boolean;
+  /** Stops before the next file or skill and right before any replacement. */
+  signal?: AbortSignal;
 }
 
 export interface ConnectClientResult {
@@ -393,9 +881,21 @@ export interface ConnectClientResult {
   changed?: boolean;
   dryRun?: boolean;
   backupPath?: string;
+  /** The entry Vibe Edit writes. The user's own keys and env values are never returned. */
   entry?: unknown;
-  skills?: { dir: string; count: number; changed: boolean } | null;
+  /** Older config files that held a vibe-edit entry and were brought up to date too. */
+  legacyUpdated?: string[];
+  /** Where another program's save was kept when it could not be put back after a conflict. */
+  conflictPath?: string;
+  /** Every version kept beside the file after a conflict. */
+  conflictPaths?: string[];
+  /** Problems after a finished change, such as a lock file that could not be removed. */
+  warnings?: string[];
+  skills?: SkillDirResult | null;
+  launcher?: LauncherResult;
   restart?: string;
+  note?: string;
+  docsUrl?: string;
   message: string;
 }
 
@@ -404,107 +904,243 @@ export interface ConnectManyResult {
   target: string;
   dryRun: boolean;
   results: Record<string, ConnectClientResult>;
+  launcher?: LauncherResult;
+  /** The same entry for any other MCP client. */
+  genericEntry: string;
   message: string;
 }
 
-async function installSkillsInto(paths: Paths, dir: string, dryRun: boolean): Promise<{ dir: string; count: number; changed: boolean }> {
-  const skills = await bundledSkills(paths);
-  if (dryRun) return { dir, count: skills.length, changed: false };
-  await fs.mkdir(dir, { recursive: true });
-  for (const s of skills) {
-    await fs.cp(path.join(paths.skillsDir, s), path.join(dir, s), { recursive: true, force: true });
-  }
-  return { dir, count: skills.length, changed: skills.length > 0 };
+function findDef(id: string): ClientDef | undefined {
+  const cid = resolveClientId(id);
+  return cid ? CLIENTS.find((c) => c.id === cid) : undefined;
 }
 
-export async function connectClient(id: string, paths: Paths, opts: ConnectOptions = {}): Promise<ConnectClientResult> {
-  const cid = resolveClientId(id);
-  const def = cid ? CLIENTS.find((c) => c.id === cid) : undefined;
+/** A launcher that was written, for a cancel report. */
+export function launcherChange(l: LauncherResult | undefined | null): string[] {
+  return l && l.changed && !l.dryRun ? [`the launcher at ${l.path}`] : [];
+}
+
+/** What a finished connection changed, for a cancel report. */
+function changedText(r: ConnectClientResult): string[] {
+  const out: string[] = [];
+  if (r.changed && !r.dryRun) out.push(`${r.name ?? r.client}: ${r.configPath}${r.backupPath ? ` (backup ${r.backupPath})` : ""}`);
+  if (r.skills && !r.dryRun && (r.skills.installed.length || r.skills.updated.length)) {
+    out.push(`skills in ${r.skills.dir}: ${[...r.skills.installed, ...r.skills.updated].join(", ")}`);
+  }
+  return out;
+}
+
+async function connectOne(id: string, paths: Paths, opts: ConnectOptions & { requireEntry?: boolean }): Promise<ConnectClientResult> {
+  const def = findDef(id);
   if (!def) {
     return { ok: false, client: id, message: `Unknown client ${id}. Use one of: ${CLIENT_IDS.join(", ")}, all, detected.` };
   }
   const e = clientEnv(paths, opts.env);
   const file = def.configPath(e);
-  const cmd = mcpCommand(paths);
+  const cmd = mcpCommand(paths, e.platform);
   const dryRun = Boolean(opts.dryRun);
-  const existing = (await readText(file)) ?? "";
-  const base = { client: def.id, name: def.name, configPath: file, format: def.format, dryRun, restart: def.restart };
-  let next: string;
-  let changed: boolean;
-  let entry: unknown;
-  try {
-    if (def.format === "toml") {
-      if (hasInlineTomlEntry(existing, "mcp_servers", SERVER_NAME)) {
-        return { ...base, ok: false, message: `${file} defines ${SERVER_NAME} inline. Replace it with a [mcp_servers.${SERVER_NAME}] table, then connect again. Nothing was changed.` };
-      }
-      const res = upsertTomlTable(existing, "mcp_servers", SERVER_NAME, { ...cmd, extra: def.id === "grok" ? { enabled: true } : undefined });
-      next = res.text;
-      changed = res.changed;
-      entry = { [`mcp_servers.${SERVER_NAME}`]: { ...cmd, ...(def.id === "grok" ? { enabled: true } : {}) } };
-    } else {
-      const doc = readJsonc(existing);
-      const keyPath = def.keyPath!(doc);
-      const prev = getPath(doc, keyPath);
-      const want = def.entry(cmd.command, cmd.args, doc) as Record<string, unknown>;
-      // Keep keys the user added to our entry (env, timeouts), but switch it back on.
-      const old = prev && typeof prev === "object" && !Array.isArray(prev) ? (prev as Record<string, unknown>) : null;
-      const merged: Record<string, unknown> = old ? { ...old, ...want } : want;
-      if (old?.env && "env" in want) merged.env = old.env;
-      if (merged.disabled === true) delete merged.disabled;
-      const res = upsertJsonc(existing, keyPath, merged);
-      next = res.text;
-      changed = res.changed;
-      entry = merged;
-      // A strict JSON file must stay strict JSON; JSONC files must still parse.
-      let strict = def.format === "json";
-      if (strict && existing.trim()) {
-        try {
-          JSON.parse(existing);
-        } catch {
-          strict = false;
-        }
-      }
-      if (strict) JSON.parse(next);
-      else readJsonc(next);
+  checkCancelled(opts.signal);
+  const launcher = opts.launcher === false ? undefined : await ensureLauncher(paths, { dryRun, platform: e.platform, signal: opts.signal });
+  const launcherDone = launcherChange(launcher);
+  const base = {
+    client: def.id, name: def.name, configPath: file, format: def.format, dryRun, restart: def.restart, docsUrl: def.docsUrl,
+    ...(launcher ? { launcher } : {}), ...(def.note ? { note: def.note(e, cmd) } : {}),
+  };
+  const legacy = def.legacy?.(e) ?? [];
+  // A repair never adds an entry the user removed. An entry that only an older config file still holds is
+  // carried over to the current file, as a normal connect would.
+  let requireEntry = Boolean(opts.requireEntry);
+  if (requireEntry) {
+    for (const t of legacy) {
+      const { text } = await readText(t.file);
+      if (text !== null && readEntry(t, text).entry) requireEntry = false;
     }
-  } catch (err) {
-    return { ...base, ok: false, message: `Could not read ${file}: ${(err as Error).message}. Nothing was changed.` };
   }
-  const action = !existing.trim() ? "create" : changed ? "update" : "unchanged";
-  let backupPath: string | undefined;
-  if (!dryRun && changed) {
-    if (existing.length) backupPath = await backupFile(file);
-    await writeAtomic(file, next.endsWith("\n") ? next : `${next}\n`);
+  let w: EntryWrite;
+  try {
+    w = await writeEntry({ file, format: def.format, keyPath: def.keyPath, entry: def.entry }, cmd, { dryRun, requireEntry, signal: opts.signal });
+  } catch (err) {
+    if (err instanceof SetupCancelled) throw new SetupCancelled([...launcherDone, ...err.completed]);
+    throw err;
+  }
+  const warnings = [...(w.warnings ?? [])];
+  const warnText = () => warnings.map((m) => ` ${m}`).join("");
+  if (!w.ok) {
+    return {
+      ...base, ok: false, ...(w.backupPath ? { backupPath: w.backupPath } : {}),
+      ...(typeof w.changed === "boolean" && (w.backupPath || w.conflictPath) ? { changed: w.changed } : {}), ...(w.entry ? { entry: w.entry } : {}),
+      ...(w.conflictPath ? { conflictPath: w.conflictPath } : {}), ...(w.conflictPaths ? { conflictPaths: w.conflictPaths } : {}),
+      ...(warnings.length ? { warnings } : {}),
+      message: `${w.message ?? `Could not update ${file}.`}${warnText()}`,
+    };
+  }
+  const done = (): string[] => [...launcherDone, ...(!dryRun && w.changed ? [`${def.name}: ${file}${w.backupPath ? ` (backup ${w.backupPath})` : ""}`] : [])];
+  const legacyUpdated: string[] = [];
+  const legacyFailed: string[] = [];
+  for (const t of legacy) {
+    const { text, error } = await readText(t.file);
+    const le = text === null ? { entry: undefined } : readEntry(t, text);
+    if (error || le.error) {
+      legacyFailed.push(error ?? `Could not read ${t.file}: ${le.error}.`);
+      continue;
+    }
+    if (!le.entry) continue;
+    let lw: EntryWrite;
+    try {
+      lw = await writeEntry(t, cmd, { dryRun, requireEntry: true, signal: opts.signal });
+    } catch (err) {
+      if (err instanceof SetupCancelled) throw new SetupCancelled([...done(), ...legacyUpdated.map((f) => `${def.name}: ${f}`)]);
+      throw err;
+    }
+    warnings.push(...(lw.warnings ?? []));
+    if (lw.ok && lw.changed) legacyUpdated.push(t.file);
+    else if (!lw.ok) legacyFailed.push(lw.message ?? `Could not update ${t.file}.`);
   }
   const wantSkills = opts.skills !== false && def.skillsDir;
-  const skills = wantSkills ? await installSkillsInto(paths, def.skillsDir!(e), dryRun) : null;
+  let skills: SkillDirResult | null = null;
+  let skillError: string | undefined;
+  if (wantSkills) {
+    try {
+      skills = await installSkillSet(paths, def.skillsDir!(e), { set: opts.skillSet ?? "core", dryRun, signal: opts.signal });
+    } catch (err) {
+      if (err instanceof SetupCancelled) throw new SetupCancelled([...done(), ...legacyUpdated.map((f) => `${def.name}: ${f}`), ...err.completed]);
+      skillError = (err as Error).message;
+    }
+  }
+  const changed = Boolean(w.changed) || legacyUpdated.length > 0;
   const verb = dryRun
-    ? action === "unchanged" ? "is already connected" : `would ${action} ${SERVER_NAME} in ${file}`
-    : action === "unchanged" ? "was already connected" : `${action === "create" ? "created" : "updated"} ${file}`;
-  const skillText = skills ? ` ${dryRun ? "Would install" : "Installed"} ${skills.count} skills to ${skills.dir}.` : "";
+    ? w.action === "unchanged" ? "is already connected" : `would ${w.action} ${SERVER_NAME} in ${file}`
+    : w.action === "unchanged" ? "was already connected" : `${w.action === "create" ? "created" : "updated"} ${file}`;
+  const legacyText = legacyUpdated.length ? ` ${dryRun ? "Would also update" : "Also updated"} ${legacyUpdated.join(", ")}.` : "";
+  const failText = [...legacyFailed, ...(skillError ? [skillError] : [])].map((m) => ` ${m}`).join("");
+  const skillText = skills ? ` ${describeSkillDir(skills)}` : "";
+  if (skills?.warnings) warnings.push(...skills.warnings);
   return {
-    ...base, ok: true, action, changed, entry, skills,
-    ...(backupPath ? { backupPath } : {}),
-    message: `${def.name} ${verb}.${skillText}${!dryRun && changed ? ` ${def.restart}` : ""}`,
+    ...base, ok: !failText, action: w.action, changed, entry: w.entry, skills,
+    ...(w.backupPath ? { backupPath: w.backupPath } : {}),
+    ...(legacyUpdated.length ? { legacyUpdated } : {}),
+    ...(warnings.length ? { warnings: [...new Set(warnings)] } : {}),
+    message: `${def.name} ${verb}.${legacyText}${skillText}${failText}${!dryRun && changed ? ` ${def.restart}` : ""}${[...new Set(warnings)].map((m) => ` ${m}`).join("")}`,
   };
+}
+
+export async function connectClient(id: string, paths: Paths, opts: ConnectOptions = {}): Promise<ConnectClientResult> {
+  return connectOne(id, paths, opts);
 }
 
 /** Connect one client, every client (`all`) or only the ones found on this computer (`detected`). */
 export async function connectClients(target: string, paths: Paths, opts: ConnectOptions = {}): Promise<ConnectManyResult | ConnectClientResult> {
   if (target !== "all" && target !== "detected") return connectClient(target, paths, opts);
+  const e = clientEnv(paths, opts.env);
+  checkCancelled(opts.signal);
+  const launcher = await ensureLauncher(paths, { dryRun: opts.dryRun, platform: e.platform, signal: opts.signal });
   const statuses = await listClients(paths, opts.env);
   const ids = statuses.filter((s) => target === "all" || s.detected).map((s) => s.id);
   const results: Record<string, ConnectClientResult> = {};
-  for (const id of ids) results[id] = await connectClient(id, paths, opts);
-  const ok = Object.values(results).filter((r) => r.ok).length;
+  for (const id of ids) {
+    try {
+      results[id] = await connectClient(id, paths, { ...opts, launcher: false });
+    } catch (err) {
+      if (err instanceof SetupCancelled) {
+        throw new SetupCancelled([...launcherChange(launcher), ...Object.values(results).flatMap(changedText), ...err.completed]);
+      }
+      throw err;
+    }
+  }
+  const failed = Object.values(results).filter((r) => !r.ok);
+  const ok = ids.length - failed.length;
   return {
-    ok: ok > 0,
+    ok: failed.length === 0,
     target,
     dryRun: Boolean(opts.dryRun),
     results,
+    launcher,
+    genericEntry: genericEntry(paths, e.platform),
     message: ids.length
-      ? `${opts.dryRun ? "Checked" : "Connected"} ${ok} of ${ids.length} clients. Restart each app to load vibe-edit.`
-      : "No AI clients were found on this computer.",
+      ? `${opts.dryRun ? "Checked" : "Connected"} ${ok} of ${ids.length} clients.${failed.length ? ` Not connected: ${failed.map((r) => r.name ?? r.client).join(", ")}.` : ""} Restart each app to load vibe-edit.`
+      : "No AI clients were found on this computer. Add the generic entry below to your MCP client.",
+  };
+}
+
+export interface RepairResult {
+  ok: boolean;
+  dryRun: boolean;
+  launcher: LauncherResult;
+  /** Clients whose entries were rewritten (or would be, on a dry run). */
+  repaired: Record<string, ConnectClientResult>;
+  /** Clients whose entries already worked. */
+  current: string[];
+  /** Problems found before the repair, by client. */
+  found: Record<string, string>;
+  /** Config files that could not be read or parsed, by client. They were left as they are. */
+  errors: Record<string, string>;
+  genericEntry: string;
+  message: string;
+}
+
+/**
+ * Point every existing vibe-edit entry at the launcher and refresh the launcher itself. Fixes entries that name a
+ * Node binary that moved or was removed (a Homebrew Cellar folder after an upgrade, for example), entries that run
+ * another copy of Vibe Edit, and switched-off entries. Clients without an entry are left alone. `target` limits the
+ * repair to one client; `all` or `detected` (the default) covers every client.
+ */
+export async function repairClients(
+  paths: Paths,
+  opts: { dryRun?: boolean; env?: Partial<ClientEnv>; target?: string; signal?: AbortSignal } = {},
+): Promise<RepairResult> {
+  const dryRun = Boolean(opts.dryRun);
+  let only: ClientId | null = null;
+  if (opts.target && opts.target !== "all" && opts.target !== "detected") {
+    only = resolveClientId(opts.target);
+    if (!only) throw new Error(`Unknown client ${opts.target}. Use one of: ${CLIENT_IDS.join(", ")}, all.`);
+  }
+  const e = clientEnv(paths, opts.env);
+  checkCancelled(opts.signal);
+  const launcher = await ensureLauncher(paths, { dryRun, platform: e.platform, signal: opts.signal });
+  const before = (await listClients(paths, opts.env)).filter((s) => !only || s.id === only);
+  const repaired: Record<string, ConnectClientResult> = {};
+  const found: Record<string, string> = {};
+  const errors: Record<string, string> = {};
+  const current: string[] = [];
+  for (const s of before) {
+    if (s.configError) errors[s.id] = s.configError;
+    if (!s.configured) continue;
+    // A launcher that was just rewritten makes these entries current; they need no config change.
+    const onlyLauncher = Boolean(s.problem && /launcher/i.test(s.problem) && !s.problem.includes(": "));
+    if (s.current || onlyLauncher) {
+      current.push(s.id);
+      if (onlyLauncher) found[s.id] = s.problem!;
+      continue;
+    }
+    if (s.problem) found[s.id] = s.problem;
+    try {
+      repaired[s.id] = await connectOne(s.id, paths, { dryRun, skills: false, env: opts.env, launcher: false, requireEntry: true, signal: opts.signal });
+    } catch (err) {
+      if (err instanceof SetupCancelled) {
+        throw new SetupCancelled([...launcherChange(launcher), ...Object.values(repaired).flatMap(changedText), ...err.completed]);
+      }
+      throw err;
+    }
+  }
+  const failed = Object.values(repaired).filter((r) => !r.ok).length;
+  const n = Object.keys(repaired).length;
+  const unread = Object.keys(errors);
+  const launcherText = launcher.changed ? ` ${dryRun ? "Would refresh" : "Refreshed"} the launcher at ${launcher.path}.` : "";
+  const errorText = unread.length ? ` Could not read the config for ${unread.join(", ")}; fix or remove it, then repair again: ${Object.values(errors).join(" ")}` : "";
+  return {
+    ok: failed === 0 && !unread.length,
+    dryRun,
+    launcher,
+    repaired,
+    current,
+    found,
+    errors,
+    genericEntry: genericEntry(paths, e.platform),
+    message: n
+      ? `${dryRun ? "Would repair" : "Repaired"} ${n - failed} of ${n} client entries.${launcherText}${failed ? " See the messages above for the rest." : " Restart each app to load vibe-edit."}${errorText}`
+      : unread.length
+        ? `No entry was repaired.${launcherText}${errorText}`
+        : `Every vibe-edit entry already works.${launcherText}`,
   };
 }
 
@@ -514,22 +1150,118 @@ export function clientSkillsDir(id: ClientId, paths: Paths): string | null {
   return def?.skillsDir ? def.skillsDir(clientEnv(paths)) : null;
 }
 
+export interface SkillTargetDir {
+  /** Client id, or `agents` for the shared ~/.agents/skills folder. */
+  id: string;
+  name: string;
+  dir: string;
+}
+
+/**
+ * Skills folders to install into: one per detected client that has a skills folder, plus the shared
+ * ~/.agents/skills folder when ~/.agents exists. Falls back to ~/.agents/skills, which most clients read.
+ */
+export async function detectedSkillTargets(paths: Paths, overrides: Partial<ClientEnv> = {}): Promise<SkillTargetDir[]> {
+  const statuses = await listClients(paths, overrides);
+  const out: SkillTargetDir[] = [];
+  const add = (t: SkillTargetDir) => {
+    if (!out.some((o) => path.resolve(o.dir) === path.resolve(t.dir))) out.push(t);
+  };
+  for (const s of statuses) if (s.detected && s.skillsDir) add({ id: s.id, name: s.name, dir: s.skillsDir });
+  const shared = path.join(paths.userHome, ".agents", "skills");
+  if (existsSync(path.join(paths.userHome, ".agents"))) add({ id: "agents", name: "Shared agent skills", dir: shared });
+  if (!out.length) add({ id: "agents", name: "Shared agent skills", dir: shared });
+  return out;
+}
+
+export interface SkillsInstallResult {
+  ok: boolean;
+  target: string;
+  set: SkillSet;
+  dryRun: boolean;
+  results: Array<SkillDirResult & { id: string; name: string; error?: string }>;
+  installedCount: number;
+  paths: string[];
+  notes: string[];
+  message: string;
+}
+
+/**
+ * Install skills. target: `detected` (default) for every AI found here, `agents` for ~/.agents/skills, or one
+ * client id. set: `core` (default) or `all`.
+ */
+export async function installClientSkills(
+  paths: Paths,
+  opts: { target?: string; set?: SkillSet; dryRun?: boolean; env?: Partial<ClientEnv>; signal?: AbortSignal } = {},
+): Promise<SkillsInstallResult> {
+  const target = opts.target ?? "detected";
+  const set = opts.set ?? "core";
+  const dryRun = Boolean(opts.dryRun);
+  const notes: string[] = [];
+  let dirs: SkillTargetDir[];
+  if (target === "detected" || target === "all") dirs = await detectedSkillTargets(paths, opts.env);
+  else if (target === "agents") dirs = [{ id: "agents", name: "Shared agent skills", dir: path.join(paths.userHome, ".agents", "skills") }];
+  else {
+    const def = findDef(target);
+    if (!def) {
+      return { ok: false, target, set, dryRun, results: [], installedCount: 0, paths: [], notes,
+        message: `Unknown skills target ${target}. Use detected, agents or one of: ${CLIENT_IDS.join(", ")}.` };
+    }
+    if (!def.skillsDir) {
+      const e = clientEnv(paths, opts.env);
+      return { ok: false, target, set, dryRun, results: [], installedCount: 0, paths: [], notes: def.note ? [def.note(e, mcpCommand(paths, e.platform))] : [],
+        message: `${def.name} has no skills folder on disk.${def.note ? ` ${def.note(e, mcpCommand(paths, e.platform))}` : ""}` };
+    }
+    dirs = [{ id: def.id, name: def.name, dir: def.skillsDir(clientEnv(paths, opts.env)) }];
+  }
+  const backupStamp = stamp();
+  const results: SkillsInstallResult["results"] = [];
+  const failed: string[] = [];
+  for (const d of dirs) {
+    try {
+      results.push({ ...(await installSkillSet(paths, d.dir, { set, dryRun, backupStamp, signal: opts.signal })), id: d.id, name: d.name });
+    } catch (err) {
+      if (err instanceof SetupCancelled) {
+        const done = results.filter((r) => r.installed.length + r.updated.length)
+          .map((r) => `skills in ${r.dir}: ${[...r.installed, ...r.updated].join(", ")}`);
+        throw new SetupCancelled([...done, ...err.completed]);
+      }
+      failed.push((err as Error).message);
+    }
+  }
+  if (target === "detected" || target === "all") {
+    const desk = (await listClients(paths, opts.env)).find((c) => c.id === "claude-desktop" && c.detected);
+    if (desk?.note) notes.push(desk.note);
+  }
+  const count = results[0]?.skills.length ?? 0;
+  const backups = results.flatMap((r) => r.backups);
+  const failText = [...failed, ...results.flatMap((r) => r.warnings ?? [])].map((m) => ` ${m}`).join("");
+  return {
+    ok: results.length > 0 && count > 0 && !failed.length,
+    target, set, dryRun, results,
+    installedCount: count,
+    paths: results.map((r) => r.dir),
+    notes,
+    message: count
+      ? `${dryRun ? "Would install" : "Installed"} ${count} ${set === "core" ? "core " : ""}Vibe Edit skills in ${results.length} folder${results.length === 1 ? "" : "s"}: ${results.map((r) => r.dir).join(", ")}.${backups.length ? ` Edited copies were saved to ${path.dirname(path.dirname(backups[0]))}.` : ""}${set === "core" ? " Every skill: vibe-edit install-skills all." : ""}${failText}`
+      : failed.length ? `No skills were installed.${failText}` : "No bundled skills found in skills/.",
+  };
+}
+
 // ------------------------------------------------------------------------------- setup prompt
 
-/** One prompt any AI with a terminal can run to set Vibe Edit up end to end. */
+/** The five-minute path as one prompt any AI with a terminal can run. */
 export function setupPrompt(paths: Paths): string {
-  const cli = `node "${paths.cliPath}"`;
+  const cli = existsSync(launcherPath(paths)) ? `"${launcherPath(paths)}"` : `node "${paths.cliPath}"`;
   return [
-    "Set up Vibe Edit on this computer so you can edit video with it. Work step by step and show me each command before you run anything that installs software.",
+    "Set up Vibe Edit on this computer so you can edit video with it. Tell me each step in plain words and stop if something needs my approval.",
     "",
-    `1. Run \`${cli} doctor\` and read the report. It lists every tool with its status, version and what it unlocks.`,
-    `2. Install the recommended core set. First preview it with \`${cli} setup recommended\` (a dry run that changes nothing). Show me the commands. After I agree, run \`${cli} setup recommended --confirm\`.`,
-    "3. For anything else I need (speech, motion, 3D, sources), preview with `setup <tool-id>`, then run it with `--confirm` after I agree. If the result says needsUser, give me the exact command to run myself; do not retry with sudo.",
-    "4. Large apps (Blender, DaVinci Resolve, CUDA) come from their official download pages. Give me the link and the verification step instead of installing them.",
-    `5. Connect yourself: run \`${cli} connect <client> --dry-run\` for the AI app you are running in, show me the change, then run it without --dry-run. Clients: ${CLIENT_IDS.join(", ")}.`,
-    `6. Check a starter renders: \`${cli} scaffold html --out ./vibe-starter-html --render\`. It should produce a 3 second test plate.`,
-    `7. Run \`${cli} doctor\` again and summarize what is ready, what is missing, and anything I must do by hand.`,
+    `1. Install. Run \`${cli} setup\`. It is a dry run that lists what it would install (a full FFmpeg, a managed Python, the speech model), which AI apps it would connect and the core skills. Show me the list. After I agree, run \`${cli} setup --confirm\`. Everything it installs is free. If a step says needsUser, give me the exact command to run myself; do not retry with sudo.`,
+    `2. Connect this AI. Setup writes the MCP entry and installs the core skills for every AI app it finds. If this app was not found, run \`${cli} setup-mcp --client <id>\` with one of: ${CLIENT_IDS.join(", ")}. Any other MCP client takes the generic entry that \`${cli} setup-mcp\` prints.`,
+    `3. Dry run. Setup ends with a first cut on the sample project. If it was skipped, run \`${cli} sample\` and then \`${cli} cut <project-id>\`, and tell me what the cut removed.`,
+    `4. First real job. Ask me for one of my recordings (a full path). Create a project with \`${cli} new <file>\` and run the first cut. If macOS says it cannot read the file, tell me the one setting to turn on.`,
     "",
+    `Check anytime with \`${cli} doctor\`. It names the one fix when something is missing. If the vibe-edit tools stop loading after a Node update, run \`${cli} setup-mcp --repair\`.`,
     "Rules: no paid APIs and no API keys. Never paste passwords. Never edit other MCP servers in my config files.",
   ].join("\n");
 }

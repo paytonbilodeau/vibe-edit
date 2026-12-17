@@ -1,15 +1,96 @@
 ---
 name: vibe-edit-final-review
-description: Final pass before export in Vibe Edit. Checks joins, endings, pauses, levels, color and captions, and fixes what a viewer would notice.
+description: The check before you call a Vibe Edit video done. Twelve lines (joins, takes, breaths, opening, ending, captions, safe zones, framing, motion, audio, picture and file, length), each run with the tool that measures it, then reported as checked, fixed or not checked, with what a person still has to watch or hear.
 ---
 
 # Vibe Edit: Final Review
 
-Trigger: `/final-review`. Run before every export.
+Run this on the final file before you hand it over, and again after any change to it. Every recipe skill ends here.
 
-1. **Cut**: `vibe_review_cut`. Fix every `fix` item (joins inside speech, repeats across a join). Play every `check` item (mid-sentence ending, dropped final line, tiny pieces). Note `info` items (long kept pauses) and keep them only when the pause is intentional.
-2. **Joins by ear**: `vibe_extract_audio_clip` around the three joins with the least air. Listen for clipped consonants and doubled breaths.
-3. **Levels**: `vibe_analyze_loudness` on the master. Long-form targets about -14 LUFS integrated with true peak under -1 dBTP unless the platform says otherwise.
-4. **Picture**: `vibe_contact_sheet` across the edit. Look for flash frames, jump cuts on the same framing (add a punch-in with `vibe_reframe_punch_in`) and color shifts between shots (`vibe_match_color`).
-5. **Captions**: if burned in, sample frames at the start, middle and end and check safe zones.
-6. **QA**: `vibe_run_qa` on the final file. Only then `vibe_export_deliverable`.
+Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`; `vibe_list_tools { name }` shows their inputs.
+
+## How to report
+
+Report every line, in order, with one of three results:
+
+- **checked:** a tool or a look at the frames confirmed it, and nothing needed changing.
+- **fixed:** something was wrong; say what you changed and that you checked it again.
+- **not checked:** no tool covers it and you could not see or hear it, or it does not apply. Say why.
+
+Tools measure; they do not watch or listen. End the report with the parts a person still has to watch or hear, with times. Never report a line as checked because the transcript reads well.
+
+## The twelve lines
+
+### 1. Joins
+- `vibe_review_cut { projectId }`: zero `tail_contact` and `head_contact` items. Play every `connected_cut` item.
+- `vibe_call` with `vibe_audit_joins { projectId }` for the level at each edge.
+- Join numbers: `vibe_get_project { projectId, include: ["cutRanges"] }` returns `joinMetrics`. On camera, the median (`medianSec`) sits near 0.05 s and `over010Count` is 0 unless a pause is a chosen beat.
+- Fix by moving the cut (`vibe_cut_span` with `snap: "words"`, or `vibe_call` with `vibe_toggle_cut_range`), never by reading the transcript. QA fails while any cut starts or ends inside sound.
+- Person: listen across the joins with the least air (`vibe_call` with `vibe_extract_audio_clip { projectId, startSec, endSec }`).
+
+### 2. Takes
+- `vibe_review_cut`: no open `proposal`, `repeat_across_join` or `dangling_line` item the user has not decided.
+- `vibe_call` with `vibe_check_repeats { projectId }`: no repeated phrase and no stray short clip left.
+- Read the kept text once (`vibe_get_transcript { projectId }`). Look for any 3-word phrase said twice within about 10 s, and any piece under 0.5 s with no word in it.
+- Person: listen for a half-said word that no transcript shows.
+
+### 3. Breaths and noises
+- A short has no inhale between phrases; a long video has most of them gone. A breath that sets up a new thought may stay.
+- Clicks, lip smacks and throat clears in the gaps are gone.
+- Any sound the user asked to keep is still in the cut (`vibe_get_project { projectId, include: ["cutRanges"] }`).
+- Person: this line is mostly listening. `vibe_call` with `vibe_sound_picture { projectId, atSec }` shows the level around a moment.
+
+### 4. Opening
+- The first frame carries the first word of the hook with its full start. No blank frame and no leading "So" or "And" fragment.
+- `vibe_call` with `vibe_extract_frame { projectId, atSec: 0 }`, and the first words from `vibe_get_transcript { projectId, startSec: 0, endSec: 4 }`.
+- QA reports a blank first frame in `blankFirstFrames`.
+- The hook line the user chose is still there.
+
+### 5. Ending
+- `vibe_review_cut`: no `final_line_removed` or `ends_mid_sentence` item.
+- The last word completes the point and nothing runs into the next sentence. On camera, the mouth closes before the cut. Check with `vibe_call` and `vibe_sound_picture` on the last second.
+- The close tells the viewer what to do next, or ends clean. It does not end on an ask to follow or comment unless the user wants that.
+
+### 6. Captions
+- Before captions: `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, split words and missing periods. Fix them with `vibe_fix_transcript`.
+- Timing: the final `vibe_render_plan` checks caption words against the voice. It passes when the median offset is within 0.05 s and at most 5% of words are more than 0.10 s off. A failed check fails QA and names the fix.
+- 9:16: one line of 1 to 4 words at a time, no word alone on a line, captions on for the whole short.
+- Words match what was said. No caption sits over the face.
+- Person: watch a few captions at full speed.
+
+### 7. Safe zones
+- On a 9:16 render from `vibe_render_plan { mode: "final" }`, QA measures every caption and title box against the all-apps safe zone. `safeZonesChecked: true` and an empty `safeZoneViolations` pass. `vibe_run_qa` on its own has no text layout, so it reports safe zones as not checked.
+- When `safeZonesChecked` is false (for example a one-shot `vibe_burn_captions` render, or a graphic with no measured box), look at frames of the actual render with `vibe_call` and `vibe_extract_frame`, and report the line as not checked if you could not see every text layer.
+- Text stays centered. Picture may run under the platform controls; text may not.
+
+### 8. Framing
+- On a reframed short, no sideways jump at a cut: `vibe_call` with `vibe_contact_sheet { projectId, mode: "scene" }`.
+- Eye height holds through every push, hold and return: frames before and after each punch-in (`vibe_call` with `vibe_extract_frame`). `vibe_call` with `vibe_detect_faces` gives the eye line.
+- Punch-ins sit on existing cuts or strong lines, never inside a word.
+
+### 9. Motion and graphics
+- `vibe_call` with `vibe_plan_validate { projectId, mixId }`: no edit anchored to removed words, no overlap, nothing offscreen, no missing file.
+- Each graphic settles before the next change. Full-frame wipes stay rare (about one a minute at most). Marks stay off the face. Arrows have two equal barbs.
+- Every number on screen was said in the video or comes from a source.
+- Person: watch every graphic once at full speed.
+
+### 10. Audio
+- `vibe_run_qa { projectId }` reports `audioMetrics`: -16 LUFS integrated (QA allows 1 LU), true peak at or below -1 dBTP, measured on the encoded file. If the user set another `targetLufs`, QA uses that.
+- `channels` is 1 for single-mic speech.
+- Music and effects sit about 27 LU under the voice: a `music` or `sfx` edit with no `gainDb` gets that level.
+- The voice was mastered once, by `vibe_lock_cut_and_master`, and never again.
+- `vibe_call` with `vibe_analyze_loudness { projectId, versionId }` gives the loudest and quietest moments to listen to.
+
+### 11. Picture and file
+- `vibe_run_qa`: no flash frames, no blank picture, sound and picture within one frame (`lipSyncMaxDriftFrames`).
+- Frame rate and size match the source unless the user asked for another format. Compare `vibe_get_project` with the version in `vibe_call` and `vibe_list_versions`.
+- The file plays from start to end. Listen to the first and last 4 seconds of the exported file.
+
+### 12. Length
+- As short as the idea allows. Every hold over 2 s has a reason: an action, a result or reading time. `vibe_review_cut` lists kept pauses as `long_pause_kept`.
+- Nothing was removed that a later line depends on.
+- For a target length, `vibe_call` with `vibe_fit_length { projectId, targetSec }` previews which whole sentences to drop.
+
+## Then export
+
+Only when every line is checked or fixed, or the user accepts what is not checked: `vibe_export_deliverable { projectId, format: "mp4" }`. If QA still flags something, say what it flagged; an export that finished is not an approval.

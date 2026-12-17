@@ -11,7 +11,7 @@ import { resolvePaths, type Paths } from "../paths.js";
 import { detectAgents, extractJson, runAgent, subscriptionEnv } from "../runners.js";
 import { startServer } from "../server.js";
 import { timelineRate } from "../media.js";
-import { applyRangePatch, planBeatsFor } from "../workflows.js";
+import { applyRangePatch, beatHeadline, beatPlanSummary, planBeatsFor } from "../workflows.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none"; // engine runs acoustic-only in tests
 
@@ -340,6 +340,21 @@ describe("library, styles and sfx", () => {
     assert.equal(beats[1].props.text, "40%");
     assert.equal(beats[2].templateSlug, null, "third animation in a row breaks maxConsecutiveAnimations=2");
     assert.equal(beats[3].templateSlug, "step-a");
+    assert.equal(beats[0].props.text, "Stop editing");
+    const test60 = planBeatsFor({ ...p, words: [...p.words, { word: "Later.", start: 75, end: 75.5 }] } as ProjectState,
+      [tpl("hook-a", "hook")], style, true);
+    assert.equal(test60.length, 4, "the 60 second test stops at one minute");
+    assert.match(beatPlanSummary(test60, 120, true).note ?? "", /first 60 seconds of 120/);
+    assert.equal(beatPlanSummary(test60, 50, true).note, undefined);
+    assert.equal(beatPlanSummary(beats, 120, false).plannedUntilSec, 120);
+  });
+
+  test("beat titles read as a line, not a cut-off phrase", () => {
+    assert.equal(beatHeadline("If you're trying to get more views on your videos"), "If you're trying to get more views...");
+    assert.equal(beatHeadline("So the real problem, as I see it, is pacing."), "The real problem...");
+    assert.equal(beatHeadline("Stop editing."), "Stop editing");
+    assert.equal(beatHeadline("And this changes everything for small channels"), "This changes everything for small channels");
+    assert.equal(beatHeadline("You need to stop doing the thing that is slowing you down"), "You need to stop doing the thing...");
   });
 });
 

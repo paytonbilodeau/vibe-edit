@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { MotionBeat, MotionTemplate } from "@vibe-edit/shared";
-import { api, useStudio, timecode, editable } from "./studio";
+import { api, useStudio, timecode } from "./studio";
+import { ignoreShortcut } from "./keys";
+import { categoryLabel } from "./format";
 import { Choices, Sheet } from "./components";
 import { PreviewCard } from "./PreviewCard";
 type Sound = {
@@ -15,11 +17,24 @@ const shots: Record<MotionBeat["shotType"], string> = {
   a_roll: "A-roll",
   split: "Split",
   full_graphic: "Full graphic",
-  pip_loom: "Loom PiP",
+  pip_loom: "Picture in picture",
   screen_zoom: "Screen zoom",
   text_behind: "Text behind",
 };
-export function Library() {
+interface BeatPlanResult {
+  beats?: number;
+  graphicBeats?: number;
+  plannedUntilSec?: number;
+  note?: string;
+}
+interface MotionDraftResult {
+  versionId?: string;
+  beats?: number;
+  message?: string;
+}
+
+/** Library and beats. `watch` opens the player on the active version. */
+export function Library({ watch }: { watch?: () => void } = {}) {
   const {
     project: p,
     run,
@@ -28,7 +43,12 @@ export function Library() {
     endpoint,
     busy,
     setError,
+    job,
   } = useStudio();
+  const done = job?.projectId === p?.id && job?.status === "succeeded" ? job : undefined;
+  const planned = done?.kind === "plan_beats" ? (done.result as BeatPlanResult | undefined) : undefined;
+  const draft = done?.kind === "render_motion" ? (done.result as MotionDraftResult | undefined) : undefined;
+  const draftVersion = draft?.versionId ? p?.versions.find((v) => v.id === draft.versionId) : undefined;
   const [templates, setTemplates] = useState<MotionTemplate[]>([]),
     [category, setCategory] = useState("All"),
     [aspect, setAspect] = useState("16:9"),
@@ -87,7 +107,7 @@ export function Library() {
                 aria-pressed={category === c}
                 onClick={() => setCategory(c)}
               >
-                {c}
+                {c === "All" ? c : categoryLabel(c)}
               </button>
             ))}
           </div>
@@ -100,7 +120,7 @@ export function Library() {
                   <div className="inset">
                     <div className="between">
                       <h3>{t.name}</h3>
-                      <small className="tag">{t.category}</small>
+                      <small className="tag">{categoryLabel(t.category)}</small>
                     </div>
                     <p>{t.whenToUse}</p>
                     <div className="segments">
@@ -171,6 +191,22 @@ export function Library() {
             <p className="inset">
               Lock the cut, then generate a plan from the transcript.
             </p>
+          )}
+          {planned && planned.beats !== undefined && (
+            <p className="inset job-note" role="status">
+              {planned.beats} beat{planned.beats === 1 ? "" : "s"} planned, {planned.graphicBeats ?? 0} with a graphic.
+              {planned.note ? " " + planned.note : ""}
+            </p>
+          )}
+          {draft?.message && (
+            <div className="inset job-note draft-ready" role="status">
+              <span>{draft.message}</span>
+              {draftVersion && draftVersion.id === p?.activeVersionId && watch && (
+                <button type="button" className="primary" onClick={watch}>
+                  Watch {draftVersion.id}
+                </button>
+              )}
+            </div>
           )}
           {p?.beats.map((b) => {
             consecutive =
@@ -328,15 +364,7 @@ function SoundAudition() {
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (
-        editable(e.target) ||
-        !sound ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        e.repeat
-      )
-        return;
+      if (!sound || e.repeat || ignoreShortcut(e)) return;
       if (e.key === " " || e.key.toLowerCase() === "v") {
         e.preventDefault();
         void run(() => listen(e.key !== " "));

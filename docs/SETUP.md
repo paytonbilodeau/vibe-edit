@@ -2,14 +2,44 @@
 
 Vibe Edit checks, installs and connects everything an AI needs to edit video on your computer. The same setup runs from Studio (**Setup** drawer), the CLI and MCP, and all three share one engine (`engine/setup_tools.py`).
 
+## Five minutes
+
+1. **Install.** Run the installer (or the desktop app):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.sh | sh
+   ```
+   It stops with the exact command to run when Git, Node.js 22.6 or newer, Python 3.10 or newer, FFmpeg or ffprobe is missing. Python 3.10 is only needed to start; setup builds its own Python 3.12 or 3.11 environment. On Windows run this in PowerShell:
+   ```powershell
+   irm https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.ps1 | iex
+   ```
+2. **Set up and connect your AI.** One command does the rest:
+   ```bash
+   vibe-edit setup            # shows the plan and asks before it changes anything
+   vibe-edit setup --confirm  # the same without the question
+   ```
+   It installs the free core set (an FFmpeg that can draw captions and titles, a managed Python 3.12 or 3.11, and the speech model for this computer), connects every AI app it finds, installs the core skills, and runs a first cut on the sample video. Installs show one progress number.
+3. **Dry run.** The last step of setup is that first cut on the sample. It proves FFmpeg, Python and speech work together.
+4. **First real job.** Ask your AI to edit one of your recordings.
+
+`vibe-edit setup-prompt` prints these steps as a prompt for any AI that has a terminal.
+
 ```bash
-vibe-edit doctor                  # readable report: status, version, what each tool unlocks
+vibe-edit doctor                  # status, version and what each tool is for; names the one fix when not ready
 vibe-edit doctor --json           # the complete report for scripts and agents
-vibe-edit setup recommended       # dry run: shows the commands, changes nothing
-vibe-edit setup recommended --confirm
-vibe-edit connect detected --dry-run
-vibe-edit connect detected
+vibe-edit setup recommended       # dry run of the core set only
+vibe-edit setup-mcp               # connect every AI app found here, and print a generic MCP entry
+vibe-edit setup-mcp --repair      # fix AI app entries that stopped starting (for example after a Node update)
+vibe-edit install-skills          # core skills into every AI app found here; add `all` for every skill
 ```
+
+### Ready means ready
+
+`doctor` says **Ready to edit** only when both of these hold:
+
+- **A speech model is installed.** MLX Whisper on Apple Silicon Macs, faster-whisper everywhere else. Without one the cut is sound only: no words, retakes, fillers or captions. The doctor says **Sound only** and names the install command.
+- **FFmpeg can draw captions and titles.** It needs the `ass`, `subtitles` and `drawtext` filters. Plain Homebrew `ffmpeg` has none of them; `ffmpeg-full` does. When a capable FFmpeg is already on the computer, setup pins that one instead of installing another.
+
+When something is missing the doctor prints one line with the problem and one `Fix:` line with the command.
 
 ## Install safety
 
@@ -18,6 +48,8 @@ vibe-edit connect detected
 - **Progress and verification.** Each step streams its output into the job log. After the last step the tool is detected again, and the result says whether it is now ready.
 - **Large apps.** Blender, DaVinci Resolve and the CUDA Toolkit return the official download link and a verification step. To use a package manager instead, pass `--method package_manager` (CLI), click **Use brew** (or winget, apt, snap) in Studio, or pass `method: "package_manager"` with `confirm: true` (MCP).
 - **No paid APIs and no API keys.** Every tool here is free and runs locally.
+- **Your own Python stays untouched.** Setup never installs into an activated virtual environment. It builds its own environment (below), and says so when it sees yours. Set `VIBE_EDIT_PYTHON` only when you want the engine to use a Python you manage.
+- **One at a time.** Starting an install that is already running returns the running job instead of starting a second one. Installs run in the background, so the rest of Vibe Edit stays usable.
 
 ### Package managers
 
@@ -35,7 +67,7 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 
 ### Core
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `ffmpeg` | Every cut, master, grade and export. | brew `ffmpeg`, winget `Gyan.FFmpeg`, apt `ffmpeg` |
 | `ffprobe` | Durations, frame rates and streams, so cuts land on exact frames. | ships with FFmpeg |
@@ -44,7 +76,15 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 | `python-env` | A private Python for the engine, so speech and vision packages install without admin rights. | `python3 -m venv` (see below) |
 | `hw-encoders` | Faster H.264 and HEVC encodes. | detected, not installed |
 
-The recommended core set is `ffmpeg`, `node` and `python-env`. `setup recommended` installs whatever of those is missing.
+The recommended core set is `ffmpeg`, `node`, `python-env` and the speech model for this computer (`mlx-whisper` on Apple Silicon Macs, `faster-whisper` elsewhere). `setup recommended` installs whatever of those is missing; `setup` does that and the rest of the five-minute path.
+
+### One FFmpeg for everything
+
+After an FFmpeg install, or when setup finds a capable FFmpeg elsewhere on the computer, it records that binary and its ffprobe in `<app data>/toolchain.json` (the app data folder is listed under the managed Python environment below). The CLI, Studio, the MCP server and the desktop app read this file when they start, so the doctor, the app and every job use the same FFmpeg even when an app was opened from the Dock with a shorter PATH. `VIBE_FFMPEG` and `VIBE_FFPROBE` still win when you set them. To pin a build yourself:
+
+```bash
+python3 -m engine.setup_tools pin-ffmpeg /path/to/ffmpeg   # refuses a build without the caption filters
+```
 
 ### Hardware encoders
 
@@ -61,7 +101,7 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 
 ### Speech and audio
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `mlx-whisper` | Fast local transcription on Apple Silicon. The cut engine tries it first. | pip `mlx-whisper` (macOS arm64 only) |
 | `faster-whisper` | Local transcription on any CPU or NVIDIA GPU. | pip `faster-whisper` |
@@ -74,7 +114,7 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 
 ### Motion and 3D
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `hyperframes` | Deterministic HTML and GSAP videos, and the HyperFrames starter. Needs Node.js 22.19 or newer. | npm `hyperframes` |
 | `remotion` | React motion graphics rendered to ProRes 4444 alpha. The Remotion starter installs its own copy. | npm `@remotion/cli` |
@@ -92,7 +132,7 @@ Agent skills for these tools are listed with each row:
 
 ### Framing and sources
 
-| Tool | What it unlocks | Install |
+| Tool | What it does | Install |
 | --- | --- | --- |
 | `opencv` | Face detection that keeps eyes on the third line in punch-ins and 9:16 crops. | pip `opencv-python-headless` |
 | `mediapipe` | Face and pose landmarks for tracking reframes and gesture-timed graphics. | pip `mediapipe` |
@@ -132,7 +172,8 @@ Speech and vision packages go into a private virtual environment, never into the
 | Windows | `%LOCALAPPDATA%\com.vibeeditors.vibeedit\python-env` |
 | Linux | `${XDG_DATA_HOME:-~/.local/share}/com.vibeeditors.vibeedit/python-env` |
 
-- `vibe-edit setup python-env --confirm` creates it with `python3 -m venv` and upgrades pip.
+- `vibe-edit setup python-env --confirm` creates it with Python 3.12 or 3.11 and upgrades pip. Setup looks for those versions first (Homebrew, python.org, the `py` launcher on Windows) because speech packages often have no wheels yet for the newest Python. When only a newer Python is installed, the plan installs 3.12 first.
+- `vibe-edit setup python-env --confirm --rebuild` recreates the environment from scratch. Use it when the doctor says the environment did not start, which happens when the Python it was built from was removed or upgraded.
 - pip installs (`setup faster-whisper --confirm` and others) create it first when it is missing.
 - The engine runs with the first of: `VIBE_EDIT_PYTHON`, the managed environment, `python3` on your PATH. After the environment is created, the running server switches to it.
 - Overrides: `VIBE_EDIT_APP_DATA` moves the whole app data folder; `VIBE_EDIT_PYTHON_ENV` points at a different environment.
@@ -146,55 +187,105 @@ If Playwright's own Chromium is missing but Chrome or Chromium is installed, ren
 
 ## Connect your AI
 
-`vibe-edit connect <client>` adds a `vibe-edit` MCP server to the client's own config file in that client's documented format, then copies the bundled skills into the client's skills folder.
+`vibe-edit setup-mcp` adds a `vibe-edit` MCP server to every AI app found on this computer, in the config file and format each app's documentation gives today, then installs the core skills into each app's skills folder. `--client <id>` connects one app, `--dry-run` shows the change without writing, and `--all-skills` installs every skill. `vibe-edit connect <client|all|detected>` does the same for a chosen target.
 
-| Client id | Config file | Entry |
-| --- | --- | --- |
-| `claude` (Claude Code) | `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) | `mcpServers.vibe-edit`, `type: "stdio"` |
-| `claude-desktop` | macOS `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows `%APPDATA%\Claude\claude_desktop_config.json` (or the Store app's package folder), Linux `~/.config/Claude/claude_desktop_config.json` | `mcpServers.vibe-edit` |
-| `codex` | `~/.codex/config.toml` (or `$CODEX_HOME`) | `[mcp_servers.vibe-edit]` |
-| `antigravity` | `~/.gemini/config/mcp_config.json` | `mcpServers.vibe-edit` |
-| `gemini` (Gemini CLI) | `~/.gemini/settings.json` | `mcpServers.vibe-edit` |
-| `cursor` | `~/.cursor/mcp.json` | `mcpServers.vibe-edit`, `type: "stdio"` |
-| `opencode` | `~/.config/opencode/opencode.json` or `opencode.jsonc` | `mcp.vibe-edit`, `type: "local"`, `command: [...]` |
-| `grok` (Grok Build) | `~/.grok/config.toml` (or `$GROK_HOME`) | `[mcp_servers.vibe-edit]`, `enabled = true` |
-| `vscode` | the VS Code user folder's `mcp.json` | `servers.vibe-edit`, `type: "stdio"` |
-| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | `mcpServers.vibe-edit` |
-| `zed` | `~/.config/zed/settings.json` (Windows `%APPDATA%\Zed\settings.json`) | `context_servers.vibe-edit` |
+### The launcher
 
-The server command is the Node binary running Vibe Edit plus `packages/server/dist/cli.js mcp`. `vibe-edit clients` shows every client, whether it is installed, the config path and whether `vibe-edit` is connected and current.
+Every entry runs the same small launcher instead of naming a Node binary:
+
+```json
+{ "mcpServers": { "vibe-edit": { "command": "<Vibe Edit home>/bin/vibe-edit", "args": ["mcp"] } } }
+```
+
+The Vibe Edit home is `~/Library/Application Support/Vibe Edit` on macOS, `%LOCALAPPDATA%\Vibe Edit` on Windows and `~/.local/share/vibe-edit` on Linux (`VIBE_EDIT_HOME` moves it). On Windows the entry is `cmd /d /c <home>\bin\vibe-edit.cmd mcp`.
+
+The launcher looks for Node.js 22.6 or newer each time it starts: `VIBE_EDIT_NODE` if set, then the stable Homebrew links (`/opt/homebrew/bin/node`, `/usr/local/bin/node`), then `node` on PATH, then Volta, asdf, mise, fnm and nvm, then `/usr/bin/node`. A version that is too old is skipped. An entry that named a versioned folder such as a Homebrew Cellar path broke as soon as Node was upgraded; the launcher does not. `vibe-edit launcher` writes or refreshes it, and the installer and setup do that for you.
+
+Any MCP client that is not listed below takes the same generic entry. `setup-mcp` prints it with the real path.
+
+### Repair
+
+`vibe-edit doctor` marks an AI app entry that will not start with `!!`, says why (for example, the Node binary it runs no longer exists), and prints `Repair: vibe-edit setup-mcp --repair`. Repair refreshes the launcher and rewrites every existing `vibe-edit` entry that is not current, in every app's config, including the older locations below. It backs each file up first, keeps your other servers and any keys you added to the entry, and leaves apps with no `vibe-edit` entry alone. A config file it cannot read or parse is reported and left as it was, and a Codex entry written inline or with dotted keys is reported instead of rewritten. Use `--dry-run` to see the list first, and `--client <id>` to repair one app only. MCP: `vibe_connect_agent { repair: true, target: "cursor" }`. HTTP: `POST /api/setup/clients/repair` with `{ "target": "cursor" }`.
+
+### Where each app keeps its config
+
+Checked against each app's documentation on December 16, 2026.
+
+| Client id | Config file | Entry | Docs |
+| --- | --- | --- | --- |
+| `claude` (Claude Code) | `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) | `mcpServers.vibe-edit`, `type: "stdio"` | code.claude.com/docs/en/mcp |
+| `claude-desktop` | macOS `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows `%APPDATA%\Claude\claude_desktop_config.json` (or the Store app's package folder), Linux `~/.config/Claude/claude_desktop_config.json` | `mcpServers.vibe-edit` | modelcontextprotocol.io/docs/develop/connect-local-servers |
+| `codex` | `~/.codex/config.toml` (or `$CODEX_HOME`) | `[mcp_servers.vibe-edit]` | developers.openai.com/codex/mcp |
+| `cursor` | `~/.cursor/mcp.json` | `mcpServers.vibe-edit`, `type: "stdio"` | cursor.com/docs/context/mcp |
+| `vscode` (VS Code with Copilot) | `~/.copilot/mcp-config.json` (or `$COPILOT_HOME`) | `mcpServers.vibe-edit` | code.visualstudio.com/docs/agents/reference/mcp-configuration |
+| `antigravity` | `~/.gemini/config/mcp_config.json` | `mcpServers.vibe-edit` | antigravity.google/docs/mcp |
+| `grok` (Grok Build) | `~/.grok/config.toml` (or `$GROK_HOME`) | `[mcp_servers.vibe-edit]`; switch servers on and off with `/mcps` | docs.grok.com/build/features/mcp-servers |
+| `windsurf` (Devin Desktop, formerly Windsurf) | `~/.config/devin/mcp_config.json` (Windows `%APPDATA%\devin\mcp_config.json`) | `mcpServers.vibe-edit` | docs.devin.ai/desktop/cascade/mcp |
+| `gemini` (Gemini CLI) | `~/.gemini/settings.json` | `mcpServers.vibe-edit` | geminicli.com/docs/tools/mcp-server |
+| `opencode` | `~/.config/opencode/opencode.json` or `opencode.jsonc` | `mcp.vibe-edit` (or `mcp.servers.vibe-edit`), `type: "local"`, `command: [...]` | opencode.ai/docs/mcp-servers |
+| `zed` | `~/.config/zed/settings.json` (Windows `%APPDATA%\Zed\settings.json`) | `context_servers.vibe-edit` | zed.dev/docs/ai/mcp |
+
+Older locations, updated only when they already hold a `vibe-edit` entry:
+
+- VS Code's editor file, the user folder's `mcp.json` with `servers.vibe-edit` and `type: "stdio"`. If your VS Code still reads only that file, run **MCP: Open User Configuration** and add the entry the result prints.
+- Windsurf's `~/.codeium/windsurf/mcp_config.json`. If vibe-edit does not appear in an older Windsurf build, add the same entry there.
+
+`vibe-edit clients` shows every client, whether it is installed, the config path and whether `vibe-edit` is connected and current. Aliases: `claude-code`, `copilot`, `vs-code`, `devin`, `devin-desktop`, `grok-build`.
 
 How writes work:
 
 - **Idempotent.** A second run with the same entry changes nothing and makes no backup.
 - **Backed up.** Before any change the old file is copied to `<file>.vibe-edit-backup-YYYYMMDD-HHMMSS`.
 - **Other servers are never touched.** Only the `vibe-edit` entry is added or updated. Env vars and extra keys you added to it are kept, and `disabled` is cleared.
-- **Comments survive.** JSONC files (VS Code, Zed, OpenCode) are edited in place, so comments and formatting stay. TOML tables keep their sub-tables.
+- **Comments survive.** JSONC files (VS Code's editor file, Zed, OpenCode) are edited in place, so comments and formatting stay. TOML tables keep their other keys and sub-tables.
 - **Safe writes.** Files are written atomically, keep their permissions, and follow symlinks. New files are created readable by you only.
 - **Dry run.** `--dry-run` (CLI), `dryRun: true` (MCP) or the first click in Studio shows the entry and the target file without writing.
 - **Restart.** Each result says how to reload the client (for example, start a new Claude Code session and run `/mcp`).
 
-### Skills folders
+### Skills
 
-`connect` copies the bundled skills unless you pass `--no-skills`. `vibe-edit install-skills <target>` does only that step.
+Setup and `setup-mcp` install the **core skills**, the six that cover one full edit:
+
+| Skill | Covers |
+| --- | --- |
+| `vibe-edit` | The whole pipeline: first cut, review, master, colour, export |
+| `vibe-edit-dialogue-pass` | Retakes, fillers and pacing in talking footage |
+| `vibe-edit-audio-cleanup` | Noise, levels and loudness for the voice |
+| `vibe-edit-captions` | Captions from the transcript, styled and burned in |
+| `vibe-edit-feedback` | Turning review notes into edits |
+| `vibe-edit-final-review` | The check before export |
+
+`vibe-edit install-skills` installs the core set into every AI app found here that has a skills folder, plus `~/.agents/skills` when `~/.agents` exists (the shared folder most apps read; it is also the fallback). `vibe-edit install-skills all` installs every bundled skill. `--target <client|agents>` picks one folder and `--dry-run` shows the plan. A skill copy someone edited is moved to `<Vibe Edit home>/backups/skills/<time>/` before it is replaced.
 
 | Target | Folder |
 | --- | --- |
 | `claude` | `~/.claude/skills` |
 | `agents`, `codex` | `~/.agents/skills` |
-| `antigravity` | `~/.gemini/config/skills` |
-| `gemini` | `~/.gemini/skills` |
 | `cursor` | `~/.cursor/skills` |
-| `opencode` | `~/.config/opencode/skills` |
-| `grok` | `~/.grok/skills` |
 | `vscode` | `~/.copilot/skills` |
-| `windsurf` | `~/.codeium/windsurf/skills` |
+| `antigravity` | `~/.gemini/config/skills` |
+| `grok` | `~/.grok/skills` |
+| `windsurf` | `~/.config/devin/skills` |
+| `gemini` | `~/.gemini/skills` |
+| `opencode` | `~/.config/opencode/skills` |
 
-Claude Desktop and Zed have no skills folder. Load skills there with the MCP tools `vibe_list_skills` and `vibe_get_skill`.
+Claude Desktop loads skills as uploads: zip a folder from `skills/` and add it in **Customize > Skills**. Zed has no skills folder. In both, the MCP tools `vibe_list_skills` and `vibe_get_skill` load any skill.
 
 ### Setup prompt
 
-`vibe-edit setup-prompt` prints one prompt you can paste into any AI that has a terminal. Studio has the same prompt under **AI clients > Copy setup prompt**. It walks the AI through the doctor, a dry run, your approval, the install, connecting itself and a starter render, and it tells the AI to hand back any command that needs a password.
+`vibe-edit setup-prompt` prints one prompt you can paste into any AI that has a terminal. Studio has the same prompt under **AI clients > Copy setup prompt**. It follows the five-minute path: install with `setup` (plan first, your approval, then `--confirm`), connect the AI, the dry run on the sample, then the first real job. It tells the AI to hand back any command that needs a password.
+
+## Files on the Desktop, in Documents or on a drive (macOS)
+
+macOS keeps Desktop, Documents, Downloads, iCloud Drive and external or network drives behind **Files and Folders** permission. When Vibe Edit cannot read a file there, it answers within two seconds with what happened and the fix instead of waiting on a probe:
+
+> Open System Settings > Privacy & Security > Files and Folders, turn on Desktop Folder (or Documents Folder, Downloads Folder, Removable Volumes, Network Volumes, iCloud Drive) for the app that runs Vibe Edit (Vibe Edit, your terminal or your AI app), then try again. Or move the file to your Movies folder.
+
+If macOS is showing a permission prompt behind other windows, the message says so: click **Allow** and try again.
+
+## Studio
+
+`vibe-edit serve` (or just `vibe-edit`) starts the Studio. When the port is already taken by a running Vibe Edit Studio, it prints that Studio's URL and opens it instead of failing. When another program holds the port, it names a free one to use with `--port`.
 
 ## Starters
 
@@ -229,13 +320,16 @@ HyperFrames renders run with `HYPERFRAMES_NO_TELEMETRY=1`, `HYPERFRAMES_NO_UPDAT
 | --- | --- | --- | --- |
 | Check the stack | `doctor [--json] [--all]` | `vibe_setup_check` | `GET /api/setup/tools` |
 | Check one tool | `doctor --json` | `vibe_setup_check { toolId }` | `GET /api/setup/tools/:toolId` |
-| Install | `setup <tool\|recommended> [--confirm] [--method m]` | `vibe_setup_install` | `POST /api/setup/tools/:toolId/install` |
+| Set up everything | `setup [--confirm] [--skip-sample] [--all-skills] [--rebuild]` | `vibe_setup_install { toolId: "setup" }` | `POST /api/setup/run` |
+| Install one tool | `setup <tool\|recommended> [--confirm] [--rebuild] [--method m]` | `vibe_setup_install` | `POST /api/setup/tools/:toolId/install` |
 | Follow an install or render | job log in the CLI output | `vibe_setup_check { jobId }` | `GET /api/jobs/:jobId` |
 | Scaffold a starter | `scaffold <template> [--out] [--render]` | `vibe_scaffold_starter` | `POST /api/setup/scaffold` |
 | Render a starter | `render-starter <dir> [--project id]` | `vibe_render_starter` | `POST /api/setup/starters/render` |
 | List AI clients | `clients` | `vibe_setup_check { detail: true }` | `GET /api/setup/clients` |
-| Connect an AI client | `connect <client\|all\|detected> [--dry-run] [--no-skills]` | `vibe_connect_agent` | `POST /api/setup/clients/:clientId/connect` |
-| Install skills | `install-skills <target\|all>` | `vibe_install_skills` | `POST /api/setup/skills/:target/install` |
+| Connect AI clients | `setup-mcp [--client id] [--dry-run]`, `connect <client\|all\|detected>` | `vibe_connect_agent` | `POST /api/setup/clients/:clientId/connect` |
+| Repair AI client entries | `setup-mcp --repair [--client <id>] [--dry-run]` | `vibe_connect_agent { repair: true, target? }` | `POST /api/setup/clients/repair` |
+| Write the launcher | `launcher [--dry-run]` | | |
+| Install skills | `install-skills [all] [--target t] [--dry-run]` | `vibe_install_skills` | `POST /api/setup/skills/:target/install` |
 | Setup prompt | `setup-prompt` | `vibe_setup_check { detail: true }` | `GET /api/setup/prompt` |
 
-`doctor` exits with code 1 when a required tool is missing, so it works in scripts. `vibe-edit connect-mcp` still works and does the same as `connect`.
+`doctor` exits with code 1 when Vibe Edit is not ready, so it works in scripts. `vibe-edit connect-mcp` still works and does the same as `connect`; `vibe-edit repair-mcp` is the same as `setup-mcp --repair`.

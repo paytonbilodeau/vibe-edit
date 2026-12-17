@@ -1,0 +1,83 @@
+import { z } from "zod";
+import type { ToolDef } from "./tools.js";
+
+export const LEAN_TOOLS = new Set([
+  "vibe_status", "vibe_list_projects", "vibe_create_project", "vibe_get_project", "vibe_run_first_cut",
+  "vibe_get_transcript", "vibe_cut_words", "vibe_cut_span", "vibe_select_take", "vibe_review_cut",
+  "vibe_open_studio", "vibe_import_feedback", "vibe_apply_cut_feedback", "vibe_lock_cut_and_master",
+  "vibe_plan_get", "vibe_edit_add", "vibe_edit_review", "vibe_render_plan", "vibe_run_qa", "vibe_export_deliverable",
+  "vibe_call", "vibe_list_tools",
+]);
+
+function group(name: string): string {
+  if (/skill|setup|agent|starter|diagnostic/.test(name)) return "Setup";
+  if (/mix|plan|edit_|preview/.test(name)) return "Plan";
+  if (/project|config|version|note|rule/.test(name)) return "Project";
+  if (/transcript|cut|range|hook|sponsor|take|repeat|join|length/.test(name)) return "Dialogue";
+  if (/audio|loudness|beat|level|music|waveform|narrat|sound|sync/.test(name)) return "Audio";
+  if (/asset|import|image|web_|fetch|watch|icon/.test(name)) return "Media";
+  if (/export|caption|clips/.test(name)) return "Delivery";
+  return "Picture";
+}
+
+function describe(tool: ToolDef) {
+  const inputSchema = z.toJSONSchema(z.strictObject(tool.inputSchema), { target: "draft-7", io: "input" });
+  return { name: tool.name, title: tool.annotations.title, description: tool.description, annotations: tool.annotations,
+    inputSchema: { ...inputSchema, type: "object" as const } };
+}
+
+export function advertised(tools: ToolDef[], profile: string | undefined) {
+  return tools.filter(t => profile === "full" || LEAN_TOOLS.has(t.name)).map(describe);
+}
+
+export function catalog(tools: ToolDef[]): ToolDef[] {
+  const groups = new Map<string, string[]>();
+  for (const { name } of tools) {
+    if (LEAN_TOOLS.has(name)) continue;
+    const key = group(name);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(name);
+  }
+  const directory = [...groups].map(([key, names]) => `${key}: ${names.join(" ")}`).join("\n");
+  const all: ToolDef[] = [...tools, {
+    name: "vibe_call",
+    description: "Run a tool by name with its arguments. Use vibe_list_tools with name to see the inputs.\n" + directory,
+    inputSchema: { name: z.string().min(1), arguments: z.record(z.string(), z.unknown()).default({}) },
+    annotations: { title: "Run a tool", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    handler: async (api, args) => {
+      if (args.name === "vibe_call") throw new Error("Choose a tool other than vibe_call.");
+      return lookup(args.name).handler(api, args.arguments as Record<string, unknown>);
+    },
+  }, {
+    name: "vibe_list_tools",
+    description: "List every tool and its purpose. Give a name to see its full description and input schema.",
+    inputSchema: { name: z.string().min(1).optional() },
+    annotations: { title: "List tools", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    handler: async (_, args) => args.name ? describe(lookup(args.name)) : {
+      count: all.length, tools: all.map(t => ({ name: t.name, title: t.annotations.title, readOnly: t.annotations.readOnlyHint })),
+    },
+  }];
+  function lookup(name: unknown) {
+    const tool = checked.find(t => t.name === name);
+    if (!tool) throw new Error(`Unknown tool ${name}. Use vibe_list_tools to choose a name.`);
+    return tool;
+  }
+  // Validate at the handler boundary so direct, CLI and nested calls use identical defaults.
+  const checked: ToolDef[] = all.map(t => {
+    const schema = z.strictObject(t.inputSchema);
+    return { ...t, handler: async (api, raw) => {
+      const result = schema.safeParse(raw, { error: issue => {
+        if (issue.code !== "unrecognized_keys") return;
+        const shape = issue.inst instanceof z.ZodObject ? issue.inst.shape : t.inputSchema;
+        return `Unknown: ${issue.keys.join(", ")}. Accepted: ${Object.keys(shape).join(", ") || "none"}.`;
+      } });
+      if (!result.success) {
+        const issues = result.error.issues;
+        const issue = issues.find(i => i.code === "unrecognized_keys") ?? issues[0];
+        throw new Error([t.name, ...issue.path, issue.message].join(": "));
+      }
+      return t.handler(api, result.data);
+    } };
+  });
+  return checked;
+}

@@ -17,12 +17,17 @@ import {
   StudioProvider,
   useStudio,
   api,
-  editable,
   timecode,
   type Tab,
 } from "./studio";
+import { ignoreShortcut, installPointerFocusRelease, typingIn } from "./keys";
+import { projectLabels, versionTitle } from "./format";
+import { captionTimingText, qaFix } from "./finish";
+import { friendlyError } from "./friendly";
+import { DesktopUpdates, MacFirstRun } from "./DesktopUpdates";
+import { NotesDrop } from "./NotesDrop";
 import { SetupDrawer, type SetupData } from "./SetupDrawer";
-import { Sheet, Progress } from "./components";
+import { Sheet, Progress, JobBar } from "./components";
 import { ImportSource } from "./ImportSource";
 import { SubmitTab } from "./SubmitTab";
 import { ReviewTab } from "./ReviewTab";
@@ -49,7 +54,12 @@ function App() {
     merge,
     endpoint,
     busy,
+    setupJob,
+    setupBusy,
+    captionTiming,
   } = useStudio();
+  const labels = projectLabels(projects);
+  const friendly = error ? friendlyError(error) : null;
   const [theme, setTheme] = useState(() =>
       localStorage.getItem("vibe.theme") === "light" ? "light" : "dark",
     ),
@@ -87,15 +97,13 @@ function App() {
     }
   }, []);
   useEffect(() => {
+    if (setupBusy) return;
+    let live = true;
     api<SetupData>("setup/tools")
-      .then((d) =>
-        setReady(
-          d.tools.length > 0 &&
-            d.tools.filter((t) => t.required).every((t) => t.installed),
-        ),
-      )
-      .catch(() => setReady(false));
-  }, []);
+      .then((d) => live && setReady(d.summary.ready))
+      .catch(() => live && setReady(false));
+    return () => { live = false; };
+  }, [setupBusy]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -115,15 +123,7 @@ function App() {
           return;
         }
       }
-      if (
-        sheet ||
-        editable(e.target) ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        e.repeat
-      )
-        return;
+      if (sheet || e.repeat || ignoreShortcut(e)) return;
       if (e.key === "?" && !sheet) {
         e.preventDefault();
         setSheet("shortcuts");
@@ -150,7 +150,6 @@ function App() {
           <div className="project-select">
             <Folder size={14} />
             <select
-              disabled={busy}
               aria-label="Project selector"
               value={p?.id || ""}
               onChange={(e) => {
@@ -164,7 +163,7 @@ function App() {
               {!p && <option value="">Projects</option>}
               {projects.map((v) => (
                 <option key={v.id} value={v.id}>
-                  {v.name}
+                  {labels.get(v.id) || v.name}
                 </option>
               ))}
               <option value="__new">+ New Project</option>
@@ -202,9 +201,16 @@ function App() {
           ))}
         </nav>
         <div className="head-tools">
-          <button className="setup-btn" onClick={() => setSheet("setup")}>
-            <i className={"dot " + (ready ? "ready" : "")} />
-            <span>Setup</span>
+          <div className="update-slot" id="vibe-update-slot">
+            <DesktopUpdates setSheet={setSheet} />
+          </div>
+          <button
+            className="setup-btn"
+            onClick={() => setSheet("setup")}
+            title={setupBusy ? (setupJob?.stageLabel || "Installing") : ready ? "All required tools are installed" : "Some required tools are missing"}
+          >
+            <i className={"dot " + (ready ? "ready" : "") + (setupBusy ? " working" : "")} />
+            <span>{setupBusy && setupJob && sheet !== "setup" && sheet !== "history" ? `Setup ${Math.round(setupJob.progressPct)}%` : "Setup"}</span>
             <SlidersHorizontal size={14} />
           </button>
           <button
@@ -246,15 +252,22 @@ function App() {
             History
           </button>}
         </div>}
-        {error && !sheet && (
-          <div className="error" role="alert">
-            {error}
+        {friendly && !sheet && (
+          <div className="error" role="alert" title={friendly.raw !== friendly.text ? friendly.raw : undefined}>
+            <span>{friendly.text}</span>
+            {friendly.action === "setup" && (
+              <button className="error-action" onClick={() => { setError(""); setSheet("setup"); }}>
+                Open Setup
+              </button>
+            )}
             <button aria-label="Dismiss error" onClick={() => setError("")}>
               <X size={14} />
             </button>
           </div>
         )}
+        <NotesDrop />
         <Progress />
+        {!p && !sheet && <MacFirstRun />}
         {sheet === "new" && !p ? null : tab === "submit" ? (
           <SubmitTab key={p?.id || "new"} newProject={() => setSheet("new")} />
         ) : tab === "review" ? (
@@ -266,8 +279,17 @@ function App() {
       {sheet === "new" && (
         <Sheet modal title="New project" close={() => setSheet("")}>
           <div className="sheet-body">
+            {friendly && (
+              <div className="error sheet-error" role="alert">
+                <span>{friendly.text}</span>
+                {friendly.action === "setup" && (
+                  <button className="error-action" onClick={() => { setError(""); setSheet("setup"); }}>
+                    Open Setup
+                  </button>
+                )}
+              </div>
+            )}
             <ImportSource close={() => setSheet("")} />
-            {error && <p role="alert">{error}</p>}
           </div>
         </Sheet>
       )}
@@ -276,17 +298,19 @@ function App() {
           <div className="sheet-body stack">
             <div className="shortcuts-grid">
               {[
-                ["Space", "Play or pause video"],
+                ["Space", "Play or pause"],
                 ["J / K / L", "Back 1s / Pause / Play"],
                 ["← / →", "Step 1 frame back or forward"],
-                ["\\", "Flip instantly between Before (Raw) and After (Edit)"],
-                ["Q / W", "Jump to previous or next cut span"],
-                ["S", "Toggle selected cut (Cut / Put back)"],
-                ["Hold V", "Dictate a voice feedback note"],
-                ["/", "Open quick skill chips inside feedback box"],
-                ["1 / 2 / 3", "Switch between Studio workflow tabs"],
-                ["⌘/Ctrl + / - / 0", "Zoom interface in, out, or reset to 100%"],
-                ["?", "Show this keyboard shortcuts reference"],
+                ["\\", "Flip between Before (Raw) and After (Edit)"],
+                ["Q / W", "Jump to the previous or next cut"],
+                ["S", "Cut or put back the selected cut"],
+                ["Drag on waveform", "Select a span to cut or keep"],
+                ["Hold V", "Dictate a note"],
+                ["/", "Show skills in the note box; type to filter"],
+                ["Esc", "Leave draw mode or close a panel"],
+                ["1 / 2 / 3", "Switch tabs"],
+                ["⌘/Ctrl + / - / 0", "Zoom in, out, or reset to 100%"],
+                ["?", "Show this list"],
               ].map(([k, desc]) => (
                 <div className="shortcut-row" key={k}>
                   <kbd>{k}</kbd>
@@ -304,15 +328,27 @@ function App() {
         <Sheet title="Version history" close={() => setSheet("")}>
           <div className="sheet-body stack">
             {p?.versions.length ? (
-              [...p.versions].reverse().map((v) => (
+              [...p.versions].reverse().map((v) => {
+                const fix = qaFix(v.needsFix);
+                const timing = captionTimingText(captionTiming({ versionId: v.id, url: v.videoUrl }));
+                return (
                 <article className="setup-item" key={v.id}>
                   <div className="between">
-                    <h3>{v.title}</h3>
-                    <code>{v.id}</code>
+                    <h3>{versionTitle(v)}</h3>
+                    <code className={fix ? "needs-fix-chip" : undefined}>
+                      {v.id}
+                      {fix && " · needs a fix"}
+                    </code>
                   </div>
                   <p>
                     {v.stage.replaceAll("_", " ")} · {timecode(v.durationSec)}
                   </p>
+                  {fix && (
+                    <p className="needs-fix-line">
+                      <strong>Needs a fix:</strong> {fix.reason}. {fix.step}
+                    </p>
+                  )}
+                  {timing && <p className={timing.passed ? undefined : "needs-fix-line"}>{timing.detail}</p>}
                   <button
                     disabled={busy || p.cutsPending || v.id === p.activeVersionId}
                     onClick={() =>
@@ -332,10 +368,12 @@ function App() {
                       : "Restore as new version"}
                   </button>
                 </article>
-              ))
+                );
+              })
             ) : (
               <p>Versions appear here after the first cut.</p>
             )}
+            {setupJob && (setupBusy || setupJob.status === "failed") && <JobBar job={setupJob} compact />}
             {job && (
               <details>
                 <summary>Latest operation</summary>
@@ -368,7 +406,7 @@ const rapidKeys = new Set([
 window.addEventListener(
   "keydown",
   (e) => {
-    if (rapidKeys.has(e.key) && !editable(e.target))
+    if (rapidKeys.has(e.key) && !typingIn(e.target))
       document.documentElement.dataset.keyboard = "true";
   },
   { capture: true },
@@ -380,6 +418,7 @@ window.addEventListener(
   },
   { capture: true },
 );
+installPointerFocusRelease();
 createRoot(document.getElementById("root")!).render(
   <StudioProvider>
     <App />

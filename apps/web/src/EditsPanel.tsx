@@ -10,11 +10,13 @@ import {
   Clapperboard,
   ShieldCheck,
   Link2,
+  Download,
 } from "lucide-react";
 import type { Mix, MixAspect, PlanEdit, ProjectState } from "@vibe-edit/shared";
 import { api, timecode, useStudio } from "./studio";
 import { Choices, Empty } from "./components";
 import { recordTime } from "./timeline";
+import { INSET_CORNERS, INSET_SIZES, captionTimingText, insetParam, insetState, qaFix, type InsetCorner } from "./finish";
 import "./edits.css";
 
 interface MixSummary {
@@ -76,7 +78,7 @@ export function EditsView() {
 }
 
 function Edits({ p }: { p: ProjectState }) {
-  const { run, launch, endpoint, busy, job } = useStudio();
+  const { run, launch, endpoint, busy, job, captionTiming } = useStudio();
   const [mixId, setMixId] = useState("main");
   const [view, setView] = useState<PlanView>();
   const [selected, setSelected] = useState("");
@@ -87,6 +89,7 @@ function Edits({ p }: { p: ProjectState }) {
   const pendingSeek = useRef<number | null>(null);
   const playNext = useRef(false);
   const [failed, setFailed] = useState("");
+  const [confirmFinal, setConfirmFinal] = useState(false);
   const version = p.versions.find((v) => v.id === p.activeVersionId);
   // Before a first cut there is no version yet; source time is then playback time.
   const currentUrl = version?.videoUrl || p.sourceVideoUrl;
@@ -162,6 +165,15 @@ function Edits({ p }: { p: ProjectState }) {
       await refresh();
     });
   }
+  function setInset(e: PlanEdit, on: boolean, position: InsetCorner, scale: number) {
+    void run(async () => {
+      await api(endpoint("plan/edits/" + encodeURIComponent(e.id)), "PATCH", {
+        mixId,
+        params: { speakerInset: insetParam(on, position, scale, e.params.speakerInset) },
+      });
+      await refresh();
+    });
+  }
   function step(direction: "undo" | "redo") {
     void run(async () => {
       await api(endpoint("plan/" + direction), "POST", {});
@@ -173,7 +185,18 @@ function Edits({ p }: { p: ProjectState }) {
   if (!view || !mix) return <Empty>Loading the edit plan.</Empty>;
   const groups = groupEdits(mix.plan.edits);
   const kept = mix.plan.edits.filter((e) => e.status === "kept").length;
+  const rejected = mix.plan.edits.filter((e) => e.status === "rejected").length;
+  const proposed = mix.plan.edits.length - kept - rejected;
+  const renderingFinal = job?.kind === "render_plan" && (job.status === "running" || job.status === "queued");
+  const finalReady = render?.mode === "final" && !renderingFinal;
+  const renderFinal = () => {
+    setConfirmFinal(false);
+    void run(() => launch(endpoint("plan/render"), { mixId, mode: "final" }));
+  };
   const issues = mix.plan.edits.filter((e) => e.issues?.length && e.status !== "rejected").length;
+  const renderFix = render?.qa && !render.qa.passed ? qaFix(render.qa.failures?.length ? render.qa.failures : ["QA check failed"]) : null;
+  const renderTiming = render ? captionTimingText(captionTiming({ url: render.url })) : null;
+  const vertical = mix.height > mix.width;
 
   return (
     <div className="edits-view">
@@ -214,18 +237,55 @@ function Edits({ p }: { p: ProjectState }) {
           >
             <Clapperboard size={14} /> Render preview
           </button>
-          <button
-            className="primary"
-            disabled={busy || !kept}
-            title={view.media === "master" && mixId === "main" ? "Render at full size and save it as the final version" : "Render at full size"}
-            onClick={() => void run(() => launch(endpoint("plan/render"), { mixId, mode: "final" }))}
-          >
-            Render final
-          </button>
+          {confirmFinal ? (
+            <span className="confirm-inline">
+              <small>
+                {issues || check?.problems.length} edit{(issues || check?.problems.length) === 1 ? " has a problem" : "s have problems"}.
+              </small>
+              <button className="primary" disabled={busy} onClick={renderFinal}>
+                Render anyway
+              </button>
+              <button onClick={() => setConfirmFinal(false)}>Cancel</button>
+            </span>
+          ) : (
+            <button
+              className="primary"
+              disabled={busy || !kept}
+              title={
+                !kept
+                  ? "Keep at least one edit first"
+                  : view.media === "master" && mixId === "main"
+                    ? "Render at full size and save it as the final version"
+                    : "Render at full size"
+              }
+              onClick={() => (issues || check?.problems.length ? setConfirmFinal(true) : renderFinal())}
+            >
+              Render final
+            </button>
+          )}
         </div>
       </div>
+      {finalReady && render && (
+        <div className={"final-ready" + (renderFix ? " needs-fix" : "")} role="status">
+          <Check size={15} />
+          <span>
+            <strong>{renderFix ? "Final saved · needs a fix" : "Final ready"}</strong> · {mix.name} ·{" "}
+            {new Date(render.renderedAt).toLocaleTimeString()}
+            {renderFix && (
+              <small className="fix-detail">
+                {renderFix.reason}. {renderFix.step}
+              </small>
+            )}
+            {renderTiming && <small className={"fix-detail" + (renderTiming.passed ? " ok" : "")}>{renderTiming.detail}</small>}
+          </span>
+          <button onClick={() => setScreen("render")}>Watch it</button>
+          <a className="button-link primary" href={render.url} download>
+            <Download size={14} /> Download
+          </a>
+        </div>
+      )}
       <p className="edits-note">
-        {kept} kept, {mix.plan.edits.length - kept} not kept
+        {kept} kept · {proposed} proposed · {rejected} rejected
         {issues ? <strong> · {issues} with problems</strong> : null}
         {" · "}
         {mix.width}x{mix.height}, renders from the {view.media === "master" ? "locked master" : "source recording"}
@@ -236,9 +296,20 @@ function Edits({ p }: { p: ProjectState }) {
           <header>
             <h2>{showing === "render" ? "Last render" : showing === "version" ? currentName : edit?.label}</h2>
             {showing === "render" && render && (
-              <code>
-                {render.mode} · {render.edits} edits · {new Date(render.renderedAt).toLocaleTimeString()}
-              </code>
+              <div className="version-badges">
+                {renderTiming && (
+                  <code className={"timing-chip" + (renderTiming.passed ? "" : " warn")} title={renderTiming.detail}>
+                    {renderTiming.badge}
+                  </code>
+                )}
+                <code
+                  className={renderFix ? "needs-fix-chip" : undefined}
+                  title={renderFix ? `Needs a fix: ${renderFix.reason}. ${renderFix.step}` : undefined}
+                >
+                  {render.mode} · {render.edits} edits · {new Date(render.renderedAt).toLocaleTimeString()}
+                  {renderFix && " · needs a fix"}
+                </code>
+              </div>
             )}
             {(showing === "before" || showing === "after") && edit?.preview && (
               <Choices
@@ -288,8 +359,8 @@ function Edits({ p }: { p: ProjectState }) {
           </header>
           {!mix.plan.edits.length && (
             <p className="inset edits-empty">
-              No edits in this mix yet. Agents propose them with vibe_edit_add, or run
-              <code> vibe-edit edit add</code>.
+              No edits in this mix yet. Ask your AI to add graphics, captions or zooms, or pick a template in Library
+              &amp; beats.
             </p>
           )}
           {groups.map((g) =>
@@ -307,6 +378,8 @@ function Edits({ p }: { p: ProjectState }) {
                     jump={() => jump(e)}
                     review={(d) => review(e, d)}
                     play={(w) => play(w, e)}
+                    vertical={vertical}
+                    setInset={(on, position, scale) => setInset(e, on, position, scale)}
                     makePreview={() => void run(() => launch(endpoint("plan/edits/" + encodeURIComponent(e.id) + "/preview"), { mixId }))}
                   />
                 ))}
@@ -349,6 +422,8 @@ function EditRow({
   jump,
   review,
   play,
+  vertical,
+  setInset,
   makePreview,
 }: {
   e: PlanEdit;
@@ -357,9 +432,13 @@ function EditRow({
   jump: () => void;
   review: (d: Decision) => void;
   play: (which: "before" | "after") => void;
+  vertical: boolean;
+  setInset: (on: boolean, position: InsetCorner, scale: number) => void;
   makePreview: () => void;
 }) {
   const span = e.srcEnd === undefined ? timecode(e.srcStart) : `${timecode(e.srcStart)} - ${timecode(e.srcEnd)}`;
+  // A speaker inset only makes sense over full-frame B-roll, not over a picture-in-picture overlay.
+  const inset = e.kind === "overlay" && e.params.mode !== "pip" ? insetState(e.params.speakerInset, vertical) : null;
   return (
     <article className={"audit-row edit-row" + (selected ? " selected" : "")} data-status={e.status}>
       <div className="between">
@@ -376,6 +455,45 @@ function EditRow({
         </p>
       ))}
       {e.reviewNote && e.reviewNote !== e.issues?.join(" ") && <p className="edit-reason">Note: {e.reviewNote}</p>}
+      {inset && (
+        <div className="inset-control" role="group" aria-label="Speaker inset">
+          <label>
+            Speaker inset
+            <select
+              aria-label="Speaker inset corner"
+              disabled={busy}
+              value={inset.on ? inset.position : "off"}
+              onChange={(ev) =>
+                ev.target.value === "off"
+                  ? setInset(false, inset.position, inset.scale)
+                  : setInset(true, ev.target.value as InsetCorner, inset.scale)
+              }
+            >
+              <option value="off">Off</option>
+              {INSET_CORNERS.map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {inset.on && (
+            <div className="segments" role="group" aria-label="Speaker inset size">
+              {INSET_SIZES.map(([size, label]) => (
+                <button
+                  key={label}
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={Math.abs(inset.scale - size) < 0.01}
+                  onClick={() => setInset(true, inset.position, size)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {!!e.linkedTo?.length && (
         <p className="edit-reason">
           <Link2 size={12} /> Reviewed with {e.linkedTo.length} linked edit{e.linkedTo.length === 1 ? "" : "s"}

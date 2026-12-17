@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import type { AudioMetrics, MotionBeat } from "@vibe-edit/shared";
 import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
+import { exportNotes, importFeedback } from "../feedback.js";
 import { exportDeliverable, renderMotion } from "../workflows.js";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-version-test-"));
@@ -179,10 +180,17 @@ test("cancelling after QA leaves no MP4, and an intentional blank opener gets an
   assert.equal(readdirSync(tmp).some((f) => f.startsWith(".export-")), false);
   const done = await deliver(id, "mp4");
   assert.equal(done.status, "succeeded", done.error);
-  assert.match(done.stageLabel, /review qa flags/i);
+  assert.match(done.stageLabel, /needs a fix/i);
   assert.match(done.logs.join("\n"), /first frame is blank/);
   assert.match(done.exportWarning ?? "", /^first frame is blank/);
   assert.deepEqual(readFileSync(path.join(root, readdirSync(root)[0])), readFileSync(b));
+  // The finished job names the file, so an agent never has to search the exports folder.
+  const result = done.result as { outputPath: string; sizeBytes: number; format: string; nextStep: string; needsFix: string[] | null };
+  assert.equal(result.outputPath, path.join(root, readdirSync(root)[0]));
+  assert.equal(result.format, "mp4");
+  assert.ok(result.sizeBytes > 0);
+  assert.ok(result.needsFix?.length);
+  assert.match(result.nextStep, /Edits/);
 });
 
 test("a failed QA process cannot leave an MP4 in the download list", async () => {
@@ -215,4 +223,62 @@ test("re-export checks the staged bytes, keeps warnings and rejects a changed ob
   assert.equal(invalid.status, "failed");
   assert.match(invalid.error ?? "", /checksum mismatch/);
   assert.equal(readdirSync(path.join(store.dir(id), "exports")).length, 3);
+});
+
+test("a comparison note returns on the exported primary timeline", async () => {
+  const id = await project();
+  await store.addVersion(id, { filePath: a, stage: "locked_master", title: "Master" });
+  const imported = await importFeedback(store, id, {
+    format: "vibe-note", version: 1, media: { name: "old.mp4" }, compare: { name: "Master", durationSec: 1 },
+    notes: [{ text: "Check this", sourceCut: "Master", atSec: 0.55, markedAtSec: 0.57 }],
+  });
+  assert.equal(imported.added, 1);
+  const doc = await exportNotes(store, imported.project);
+  const reimported = await importFeedback(store, id, doc);
+  assert.equal(reimported.added, 1);
+  assert.equal(reimported.otherCut.length, 0);
+  assert.equal(doc.compare, undefined);
+  assert.ok(!("sourceCut" in doc.notes[0]));
+  assert.equal(reimported.project.notes.at(-1)?.markedAtSec, 0.57);
+});
+
+test("legacy notes without media details keep valid times and use quotes past the cut", async () => {
+  const id = await project();
+  await store.update(id, p => {
+    p.words = [{ word: "hello", start: 0.2, end: 0.3 }, { word: "world", start: 0.3, end: 0.4 }];
+  });
+  const imported = await importFeedback(store, id, {
+    schemaVersion: "1.2.0",
+    notes: [
+      { text: "Stay", timestampSec: 0.55, markedAtSec: 0.57, spokenQuote: "Hello world" },
+      { text: "Follow", timestampSec: 4.8, markedAtSec: 4.82, endTimestampSec: 5, spokenQuote: "Hello world" },
+      { text: "Clamp", timestampSec: 4.8, spokenQuote: "Different words" },
+    ],
+  });
+  const [stay, follow, clamp] = imported.project.notes;
+  assert.deepEqual([stay.timestampSec, stay.markedAtSec, stay.frame], [0.55, 0.57, 17]);
+  assert.equal(follow.timestampSec, 0.2);
+  assert.ok(Math.abs(follow.markedAtSec! - 0.22) < 1e-9);
+  assert.ok(Math.abs(follow.endTimestampSec! - 0.4) < 1e-9);
+  assert.equal(clamp.timestampSec, 0.95);
+  assert.deepEqual([imported.byQuote, imported.outOfRange], [1, 1]);
+});
+
+test("matching media keeps the marked frame and a recut follows the quote", async () => {
+  const id = await project();
+  await store.addVersion(id, { filePath: a, stage: "locked_master", title: "Master" });
+  await store.update(id, p => {
+    p.words = [{ word: "hello", start: 0.25, end: 0.4 }, { word: "world", start: 0.4, end: 0.7 }];
+  });
+  for (const durationSec of [1, 1.5]) {
+    const result = await importFeedback(store, id, {
+      format: "vibe-note", version: 1, media: { name: "Master", durationSec },
+      notes: [{ text: "Move this", quote: "hello world", atSec: 0.55, markedAtSec: 0.57, endSec: 0.7 }],
+    });
+    const n = result.project.notes.at(-1)!;
+    const same = durationSec === 1;
+    assert.deepEqual([result.byQuote, n.timestampSec, n.frame], same ? [0, 0.55, 17] : [1, 0.25, 8]);
+    assert.ok(Math.abs(n.markedAtSec! - (same ? 0.57 : 0.27)) < 1e-9);
+    assert.ok(Math.abs(n.endTimestampSec! - (same ? 0.7 : 0.4)) < 1e-9);
+  }
 });

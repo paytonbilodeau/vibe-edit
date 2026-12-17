@@ -120,5 +120,44 @@ describe("even levels", () => {
     const res = done.result as { outputPath: string; before: { rangeP10P90Db: number }; after: { rangeP10P90Db: number } };
     assert.ok(res.outputPath.includes(path.join(project.id, "exports")) || res.outputPath.includes("exports"), res.outputPath);
     assert.ok(res.after.rangeP10P90Db < res.before.rangeP10P90Db - 6, `${res.before.rangeP10P90Db} -> ${res.after.rangeP10P90Db}`);
+    assert.match((done.result as { message: string }).message, /Levels evened/);
+
+    // On a cut, the evened file becomes the next version and keeps the cut, so the master uses it.
+    const words = [{ word: "One", start: 0.5, end: 1.7 }];
+    const cutRanges = [{ id: "r1", srcStart: 0, srcEnd: 9, recStart: 0, duration: 9, kept: true }];
+    await ctx.store.addVersion(project.id, { filePath: uneven, stage: "first_cut", title: "Cut", cut: { words, cutRanges } });
+    const again = await send("POST", `/api/projects/${project.id}/audio/even-levels`, { strength: 1 });
+    const second = await ctx.jobs.wait(((await again.json()) as { job: { id: string } }).job.id, 120_000);
+    assert.equal(second.status, "succeeded", second.error ?? "");
+    const out = second.result as { versionId: string; message: string };
+    assert.ok(out.versionId, "saved as a version");
+    assert.match(out.message, new RegExp(`saved as ${out.versionId}`));
+    const after = (await ctx.store.get(project.id))!;
+    assert.equal(after.activeVersionId, out.versionId);
+    assert.equal(after.versions.at(-1)?.stage, "first_cut");
+    assert.deepEqual(after.words.map((w) => w.word), ["One"]);
+    assert.equal(after.cutRanges.length, 1);
   });
+});
+
+test("two sentence trims can each be restored by range id", async () => {
+  const { project: { id } } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Story", sourceVideoPath: clip }));
+  await ctx.store.update(id, p => {
+    p.words = "Great. Keep. Amazing. Another. Basically. End.".split(" ").map((word, i) => ({ word, start: i + 0.05, end: i + 0.85 }));
+    p.cutRanges = [range("r", 0, 6, true)];
+  });
+  for (const targetSec of [5.1, 4.1]) {
+    await json(await send("POST", `/api/projects/${id}/story/fit`, { targetSec, apply: true }));
+  }
+  const ranges = (await ctx.store.get(id))!.cutRanges;
+  assert.equal(new Set(ranges.map(r => r.id)).size, ranges.length);
+  const cuts = ranges.filter(r => !r.kept);
+  assert.deepEqual(cuts.map(r => r.text), ["Amazing.", "Basically."]);
+  for (const cut of cuts) {
+    assert.equal(cut.decisionId, "d-" + cut.id);
+    const route = `/api/projects/${id}/cuts/${cut.id}`;
+    const { project } = await json<{ project: ProjectState }>(await send("PATCH", route, { kept: true }));
+    assert.deepEqual(project.cutRanges.filter(r => !r.kept).map(r => r.text), cuts.filter(r => r !== cut).map(r => r.text));
+    await json(await send("PATCH", route, { kept: false }));
+  }
 });

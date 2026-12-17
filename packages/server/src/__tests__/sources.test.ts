@@ -208,6 +208,30 @@ describe("links", () => {
     assert.ok(existsSync(`${asset.path}.attribution.txt`));
   });
 
+  test("brand icon comes back as a vector with its license", async () => {
+    const python = script("icon-fixture", [
+      "import os, sys",
+      "if sys.argv[1:3] != ['-m', 'engine.sources']:",
+      "    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])",
+      "from engine import sources",
+      "sources._fetch = lambda url: (b'<svg viewBox=\"0 0 24 24\"><path d=\"M0 0h24v24H0z\"/></svg>', url, 'image/svg+xml')",
+      "sys.argv = sys.argv[2:]",
+      "sources.main()",
+    ].join("\n"));
+    const icons = createApp(createContext({ ...paths, python }, 4323));
+    const res = await icons.request(`/api/projects/${projectId}/assets/brand-icon`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Node.js", color: "#3c873a" }),
+    });
+    assert.equal(res.status, 201);
+    const { asset, vector } = await json<{ asset: Asset; vector: boolean }>(res);
+    assert.equal(vector, true);
+    assert.equal(asset.source, "brand-icon");
+    assert.equal(asset.license, "CC0-1.0");
+    assert.match(readFileSync(asset.path, "utf8"), /fill="#3c873a"/);
+    assert.ok(existsSync(`${asset.path}.attribution.txt`));
+    assert.equal((await send("POST", `/api/projects/${projectId}/assets/brand-icon`, {})).status, 400);
+  });
+
   test("video clip through yt-dlp is marked for rights review", async () => {
     const fake = script("fake-yt-dlp", [
       "import os, shutil, sys",
@@ -364,11 +388,12 @@ describe("captions and exports", () => {
     assert.equal((await send("POST", `/api/projects/${projectId}/captions/import`, { path: clip })).status, 400);
   });
 
-  test("Premiere XML, chapters, size estimate and the exports list", async () => {
+  test("XML timeline, chapters, size estimate and the exports list", async () => {
     const xml = await runJob(`/api/projects/${projectId}/export/premiere-xml`, { sequenceName: "Talk" });
     assert.equal(xml.status, "succeeded", xml.error);
     const { outputPath, clips } = xml.result as { outputPath: string; clips: number };
     assert.equal(clips, 2);
+    assert.match(outputPath, /-timeline\.xml$/);
     assert.match(readFileSync(outputPath, "utf8"), /<xmeml version="4">/);
 
     // Chapters from a seeded 4-topic transcript in source time.

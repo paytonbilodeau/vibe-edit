@@ -29,7 +29,7 @@ class StubApi implements VibeApi {
 
 async function connect(api: VibeApi): Promise<Client> {
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
-  const server = createMcpServer(api);
+  const server = createMcpServer(api, "full");
   const client = new Client({ name: "test", version: "2.0.0" });
   await Promise.all([server.connect(serverT), client.connect(clientT)]);
   return client;
@@ -42,11 +42,11 @@ const call = async (c: Client, name: string, args: Record<string, unknown>) => {
 };
 
 const READ_ONLY = new Set(["vibe_assets_list", "vibe_find_images", "vibe_narration_voices", "vibe_export_estimate"]);
-const OPEN_WORLD = new Set(["vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_fetch_video_clip"]);
+const OPEN_WORLD = new Set(["vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip"]);
 
 describe("sources tools", () => {
   test("registered with honest annotations", async () => {
-    assert.equal(SOURCES_TOOLS.length, 17);
+    assert.equal(SOURCES_TOOLS.length, 18);
     for (const t of SOURCES_TOOLS) assert.ok(TOOL_NAMES.includes(t.name), t.name);
     const { tools } = await (await connect(new StubApi())).listTools();
     for (const name of SOURCES_TOOLS.map((t) => t.name)) {
@@ -102,6 +102,8 @@ describe("sources tools", () => {
     assert.equal(xml.out.job.status, "queued");
     await call(c, "vibe_narration_voices", { includeCloud: true });
     assert.equal(api.calls.at(-1)!.path, "/api/sources/narration/voices?cloud=1");
+    await call(c, "vibe_brand_icon", { projectId: "p1", name: "Node.js", site: "nodejs.org" });
+    assert.deepEqual(api.calls.at(-1), { method: "POST", path: "/api/projects/p1/assets/brand-icon", body: { name: "Node.js", site: "nodejs.org" } });
     await call(c, "vibe_find_images", { query: "harbor" });
     assert.deepEqual(api.calls.at(-1), { method: "POST", path: "/api/sources/commons/search", body: { query: "harbor", limit: 12, type: "photo" } });
     const before = api.calls.length;

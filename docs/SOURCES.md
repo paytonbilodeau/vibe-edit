@@ -12,7 +12,7 @@ Every project keeps an append-only list of assets in `project.json` (`assets`). 
 | --- | --- |
 | `id` | `a-xxxxxxxx`, never reused |
 | `kind` | `video`, `audio`, `image`, `lut`, `font` or `doc` |
-| `source` | `local`, `url`, `web`, `commons`, `clip`, `narration` or `generated` |
+| `source` | `local`, `url`, `web`, `commons`, `brand-icon`, `clip`, `narration` or `generated` |
 | `storage` | `copy` (a copy in the project), `link` (a symlink to the original) or `reference` (the original path, when a link is not possible) |
 | `license`, `attribution`, `sourceUrl` | Kept for downloads and Commons images |
 | `needsReview` | Set for clips from video pages, web captures and images without a free license |
@@ -34,6 +34,7 @@ never deleted.
 - `POST /api/projects/:id/assets/web-capture` -> `{ url, width?, height?, scale?, fullPage?, selector?, waitMs?, name? }` -> `202 { job }`
 - `GET /api/sources/commons/search?q=&limit=&type=photo|any` (or `POST` with `{ query, limit, type }`)
 - `POST /api/projects/:id/assets/commons` -> `{ title, maxWidth? }` -> `201 { asset, attribution }`
+- `POST /api/projects/:id/assets/brand-icon` -> `{ name?, site?, color? }` -> `201 { asset, attribution, vector, note? }`
 - `POST /api/projects/:id/assets/clip` -> `{ url, startSec, endSec, maxHeight?, name? }` -> `202 { job, rightsReminder }`
 - `GET /api/sources/narration/voices[?cloud=1]`
 - `POST /api/projects/:id/narration` -> `{ text | scriptPath, voice?, rate?, engine?, name? }` -> `202 { job }` (kind `generate_media`)
@@ -48,7 +49,7 @@ never deleted.
 ## MCP tools
 
 `vibe_asset_add`, `vibe_assets_list`, `vibe_asset_remove`, `vibe_import_url`, `vibe_watch_folder`,
-`vibe_web_capture`, `vibe_find_images`, `vibe_asset_download`, `vibe_fetch_video_clip`, `vibe_narration_voices`,
+`vibe_web_capture`, `vibe_find_images`, `vibe_asset_download`, `vibe_brand_icon`, `vibe_fetch_video_clip`, `vibe_narration_voices`,
 `vibe_narration_generate`, `vibe_captions_import`, `vibe_export_captions`, `vibe_export_premiere_xml`,
 `vibe_export_chapters`, `vibe_export_estimate`, `vibe_lut_import`.
 
@@ -99,6 +100,11 @@ for the job to finish.
   attribution line, also written to `<file>.attribution.txt`. SVG files and images wider than `maxWidth`
   download as Commons' own PNG or JPEG render. When Commons answers that search is busy, the request waits and
   tries twice more.
+- **Brand icons.** `vibe_brand_icon` finds a product logo as a vector on Simple Icons (CC0) by name, in its brand
+  colour or the hex `color` you give. When Simple Icons has none and you pass `site`, it uses the site's own icon,
+  choosing an SVG first, then the largest listed icon, then `/favicon.ico`. Site icons are marked for review, and
+  icons under 128 px say so. The license and source go to `<file>.attribution.txt`. Logos are trademarks of
+  their owners: use them to refer to the product.
 - **Clips.** `vibe_fetch_video_clip` downloads only the requested section (yt-dlp `--download-sections`, cut at
   keyframes) and marks the asset for rights review. If the section download fails inside FFmpeg (some FFmpeg
   builds cannot open streaming links), it downloads the whole video, trims it locally, deletes the full file and

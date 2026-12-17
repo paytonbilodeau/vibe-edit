@@ -35,6 +35,7 @@ import json
 import math
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import wave
@@ -44,9 +45,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from engine import color_grade, inspect_media, motion_render
-from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filters, log, probe, progress,
-                           video_encoder_args)
+from engine import captions, color_grade, common, inspect_media, motion_render
+from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log,
+                           measure_loudness, missing_filter, probe, progress, require_filter, video_encoder_args)
 from engine.cut_engine import drop_subframe_keeps
 
 SR = 48000
@@ -54,15 +55,20 @@ KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed
          "grade", "audio_fx")
 STRUCTURAL = ("move", "speed", "transition")
 EPS = 1e-6
+MIN_WORD_OVERLAP = motion_render.MIN_WORD_OVERLAP_SEC  # of a word kept in a piece when its midpoint was cut
 
-# Caption and title safe zones as fractions of the frame: top, bottom, left, right.
+# Caption and title safe zones as fractions of the frame: top, bottom, left, right. The vertical
+# zones come from the measured platform controls and are symmetric, so centered text stays centered.
+# "all" covers one file posted to every vertical app and is the 9:16 default.
 SAFE_ZONES: dict[str, tuple[float, float, float, float]] = {
     "youtube": (0.05, 0.08, 0.05, 0.05),
     "generic": (0.06, 0.10, 0.06, 0.06),
-    "shorts": (0.12, 0.22, 0.06, 0.16),
-    "tiktok": (0.12, 0.24, 0.06, 0.18),
-    "reels": (0.14, 0.24, 0.06, 0.14),
+    "all": (0.135, 0.264, 0.198, 0.198),
+    "shorts": (0.126, 0.102, 0.165, 0.165),
+    "tiktok": (0.135, 0.143, 0.177, 0.177),
+    "reels": (0.115, 0.264, 0.197, 0.197),
 }
+VERTICAL_ZONES = ("all", "shorts", "tiktok", "reels")
 
 XFADE = {
     ("dissolve", None): "fade",
@@ -100,6 +106,111 @@ def _rate_str(rate: Fraction) -> str:
 
 def _db(gain_db: float) -> float:
     return 10.0 ** (gain_db / 20.0)
+
+
+# Music beds and effects sit this many LU under the voice unless an edit sets gainDb.
+LU_UNDER_VOICE = 27.0
+FINAL_TP_LIMIT = "alimiter=limit=-2dB:attack=5:release=50:level=disabled:latency=true"
+
+
+# Loudness needs at least one 400 ms block. A shorter sound (a click, a whoosh) is measured as one
+# block with silence after it: its energy over the window, so a short event reads quieter than a
+# held tone of the same peak, as it sounds.
+EVENT_WINDOW_SEC = 0.4
+# A sound effect never peaks more than this far above its loudness target, so a sharp click that
+# reads quiet over the window is not raised into a spike.
+SFX_PEAK_ABOVE_TARGET_DB = 15.0
+_EBU_I = re.compile(r"I:\s+(-?[\d.]+|-?inf|nan) LUFS")
+_EBU_PEAK = re.compile(r"Peak:\s+(-?[\d.]+|-?inf) dBFS")
+
+
+def _level(path: Path) -> dict[str, Any]:
+    """Loudness (LUFS over at least one 400 ms block) and sample peak (dBFS) of a file's sound.
+
+    Values are None when there is nothing to measure, with the reason: no audio or silence.
+    """
+    if not probe(path).get("hasAudio"):
+        return {"lufs": None, "peakDb": None, "reason": "no audio track"}
+    proc = ffmpeg(["-i", str(path), "-vn", "-af",
+                   f"apad=whole_dur={EVENT_WINDOW_SEC},ebur128=peak=sample:framelog=quiet", "-f", "null", "-"])
+    text = proc.stderr or ""
+    summary = text[text.rfind("Summary:"):] if "Summary:" in text else text
+    lm, pm = _EBU_I.search(summary), _EBU_PEAK.search(summary)
+
+    def value(m: re.Match[str] | None) -> float | None:
+        try:
+            v = float(m.group(1)) if m else math.nan
+        except ValueError:
+            return None
+        return v if math.isfinite(v) else None
+
+    lufs, peak = value(lm), value(pm)
+    if lufs is not None and lufs <= -69.0:  # under the absolute gate: no sound to place
+        lufs = None
+    return {"lufs": lufs, "peakDb": peak, "reason": None if lufs is not None else "silent"}
+
+
+def _cached_level(path: Path, cache: Path) -> dict[str, Any]:
+    """_level of a file, cached by path, size and modified time."""
+    st = path.stat()
+    key = hashlib.sha1(f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+    spot = cache / f"level-{key}.json"
+    if spot.is_file():
+        try:
+            data = json.loads(spot.read_text())
+            if "lufs" in data and "peakDb" in data:
+                return data
+        except (OSError, ValueError):
+            pass
+    data = _level(path)
+    try:
+        spot.write_text(json.dumps(data))
+    except OSError:
+        pass
+    return data
+
+
+def _target(ctx: "Ctx") -> float:
+    return _num((ctx.doc.get("audio") or {}).get("targetLufs"), -16.0)
+
+
+def voice_lufs(ctx: "Ctx") -> float:
+    """Loudness of the dialogue the mix is built around.
+
+    The plan's measured voiceLufs wins. Otherwise the media itself is measured (a locked master
+    included). Footage with no measurable voice (no audio, or silence) uses the loudness target,
+    where the final lands.
+    """
+    audio = ctx.doc.get("audio") or {}
+    if isinstance(audio.get("voiceLufs"), (int, float)) and math.isfinite(float(audio["voiceLufs"])):
+        return float(audio["voiceLufs"])
+    measured = _cached_level(ctx.media, ctx.cache)["lufs"] if ctx.info.get("hasAudio") else None
+    return float(measured) if measured is not None else _target(ctx)
+
+
+def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float, peak_ceiling: bool = False) -> float:
+    """File gain that puts a music or effect file lu_under LU below the voice.
+
+    With peak_ceiling (sound effects), the gain also keeps the file's peak within
+    SFX_PEAK_ABOVE_TARGET_DB of its loudness target. A silent file gets no gain.
+    """
+    level = _cached_level(path, ctx.cache)
+    if level["lufs"] is None:
+        return 0.0
+    target = voice_lufs(ctx) - lu_under
+    gain = target - float(level["lufs"])
+    if peak_ceiling and level["peakDb"] is not None:
+        gain = min(gain, target + SFX_PEAK_ABOVE_TARGET_DB - float(level["peakDb"]))
+    return max(-60.0, min(24.0, gain))
+
+
+def _layer_gain(ctx: "Ctx", params: dict[str, Any], path: Path, default_db: float,
+                peak_ceiling: bool = False) -> tuple[float, bool]:
+    """(gain in dB, relative) for a music or sfx edit: gainDb wins, else luUnderVoice (default 27 LU)."""
+    if params.get("gainDb") is not None and params.get("luUnderVoice") is None:
+        return _num(params.get("gainDb"), default_db), False
+    lu = max(6.0, min(40.0, _num(params.get("luUnderVoice"), LU_UNDER_VOICE)))
+    return relative_gain_db(ctx, path, lu, peak_ceiling), True
 
 
 def _hex(color: Any, default: str) -> str:
@@ -221,22 +332,39 @@ class Timeline:
         return [(a, b) for a, b in merged]
 
     def words(self, words: list[dict[str, Any]], s: float = 0.0, e: float = math.inf) -> list[dict[str, Any]]:
-        """Words on output time, including repeated (copied) spans."""
+        """Words on output time, including repeated (copied) spans.
+
+        A word belongs to the piece holding its midpoint. When a cut removed the midpoint, it stays
+        in the piece that keeps the most of it, if at least MIN_WORD_OVERLAP of it is kept (the same
+        rule as delivery, the server and the Studio). A word a piece edge cuts into is marked clipped.
+        """
         out = []
         for w in words:
             try:
                 ws, we = float(w["start"]), float(w["end"])
             except (KeyError, TypeError, ValueError):
                 continue
-            text = str(w.get("word", "")).strip()
+            text = str(w.get("word", "")).replace("\u200b", "").strip()
             mid = (ws + we) / 2.0
             if not text or not (s - EPS <= mid <= e + EPS):
                 continue
-            for p in self.pieces:
-                if p.src0 - EPS <= mid < p.src1:
-                    a = self.sec(self.out_frames(p, max(ws, p.src0)))
-                    b = self.sec(self.out_frames(p, min(we, p.src1)))
-                    out.append({"word": text, "start": a, "end": max(a + 0.04, b)})
+            hits = [p for p in self.pieces if p.src0 - EPS <= mid < p.src1]
+            if not hits:
+                # Whisper starts absorb leading silence: keep a word whose midpoint sits just
+                # outside a trimmed piece if enough of it is still kept (largest overlap wins).
+                best, best_ov = None, MIN_WORD_OVERLAP
+                for p in self.pieces:
+                    ov = min(we, p.src1) - max(ws, p.src0)
+                    if motion_render.meets_word_overlap(ov, best_ov):
+                        best, best_ov = p, ov
+                hits = [best] if best else []
+            for p in hits:
+                a = self.sec(self.out_frames(p, max(ws, p.src0)))
+                b = self.sec(self.out_frames(p, min(we, p.src1)))
+                item = {"word": text, "start": a, "end": max(a + 0.04, b)}
+                if ws < p.src0 - EPS or we > p.src1 + EPS:
+                    item["clipped"] = True
+                out.append(item)
         out.sort(key=lambda w: w["start"])
         return out
 
@@ -335,7 +463,9 @@ def kept_spans(doc: dict[str, Any], media_fps: float, limit: float) -> list[tupl
         if not r.get("kept"):
             continue
         a, b = max(0.0, _num(r.get("srcStart"), 0.0)), min(limit, _num(r.get("srcEnd"), 0.0))
-        if b - a > EPS:
+        if out and abs(a - out[-1][1]) <= 1e-4:  # kept ranges that touch play as one piece
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        elif b - a > EPS:
             out.append((a, b))
     if not out:
         raise EngineError("no kept ranges to render")
@@ -423,10 +553,19 @@ class Ctx:
     kept: list[tuple[float, float]]
     master_map: list[tuple[float, float, float]] | None
     words: list[dict[str, Any]]
+    px: float = 1.0  # output pixels per plan pixel (below 1 for preview renders)
 
     @property
     def fps(self) -> float:
         return float(self.rate)
+
+    @property
+    def layout(self) -> str:
+        """Output channel layout: the plan's audio.channels, else mono for a mono (single mic) source."""
+        want = str((self.doc.get("audio") or {}).get("channels") or "")
+        if want in ("mono", "stereo"):
+            return want
+        return "mono" if int(self.info.get("channels") or 0) <= 1 else "stereo"
 
     def media_time(self, t: float) -> float:
         if not self.master_map:
@@ -441,7 +580,7 @@ def _platform(doc_mix: dict[str, Any], width: int, height: int) -> str:
     name = str(doc_mix.get("platform") or "")
     if name in SAFE_ZONES:
         return name
-    return "shorts" if height > width * 1.2 else "youtube" if width > height * 1.2 else "generic"
+    return "all" if height > width * 1.2 else "youtube" if width > height * 1.2 else "generic"
 
 
 def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: Path,
@@ -456,7 +595,9 @@ def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: 
     mix = doc.get("mix") or {}
     width = int(_num(mix.get("width"), sw)) or sw
     height = int(_num(mix.get("height"), sh)) or sh
+    px = 1.0
     if preview_height and preview_height < height:
+        px = preview_height / height
         width, height = _even(width * preview_height / height), _even(preview_height)
     width, height = _even(width), _even(height)
     if doc.get("fps"):
@@ -481,7 +622,7 @@ def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: 
     cache_dir.mkdir(parents=True, exist_ok=True)
     return Ctx(doc, media, info, rate, width, height, str(mix.get("reframe") or "face"),
                _platform(mix, width, height), cache_dir, tmp, kept, master_map,
-               [w for w in doc.get("words") or [] if isinstance(w, dict)])
+               [w for w in doc.get("words") or [] if isinstance(w, dict)], px)
 
 
 # --------------------------------------------------------------------------- expressions
@@ -564,40 +705,140 @@ def piece_frame_filters(rate: str, frames: int, crop: str) -> list[str]:
     return chain
 
 
-def _piece_reframe(ctx: Ctx, piece: Piece) -> str:
-    """Per-piece crop for a different aspect, following the face when asked."""
+EYE_LINE = 0.29  # eyes this far down a reframed picture
+REFRAME_TOLERANCE_PX = 60.0  # the window holds while the face stays this close to its center (1080-wide px)
+REFRAME_MAX_STEP_PX = 9.0  # most the window moves per frame (1080-wide px)
+REFRAME_JUMP = 0.35  # a face this far away (share of the output width) needs a second look before the window follows
+
+
+def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | None:
+    """One crop path across the whole mix, in output seconds: (t, x, y) of the crop's top-left corner.
+
+    Faces are sampled per piece; the window holds while the face stays within a tolerance of
+    its center and otherwise glides at a limited speed, so a cut never makes it jump sideways.
+    """
+    geo = _crop_geometry(ctx)
+    if not geo:
+        return None
+    cache: dict[int, list[tuple[float, float, float]]] = ctx.__dict__.setdefault("_reframe_paths", {})
+    if id(tl) in cache:
+        return cache[id(tl)]
+    cw, ch = geo
+    span_x, span_y = cw - ctx.width, ch - ctx.height
+    # (output t, x, y, media t, piece start in output seconds or None when not a piece's first sample)
+    targets: list[tuple[float, float, float, float, float | None]] = []
+    pieces = sorted((p for p in tl.pieces), key=lambda p: p.out0)
+    for k, p in enumerate(pieces):
+        dur = p.media1 - p.media0
+        if ctx.reframe == "face":
+            count = 1 if dur <= 6.0 else min(8, int(dur // 3.0) + 1)
+            # A piece that does not continue the one before it may show a different shot.
+            hard = k > 0 and abs(pieces[k - 1].media1 - p.media0) > 1e-3
+            for i in range(count):
+                local = dur * (i + 0.5) / count
+                found = _faces(ctx, p.media0 + local)
+                if found:
+                    x = min(max(found[0] * cw - ctx.width / 2.0, 0.0), float(span_x))
+                    y = min(max(found[1] * ch - EYE_LINE * ctx.height, 0.0), float(span_y))
+                    targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
+                                    tl.sec(p.out0) if hard and i == 0 else None))
+    if not targets:
+        x, y = min(max(0.5 * cw - ctx.width / 2.0, 0.0), float(span_x)), min(max(0.42 * ch - 0.38 * ctx.height, 0.0), float(span_y))
+        cache[id(tl)] = [(0.0, x, y)]
+        return cache[id(tl)]
+    scale = ctx.width / 1080.0
+    tol, step = REFRAME_TOLERANCE_PX * scale, REFRAME_MAX_STEP_PX * scale
+    jump = REFRAME_JUMP * ctx.width
+    # A single far detection is a misread: hold the previous target. A far detection that the next
+    # sample repeats is a new position and is followed. At a hard join to a different shot the
+    # window moves on the cut itself, where the change is not seen.
+    clean: list[tuple[float, float, float, float | None]] = [(targets[0][0], targets[0][1], targets[0][2], None)]
+    last_media = targets[0][3]
+    for n, (t, x, y, media_t, cut_at) in enumerate(targets[1:], start=1):
+        prev_x, prev_y = clean[-1][1], clean[-1][2]
+        snap = None
+        if abs(x - prev_x) > jump:
+            nxt = targets[n + 1] if n + 1 < len(targets) else None
+            repeated = nxt is not None and abs(nxt[1] - x) <= jump / 2
+            shot = cut_at is not None and _shot_changed(ctx, last_media, media_t)
+            if shot:
+                snap = cut_at
+            elif not repeated:
+                x, y = prev_x, prev_y
+        clean.append((t, x, y, snap))
+        last_media = media_t
+    path = [(0.0, clean[0][1], clean[0][2])]
+    for t, x, y, snap in clean[1:]:
+        _, px, py = path[-1]
+        if snap is not None and snap > path[-1][0]:
+            # Hold up to the cut, then take the new position on its first frame.
+            path.append((max(path[-1][0], snap - 1.0 / ctx.fps), px, py))
+            path.append((snap, x, y))
+            if t > snap:
+                path.append((t, x, y))
+            continue
+        dt = max(1.0 / ctx.fps, t - path[-1][0])
+        reach = step * dt * ctx.fps
+
+        def move(cur: float, want: float) -> float:
+            if abs(want - cur) <= tol:
+                return cur
+            goal = want - math.copysign(tol * 0.5, want - cur)
+            return cur + max(-reach, min(reach, goal - cur))
+
+        path.append((t, move(px, x), move(py, y)))
+    cache[id(tl)] = path
+    return path
+
+
+SHOT_CHANGE_DIFF = 0.25  # mean absolute difference (0 to 1) of two small gray frames that marks a new shot
+
+
+def _shot_changed(ctx: Ctx, a: float, b: float) -> bool:
+    """True when the pictures at media times a and b look like different shots."""
+    frames = []
+    for t in (a, b):
+        try:
+            data = subprocess.run([common.FFMPEG, "-v", "error", "-nostdin", "-ss", f"{max(0.0, t):.3f}",
+                                   "-i", str(ctx.media), "-frames:v", "1", "-vf", "scale=32:18,format=gray",
+                                   "-f", "rawvideo", "-"], capture_output=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if len(data) < 32 * 18:
+            return False
+        frames.append(data[:32 * 18])
+    diff = sum(abs(p - q) for p, q in zip(frames[0], frames[1])) / (255.0 * 32 * 18)
+    return diff >= SHOT_CHANGE_DIFF
+
+
+def _path_at(path: list[tuple[float, float, float]], t: float) -> tuple[float, float]:
+    if t <= path[0][0]:
+        return path[0][1], path[0][2]
+    for (t0, x0, y0), (t1, x1, y1) in zip(path, path[1:]):
+        if t <= t1:
+            k = (t - t0) / max(1e-9, t1 - t0)
+            return x0 + (x1 - x0) * k, y0 + (y1 - y0) * k
+    return path[-1][1], path[-1][2]
+
+
+def _piece_reframe(ctx: Ctx, piece: Piece, tl: Timeline | None = None) -> str:
+    """Crop for a different aspect: this piece's stretch of the mix's one reframe path."""
     geo = _crop_geometry(ctx)
     if not geo:
         return ""
     cw, ch = geo
-    span_x, span_y = cw - ctx.width, ch - ctx.height
-    dur = (piece.media1 - piece.media0)
-    samples: list[tuple[float, float, float]] = []
-    if ctx.reframe == "face":
-        count = 1 if dur <= 6.0 else min(8, int(dur // 3.0) + 1)
-        for i in range(count):
-            local = dur * (i + 0.5) / count
-            found = _faces(ctx, piece.media0 + local)
-            if found:
-                samples.append((local / piece.speed, *found))
-    if not samples:
-        samples = [(0.0, 0.5, 0.42)]
-    xs = []
-    for t, fx, fy in samples:
-        x = min(max(fx * cw - ctx.width / 2.0, 0.0), float(span_x))
-        y = min(max(fy * ch - 0.38 * ctx.height, 0.0), float(span_y))
-        xs.append((t, x, y))
-    # Ignore jumps across the frame (a misread face), hold the previous framing instead.
-    smooth = [xs[0]]
-    for t, x, y in xs[1:]:
-        if abs(x - smooth[-1][1]) > 0.35 * ctx.width:
-            x = smooth[-1][1]
-        smooth.append((t, x, y))
-    if len(smooth) == 1:
-        x_expr, y_expr = f"{smooth[0][1]:.1f}", f"{smooth[0][2]:.1f}"
+    path = reframe_path(ctx, tl) if tl else None
+    if not path:
+        path = [(0.0, (cw - ctx.width) / 2.0, min(max(0.42 * ch - 0.38 * ctx.height, 0.0), float(ch - ctx.height)))]
+    t0 = tl.sec(piece.out0) if tl else 0.0
+    t1 = tl.sec(piece.out0 + piece.frames) if tl else 0.0
+    keys = [(t0, *_path_at(path, t0))] + [k for k in path if t0 < k[0] < t1] + [(t1, *_path_at(path, t1))]
+    local = [(t - t0, x, y) for t, x, y in keys]
+    if all(abs(x - local[0][1]) < 0.5 and abs(y - local[0][2]) < 0.5 for _, x, y in local):
+        x_expr, y_expr = f"{local[0][1]:.1f}", f"{local[0][2]:.1f}"
     else:
-        x_expr = _piecewise([(t, x, "ease_in_out") for t, x, _ in smooth])
-        y_expr = _piecewise([(t, y, "ease_in_out") for t, _, y in smooth])
+        x_expr = _piecewise([(t, x, "ease_in_out") for t, x, _ in local])
+        y_expr = _piecewise([(t, y, "ease_in_out") for t, _, y in local])
     return (f"scale={cw}:{ch}:flags=bicubic,crop=w={ctx.width}:h={ctx.height}:"
             f"x='floor({x_expr})':y='floor({y_expr})'")
 
@@ -677,7 +918,13 @@ def _window(ctx: Ctx, tl: Timeline, edit: dict[str, Any], default_len: float | N
     if e != math.inf:
         kept_src = sum(max(0.0, min(e, p.src1) - max(s, p.src0)) for p in tl.pieces if not p.copy)
         if kept_src < (e - s) - 0.05:
-            note = "Part of its range was removed by the cut."
+            # An edit placed on the output timeline spans joins on purpose: both ends land on kept
+            # material (or exactly on a join). Only warn when an end itself was cut away.
+            src = [p for p in tl.pieces if not p.copy]
+            start_kept = any(p.src0 - EPS <= s <= p.src1 + EPS for p in src)
+            end_kept = any(p.src0 - EPS <= e <= p.src1 + EPS for p in src)
+            if not (start_kept and end_kept):
+                note = "Part of its range was removed by the cut."
     return wins, None, note
 
 
@@ -700,6 +947,11 @@ def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
     for p in tl.pieces:
         p.media0, p.media1 = ctx.media_time(p.src0), ctx.media_time(p.src1)
     plan = Plan(ctx, tl, edits, skipped=list(tl.skipped), notes=list(tl.notes))
+    src_fps = float(ctx.info.get("fps") or 0.0)
+    if ctx.doc.get("fps") and src_fps and abs(src_fps - ctx.fps) > 0.01:
+        plan.notes.append({"id": None, "note": (
+            f"The plan renders at {ctx.fps:.3f} fps but the source is {src_fps:.3f} fps; "
+            "frames will be repeated or dropped. Leave fps out to keep the source rate.")})
     skipped_ids = {s["id"] for s in plan.skipped}
     for e in edits:
         eid = e.get("id")
@@ -850,6 +1102,63 @@ def _overlay_box(ctx: Ctx, params: dict[str, Any], src_w: int, src_h: int, defau
     return ow, oh, x, y, "cover"
 
 
+INSET_CORNERS = ("corner_br", "corner_bl", "corner_tr", "corner_tl")
+
+
+INSET_MIN_SCALE = 0.1
+
+
+def inset_max_scale(ctx: Ctx, margin: float) -> float:
+    """Largest inset scale whose box and margin fit inside the platform's safe rectangle."""
+    W, H = ctx.width, ctx.height
+    top, bottom, left, right = SAFE_ZONES[ctx.platform]
+    extra = min(W, H) * max(0.0, min(0.3, margin))
+    room_w = W - math.ceil(W * left) - math.ceil(W * right) - 2 * extra
+    room_h = H - math.ceil(H * top) - math.ceil(H * bottom) - 2 * extra
+    return max(0.0, min(room_w / W, room_h / H))
+
+
+def _speaker_inset(ctx: Ctx, params: dict[str, Any]) -> tuple[int, int, int, int, float, str | None] | None:
+    """Box for the speaker inset an overlay asks for: (w, h, x, y, corner radius px, note), or None.
+
+    The whole speaker frame is scaled down, never cropped. The box and its margin sit inside the
+    platform's safe rectangle together: a scale that does not fit is reduced to the largest that
+    does (with a note), and a margin that leaves no room is refused with the largest scale allowed.
+    Vertical video defaults to the top right corner so the inset stays clear of captions.
+    """
+    spec = params.get("speakerInset")
+    if spec is None or spec is False:
+        return None
+    spec = spec if isinstance(spec, dict) else {}
+    W, H = ctx.width, ctx.height
+    margin = _num(spec.get("margin"), 0.0)
+    scale = max(INSET_MIN_SCALE, min(0.6, _num(spec.get("scale"), 0.3)))
+    most = inset_max_scale(ctx, margin)
+    note = None
+    if most < INSET_MIN_SCALE:
+        raise EngineError(f"The speaker inset margin {margin:g} leaves no room inside the {ctx.platform} safe zone. "
+                          "Use a smaller margin.")
+    if scale > most + 1e-9:
+        note = (f"Speaker inset scale {scale:g} does not fit inside the {ctx.platform} safe zone with margin "
+                f"{margin:g}; used {math.floor(most * 100) / 100:g}, the largest that fits.")
+        scale = most
+    top, bottom, left, right = SAFE_ZONES[ctx.platform]
+    extra = int(math.ceil(min(W, H) * max(0.0, min(0.3, margin))))
+    iw, ih = int(W * scale) // 2 * 2, int(H * scale) // 2 * 2
+    x0, x1 = math.ceil(W * left) + extra, W - math.ceil(W * right) - extra - iw
+    y0, y1 = math.ceil(H * top) + extra, H - math.ceil(H * bottom) - extra - ih
+    default = "corner_tr" if ctx.platform in VERTICAL_ZONES else "corner_br"
+    pos = str(spec.get("position") or default)
+    if pos not in INSET_CORNERS:
+        pos = default
+    x = x1 if pos.endswith("r") else x0
+    y = y0 if pos in ("corner_tr", "corner_tl") else y1
+    x, y = max(x0, min(max(x0, x1), x)), max(y0, min(max(y0, y1), y))
+    radius = max(0.0, _num(spec.get("radius"), 0.08))
+    r_px = radius * ih if radius <= 0.5 else radius
+    return iw, ih, x, y, min(r_px, min(iw, ih) / 2), note
+
+
 def _asset_dims(path: Path) -> tuple[int, int, bool, float]:
     info = probe(path)
     if not info["hasVideo"]:
@@ -887,8 +1196,17 @@ def _graphic_asset(ctx: Ctx, params: dict[str, Any], frames: int) -> Path:
     return out
 
 
-def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str) -> str:
+def _text_rect(x: float, y: float, text: str, size: float, pad: float) -> tuple[float, float, float, float]:
+    """Estimated box of one drawtext line at (x, y), with its padding: (x, y, w, h) in pixels."""
+    w, h = len(text) * size * CHAR_WIDTH, size * 1.2
+    return x - pad, y - pad, w + 2 * pad, h + 2 * pad
+
+
+def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str,
+                 rects: list[tuple[str, tuple[float, float, float, float]]] | None = None) -> str:
+    """Filter chain for a title. ``rects`` collects the box of each drawn line (title, subtitle) for QA."""
     W, H = ctx.width, ctx.height
+    rects = rects if rects is not None else []
     style = str(params.get("style") or "lower_third")
     top, bottom, left, right = SAFE_ZONES[ctx.platform]
     font = motion_render._font()
@@ -915,86 +1233,214 @@ def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str) -> s
         parts.append(f"drawbox=x=0:y=0:w={W}:h={H}:color=0x{bg}@1.0:t=fill:replace=1")
         parts.append(f"drawtext={fontpart}textfile='{_esc(files[0])}':fontcolor=0x{accent}:fontsize={size}:"
                      f"x=(w-text_w)/2:y=(h-text_h)/2-{size * 0.35:.0f}")
+        tw = len(text) * size * CHAR_WIDTH
+        rects.append(("title", _text_rect((W - tw) / 2, (H - size * 1.2) / 2 - size * 0.35, text, size, 0)))
         if sub:
             parts.append(f"drawtext={fontpart}textfile='{_esc(files[1])}':fontcolor=0x{ink}:fontsize={int(size * 0.42)}:"
                          f"x=(w-text_w)/2:y=(h/2)+{size * 0.55:.0f}")
+            ss = int(size * 0.42)
+            rects.append(("subtitle", _text_rect((W - len(sub) * ss * CHAR_WIDTH) / 2, H / 2 + size * 0.55, sub, ss, 0)))
     else:
         size = int(_num(params.get("fontSize"), (W * 0.055) if portrait else (H * 0.05)))
         pad = max(6, int(size * 0.35))
         x = int(W * left) + pad
-        base_y = int(H * (1.0 - bottom)) - (int(size * 2.4) if sub else int(size * 1.4))
+        # The padded box of the last line ends on the safe zone's bottom edge.
+        sub_pad = max(4, pad // 2)
+        depth = (size * 1.45 + int(size * 0.62) * 1.2 + sub_pad) if sub else (size * 1.2 + pad)
+        base_y = int(H * (1.0 - bottom)) - int(math.ceil(depth))
         anchor = str(params.get("position") or "left")
         x_expr = str(x) if anchor == "left" else "(w-text_w)/2" if anchor == "center" else f"w-text_w-{int(W * right) + pad}"
         parts.append(f"drawtext={fontpart}textfile='{_esc(files[0])}':fontcolor=0x{ink}:fontsize={size}:"
                      f"x={x_expr}:y={base_y}:box=1:boxcolor=0x{bg}@0.86:boxborderw={pad}")
+        bar = max(4, size // 6) if anchor == "left" else 0
         if anchor == "left":
             parts.append(f"drawbox=x={max(0, x - pad - max(4, size // 6))}:y={base_y - pad}:w={max(4, size // 6)}:"
                          f"h={size + 2 * pad}:color=0x{accent}@1.0:t=fill:replace=1")
+
+        def line_x(text_px: float, line_pad: float) -> float:
+            if anchor == "left":
+                return x
+            if anchor == "center":
+                return (W - text_px) / 2
+            return W - text_px - (int(W * right) + pad)
+
+        tx, ty, tw, th = _text_rect(line_x(len(text) * size * CHAR_WIDTH, pad), base_y, text, size, pad)
+        rects.append(("title", (tx - bar, ty, tw + bar, th)))
         if sub:
             parts.append(f"drawtext={fontpart}textfile='{_esc(files[1])}':fontcolor=0x{accent}:fontsize={int(size * 0.62)}:"
                          f"x={x_expr}:y={base_y + int(size * 1.45)}:box=1:boxcolor=0x{bg}@0.86:boxborderw={max(4, pad // 2)}")
+            ss, sp = int(size * 0.62), max(4, pad // 2)
+            rects.append(("subtitle", _text_rect(line_x(len(sub) * ss * CHAR_WIDTH, sp), base_y + int(size * 1.45),
+                                                 sub, ss, sp)))
     if fade > 0:
         parts.append(f"fade=t=in:st=0:d={fade:.3f}:alpha=1,fade=t=out:st={max(0.0, dur - fade):.3f}:d={fade:.3f}:alpha=1")
     return ",".join(parts)
 
 
 def _caption_style(ctx: Ctx, params: dict[str, Any]) -> dict[str, Any]:
+    """Caption look and layout. Portrait defaults: one centered line of 1 to 4 words, about 18
+    characters, 5% of the frame width tall, white with a subtle stroke and a soft shadow."""
     style = dict(params.get("style") or {}) if isinstance(params.get("style"), dict) else {}
     style.update({k: v for k, v in params.items() if k != "style"})
     portrait = ctx.height > ctx.width
+    size = int(_num(style.get("size"), 0) * ctx.px) or int(ctx.width * 0.05 if portrait else ctx.height * 0.055)
+    platform = str(style.get("platform") or style.get("safeZone") or ctx.platform)
+    if platform not in SAFE_ZONES:
+        platform = ctx.platform
     return {
         "font": str(style.get("font") or "Arial"),
-        "size": int(_num(style.get("size"), ctx.height * (0.042 if portrait else 0.055))),
+        # Explicit sizes are in plan pixels: scale them so previews match the final framing.
+        "size": size,
         "bold": str(style.get("weight") or ("bold" if portrait else "regular")) == "bold",
         "color": _hex(style.get("color"), "#FFFFFF"),
         "highlight": _hex(style.get("highlightColor"), "#72DFA5"),
         "outlineColor": _hex(style.get("outlineColor"), "#000000"),
-        "outline": max(0.0, _num(style.get("outline"), 3.0 if portrait else 2.0)),
-        "shadow": max(0.0, _num(style.get("shadow"), 1.0)),
+        "outline": max(0.0, _num(style.get("outline"), 0.0) * ctx.px if style.get("outline") is not None
+                       else round(size * 0.045, 1)),
+        "shadow": max(0.0, _num(style.get("shadow"), 0.0) * ctx.px if style.get("shadow") is not None
+                      else round(size * 0.04, 1)),
+        "blur": max(0.0, _num(style.get("blur"), round(size * 0.025, 1))),
         "box": bool(style.get("box", False)),
         "boxColor": _hex(style.get("boxColor"), "#000000"),
         "position": str(style.get("position") or "bottom"),
         "maxChars": int(max(8, _num(style.get("maxChars"), 18 if portrait else 32))),
-        "maxLines": int(max(1, min(4, _num(style.get("maxLines"), 2)))),
+        "maxLines": int(max(1, min(4, _num(style.get("maxLines"), 1 if portrait else 2)))),
+        "maxWords": int(max(1, _num(style.get("maxWords"), 4 if portrait else 12))),
         "wordHighlight": bool(style.get("highlightWords", style.get("wordHighlight", False))),
         "uppercase": bool(style.get("uppercase", False)),
-        "platform": str(style.get("platform") or style.get("safeZone") or ctx.platform),
+        "platform": platform,
+        # Fractions of the frame width: a shift of the caption center, and a side margin that
+        # replaces the safe zone's own (both keep lines inside the frame).
+        "offsetX": max(-0.3, min(0.3, _num(style.get("offsetX"), 0.0))),
+        "sideMargin": None if style.get("sideMargin") is None else max(0.0, min(0.4, _num(style.get("sideMargin"), 0.0))),
+        # Word starts move onto the spoken onset; offsetSec then shifts every word by hand.
+        "snapOnsets": bool(style.get("snapOnsets", True)),
+        "offsetSec": max(-0.5, min(0.5, _num(style.get("offsetSec"), 0.0))),
+        "holdSec": max(0.0, min(1.0, _num(style.get("holdSec"), 0.25))),
     }
 
 
+CHAR_WIDTH = 0.56  # average glyph width of a bold sans face, in font sizes
+
+
+def caption_lane(ctx: Ctx, style: dict[str, Any]) -> tuple[int, int, int]:
+    """Left and right margins (px) and the line width in characters that fits between them."""
+    W = ctx.width
+    _, _, left, right = SAFE_ZONES.get(style["platform"], SAFE_ZONES[ctx.platform])
+    side_l = side_r = style["sideMargin"] if style["sideMargin"] is not None else max(left, right)
+    shift = style["offsetX"]
+    ml = int(round(W * max(0.0, side_l + shift)))
+    mr = int(round(W * max(0.0, side_r - shift)))
+    lane = max(1, W - ml - mr)
+    fits = max(6, int(lane / max(1.0, style["size"] * CHAR_WIDTH)))
+    return ml, mr, fits
+
+
+def offset_words(words: list[dict[str, Any]], offset: float) -> list[dict[str, Any]]:
+    """Shift word starts by offset seconds, never past the word end or the next word start."""
+    if not offset:
+        return words
+    out = []
+    for i, w in enumerate(words):
+        nxt = words[i + 1]["start"] if i + 1 < len(words) else math.inf
+        start = min(w["start"] + offset, w["end"] - 0.04, nxt - 0.02) if offset > 0 else max(0.0, w["start"] + offset)
+        out.append({**w, "start": max(start, out[-1]["start"] + 0.02 if out else 0.0)})
+    return out
+
+
 def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int = 2,
-               max_sec: float = 3.0, pause: float = 0.6) -> list[dict[str, Any]]:
-    """Group output words into caption cues of at most max_lines lines of max_chars."""
+               max_sec: float = 3.0, pause: float = 0.6, *, max_words: int | None = None,
+               joins: list[float] | None = None, hold: float = 0.25) -> list[dict[str, Any]]:
+    """Group output words into caption cues of at most max_lines lines of max_chars.
+
+    A cue never holds more than max_words words, never leaves one word alone on a line it
+    broke for length, never holds words from both sides of a cut join, and never stays on screen
+    past the next join.
+    """
+    marks = sorted(joins or [])
     cues: list[dict[str, Any]] = []
     cur: list[dict[str, Any]] = []
     lines: list[str] = []
+    counts: list[int] = []  # words per line; a word may contain spaces ("New York")
+    limit = max_words if max_words and max_words > 0 else math.inf
 
-    def flush() -> None:
-        nonlocal cur, lines
+    def flush(natural: bool) -> None:
+        nonlocal cur, lines, counts
         if cur:
-            cues.append({"start": cur[0]["start"], "end": cur[-1]["end"], "words": cur, "lines": lines})
-        cur, lines = [], []
+            cues.append({"start": cur[0]["start"], "end": cur[-1]["end"], "words": cur, "lines": lines,
+                         "counts": counts, "natural": natural})
+        cur, lines, counts = [], [], []
 
     for w in words:
         text = w["word"]
+        last = cur[-1]["word"].rstrip()[-1:] if cur else ""
+        # A join between the last word and this one ends the cue (a natural break: no widow fix across it).
+        crosses = bool(cur) and any(cur[-1]["start"] + 1e-6 < j <= w["start"] + 1e-6 for j in marks)
         if cur and (w["start"] - cur[-1]["end"] > pause or w["end"] - cur[0]["start"] > max_sec
-                    or cur[-1]["word"].rstrip()[-1:] in ".?!"):
-            flush()
+                    or (last and last in ".?!") or crosses):
+            flush(True)
+        if cur and len(cur) >= limit:
+            flush(False)
         if not lines:
-            lines = [text]
+            lines, counts = [text], [1]
         elif len(lines[-1]) + 1 + len(text) <= max_chars:
             lines[-1] += " " + text
+            counts[-1] += 1
         elif len(lines) < max_lines:
             lines.append(text)
+            counts.append(1)
         else:
-            flush()
-            lines = [text]
+            flush(False)
+            lines, counts = [text], [1]
         cur.append(w)
-    flush()
+    flush(True)
+    _no_widows(cues, max_chars, limit)
     for i, c in enumerate(cues):
         nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
-        c["end"] = min(nxt, c["end"] + 0.25)
+        cut = next((j for j in marks if j >= c["end"] - 1e-6), math.inf)
+        c["end"] = max(c["end"], min(nxt, c["end"] + hold, cut))
     return cues
+
+
+def _relines(words: list[dict[str, Any]], max_chars: int, max_lines: int) -> tuple[list[str], list[int]] | None:
+    lines: list[str] = []
+    counts: list[int] = []
+    for w in words:
+        if lines and len(lines[-1]) + 1 + len(w["word"]) <= max_chars:
+            lines[-1] += " " + w["word"]
+            counts[-1] += 1
+        elif len(lines) < max_lines:
+            lines.append(w["word"])
+            counts.append(1)
+        else:
+            return None
+    return lines, counts
+
+
+def _no_widows(cues: list[dict[str, Any]], max_chars: int, max_words: float) -> None:
+    """Join the last two words where a break for length or word count would strand one."""
+    for i in range(1, len(cues)):
+        prev, cue = cues[i - 1], cues[i]
+        if len(cue["words"]) != 1 or prev.get("natural") or len(prev["words"]) < 3:
+            continue
+        moved = [prev["words"][-1], *cue["words"]]
+        kept = prev["words"][:-1]
+        a = _relines(kept, max_chars, len(prev["lines"]))
+        b = _relines(moved, max_chars, max(1, len(cue["lines"])))
+        if a and b and len(moved) <= max_words:
+            prev.update(words=kept, lines=a[0], counts=a[1], end=kept[-1]["end"])
+            cue.update(words=moved, lines=b[0], counts=b[1], start=moved[0]["start"])
+    for cue in cues:
+        counts = cue["counts"]
+        if len(counts) > 1 and counts[-1] == 1 and counts[-2] > 1:
+            # A multi-line cue may not end on a one-word line: move one word down.
+            words = cue["words"]
+            split = sum(counts[:-2])
+            head, tail = words[:split + counts[-2] - 1], words[split + counts[-2] - 1:]
+            fixed = _relines(head, max_chars, len(counts) - 1)
+            last = " ".join(w["word"] for w in tail)
+            if fixed and len(last) <= max_chars:
+                cue["lines"], cue["counts"] = [*fixed[0], last], [*fixed[1], len(tail)]
 
 
 def _ass_time(t: float) -> str:
@@ -1002,15 +1448,24 @@ def _ass_time(t: float) -> str:
     return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
 
 
+def _frame_time(t: float, fps: float) -> float:
+    """Show an event from the frame nearest t: half a frame early, so rounding never skips that frame."""
+    return max(0.0, (round(t * fps) - 0.5) / fps)
+
+
 def _ass_text(text: str) -> str:
     return text.replace("\\", "/").replace("{", "(").replace("}", ")")
 
 
 def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: Path, shift: float = 0.0,
-              limit: float = math.inf) -> int:
+              limit: float = math.inf, boxes: list[dict[str, Any]] | None = None) -> int:
+    """Write the caption track. ``boxes`` collects each cue's text box (normalized) for the QA layout file."""
     W, H = ctx.width, ctx.height
-    top, bottom, left, right = SAFE_ZONES.get(style["platform"], SAFE_ZONES[ctx.platform])
-    align, margin_v = {"top": (8, int(H * top)), "middle": (5, 0)}.get(style["position"], (2, int(H * bottom)))
+    top, bottom, _, _ = SAFE_ZONES.get(style["platform"], SAFE_ZONES[ctx.platform])
+    # Round margins up so the text never sits a pixel past the zone the QA check measures.
+    align, margin_v = {"top": (8, math.ceil(H * top)), "middle": (5, 0)}.get(style["position"], (2, math.ceil(H * bottom)))
+    ml, mr, _ = caption_lane(ctx, style)
+    fps = ctx.fps
 
     def col(hexv: str, alpha: int = 0) -> str:
         return f"&H{alpha:02X}{hexv[4:6]}{hexv[2:4]}{hexv[0:2]}"
@@ -1026,33 +1481,56 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
         "MarginR, MarginV, Encoding\n"
         f"Style: Cap,{style['font']},{style['size']},{col(style['color'])},{col(style['highlight'])},"
         f"{col(style['outlineColor'])},{back},{-1 if style['bold'] else 0},0,0,0,100,100,0,0,{border},"
-        f"{style['outline']:.1f},{style['shadow']:.1f},{align},{int(W * left)},{int(W * right)},{margin_v},1\n\n"
+        f"{style['outline']:.1f},{style['shadow']:.1f},{align},{ml},{mr},{margin_v},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
+    soft = f"{{\\blur{style['blur']:.1f}}}" if style.get("blur") and not style["box"] else ""
     events = []
 
     def fmt(word: str) -> str:
         return _ass_text(word.upper() if style["uppercase"] else word)
 
+    def box(cue: dict[str, Any], a: float, b: float) -> None:
+        if boxes is None:
+            return
+        size = style["size"]
+        n = max(1, len(cue["lines"]))
+        widest = max(len(line) for line in cue["lines"]) if cue["lines"] else 0
+        w = min(W - ml - mr, widest * size * CHAR_WIDTH) + 2 * style["outline"]
+        h = n * size * 1.2 + 2 * style["outline"]
+        cx = ml + (W - ml - mr) / 2.0
+        y = {8: margin_v, 5: (H - h) / 2.0}.get(align, H - margin_v - h)
+        boxes.append({"id": f"caption {len(boxes) + 1}", "kind": "caption", "startSec": round(a, 3),
+                      "endSec": round(b, 3), "x": round((cx - w / 2) / W, 4), "y": round(y / H, 4),
+                      "w": round(w / W, 4), "h": round(h / H, 4)})
+
     for cue in cues:
         a, b = cue["start"] - shift, min(cue["end"], limit) - shift
         if b <= 0 or a >= limit - shift:
             continue
+        a, b = _frame_time(a, fps), _frame_time(b, fps)
+        if b <= a:
+            continue
+        box(cue, a, b)
         if not style["wordHighlight"]:
             text = "\\N".join(fmt(line) for line in cue["lines"])
-            events.append(f"Dialogue: 0,{_ass_time(max(0.0, a))},{_ass_time(b)},Cap,,0,0,0,,{text}")
+            events.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Cap,,0,0,0,,{soft}{text}")
             continue
         words = cue["words"]
         per_line: list[list[int]] = []
         idx = 0
-        for line in cue["lines"]:
-            count = len(line.split(" "))
+        for li, line in enumerate(cue["lines"]):
+            counts = cue.get("counts")
+            count = counts[li] if counts and li < len(counts) else len(line.split(" "))
             per_line.append(list(range(idx, idx + count)))
             idx += count
         for k, w in enumerate(words):
             ws = (w["start"] if k else cue["start"]) - shift
             we = (words[k + 1]["start"] if k + 1 < len(words) else min(cue["end"], limit)) - shift
             if we <= 0 or ws >= limit - shift:
+                continue
+            ws, we = _frame_time(ws, fps), _frame_time(we, fps)
+            if we <= ws:
                 continue
             rendered = []
             for line in per_line:
@@ -1062,9 +1540,78 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
                     parts.append(f"{{\\1c{col(style['highlight'])}&}}{token}{{\\1c{col(style['color'])}&}}" if j == k else token)
                 rendered.append(" ".join(parts))
             line_text = "\\N".join(rendered)
-            events.append(f"Dialogue: 0,{_ass_time(max(0.0, ws))},{_ass_time(we)},Cap,,0,0,0,,{line_text}")
+            events.append(f"Dialogue: 0,{_ass_time(ws)},{_ass_time(we)},Cap,,0,0,0,,{soft}{line_text}")
     out.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
     return len(events)
+
+
+def _hard_joins(tl: Timeline) -> list[float]:
+    """Output seconds of every join between pieces that do not continue the same take."""
+    return [tl.sec(tl.pieces[j.index + 1].out0) for j in tl.joins if not j.seamless]
+
+
+def _piece_at(tl: Timeline, t: float) -> Piece | None:
+    for p in tl.pieces:
+        if tl.sec(p.out0) - EPS <= t < tl.sec(p.out0 + p.frames) - EPS:
+            return p
+    return None
+
+
+def caption_words(ctx: Ctx, tl: Timeline, style: dict[str, Any], s: float = 0.0,
+                  e: float = math.inf) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Output-time caption words on the spoken onsets, plus a timing report against the sound.
+
+    A word an edit cut into whose kept part holds no sound is left out (it was not heard). Words
+    that play whole always stay, and timings stay as transcribed when the sound gives no reliable
+    split between speech and quiet.
+    """
+    words = tl.words(ctx.words, s, e)
+    if not words or not ctx.info.get("hasAudio"):
+        return offset_words(words, style["offsetSec"]), None
+    try:
+        env = captions.envelope_for(ctx.media, ctx.cache)
+    except (EngineError, OSError, ValueError) as exc:
+        log(f"caption timing skipped: {exc}")
+        return offset_words(words, style["offsetSec"]), None
+    pieces = [_piece_at(tl, w["start"] + 1e-4) for w in words]
+
+    def to_media(p: Piece, t: float) -> float:
+        return p.media0 + (t - tl.sec(p.out0)) * p.speed
+
+    def to_out(p: Piece, m: float) -> float:
+        return tl.sec(p.out0) + (m - p.media0) / p.speed
+
+    media_words = []
+    for w, p in zip(words, pieces):
+        if p is None:
+            media_words.append(None)
+            continue
+        media_words.append({**w, "start": to_media(p, w["start"]), "end": to_media(p, w["end"])})
+    heard: list[dict[str, Any]] = []
+    owners: list[Piece | None] = []
+    prev: tuple[Piece, float] | None = None
+    for w, p, m in zip(words, pieces, media_words):
+        if p is None or m is None:
+            heard.append(w)
+            owners.append(None)
+            continue
+        if (w.get("clipped") and env.reliable and not env.any_sound(m["start"], m["end"])
+                and (m["end"] - m["start"]) < 0.25):
+            continue
+        prev_end = prev[1] if prev and prev[0] is p else p.media0
+        lo, hi = max(p.media0, prev_end - 0.03), p.media1
+        onset = captions.find_onset(env, m["start"], m["end"], lo, hi) if style["snapOnsets"] else None
+        start = m["start"] if onset is None else min(onset, m["end"] - captions.MIN_WORD_SEC)
+        prev = (p, m["end"])
+        heard.append({**w, "start": to_out(p, start)})
+        owners.append(p)
+    for i in range(1, len(heard)):
+        if heard[i]["start"] < heard[i - 1]["start"] + 0.02:
+            heard[i]["start"] = min(heard[i]["end"] - 0.01, heard[i - 1]["start"] + 0.02)
+    final = offset_words(heard, style["offsetSec"])
+    checked = [{"start": to_media(p, w["start"]), "end": to_media(p, w["end"])} for w, p in zip(final, owners) if p]
+    timing = captions.timing_report(env, checked) if checked else None
+    return final, timing
 
 
 def _speech_runs(words: list[dict[str, Any]], min_gap: float) -> list[tuple[float, float]]:
@@ -1105,11 +1652,18 @@ def write_envelope(path: Path, duration: float, runs: list[tuple[float, float]],
 
 # --------------------------------------------------------------------------- render
 
+FEATURE_FOR_FILTER = {"ass": "Captions", "subtitles": "Captions", "drawtext": "Titles and text graphics"}
+
+
 def _ffmpeg_with_fallback(build: Any) -> None:
     args = build(True)
     try:
         ffmpeg(args)
     except EngineError as exc:
+        name = missing_filter(str(exc))
+        if name:
+            # A missing filter is not an encoder problem: the CPU encoder cannot help.
+            raise EngineError(filter_message(name, FEATURE_FOR_FILTER.get(name, "This edit"))) from exc
         if "h264_videotoolbox" not in args:
             raise
         log(f"hardware video encode failed ({exc}); retrying on the CPU encoder")
@@ -1119,7 +1673,9 @@ def _ffmpeg_with_fallback(build: Any) -> None:
 def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, wav: Path | None = None,
                 range_sec: tuple[float, float] | None = None, preview_height: int | None = None,
                 include_proposed: bool = False, cache: Path | None = None, force: tuple[str, ...] = (),
-                exclude: tuple[str, ...] = (), quiet: bool = False) -> dict[str, Any]:
+                exclude: tuple[str, ...] = (), quiet: bool = False, layout_out: Path | None = None,
+                target_lufs: float | None = None) -> dict[str, Any]:
+    """Render the plan in one pass. With target_lufs, the encoded mix is measured and corrected to it."""
     with tempfile.TemporaryDirectory(prefix="vibe-compose-") as tmpd:
         tmp = Path(tmpd)
         ctx = make_ctx(doc, source, cache, tmp, preview_height)
@@ -1128,8 +1684,57 @@ def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, w
         plan = resolve(ctx, edits)
         if not quiet:
             progress(10, f"Planned {len(plan.resolved)} edits on {len(plan.tl.pieces)} pieces")
-        result = _render(plan, out, wav, range_sec, quiet)
+        result = _render(plan, out, wav, range_sec, quiet, layout_out)
+        if target_lufs is not None and probe(out)["hasAudio"]:
+            result["loudness"] = correct_loudness(out, wav, float(target_lufs), tmp, quiet)
     return result
+
+
+def correct_loudness(out: Path, wav: Path | None, target: float, tmp: Path, quiet: bool = True,
+                     passes: int = 2) -> dict[str, Any]:
+    """Measure the encoded mix and fix it to the target: constant gain, then a limiter for true-peak headroom.
+
+    The picture is copied, never re-encoded. Up to two passes; the result reports the final measurement.
+    When integrated loudness cannot be measured, nothing is changed and the result says why with
+    null values: a silent mix passes (there is nothing to correct), a mix too short to measure does not.
+    """
+    m = measure_loudness(out)
+    if not math.isfinite(m["integratedLufs"]):
+        peak = _level(out)["peakDb"]
+        silent = peak is None or peak <= -70.0
+        tp = m["truePeakDbtp"]
+        return {"targetLufs": target, "integratedLufs": None,
+                "truePeakDbtp": round(tp, 2) if math.isfinite(tp) else None, "beforeLufs": None,
+                "gainDb": 0.0, "passes": 0, "passed": silent,
+                "unavailableReason": ("the mix is silent, so there is no loudness to correct" if silent else
+                                      "the mix is too short to measure integrated loudness")}
+    first = dict(m)
+    total = 0.0
+    n = 0
+    while n < passes and (abs(m["integratedLufs"] - target) > 0.5 or m["truePeakDbtp"] > -1.0):
+        if m["integratedLufs"] <= -69.0:
+            break
+        gain = target - m["integratedLufs"]
+        n += 1
+        if not quiet:
+            progress(97, f"Loudness pass {n}: {m['integratedLufs']:.1f} LUFS to {target:.0f} LUFS")
+        af = f"volume={gain:.3f}dB,{FINAL_TP_LIMIT}"
+        fixed = tmp / f"loud-{n}{out.suffix}"
+        info = probe(out)
+        ffmpeg(["-i", str(out), "-map", "0:v:0?", "-map", "0:a:0", "-c:v", "copy", "-af", af,
+                "-ar", str(info.get("sampleRate") or SR), *audio_encoder_args("320k"),
+                "-movflags", "+faststart", str(fixed)])
+        fixed.replace(out)
+        if wav and wav.is_file():
+            wfixed = tmp / f"loud-{n}.wav"
+            ffmpeg(["-i", str(wav), "-af", af, "-c:a", "pcm_s24le", str(wfixed)])
+            wfixed.replace(wav)
+        total += gain
+        m = measure_loudness(out)
+    return {"targetLufs": target, "integratedLufs": round(m["integratedLufs"], 2),
+            "truePeakDbtp": round(m["truePeakDbtp"], 2), "beforeLufs": round(first["integratedLufs"], 2),
+            "gainDb": round(total, 2), "passes": n,
+            "passed": abs(m["integratedLufs"] - target) <= 1.0 and m["truePeakDbtp"] <= -1.0}
 
 
 def _guard_outputs(ctx: Ctx, *paths: Path | None) -> None:
@@ -1146,7 +1751,8 @@ def _included(tl: Timeline, range_frames: tuple[int, int] | None) -> list[int]:
     return [i for i, p in enumerate(tl.pieces) if p.out0 < b and p.out0 + p.frames > a]
 
 
-def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, float] | None, quiet: bool) -> dict[str, Any]:
+def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, float] | None, quiet: bool,
+            layout_out: Path | None = None) -> dict[str, Any]:
     ctx, tl = plan.ctx, plan.tl
     fps = tl.fps
     W, H = ctx.width, ctx.height
@@ -1192,7 +1798,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             vf = [f"trim=start={s0:.6f}:end={s1:.6f}", "setpts=PTS-STARTPTS"]
             if abs(p.speed - 1.0) > 1e-6:
                 vf.append(f"setpts=PTS/{p.speed:.6f}")
-            vf += piece_frame_filters(rate, p.frames, _piece_reframe(ctx, p))
+            vf += piece_frame_filters(rate, p.frames, _piece_reframe(ctx, p, tl))
             lv = g.label("v")
             g.add(f"[{vlabels[j]}]" + ",".join(vf) + f"[{lv}]")
             seg_v[i] = lv
@@ -1205,11 +1811,11 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     af.append(_atempo(p.speed))
                 if p.mute:
                     af.append("volume=0")
-                af += [f"aresample={SR}", "aformat=sample_fmts=fltp:channel_layouts=stereo"]
+                af += [f"aresample={SR}", f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout}"]
                 src = f"[{alabels[j]}]"
             else:
-                af = [f"aformat=sample_fmts=fltp:channel_layouts=stereo"]
-                src = f"anullsrc=r={SR}:cl=stereo,"
+                af = [f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout}"]
+                src = f"anullsrc=r={SR}:cl={ctx.layout},"
             join_in = tl.joins[i - 1] if i > 0 else None
             join_out = tl.joins[i] if i < len(tl.joins) else None
             fade = 0.005
@@ -1285,6 +1891,8 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         skipped.append({"id": e.get("id"), "kind": e.get("kind"), "reason": str(exc)})
 
     layered = [e for e in plan.edits if e.get("id") in resolved and e["kind"] not in STRUCTURAL]
+    layout_boxes: list[dict[str, Any]] = []
+    unmeasured: list[dict[str, Any]] = []
 
     zooms = []
     for e in (x for x in layered if x["kind"] == "zoom"):
@@ -1335,8 +1943,16 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         try:
             lo = g.label("ov")
             if e["kind"] == "title":
-                g.add(_title_chain(ctx, params, frames, lo) + f",setpts=PTS-STARTPTS+{w.f0}/({rate})/TB[{lo}]")
+                require_filter("drawtext", "Titles")
+                rects: list[tuple[str, tuple[float, float, float, float]]] = []
+                g.add(_title_chain(ctx, params, frames, lo, rects) + f",setpts=PTS-STARTPTS+{w.f0}/({rate})/TB[{lo}]")
                 ox, oy = 0, 0
+                # The QA safe-zone check measures each drawn line for the frames it is on screen.
+                for part, (bx, by, bw, bh) in rects:
+                    layout_boxes.append({"id": f"{part} {e.get('id')}", "kind": part, "editId": e.get("id"),
+                                         "startSec": round(w.f0 / fps, 3), "endSec": round(w.f1 / fps, 3),
+                                         "x": round(bx / W, 4), "y": round(by / H, 4),
+                                         "w": round(bw / W, 4), "h": round(bh / H, 4)})
             else:
                 path = Path(str(params.get("path"))) if e["kind"] == "overlay" else _graphic_asset(ctx, params, frames)
                 if e["kind"] == "overlay" and (not params.get("path") or not path.is_file()):
@@ -1380,41 +1996,77 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     dur = frames / fps
                     gain = _db(_num(params.get("gainDb"), 0.0))
                     g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                          f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={gain:.5f},"
+                          f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={gain:.5f},"
                           f"afade=t=in:d=0.03,afade=t=out:st={max(0.0, dur - 0.05):.4f}:d=0.05,"
                           f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{la}]")
                     extra_audio.append(la)
                     if mode == "replace":
                         mutes.append(w)
+            inset = _speaker_inset(ctx, params) if e["kind"] == "overlay" else None
+            if inset:
+                lb, ls = g.label("vb"), g.label("vs")
+                g.add(f"[{v}]split=2[{lb}][{ls}]")
+                v = lb
             lv2 = g.label("vo")
             g.add(f"[{v}][{lo}]overlay=x={ox}:y={oy}:eof_action=pass:enable='{_between(ctx, w.f0, w.f1)}'[{lv2}]")
             v = lv2
+            if inset:
+                # The speaker stays on screen as a rounded inset over the B-roll for this window.
+                iw, ih, ix, iy, r_px, inset_note = inset
+                if inset_note:
+                    plan.notes.append({"id": e.get("id"), "note": inset_note})
+                chain = f"[{ls}]scale={iw}:{ih},setsar=1,format=yuva420p"
+                if r_px >= 1:
+                    km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(_rounded_mask(ctx, iw, ih, r_px))])
+                    lm, lsc = g.label("mk"), g.label("sc")
+                    g.add(f"[{km}:v:0]format=gray,trim=end_frame={end_frame - base}[{lm}]")
+                    g.add(chain + f"[{lsc}]")
+                    chain = f"[{lsc}][{lm}]alphamerge"
+                li, lv3 = g.label("si"), g.label("vo")
+                g.add(chain + f"[{li}]")
+                g.add(f"[{v}][{li}]overlay=x={ix}:y={iy}:eof_action=pass:enable='{_between(ctx, w.f0, w.f1)}'[{lv3}]")
+                v = lv3
             used.append(e)
+            if e["kind"] == "graphic" and not params.get("path") and (params.get("text") or params.get("htmlPath")):
+                # Text drawn into a generated plate: its bounds are not known to the safe-zone check.
+                unmeasured.append({"id": e.get("id"), "kind": "graphic", "startSec": round(w.f0 / fps, 3),
+                                   "reason": "Its text is drawn into a plate, so its box is not measured."})
         except (EngineError, OSError) as exc:
             fail(e, exc)
 
-    captions = [e for e in layered if e["kind"] == "captions"]
+    caption_edits = [e for e in layered if e["kind"] == "captions"]
     cue_count = 0
-    if captions:
-        e = captions[0]
-        for extra in captions[1:]:
+    caption_timing = None
+    if caption_edits:
+        e = caption_edits[0]
+        for extra in caption_edits[1:]:
             skipped.append({"id": extra.get("id"), "kind": "captions", "reason": "Only one captions track renders per mix."})
         try:
+            require_filter("ass", "Captions")
             params = e.get("params") or {}
             s = _num(e.get("srcStart"), 0.0)
             end = _edit_end(e)
-            words = tl.words(ctx.words, s, end if end is not None else math.inf)
+            style = _caption_style(ctx, params)
+            words, caption_timing = caption_words(ctx, tl, style, s, end if end is not None else math.inf)
             if not words:
                 raise EngineError("No timed words to caption. Transcribe the recording first.")
-            style = _caption_style(ctx, params)
-            cues = build_cues(words, style["maxChars"], style["maxLines"])
+            _, _, fits = caption_lane(ctx, style)
+            cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
+                              joins=_hard_joins(tl), hold=style["holdSec"])
             ass = ctx.tmp / "captions.ass"
-            cue_count = write_ass(ctx, cues, style, ass, shift=shift, limit=end_frame / fps)
+            cue_count = write_ass(ctx, cues, style, ass, shift=shift, limit=end_frame / fps, boxes=layout_boxes)
             if cue_count:
                 lc = g.label("vc")
                 g.add(f"[{v}]ass=filename='{_esc(ass)}'[{lc}]")
                 v = lc
                 used.append(e)
+            elif not rf:
+                raise EngineError("No caption falls inside the render. Check the transcript and the caption range.")
+            if caption_timing and not caption_timing["passed"]:
+                plan.notes.append({"id": e.get("id"), "note": (
+                    f"Caption timing check: median {caption_timing['medianOffsetSec']:+.2f} s from the voice, "
+                    f"{caption_timing['over010Share']:.0%} of words more than 0.10 s off. "
+                    "Set offsetSec back to 0 or keep snapOnsets on.")})
         except EngineError as exc:
             fail(e, exc)
 
@@ -1459,18 +2111,20 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             in_sec = max(0.0, _num(params.get("inSec"), 0.0))
             loop = ["-stream_loop", "-1"] if params.get("loop", True) else []
             k = g.add_input([*loop, "-ss", f"{in_sec:.6f}", "-i", str(path)])
-            gain = _db(_num(params.get("gainDb"), -14.0))
+            gain_db, relative = _layer_gain(ctx, params, path, -14.0)
+            gain = _db(gain_db)
             fi = max(0.0, min(dur / 2, _num(params.get("fadeInSec"), 1.0)))
             fo = max(0.0, min(dur / 2, _num(params.get("fadeOutSec"), 1.5)))
             lm = g.label("mu")
             chain = (f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                     f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={dur:.6f},atrim=0:{dur:.6f},"
+                     f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},apad=whole_dur={dur:.6f},atrim=0:{dur:.6f},"
                      f"volume={gain:.5f}")
             if fi > 0:
                 chain += f",afade=t=in:d={fi:.3f}"
             if fo > 0:
                 chain += f",afade=t=out:st={dur - fo:.4f}:d={fo:.3f}"
-            mode = str(params.get("duck") or ("words" if all_words else "sidechain"))
+            # At 27 LU under the voice a bed needs no ducking; a file gain keeps the older duck default.
+            mode = str(params.get("duck") or ("none" if relative else "words" if all_words else "sidechain"))
             depth = min(0.0, _num(params.get("duckDb"), -14.0))
             if mode == "words" and all_words:
                 runs = [(s0 - w.f0 / fps, s1 - w.f0 / fps) for s0, s1 in
@@ -1481,7 +2135,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                                max(0.02, _num(params.get("releaseSec"), 0.6)))
                 ke = g.add_input(["-i", str(env)])
                 le = g.label("env")
-                g.add(f"[{ke}:a:0]aresample={SR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                g.add(f"[{ke}:a:0]aresample={SR},aformat=sample_fmts=fltp:channel_layouts={ctx.layout},"
                       f"apad=whole_dur={dur:.6f},atrim=0:{dur:.6f}[{le}]")
                 g.add(chain + f"[{lm}_raw]")
                 g.add(f"[{lm}_raw][{le}]amultiply,adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
@@ -1515,12 +2169,26 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             ls = g.label("sfx")
             dur = (w.f1 - w.f0) / fps
             g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                  f"aformat=sample_fmts=fltp:channel_layouts=stereo,volume={_db(_num(params.get('gainDb'), -6.0)):.5f},"
+                  f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={_db(_layer_gain(ctx, params, path, -6.0, peak_ceiling=True)[0]):.5f},"
                   f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{ls}]")
             extra_audio.append(ls)
             used.append(e)
         except (EngineError, OSError) as exc:
             fail(e, exc)
+
+    # Every kept layer either rendered or is listed in skipped with a reason, so a final can name it.
+    done = {e.get("id") for e in used} | {x.get("id") for x in skipped}
+    if not rf:
+        for e in layered:
+            if e.get("id") not in done:
+                skipped.append({"id": e.get("id"), "kind": e.get("kind"), "reason": "Nothing of it landed in the render."})
+    for x in skipped:
+        x["required"] = str(next((e.get("status", "kept") for e in plan.edits if e.get("id") == x.get("id")),
+                                 "kept")) == "kept"
+    failures = [f"{'Captions' if x.get('kind') == 'captions' else str(x.get('kind')).capitalize()} {x.get('id')} "
+                f"did not render: {x.get('reason')}" for x in skipped if x["required"]]
+    for f in failures:
+        log(f"required layer missing: {f}")
 
     if extra_audio:
         lmix = g.label("mix")
@@ -1565,6 +2233,11 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
     if not quiet:
         progress(25, f"Rendering {total_frames / fps:.1f}s in one pass")
     _ffmpeg_with_fallback(build)
+    if layout_out:
+        # The QA safe-zone check reads the boxes this render drew (output time, normalized).
+        layout_out.parent.mkdir(parents=True, exist_ok=True)
+        layout_out.write_text(json.dumps({"width": W, "height": H, "platform": ctx.platform,
+                                          "boxes": layout_boxes, "unmeasured": unmeasured}))
     oinfo = probe(out)
     expected = total_frames / fps
     v_dur = float(oinfo.get("videoDuration") or 0.0)
@@ -1582,7 +2255,8 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         "range": [round(rf[0] / fps, 6), round(rf[1] / fps, 6)] if rf else None,
         "timelineDurationSec": round(tl.sec(tl.total), 6),
         "rendered": sorted(str(x) for x in used_ids if x),
-        "edits": plan.resolved, "skipped": skipped, "notes": plan.notes, "captionCues": cue_count,
+        "edits": plan.resolved, "skipped": skipped, "failures": failures, "notes": plan.notes, "captionCues": cue_count,
+        "captionTiming": caption_timing, "layoutPath": str(layout_out) if layout_out else None,
         "timeline": tl.describe(), "media": ctx.doc.get("media") or "source",
     }
 
@@ -1612,7 +2286,8 @@ def _zoom_keys(ctx: Ctx, tl: Timeline, e: dict[str, Any], wins: list[Window]
     fps = tl.fps
     anchor = params.get("anchor") if isinstance(params.get("anchor"), dict) else {}
     ax, ay = _num(anchor.get("x"), 0.5), _num(anchor.get("y"), 0.42)
-    if params.get("face"):
+    # Pivot on the eyes: measured by default unless an anchor is given.
+    if params.get("face", not anchor):
         mid = (_num(e.get("srcStart"), 0.0) + (_edit_end(e) or _num(e.get("srcStart"), 0.0))) / 2.0
         try:
             found = _faces(ctx, ctx.media_time(mid))
@@ -1733,11 +2408,13 @@ def caption_file(doc: dict[str, Any], out: Path, fmt: str, *, source: Path | Non
         params = (cap or {}).get("params") or {}
         s = _num((cap or {}).get("srcStart"), 0.0)
         end = _edit_end(cap) if cap else None
-        words = plan.tl.words(ctx.words, s, end if end is not None else math.inf)
+        style = _caption_style(ctx, params)
+        words, timing = caption_words(ctx, plan.tl, style, s, end if end is not None else math.inf)
         if not words:
             raise EngineError("No timed words to caption. Transcribe the recording first.")
-        style = _caption_style(ctx, params)
-        cues = build_cues(words, style["maxChars"], style["maxLines"])
+        _, _, fits = caption_lane(ctx, style)
+        cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
+                          joins=_hard_joins(plan.tl), hold=style["holdSec"])
     fps = plan.tl.fps
     lines = ["WEBVTT\n"] if fmt == "vtt" else []
     prev = 0
@@ -1753,7 +2430,7 @@ def caption_file(doc: dict[str, Any], out: Path, fmt: str, *, source: Path | Non
             lines.append(f"{i}\n{_srt_time(a)} --> {_srt_time(b)}\n{text}\n")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines))
-    return {"outputPath": str(out), "format": fmt, "cues": len(cues)}
+    return {"outputPath": str(out), "format": fmt, "cues": len(cues), "captionTiming": timing}
 
 
 def _marker_text(e: dict[str, Any]) -> tuple[str, str]:
@@ -1995,6 +2672,8 @@ def main() -> None:
     r.add_argument("--preview", type=int)
     r.add_argument("--include-proposed", action="store_true")
     r.add_argument("--cache")
+    r.add_argument("--layout", help="write the caption and title boxes this render drew (for QA)")
+    r.add_argument("--target-lufs", type=float, help="measure the encoded mix and correct it to this loudness")
     pe = sub.add_parser("preview-edit")
     pe.add_argument("plan")
     pe.add_argument("--edit", required=True)
@@ -2027,7 +2706,8 @@ def main() -> None:
         if args.cmd == "render":
             emit(render_plan(doc, Path(args.out), source=source, wav=Path(args.wav) if args.wav else None,
                              range_sec=_parse_range(args.range), preview_height=args.preview,
-                             include_proposed=args.include_proposed, cache=Path(args.cache) if args.cache else None))
+                             include_proposed=args.include_proposed, cache=Path(args.cache) if args.cache else None,
+                             layout_out=Path(args.layout) if args.layout else None, target_lufs=args.target_lufs))
         elif args.cmd == "preview-edit":
             emit(preview_edit(doc, args.edit, Path(args.before), Path(args.after), source=source, pad=args.pad,
                               preview_height=args.preview, cache=Path(args.cache) if args.cache else None))

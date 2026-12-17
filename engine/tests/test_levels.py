@@ -47,6 +47,18 @@ class EvenLevelsTest(unittest.TestCase):
             self.assertTrue(out.exists())
             self.assertGreaterEqual(res["phrasesChanged"], 2)
             self.assertLess(res["after"]["rangeP10P90Db"], res["before"]["rangeP10P90Db"] - 3)
+            # The measure summary and its phrase list agree: uneven lists phrases, even lists none.
+            before = levels.measure(src)
+            self.assertFalse(before["even"])
+            self.assertTrue(before["quietest"])
+            self.assertIn("apart", before["message"])
+            flat = Path(d) / "flat.wav"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "aevalsrc='0.3*sin(2*PI*300*t)*lt(mod(t,1.7),1.2)':s=48000:d=8", "-ac", "1", str(flat)], check=True)
+            even = levels.measure(flat)
+            self.assertTrue(even["even"], even)
+            self.assertEqual(even["quietest"], [])
+            self.assertIn("already even", even["message"])
 
 
 

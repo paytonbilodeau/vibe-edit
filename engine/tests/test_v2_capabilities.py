@@ -125,6 +125,28 @@ class V2CapabilitiesTests(unittest.TestCase):
         audit = cut_engine.audit_joins(self.clip_a, cut["cutRanges"], cut["words"])
         self.assertGreaterEqual(audit["joinsTotal"], 1)
         self.assertIn("|", audit["joins"][0]["outStrip"])
+        self.assertLessEqual(len(audit["ranked"]), 10)
+        self.assertEqual([r["score"] for r in audit["ranked"]], sorted((r["score"] for r in audit["ranked"]), reverse=True))
+
+        # Two kept ranges that touch remove nothing: never a problem, whatever the level there.
+        kept = [r for r in cut["cutRanges"] if r["kept"]][0]
+        mid = round((kept["srcStart"] + kept["srcEnd"]) / 2, 3)
+        split = [{**kept, "id": "x1", "srcEnd": mid}, {**kept, "id": "x2", "srcStart": mid}]
+        quiet = cut_engine.audit_joins(self.clip_a, split, [{"word": "\u200b", "start": mid - 0.1, "end": mid + 0.1}])
+        self.assertTrue(quiet["joins"][0]["continuous"])
+        self.assertEqual(quiet["flaggedCount"], 0)
+
+        # Joins inside a word are named by the word; empty words are ignored.
+        words = [{"word": "hello", "start": 0.5, "end": 0.9}, {"word": "", "start": 1.0, "end": 1.0},
+                 {"word": "world", "start": 1.2, "end": 1.6}]
+        a = 0.7
+        inside = [{"id": "y1", "srcStart": 0.0, "srcEnd": a, "kept": True, "recStart": 0.0, "duration": a},
+                  {"id": "y2", "srcStart": a + 0.3, "srcEnd": a + 1.0, "kept": True, "recStart": a, "duration": 0.7}]
+        flagged = cut_engine.audit_joins(self.clip_a, inside, words)
+        issues = flagged["joins"][0]["issues"]
+        self.assertTrue(any('cuts off the end of "hello"' in i for i in issues), flagged["joins"][0])
+        self.assertFalse(any('""' in i for i in issues), issues)
+        self.assertEqual(flagged["ranked"][0]["outputSec"], flagged["joins"][0]["outputSec"])
         rep = cut_engine.check_repeats(cut["cutRanges"], cut["words"])
         self.assertIn("passed", rep)
 
@@ -201,6 +223,18 @@ class V2CapabilitiesTests(unittest.TestCase):
         faces = inspect_media.detect_faces(self.clip_a, 1.0)
         self.assertIn("recommendedAnchor", faces)
 
+        # A time past the end gives the last frame and says so, instead of failing on a missing file.
+        late = inspect_media.extract_frame(self.clip_a, 999.0, self.tmp / "late.jpg")
+        self.assertTrue(Path(late["outputPath"]).exists())
+        self.assertIn("past the end", late["note"])
+        self.assertIn("past the end", inspect_media.detect_faces(self.clip_a, 999.0)["note"])
+
+        # A wide frame reports where a 9:16 crop sits; a tall frame does not need one.
+        win = inspect_media.vertical_window(1920, 1080, 0.9)
+        self.assertAlmostEqual(win["w"], 0.3164, places=3)
+        self.assertAlmostEqual(win["x"] + win["w"], 1.0, places=3)
+        self.assertIsNone(inspect_media.vertical_window(1080, 1920, 0.5))
+
         sync_chk = inspect_media.check_lip_sync(self.clip_a)
         self.assertTrue(sync_chk["inSync"])
 
@@ -224,6 +258,11 @@ class V2CapabilitiesTests(unittest.TestCase):
         # Split edit (J-cut)
         se = video_ops.split_edit(self.clip_a, self.clip_b, self.tmp / "jcut.mp4", mode="j_cut", offset_sec=0.4)
         self.assertTrue(Path(se["outputPath"]).exists())
+
+        # An L-cut can join a reframed portrait video and a landscape camera.
+        joined = self.tmp / "lcut.mp4"
+        video_ops.split_edit(Path(pi["outputPath"]), self.clip_b, joined, mode="l_cut", offset_sec=0.4)
+        self.assertEqual(probe(joined)["raw"]["streams"][0]["sample_aspect_ratio"], "1:1")
 
         # Multi-cam switch
         mc = video_ops.multicam_switch([self.clip_a, self.clip_b], self.tmp / "mcam.mp4", switch_min_sec=1.5)

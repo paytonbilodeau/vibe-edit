@@ -1,30 +1,25 @@
 import { notesForVersion } from "@vibe-edit/shared";
 import { useEffect, useRef, useState } from "react";
-import { Mic, Plus, BookmarkPlus, Trash2, Slash } from "lucide-react";
+import { Mic, Plus, BookmarkPlus, Trash2, Slash, X, ArrowRight } from "lucide-react";
 import type {
   FeedbackNote,
+  FrameMark,
   ProjectState,
   VersionRecord,
 } from "@vibe-edit/shared";
-import { api, useStudio, timecode, editable } from "./studio";
-import { spokenAt } from "./timeline";
+import { api, useStudio, timecode } from "./studio";
+import { recordTime, sourceTime, spokenAt } from "./timeline";
 import { Sheet } from "./components";
+import { ignoreShortcut } from "./keys";
+import { applySkill, filterSkills, noteToQueue, slashToken } from "./slash";
 
-const SLASH_SKILLS: [string, string][] = [
-  ["/dialogue-pass", "Tighten pauses, pick best take, and audit joins here"],
-  ["/punch-in", "Add eye-line anchored 1.12x punch-in framing on this line"],
-  ["/add-captions", "Add safe-zone captions synced to this spoken line"],
-  ["/motion-graphics", "Insert matching motion graphic beat for this point"],
-  ["/music-under-speech", "Duck background music cleanly under speech here"],
-  ["/color-match", "Match exposure, white balance, and Look preset on this shot"],
-  ["/audio-cleanup", "Apply mic profile, hum notch, de-click, and -16 LUFS mastering"],
-  ["/split-edits", "Add J-cut or L-cut audio overlap across this transition"],
-  ["/speed-waits", "Speed-ramp 4x over this idle screen recording span"],
-  ["/transitions", "Apply a clean dissolve, whip, or slide transition here"],
-  ["/clips", "Extract this moment as a standalone 9:16 vertical short"],
-  ["/b-roll", "Composite B-roll, PiP, or split-screen visual covering this phrase"],
-  ["/motion-3d", "Render a Three.js or Blender 3D ProRes alpha overlay here"],
-];
+/** Marks drawn on one frame, waiting for the words that say what is wrong. */
+export interface DraftMarks {
+  at: number;
+  marks: FrameMark[];
+  png?: string;
+}
+
 type Recognition = {
   start: () => void;
   stop: () => void;
@@ -63,18 +58,29 @@ export function Feedback({
   tab,
   anchor,
   freeze,
+  draft,
+  clearDraft,
+  focusSignal,
 }: {
   project: ProjectState;
   version: VersionRecord;
   tab: "motion" | "review";
   anchor: number;
   freeze: () => void;
+  draft?: DraftMarks | null;
+  clearDraft?: () => void;
+  /** Changes when the note box should take focus, such as after drawing a mark. */
+  focusSignal?: number;
 }) {
   const { run, busy, patch, setError } = useStudio(),
-    { add, remove } = useNotes(p);
+    { add, remove, refresh } = useNotes(p);
+  const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState(""),
+    [caret, setCaret] = useState(0),
     [listening, setListening] = useState(false),
-    [skillsOpen, setSkillsOpen] = useState(false),
+    [menuClosedAt, setMenuClosedAt] = useState(-1),
+    [highlight, setHighlight] = useState(0),
+    [hint, setHint] = useState(""),
     [rule, setRule] = useState<FeedbackNote>(),
     [why, setWhy] = useState(""),
     [permanent, setPermanent] = useState("");
@@ -87,16 +93,7 @@ export function Feedback({
   useEffect(() => {
     if (!ctor) return;
     function down(e: KeyboardEvent) {
-      if (
-        e.key.toLowerCase() !== "v" ||
-        e.repeat ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey ||
-        editable(e.target) ||
-        document.querySelector("dialog[open]")
-      )
-        return;
+      if (e.key.toLowerCase() !== "v" || e.repeat || ignoreShortcut(e)) return;
       e.preventDefault();
       heldV.current = true;
       freeze();
@@ -122,9 +119,66 @@ export function Feedback({
       window.removeEventListener("keyup", up);
     };
   }, [ctor, freeze]);
-  const quote = spokenAt(p, anchor, version),
+  useEffect(() => {
+    if (focusSignal) input.current?.focus();
+  }, [focusSignal]);
+  const at = draft?.marks.length ? draft.at : anchor;
+  const quote = spokenAt(p, at, version),
     notes = notesForVersion(p, version.id, tab);
-  const hidden = p.notes.filter(n => n.tab === tab && !n.resolvedInVersion).length - notes.length;
+  const mine = new Set(notes.map((n) => n.id));
+  // Open notes left on other versions: show them here so none are lost after a new render.
+  const elsewhere = p.notes.filter((n) => n.tab === tab && !n.resolvedInVersion && !mine.has(n.id));
+  const applied = p.notes.filter((n) => n.tab === tab && n.resolvedInVersion === version.id);
+  const token = slashToken(text, caret);
+  const menu = token && token.start !== menuClosedAt ? filterSkills(token.query) : [];
+  const pick = Math.min(highlight, Math.max(0, menu.length - 1));
+  function setCaretAt(next: number) {
+    setCaret(next);
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(next, next);
+    });
+  }
+  function choose(i: number) {
+    if (!token || !menu[i]) return;
+    const out = applySkill(text, token, menu[i]);
+    setText(out.text);
+    setHighlight(0);
+    setHint("");
+    setCaretAt(out.caret);
+  }
+  function openMenu() {
+    const el = input.current;
+    const pos = el?.selectionStart ?? text.length;
+    const needsSpace = pos > 0 && !/\s$/.test(text.slice(0, pos));
+    const next = text.slice(0, pos) + (needsSpace ? " /" : "/") + text.slice(pos);
+    setText(next);
+    setMenuClosedAt(-1);
+    setHighlight(0);
+    setCaretAt(pos + (needsSpace ? 2 : 1));
+  }
+  /** Copy a note from an older version onto this one, at the same spoken moment, then drop the old copy. */
+  async function moveHere(n: FeedbackNote) {
+    const from = p.versions.find((v) => v.id === n.versionId);
+    const map = (t: number) => Math.min(version.durationSec, recordTime(sourceTime(t, from), version));
+    await api("projects/" + p.id + "/notes", "POST", {
+      versionId: version.id,
+      tab: n.tab,
+      timestampSec: map(n.timestampSec),
+      ...(n.endTimestampSec !== undefined ? { endTimestampSec: map(n.endTimestampSec) } : {}),
+      ...(n.spokenQuote ? { spokenQuote: n.spokenQuote } : {}),
+      text: n.text,
+      category: n.category,
+      ...(n.bikeMethod ? { bikeMethod: n.bikeMethod } : {}),
+      marks: n.marks,
+      ...(n.markedAtSec !== undefined ? { markedAtSec: map(n.markedAtSec) } : {}),
+      ...(n.sourceCut ? { sourceCut: n.sourceCut } : {}),
+    });
+    await api("projects/" + p.id + "/notes/" + encodeURIComponent(n.id), "DELETE");
+    await refresh();
+  }
   function dictate() {
     if (listening) {
       recognition.current?.stop();
@@ -144,17 +198,34 @@ export function Feedback({
     r.start();
     setListening(true);
   }
-  async function queue() {
+  async function queue(body: string) {
+    const marks = draft?.marks ?? [];
     await add({
       versionId: version.id,
       tab,
-      timestampSec: anchor,
+      timestampSec: at,
       spokenQuote: quote,
-      text: text.trim(),
+      text: body,
       category: tab === "review" ? "cut" : "motion",
-      marks: [],
+      marks,
+      ...(marks.length && draft?.png ? { annotatedPngDataUrl: draft.png } : {}),
     });
     setText("");
+    setCaret(0);
+    clearDraft?.();
+  }
+  function submit() {
+    if (menu.length) {
+      choose(pick);
+      return;
+    }
+    const body = noteToQueue(text);
+    if (!body) {
+      if (text.trim()) setHint("Pick a skill from the list, or write what should change.");
+      else if (draft?.marks.length) setHint("Write what is wrong in the marked area, then press Enter.");
+      return;
+    }
+    if (!busy) void run(() => queue(body));
   }
   return (
     <section className="panel feedback">
@@ -163,37 +234,70 @@ export function Feedback({
         <code>{String(notes.length).padStart(2, "0")}</code>
       </header>
       <div className="inset">
-        {hidden > 0 && <p className="other-notes">History has {hidden} open {hidden === 1 ? "note" : "notes"} on other versions. Restore one to review its notes.</p>}
         <div className="context">
-          <code>@ {timecode(anchor)}</code>
+          <code>@ {timecode(at)}</code>
           <span>
             {quote ? "“" + quote + "”" : "No timed words at this frame"}
           </span>
         </div>
+        {draft && draft.marks.length > 0 && (
+          <div className="draft-marks" role="status">
+            <span>
+              {draft.marks.length} mark{draft.marks.length === 1 ? "" : "s"} on this frame. Say what is wrong there.
+            </span>
+            <button type="button" aria-label="Remove the marks" onClick={() => clearDraft?.()}>
+              <X size={13} />
+            </button>
+          </div>
+        )}
         <form
           className="feedback-form"
           onSubmit={(e) => {
             e.preventDefault();
-            if (text.trim() && !busy) void run(queue);
+            submit();
           }}
         >
           <input
+            ref={input}
             aria-label="Feedback for this frame"
-            placeholder="What should change here? Type / for skills, or hold V to dictate"
+            aria-autocomplete="list"
+            aria-expanded={menu.length > 0}
+            aria-controls="slash-menu"
+            placeholder={
+              ctor
+                ? "What should change here? Type / for skills, or hold V to dictate"
+                : "What should change here? Type / for skills"
+            }
             value={text}
             onFocus={freeze}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onChange={(e) => {
-              const v = e.target.value;
-              setText(v);
-              if (v === "/") setSkillsOpen(true);
+              setText(e.target.value);
+              setCaret(e.target.selectionStart ?? e.target.value.length);
+              setHighlight(0);
+              setHint("");
+            }}
+            onKeyDown={(e) => {
+              if (!menu.length) return;
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                setHighlight((pick + (e.key === "ArrowDown" ? 1 : menu.length - 1)) % menu.length);
+              } else if (e.key === "Tab") {
+                e.preventDefault();
+                choose(pick);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setMenuClosedAt(token!.start);
+              }
             }}
           />
           <button
             type="button"
             aria-label="Insert editing skill"
-            aria-pressed={skillsOpen}
-            title="Pick a / editing skill pass"
-            onClick={() => setSkillsOpen((o) => !o)}
+            aria-pressed={menu.length > 0}
+            title="Show skills"
+            onClick={openMenu}
           >
             <Slash size={15} />
           </button>
@@ -215,22 +319,28 @@ export function Feedback({
             <Plus size={16} />
           </button>
         </form>
-        {skillsOpen && (
-          <div className="filters" style={{ marginTop: 8 }}>
-            {SLASH_SKILLS.map(([cmd, prompt]) => (
-              <button
-                key={cmd}
-                type="button"
-                title={prompt}
-                onClick={() => {
-                  setText(`${cmd} ${prompt}`);
-                  setSkillsOpen(false);
-                }}
-                style={{ padding: "5px 9px", fontSize: 11 }}
-              >
-                <code>{cmd}</code>
-              </button>
-            ))}
+        {hint && <p className="form-hint" role="status">{hint}</p>}
+        {token && token.start !== menuClosedAt && (
+          <div className="slash-menu" id="slash-menu" role="listbox" aria-label="Skills">
+            {menu.length ? (
+              menu.map((s, i) => (
+                <button
+                  key={s.cmd}
+                  type="button"
+                  role="option"
+                  aria-selected={i === pick}
+                  title={s.prompt}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setHighlight(i)}
+                  onClick={() => choose(i)}
+                >
+                  <code>{s.cmd}</code>
+                  <span>{s.label}</span>
+                </button>
+              ))
+            ) : (
+              <small>No skill starts with “{token.query}”. Keep typing your note, or press Esc.</small>
+            )}
           </div>
         )}
         {notes.map((n) => (
@@ -275,6 +385,45 @@ export function Feedback({
             </button>
           </article>
         ))}
+        {elsewhere.length > 0 && (
+          <div className="other-notes">
+            <strong>
+              Not applied yet ({elsewhere.length}) · on other versions
+            </strong>
+            {elsewhere.map((n) => (
+              <article key={n.id} className="note-row other">
+                <div>
+                  <code>
+                    {n.versionId} · {timecode(n.timestampSec)}
+                  </code>
+                  <p>{n.text}</p>
+                </div>
+                <button
+                  title={`Move this note to ${version.id} so the next render uses it`}
+                  disabled={busy}
+                  onClick={() => void run(() => moveHere(n))}
+                >
+                  <ArrowRight size={13} /> Move to {version.id}
+                </button>
+                <button aria-label="Remove note" disabled={busy} onClick={() => void run(() => remove(n.id))}>
+                  <Trash2 size={14} />
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+        {applied.length > 0 && (
+          <details className="applied-notes">
+            <summary>
+              Applied in {version.id} ({applied.length})
+            </summary>
+            {applied.map((n) => (
+              <p key={n.id}>
+                <code>{timecode(n.timestampSec)}</code> {n.text}
+              </p>
+            ))}
+          </details>
+        )}
       </div>
       {rule && (
         <Sheet

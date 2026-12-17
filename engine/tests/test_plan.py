@@ -230,6 +230,35 @@ class ComposeRenderTests(unittest.TestCase):
         self.assertTrue(red_at(73))
         self.assertFalse(red_at(76))
 
+    def test_speaker_inset_over_full_frame_broll(self) -> None:
+        # The speaker clip has a white square in the middle: the whole frame shrinks into the inset.
+        doc = {"source": str(self.square), "mix": {"width": W, "height": H, "platform": "youtube"},
+               "edits": [edit("o", "overlay", 1.0, 2.0, path=str(self.red), mode="full", fadeSec=0,
+                              speakerInset={"position": "corner_br", "scale": 0.4, "radius": 0})]}
+        res = self.render("inset", doc)
+        self.assertIn("o", res["rendered"])
+        out = Path(res["outputPath"])
+        data, w, h = frame(out, 45, "rgb24")
+        px = lambda x, y: data[(y * w + x) * 3:(y * w + x) * 3 + 3]
+        r, g, b = px(20, 20)
+        self.assertTrue(r > 160 and g < 90 and b < 90, "B-roll fills the frame")
+        iw, ih = 128, 72  # 40 % of 320 x 180
+        x0, y0 = W - round(W * 0.05) - iw, H - round(H * 0.08) - ih
+        cx, cy = x0 + iw // 2, y0 + ih // 2
+        self.assertGreater(min(px(cx, cy)), 200, "the square sits in the middle of the inset")
+        self.assertLess(max(px(x0 + 6, y0 + 6)), 60, "the inset shows the speaker frame, not B-roll")
+        self.assertLess(max(px(cx + 16, cy)), 60, "the square is scaled with the frame, not cropped")
+        before = frame(out, 15, "rgb24")[0]
+        self.assertLess(before[(20 * w + 20) * 3], 60, "no B-roll before the edit")
+
+        # Default corners are rounded: the very corner of the inset shows the B-roll behind it.
+        doc["edits"][0]["params"]["speakerInset"] = {"position": "corner_br", "scale": 0.4}
+        rounded = Path(self.render("inset_round", doc)["outputPath"])
+        data = frame(rounded, 45, "rgb24")[0]
+        r, g, b = data[(y0 * w + x0) * 3:(y0 * w + x0) * 3 + 3]
+        self.assertTrue(r > 160 and g < 90, "rounded corner lets the B-roll through")
+        self.assertLess(max(data[((y0 + 10) * w + x0 + 10) * 3:((y0 + 10) * w + x0 + 10) * 3 + 3]), 60)
+
     def test_captions_burn_in(self) -> None:
         words = [{"word": w, "start": 0.3 + i * 0.4, "end": 0.6 + i * 0.4} for i, w in enumerate(
             "these words should burn into the picture".split())]
@@ -431,6 +460,25 @@ class ComposeRenderTests(unittest.TestCase):
         bad = subprocess.run([sys.executable, "-m", "engine.compose", "render", str(plan), "--out",
                               str(self.tmp / "x.mp4"), "--range", "5-4"], cwd=ROOT, capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
+
+    def test_edits_across_small_cuts_are_not_flagged(self) -> None:
+        # A zoom over 0.5-3.5 s spans a removed 0.2 s pause, with both ends on kept speech: no warning.
+        doc = {"source": str(self.black), "cutRanges": cuts((0, 1.5, True), (1.5, 1.7, False), (1.7, 4, True)),
+               "edits": [edit("z", "zoom", 0.5, 3.5, scale=1.2), edit("t", "title", 1.0, 1.6, text="Cut end")]}
+        report = compose.timeline_report(doc)
+        notes = {n["id"]: n["note"] for n in report["notes"] if n.get("id")}
+        self.assertNotIn("z", notes)
+        self.assertEqual(notes.get("t"), "Part of its range was removed by the cut.")
+
+    def test_preview_scales_an_explicit_caption_size(self) -> None:
+        doc = {"source": str(self.black), "mix": {"width": 1920, "height": 1080}}
+        full = compose.make_ctx(doc, None, self.cache, self.tmp)
+        half = compose.make_ctx(doc, None, self.cache, self.tmp)
+        half.px = 0.5
+        style = {"size": 80, "outline": 4}
+        self.assertEqual(compose._caption_style(full, style)["size"], 80)
+        self.assertEqual(compose._caption_style(half, style)["size"], 40)
+        self.assertAlmostEqual(compose._caption_style(half, style)["outline"], 2.0)
 
     def test_errors_are_plain(self) -> None:
         with self.assertRaises(EngineError):

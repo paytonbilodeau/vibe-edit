@@ -1,0 +1,215 @@
+import type { FeedbackNote, FrameMark, WordTiming } from "./types.js";
+
+/**
+ * Read a vibe-note file (docs/vibe-note-format.md) or an older Vibe Feedback export, and turn
+ * it into notes for the active version. The server import route does the same work; the Studio
+ * uses this when that route is not available.
+ */
+export interface ParsedNote {
+  id: string;
+  atSec: number;
+  endSec?: number;
+  text: string;
+  category: FeedbackNote["category"];
+  quote?: string;
+  marks: FrameMark[];
+  frameImage?: string;
+  sourceCut?: string;
+  markedAtSec?: number;
+  frame?: number;
+  author?: string;
+  rule?: Record<string, unknown>;
+}
+
+export interface ParsedNotes {
+  notes: ParsedNote[];
+  mediaName?: string;
+  compare?: NoteMedia;
+  durationSec?: number;
+  skipped: number;
+  resolved: number;
+}
+
+export interface NoteMedia {
+  kind: "video";
+  name?: string;
+  label?: string;
+  durationSec?: number;
+  fps?: number;
+  width?: number;
+  height?: number;
+}
+
+function readCompare(raw: unknown): NoteMedia | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const v = raw as Record<string, unknown>;
+  return {
+    kind: "video", name: typeof v.name === "string" ? v.name : undefined,
+    label: typeof v.label === "string" ? v.label : undefined,
+    durationSec: num(v.durationSec), fps: num(v.fps), width: num(v.width), height: num(v.height),
+  };
+}
+
+const CATEGORIES = new Set(["cut", "audio", "color", "motion", "caption", "pacing", "style", "other"]);
+const KINDS = new Set(["freehand", "circle", "box", "arrow", "point"]);
+const MIN_POINTS: Record<string, number> = { point: 1, box: 2, circle: 2, arrow: 2, freehand: 2 };
+
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+function readMarks(raw: unknown, noteId: string): FrameMark[] {
+  if (!Array.isArray(raw)) return [];
+  const marks: FrameMark[] = [];
+  raw.forEach((m, i) => {
+    if (!m || typeof m !== "object") return;
+    const o = m as Record<string, unknown>;
+    let kind = String(o.kind ?? o.tool ?? "").toLowerCase();
+    if (kind === "pin") kind = "point";
+    if (!KINDS.has(kind)) return;
+    const points = (Array.isArray(o.points) ? o.points : [])
+      .map((p) => {
+        const x = num((p as Record<string, unknown>)?.x);
+        const y = num((p as Record<string, unknown>)?.y);
+        return x === undefined || y === undefined ? null : { x: clamp01(x), y: clamp01(y) };
+      })
+      .filter((p): p is { x: number; y: number } => !!p);
+    if (points.length < MIN_POINTS[kind]) return;
+    const mark: FrameMark = {
+      id: `${noteId}-m${i + 1}`,
+      kind: kind as FrameMark["kind"],
+      color: typeof o.color === "string" && /^#[0-9a-f]{3,8}$/i.test(o.color) ? o.color : "#72DFA5",
+      points,
+    };
+    if (kind === "box" || kind === "circle") {
+      const a = points[0];
+      const b = points[points.length - 1];
+      mark.box = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+    }
+    marks.push(mark);
+  });
+  return marks;
+}
+
+/** Parse a notes file. Throws a plain-words error when the file is not a notes file. */
+export function parseNotesFile(doc: unknown): ParsedNotes {
+  if (!doc || typeof doc !== "object") throw new Error("This file is not a notes file. Export notes as .json from Vibe Feedback and drop that file here.");
+  const d = doc as Record<string, unknown>;
+  const isVibeNote = d.format === "vibe-note";
+  const legacy = !isVibeNote && typeof d.schemaVersion === "string" && Array.isArray(d.notes);
+  if (!isVibeNote && !legacy)
+    throw new Error("This file is not a notes file. Export notes as .json from Vibe Feedback and drop that file here.");
+  if (isVibeNote) {
+    const version = Number(d.version);
+    if (!Number.isFinite(version) || Math.floor(version) > 1)
+      throw new Error(`This notes file is version ${String(d.version)}. Update Vibe Edit to read it.`);
+  }
+  if (!Array.isArray(d.notes)) throw new Error("This notes file has no notes list.");
+  const media = (d.media && typeof d.media === "object" ? d.media : {}) as Record<string, unknown>;
+  if (media.kind === "image") throw new Error("Choose notes for a video.");
+  const out: ParsedNotes = {
+    compare: readCompare(d.compare),
+    notes: [],
+    mediaName: typeof media.name === "string" ? media.name : typeof d.videoName === "string" ? d.videoName : undefined,
+    durationSec: num(media.durationSec) ?? num(d.durationSec),
+    skipped: 0,
+    resolved: 0,
+  };
+  d.notes.forEach((n, i) => {
+    if (!n || typeof n !== "object") {
+      out.skipped++;
+      return;
+    }
+    const o = n as Record<string, unknown>;
+    const text = typeof o.text === "string" ? o.text.trim() : "";
+    const atSec = num(o.atSec) ?? num(o.timestampSec);
+    if (!text || atSec === undefined || atSec < 0) {
+      out.skipped++;
+      return;
+    }
+    if (o.resolved === true) {
+      out.resolved++;
+      return;
+    }
+    const id = typeof o.id === "string" && o.id ? o.id : `n${i + 1}`;
+    const endSec = num(o.endSec) ?? num(o.endTimestampSec);
+    const category = String(o.category ?? "other").toLowerCase();
+    out.notes.push({
+      id,
+      atSec,
+      endSec: endSec !== undefined && endSec > atSec ? endSec : undefined,
+      text,
+      category: (CATEGORIES.has(category) ? category : "other") as FeedbackNote["category"],
+      quote: typeof o.quote === "string" && o.quote.trim() ? o.quote.trim() : typeof o.spokenQuote === "string" && o.spokenQuote.trim() ? o.spokenQuote.trim() : undefined,
+      marks: readMarks(o.marks, id),
+      sourceCut: typeof o.sourceCut === "string" ? o.sourceCut : undefined,
+      markedAtSec: num(o.markedAtSec),
+      frame: num(o.frame),
+      author: typeof o.author === "string" ? o.author : undefined,
+      rule: o.rule && typeof o.rule === "object" && !Array.isArray(o.rule) ? o.rule as Record<string, unknown> : undefined,
+      frameImage: typeof o.frameImage === "string" && (/^data:image\/(png|jpeg|webp);base64,/i.test(o.frameImage)
+        || /^[\w .-]+(?:\/[\w .-]+)*\.(png|jpe?g|webp)$/i.test(o.frameImage) && !o.frameImage.split("/").includes(".."))
+        ? o.frameImage : undefined,
+    });
+  });
+  return out;
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Source time of each place the quote is spoken, matched word by word. */
+export function findQuote(words: WordTiming[], quote: string): number[] {
+  const want = norm(quote).split(" ").filter(Boolean).slice(0, 8);
+  if (want.length < 2) return [];
+  const tokens = words.map((w) => norm(w.word));
+  const hits: number[] = [];
+  for (let i = 0; i + want.length <= tokens.length; i++) {
+    if (want.every((part, j) => tokens[i + j] === part)) hits.push(words[i].start);
+  }
+  return hits;
+}
+
+export interface Placement {
+  atSec: number;
+  endSec?: number;
+  how: "quote" | "time" | "out_of_range";
+}
+
+/**
+ * Keep the marked time on the same timeline. After a recut, prefer the nearest matching quote.
+ */
+export function placeNote(
+  note: ParsedNote,
+  opts: { words: WordTiming[]; durationSec: number; sameTimeline?: boolean; toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
+): Placement {
+  const span = note.endSec !== undefined ? note.endSec - note.atSec : undefined;
+  if (!opts.sameTimeline && note.quote && opts.words.length) {
+    const hits = findQuote(opts.words, note.quote).filter(opts.isKept).filter(s => opts.toOutput(s) <= opts.durationSec);
+    if (hits.length) {
+      const best = hits.map(opts.toOutput).sort((a, b) => Math.abs(a - note.atSec) - Math.abs(b - note.atSec))[0];
+      return {
+        atSec: best,
+        endSec: span !== undefined ? Math.min(opts.durationSec, best + span) : undefined,
+        how: Math.abs(best - note.atSec) < 0.05 ? "time" : "quote",
+      };
+    }
+  }
+  if (note.atSec > opts.durationSec + 0.05) {
+    const at = Math.max(0, opts.durationSec - 0.05);
+    return { atSec: at, how: "out_of_range" };
+  }
+  return {
+    atSec: Math.min(note.atSec, opts.durationSec),
+    endSec: note.endSec !== undefined ? Math.min(note.endSec, opts.durationSec) : undefined,
+    how: "time",
+  };
+}
+
+/** One sentence for the import result. */
+export function importSummary(counts: { added: number; byQuote: number; outOfRange: number; skipped: number; resolved: number }, mismatch?: string): string {
+  const parts = [`Imported ${counts.added} note${counts.added === 1 ? "" : "s"}`];
+  if (counts.byQuote) parts.push(`${counts.byQuote} moved to where the words are spoken`);
+  if (counts.outOfRange) parts.push(`${counts.outOfRange} past the end, placed at the end`);
+  if (counts.resolved) parts.push(`${counts.resolved} already resolved, left out`);
+  if (counts.skipped) parts.push(`${counts.skipped} without text or time, left out`);
+  return parts.join(". ") + "." + (mismatch ? " " + mismatch : "");
+}

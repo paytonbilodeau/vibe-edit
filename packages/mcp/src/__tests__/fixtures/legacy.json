@@ -1,0 +1,4 @@
+{
+  "schemaVersion": "1.2.0", "videoName": "old.mp4",
+  "notes": [{ "timestampSec": 1.5, "endTimestampSec": 2.5, "text": "Hold", "category": "pacing", "spokenQuote": "another line" }]
+}

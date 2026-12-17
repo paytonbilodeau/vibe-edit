@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/paytonbilodeau/vibe-edit/blob/main/docs/vibe-note.schema.json",
+  "title": "Vibe note",
+  "description": "Review notes shared by Vibe Feedback, Vibe Edit and Vibe Package. Version 1.",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "media",
+    "notes"
+  ],
+  "properties": {
+    "format": {
+      "const": "vibe-note"
+    },
+    "version": {
+      "const": 1
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "appVersion": {
+          "type": "string"
+        },
+        "exportedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "media": {
+      "$ref": "#/$defs/media"
+    },
+    "compare": {
+      "$ref": "#/$defs/media",
+      "description": "A second file the reviewer compared against media, such as v2. Notes on it name it in sourceCut."
+    },
+    "goal": {
+      "type": "string"
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/note"
+      }
+    }
+  },
+  "$defs": {
+    "media": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "video",
+            "image"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "durationSec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "fps": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "point": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "mark": {
+      "type": "object",
+      "required": [
+        "kind",
+        "points"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "box",
+            "circle",
+            "arrow",
+            "point",
+            "freehand"
+          ]
+        },
+        "points": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/point"
+          }
+        },
+        "color": {
+          "type": "string"
+        }
+      }
+    },
+    "note": {
+      "type": "object",
+      "required": [
+        "id",
+        "category",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "atSec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "endSec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "markedAtSec": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Time of the frame the marks were drawn on, when it differs from atSec (for example inside a range)."
+        },
+        "frame": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Frame on screen when the note was marked: floor(markedAtSec or atSec times fps)."
+        },
+        "variant": {
+          "type": "string"
+        },
+        "sourceCut": {
+          "type": "string",
+          "description": "Name of the file the note's time and marks refer to, when it is compare.name instead of media.name."
+        },
+        "category": {
+          "type": "string",
+          "description": "Video: cut, pacing, audio, color, motion, caption, style, other. Image: subject, text, contrast, clutter, curiosity, deadzone, title_sync, other. Readers treat unknown values as other."
+        },
+        "text": {
+          "type": "string"
+        },
+        "quote": {
+          "type": "string"
+        },
+        "resolved": {
+          "type": "boolean",
+          "default": false
+        },
+        "marks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/mark"
+          }
+        },
+        "frameImage": {
+          "type": "string"
+        },
+        "author": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "object",
+          "description": "A proposed reusable editing rule drawn from this note. Readers may ignore it."
+        }
+      }
+    }
+  }
+}

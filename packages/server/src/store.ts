@@ -7,6 +7,19 @@ import type { FeedbackNote, ProjectConfig, ProjectState, QAReport, VersionRecord
 import { probeMedia } from "./media.js";
 import type { Paths } from "./paths.js";
 
+export function nextStep(qa?: QAReport): string | undefined {
+  if (!qa || qa.passed) return;
+  const first = qa.failures?.[0] ?? qa.notes[0] ?? "";
+  if (/caption timing/i.test(first)) return "Align the captions with the voice and render again.";
+  if (/safe zone/i.test(first)) return "Move the title or caption inside the safe zone in Edits.";
+  if (/true peak|loudness/i.test(first)) return "Adjust the mix to the project loudness target and render again.";
+  if (/no audio|silent/i.test(first)) return "Check for muted clips in Edits and render again.";
+  if (/drift|sync|offset/i.test(first)) return "Check picture and sound against the locked master.";
+  if (/blank|black|transparent|flat colou?r/i.test(first)) return "Check the first frame and any overlays in Edits.";
+  if (/flash|short shot/i.test(first)) return "Lengthen or remove the short shot and render again.";
+  return "Open Edits, check the flagged part and render again.";
+}
+
 export const DEFAULT_CONFIG: ProjectConfig = {
   micProfile: "no_mic",
   cutLevel: "balanced",
@@ -41,6 +54,11 @@ async function writeAtomic(file: string, data: string): Promise<void> {
   await fs.writeFile(tmp, data);
   await fs.rename(tmp, file);
 }
+
+/** Only the server needs the render inputs behind a version. Restores copy this with the video. */
+export type StoredVersion = VersionRecord & {
+  renderedPlan?: { mixId: string; revision: string; laterEffects: boolean; problems?: string[] };
+};
 
 type VersionSnapshot = Pick<ProjectState, "words" | "cutRanges" | "takeGroups" | "joinMetrics" | "audioMetrics" | "colorMetrics"> & {
   beats?: ProjectState["beats"];
@@ -82,6 +100,7 @@ export function lockedMaster(p: ProjectState): VersionRecord {
 export function assertEditCurrent(current: ProjectState, source: ProjectState): void {
   if (current.activeVersionId !== source.activeVersionId || !!current.cutsPending !== !!source.cutsPending ||
       current.config.activeStyleId !== source.config.activeStyleId ||
+      current.config.targetLufs !== source.config.targetLufs || !isDeepStrictEqual(current.words, source.words) ||
       !isDeepStrictEqual(current.cutRanges, source.cutRanges) || !isDeepStrictEqual(current.beats, source.beats)) {
     throw new Error("The edit changed while this job was running. Review the current version and try again.");
   }
@@ -178,13 +197,27 @@ export class ProjectStore extends EventEmitter {
     }
   }
 
-  /** Serialize writes per project: read-modify-write without lost updates. */
-  async update(id: string, fn: (p: ProjectState) => void | Promise<void>): Promise<ProjectState> {
+  /** Keep the last input check and publication together, including exports with no project changes. */
+  async withProjectLock<T>(id: string, fn: (p: ProjectState) => Promise<T>): Promise<T> {
     const prev = this.locks.get(id) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () => {
       const p = structuredClone(await this.get(id));
       if (!p) throw new Error(`project ${id} not found`);
+      return fn(p);
+    });
+    this.locks.set(id, next);
+    return next;
+  }
+
+  async update(id: string, fn: (p: ProjectState) => void | Promise<void>): Promise<ProjectState> {
+    return this.withProjectLock(id, async (p) => {
+      const words = p.words;
+      const active = p.activeVersionId;
       await fn(p);
+      if (p.words !== words && active === p.activeVersionId && p.sourceDurationSec > 0 &&
+          p.words.some(w => w.end > p.sourceDurationSec + 0.001)) {
+        throw new Error("Transcript times exceed the recording. Choose an earlier end time.");
+      }
       p.updatedAt = new Date().toISOString();
       await writeAtomic(path.join(this.dir(id), "project.json"), JSON.stringify(p, null, 2));
       this.cache.set(id, p);
@@ -192,8 +225,6 @@ export class ProjectStore extends EventEmitter {
       this.emit("project", p);
       return p;
     });
-    this.locks.set(id, next);
-    return next;
   }
 
   async create(input: { name: string; sourceVideoPath: string; config?: Partial<ProjectConfig> }): Promise<ProjectState> {
@@ -201,11 +232,12 @@ export class ProjectStore extends EventEmitter {
     if (!existsSync(source)) throw new Error(`source file does not exist: ${source}`);
     const info = await probeMedia(source);
     if (!info.hasAudio && !info.hasVideo) throw new Error("source has no audio or video streams");
-    const id = `${(input.name || "project").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "project"}-${randomUUID().slice(0, 8)}`;
+    const name = (input.name || path.basename(source)).replace(/\.(mp4|m4v|mov|mkv|webm|avi|mxf|mts|m2ts|mpg|mpeg|ogv|wav|m4a|mp3|aac|flac|ogg|opus)$/i, "") || "Project";
+    const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "project"}-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const project: ProjectState = {
       id,
-      name: input.name || path.basename(source),
+      name,
       workspaceDir: this.dir(id),
       sourceVideoPath: source,
       sourceVideoUrl: `/api/projects/${id}/media/source`,
@@ -267,28 +299,33 @@ export class ProjectStore extends EventEmitter {
       };
       beats?: ProjectState["beats"];
       source?: ProjectState;
+      renderedPlan?: StoredVersion["renderedPlan"];
+      assertCurrent?: (project: ProjectState) => void;
+      onCommit?: (project: ProjectState, version: VersionRecord) => Promise<void>;
     },
   ): Promise<{ project: ProjectState; version: VersionRecord }> {
     const sha = await sha256File(input.filePath);
     const objDir = path.join(this.dir(id), "versions", "objects");
     await fs.mkdir(objDir, { recursive: true });
     const objPath = path.join(objDir, `${sha}${path.extname(input.filePath) || ".mp4"}`);
-    if (!existsSync(objPath)) {
-      if (input.move) await fs.rename(input.filePath, objPath).catch(() => fs.copyFile(input.filePath, objPath));
-      else await fs.copyFile(input.filePath, objPath);
-    }
-    const info = await probeMedia(objPath);
-    let version!: VersionRecord;
+    const info = await probeMedia(input.filePath);
+    let version!: StoredVersion;
     const project = await this.update(id, async (p) => {
       if (input.source) assertEditCurrent(p, input.source);
+      input.assertCurrent?.(p);
       const versionId = `v${p.versions.length + 1}`;
       const isCut = input.stage === "first_cut" || input.stage === "raw";
       const isMaster = input.stage === "locked_master";
+      const active: StoredVersion | undefined = p.versions.find(v => v.id === p.activeVersionId);
+      // Motion uses the locked master directly. Chained effects and re-mastering use the active file.
+      const base: StoredVersion | undefined = input.stage === "motion_draft" ? lockedMaster(p) : active;
+      const inherited = isCut ? undefined : base?.renderedPlan;
       if (isMaster && p.cutsPending) throw new Error("Render the current cut before locking it.");
       version = {
         id: versionId,
         baseMasterId: isCut ? undefined : isMaster ? versionId : lockedMaster(p).id,
         parentId: p.activeVersionId,
+        renderedPlan: input.renderedPlan ?? (inherited && { ...inherited, laterEffects: true }),
         stage: input.stage,
         title: input.title,
         prompt: input.prompt ?? "",
@@ -299,11 +336,18 @@ export class ProjectStore extends EventEmitter {
         width: info.width,
         height: info.height,
         sha256: sha,
-        cutMap: input.cutMap ?? (isCut ? undefined : p.versions.find((v) => v.id === p.activeVersionId)?.cutMap),
+        cutMap: input.cutMap ?? (isCut ? undefined : active?.cutMap),
         resolvesNoteIds: input.resolvesNoteIds ?? [],
         qa: input.qa,
+        ...(input.qa && !input.qa.passed ? { nextStep: nextStep(input.qa), needsFix: input.qa.failures?.length ? input.qa.failures : ["QA check failed"] } : {}),
         createdAt: new Date().toISOString(),
       };
+      // Check the snapshot before a stale render can leave an unreferenced video in history.
+      if (!existsSync(objPath)) {
+        if (input.move) await fs.rename(input.filePath, objPath).catch(() => fs.copyFile(input.filePath, objPath));
+        else await fs.copyFile(input.filePath, objPath, fs.constants.COPYFILE_FICLONE);
+      }
+      await input.onCommit?.(p, version);
       if (isCut) {
         p.words = input.cut?.words ?? [];
         p.cutRanges = input.cut?.cutRanges ?? [];
@@ -390,13 +434,16 @@ export class ProjectStore extends EventEmitter {
     return project;
   }
 
-  async saveAnnotation(id: string, noteId: string, dataUrl: string): Promise<{ filePath: string; url: string }> {
-    const m = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
-    if (!m) throw new Error("annotatedPngDataUrl must be a base64 PNG data URL");
-    const bytes = Buffer.from(m[1], "base64");
-    if (bytes.length > 25 * 1024 * 1024) throw new Error("annotation PNG too large");
-    if (bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("not a PNG");
-    const filePath = path.join(this.dir(id), "annotations", `${noteId}.png`);
+  async saveAnnotation(id: string, noteId: string, dataUrl: string, allowPhotos = false): Promise<{ filePath: string; url: string }> {
+    const m = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+    if (!m || (!allowPhotos && m[1] !== "png")) throw new Error("annotatedPngDataUrl must be a base64 PNG data URL");
+    const bytes = Buffer.from(m[2], "base64");
+    if (bytes.length > 25 * 1024 * 1024) throw new Error("Annotation image too large");
+    if (m[1] === "png" && bytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a") throw new Error("not a PNG");
+    if (m[1] === "jpeg" && bytes.subarray(0, 3).toString("hex") !== "ffd8ff") throw new Error("Invalid JPEG frame.");
+    if (m[1] === "webp" && (bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WEBP"))
+      throw new Error("Invalid WebP frame.");
+    const filePath = path.join(this.dir(id), "annotations", `${noteId}.${m[1]}`);
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, bytes);
     return { filePath, url: this.mediaUrl(id, filePath) };

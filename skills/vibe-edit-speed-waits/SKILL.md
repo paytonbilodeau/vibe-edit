@@ -1,10 +1,18 @@
 ---
 name: vibe-edit-speed-waits
-description: Speed through slow installs, builds, renders, and loading screens in Vibe Edit while keeping narration at normal speed.
+description: Speed through slow installs, builds, renders and loading screens in Vibe Edit while every spoken explanation stays at normal speed.
 ---
 
-# Vibe Edit — Speed Through Waits
+# Vibe Edit: Speed Through Waits
 
-1. Run `vibe_detect_screen_activity` to identify `staticWaitSpans` (`>= 2.5s` without screen changes).
-2. Confirm no important spoken explanation happens inside that span via `vibe_get_transcript`.
-3. Call `vibe_speed_ramp` (`startSec`, `endSec`, `speed: 5.0`, `muteFast: true`) to breeze through the wait while keeping A/V locked in sync.
+Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
+
+1. `vibe_call` with `vibe_detect_screen_activity { projectId, versionId: "source" }` lists idle spans of 2.5 s or more in source seconds (`staticWaitSpans`).
+2. Read the words over each span with `vibe_get_transcript { projectId, scope: "all", startSec, endSec }`. Never speed through an explanation; cut around it instead.
+3. A wait that shows progress: add a `speed` edit with `vibe_edit_add` (`srcStart`, `srcEnd`, `params: { speed: 6, audio: "mute" }`) and render the mix. A wait that adds nothing: cut it with `vibe_cut_span { projectId, srcStart, srcEnd, kept: false, snap: "words" }`.
+4. One-off file: `vibe_call` with `vibe_speed_ramp { projectId, startSec, endSec, speed: 6 }` works in the active version's seconds. Its sound is muted unless `keepAudio: true`.
+5. Watch the result once: the action and its result are still readable, and no speech was sped up.
+
+## Before you call it done
+
+Run `vibe-edit-final-review`, lines 11 (picture) and 12 (length) at least, on the final file.

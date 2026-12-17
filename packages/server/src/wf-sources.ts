@@ -387,6 +387,40 @@ export async function downloadCommonsImage(ctx: Ctx, id: string, opts: { title: 
   }
 }
 
+/** A product logo: Simple Icons vector (CC0) by name, else the site's own icon, with its license recorded. */
+export async function downloadBrandIcon(
+  ctx: Ctx, id: string, opts: { name: string; site?: string; color?: string },
+): Promise<{ asset: Asset; attribution: string; vector: boolean; note?: string }> {
+  await mustGet(ctx, id);
+  const dir = await workDir(ctx, id, "brand-icon");
+  try {
+    const args = ["brand-icon", opts.name, "--out-dir", dir];
+    if (opts.site) args.push("--site", opts.site);
+    if (opts.color) args.push("--color", opts.color);
+    const res = await runEngine<{
+      path: string; source: "simple-icons" | "site-icon"; format: string; vector: boolean; slug?: string; title: string;
+      license: string | null; licenseUrl: string | null; attribution: string; sourceUrl: string; fileUrl: string;
+      attributionPath: string; needsReview: boolean; note?: string; width?: number | null; height?: number | null;
+      lowResolution?: boolean;
+    }>(ctx.paths, "sources", args);
+    if (!res.vector && ((res.width ?? 0) <= 0 || (res.height ?? 0) <= 0)) {
+      throw new Error("The icon has no readable size. Choose another image.");
+    }
+    const { asset } = await addAsset(ctx, id, {
+      path: res.path, mode: "move", kind: "image", source: "brand-icon", sourceUrl: res.sourceUrl, license: res.license,
+      attribution: res.attribution, needsReview: res.needsReview, note: res.note,
+      meta: {
+        title: res.title, from: res.source, slug: res.slug, format: res.format, vector: res.vector, fileUrl: res.fileUrl,
+        licenseUrl: res.licenseUrl, width: res.width ?? undefined, height: res.height ?? undefined, lowResolution: res.lowResolution,
+      },
+      sidecars: [{ from: res.attributionPath, suffix: ".attribution.txt" }],
+    });
+    return { asset, attribution: res.attribution, vector: res.vector, note: res.note };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function fetchVideoClip(
   ctx: Ctx, id: string, job: JobContext, opts: { url: string; startSec: number; endSec: number; maxHeight: number; name?: string },
 ): Promise<void> {
@@ -513,7 +547,7 @@ export async function importCaptions(
 
 export async function exportCaptionsRange(
   ctx: Ctx, id: string,
-  opts: { format: "srt" | "vtt"; startSec?: number; endSec?: number; trackId?: string; rebase: boolean },
+  opts: { format: "srt" | "vtt"; startSec?: number; endSec?: number; trackId?: string; rebase: boolean; lineStyle?: "standard" | "shorts" },
 ): Promise<unknown> {
   const p = await mustGet(ctx, id);
   if (p.cutsPending) throw new Error("Render or reset the pending cut changes before exporting captions.");
@@ -542,9 +576,11 @@ export async function exportCaptionsRange(
   if (opts.startSec !== undefined) args.push("--start", String(opts.startSec));
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
   if (!opts.rebase) args.push("--no-rebase");
+  const lineStyle = opts.lineStyle ?? (p.config.aspectRatio === "9:16" ? "shorts" : "standard");
+  if (lineStyle === "shorts") args.push("--short-lines");
   try {
     const res = await runEngine<Record<string, unknown>>(ctx.paths, "deliver", args);
-    return { ...res, captionSource: source };
+    return { ...res, captionSource: source, lineStyle };
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -561,7 +597,7 @@ export async function exportPremiereXml(ctx: Ctx, id: string, job: JobContext, o
   const dir = path.join(ctx.store.dir(id), "exports");
   await ensureDiskSpace(dir);
   const stage = await fs.mkdtemp(path.join(ctx.paths.home, ".export-"));
-  const base = `${p.id}-${stamp()}-premiere`;
+  const base = `${p.id}-${stamp()}-timeline`;
   const output = path.join(stage, `${base}.xml`);
   const dest = path.join(dir, `${base}.xml`);
   try {
@@ -572,7 +608,7 @@ export async function exportPremiereXml(ctx: Ctx, id: string, job: JobContext, o
       ["premiere-xml", "--cut", cutFile, "--source", p.sourceVideoPath, "--out", output, "--name", opts.sequenceName || p.name],
       engineLogger(job, 0, 95), {}, signal,
     );
-    if (!res.verification.ok) throw new Error(`Premiere XML check failed: ${res.verification.issues.slice(0, 3).join("; ")}`);
+    if (!res.verification.ok) throw new Error(`XML timeline check failed: ${res.verification.issues.slice(0, 3).join("; ")}`);
     assertEditCurrent(await mustGet(ctx, id), p);
     signal.throwIfAborted();
     await fs.rename(output, dest);
@@ -581,7 +617,7 @@ export async function exportPremiereXml(ctx: Ctx, id: string, job: JobContext, o
     await fs.rm(stage, { recursive: true, force: true });
   }
   job.log(`OUTPUT ${dest}`);
-  job.progress(100, "Exported Premiere XML");
+  job.progress(100, "Exported XML timeline");
   return dest;
 }
 

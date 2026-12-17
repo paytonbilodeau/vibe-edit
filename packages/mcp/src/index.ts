@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { advertised } from "./catalog.js";
 import { z } from "zod";
 import { HttpVibeClient, type VibeApi } from "./client.js";
 import { skillPromptText, skillPrompts } from "./prompts.js";
@@ -10,6 +12,8 @@ export { skillPrompts, type SkillPrompt } from "./prompts.js";
 export { TOOL_NAMES, TOOLS, type ToolDef } from "./tools.js";
 
 export const INSTRUCTIONS = `Vibe Edit is a local video editor. Every tool works on projects in one shared library on this computer, the same one the Studio and desktop app show. Paths are absolute local paths; nothing is uploaded.
+
+Use vibe_list_tools { name } for the inputs of an unlisted tool. Run it with vibe_call { name, arguments }.
 
 Flow for a talking video:
 1. vibe_status, then vibe_list_projects. To start, vibe_create_project { name, sourceVideoPath } (absolute path to the recording). vibe_create_sample makes a demo project.
@@ -27,22 +31,21 @@ Where outputs land: the library folder is in vibe_status (home). Each project li
 Skills: vibe_list_skills and vibe_get_skill load step-by-step playbooks (dialogue pass, captions, color grade, shorts and more); clients with prompts can run them directly. Missing tools: vibe_setup_check, then vibe_setup_install. Something broken: vibe_status, then vibe_diagnostics for a report the user can share.`;
 
 /** Build the MCP server. Fast analysis calls return immediately; renders return a job id. */
-export function createMcpServer(api: VibeApi = new HttpVibeClient()): McpServer {
-  const server = new McpServer({ name: "vibe-edit", version: "3.1.0" }, { instructions: INSTRUCTIONS });
-  for (const tool of TOOLS) {
-    server.registerTool(
-      tool.name,
-      { title: tool.annotations.title, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations },
-      async (args: Record<string, unknown>) => {
-        try {
-          const result = await tool.handler(api, args ?? {});
-          return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-        } catch (err) {
-          return { content: [{ type: "text" as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
-        }
-      },
-    );
-  }
+export function createMcpServer(api: VibeApi = new HttpVibeClient(), profile = process.env.VIBE_EDIT_MCP): McpServer {
+  const server = new McpServer({ name: "vibe-edit", version: "3.2.0" }, { instructions: INSTRUCTIONS });
+  // Discovery may be small, but a saved workflow can still call every registered name.
+  server.server.registerCapabilities({ tools: {} });
+  server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: advertised(TOOLS, profile) }));
+  server.server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    try {
+      const tool = TOOLS.find(t => t.name === params.name);
+      if (!tool) throw new Error(`Unknown tool ${params.name}. Use vibe_list_tools to choose a name.`);
+      const result = await tool.handler(api, params.arguments ?? {});
+      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+    } catch (err) {
+      return { content: [{ type: "text" as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
+    }
+  });
   // Each bundled skill is also a prompt, so clients with slash prompts can run it directly.
   for (const skill of skillPrompts()) {
     server.registerPrompt(

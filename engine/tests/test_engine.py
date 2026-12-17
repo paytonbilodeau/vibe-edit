@@ -92,6 +92,51 @@ class SoundDetTests(EngineTestBase):
     def test_accepts_video_input(self) -> None:
         self.assertGreaterEqual(len(sounddet.detect(self.mp4)["sounds"]), 3)
 
+    def test_footage_without_pauses_keeps_soft_phrases(self) -> None:
+        # Syllables at -18 dBFS with short dips, then a soft phrase at -38, and no pause anywhere.
+        syllables = ([-18.0] * 16 + [-40.0] * 4) * 100
+        soft = ([-38.0] * 16 + [-48.0] * 4) * 10
+        dbs = syllables[:1000] + soft + syllables[1000:]
+        res = sounddet.analyze_levels(dbs, 0.005)
+        self.assertTrue(res["noPauses"])
+        self.assertLess(res["soundLineDbfs"], -40)
+        soft_start, soft_end = 1000 * 0.005, (1000 + len(soft)) * 0.005
+        covered = sum(min(x["end"], soft_end) - max(x["start"], soft_start)
+                      for x in res["sounds"] if x["end"] > soft_start and x["start"] < soft_end)
+        self.assertGreater(covered, 0.9 * (soft_end - soft_start))
+
+        # The same speech with real pauses keeps the room-tone line.
+        paused = syllables[:1000] + [-65.0] * 100 + soft + [-65.0] * 100 + syllables[1000:]
+        res = sounddet.analyze_levels(paused, 0.005)
+        self.assertFalse(res["noPauses"])
+        self.assertAlmostEqual(res["soundLineDbfs"], res["roomToneP99Dbfs"] + 16.3, places=1)
+
+    def test_quiet_recordings_are_raised_before_detection(self) -> None:
+        quiet = self.tmp / "quiet.wav"
+        ffmpeg(["-i", str(self.wav), "-af", "volume=-24dB", "-c:a", "pcm_s16le", str(quiet)])
+        loud_full, _ = cut_engine.extract_analysis(self.wav, self._dir("an_loud"))
+        quiet_full, quiet_hf = cut_engine.extract_analysis(quiet, self._dir("an_quiet"))
+        self.assertEqual(cut_engine.analysis_gain_db(loud_full), 0.0)
+
+        def p85(path: Path) -> float:
+            raw, sr = sounddet.read_wav_int16(path)
+            return sounddet.percentile(sounddet.window_db(raw, sr), 85)
+
+        self.assertAlmostEqual(p85(quiet_full), cut_engine.ANALYSIS_SPEECH_DBFS, delta=1.0)
+        self.assertTrue(quiet_hf.exists())
+        loud_cut = cut_engine.first_cut(self.wav, self._dir("cut_loud"), "balanced", do_render=False)
+        quiet_cut = cut_engine.first_cut(quiet, self._dir("cut_quiet"), "balanced", do_render=False)
+        kept = lambda res: [(round(r["srcStart"], 2), round(r["srcEnd"], 2)) for r in res["cutRanges"] if r["kept"]]
+        self.assertEqual(len(kept(loud_cut)), len(kept(quiet_cut)))
+        for a, b in zip(kept(loud_cut), kept(quiet_cut)):
+            self.assertAlmostEqual(a[0], b[0], delta=0.03)
+            self.assertAlmostEqual(a[1], b[1], delta=0.03)
+
+    def _dir(self, name: str) -> Path:
+        d = self.tmp / name
+        d.mkdir(exist_ok=True)
+        return d
+
 
 class CutEngineTests(EngineTestBase):
     def test_levels_tight_removes_breath_conservative_keeps_it(self) -> None:
@@ -224,19 +269,25 @@ class CutEngineTests(EngineTestBase):
         self.assertEqual(sliver[0]["reason"], "silence")
 
     def test_render_drops_subframe_sliver(self) -> None:
+        # a sliver on its own is dropped; one that touches kept ranges plays straight through with them
         ranges = [
             {"id": "a", "srcStart": 0.0, "srcEnd": 1.0, "kept": True, "reason": "speech"},
             {"id": "b", "srcStart": 1.0, "srcEnd": 1.001, "kept": True, "reason": "speech"},
-            {"id": "c", "srcStart": 1.001, "srcEnd": 2.0, "kept": True, "reason": "speech"},
+            {"id": "c", "srcStart": 1.001, "srcEnd": 1.5, "kept": True, "reason": "speech"},
+            {"id": "d", "srcStart": 1.5, "srcEnd": 1.6, "kept": False, "reason": "silence"},
+            {"id": "e", "srcStart": 1.6, "srcEnd": 1.601, "kept": True, "reason": "speech"},
+            {"id": "f", "srcStart": 1.601, "srcEnd": 1.7, "kept": False, "reason": "silence"},
+            {"id": "g", "srcStart": 1.7, "srcEnd": 2.2, "kept": True, "reason": "speech"},
         ]
         path = self.tmp / "sliver_ranges.json"
         path.write_text(json.dumps({"cutRanges": ranges}))
         res = cut_engine.render_ranges(self.mp4, path, self.tmp / "sliver_out")
-        sliver = next(r for r in res["cutRanges"] if r["id"] == "b")
-        self.assertFalse(sliver["kept"])
+        by_id = {r["id"]: r for r in res["cutRanges"]}
+        self.assertTrue(by_id["b"]["kept"])
+        self.assertFalse(by_id["e"]["kept"])
         self.assertEqual(res["droppedShortKeeps"], 1)
         info = probe(res["outputPath"])
-        self.assertGreater(info["durationSec"], 1.5)
+        self.assertGreater(info["durationSec"], 1.85)
         self.assertLess(abs(info["audioDuration"] - info["videoDuration"]), 0.05)
 
 
@@ -399,8 +450,42 @@ class QATests(EngineTestBase):
         self.assertEqual(rep["flashFrames"], [])
         self.assertTrue(rep["passed"], rep)
 
+    def test_flat_picture_fails_unless_the_source_was_flat(self) -> None:
+        flat = self.tmp / "flat.mp4"
+        ffmpeg(["-f", "lavfi", "-i", "color=black:s=320x240:r=30:d=1", "-f", "lavfi", "-i", "sine=f=300:d=1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(flat)])
+        rep = qa_checks.run_qa(flat, check_loudness=False)
+        self.assertFalse(rep["passed"])
+        self.assertTrue(any("black for the whole video" in b for b in rep["blank"]), rep["blank"])
+        self.assertIn(rep["blank"][0], rep["failures"])
+        self.assertEqual(qa_checks.blank_problems(flat, source=flat), [])
+
+    def test_moving_picture_is_not_blank(self) -> None:
+        self.assertEqual(qa_checks.blank_problems(self.mp4), [])
+
+    def test_silent_audio_fails_when_sound_is_expected(self) -> None:
+        quiet = self.tmp / "quiet.mp4"
+        ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=1", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-t", "1", str(quiet)])
+        problems = qa_checks.blank_problems(quiet)
+        self.assertTrue(any("silent" in p for p in problems), problems)
+        self.assertEqual(qa_checks.blank_problems(quiet, expect_audio=False), [])
+        self.assertEqual(qa_checks.blank_problems(quiet, source=quiet), [])
+
+    def test_transparent_plate_fails_and_visible_plate_passes(self) -> None:
+        clear = self.tmp / "clear.mov"
+        ffmpeg(["-f", "lavfi", "-i", "color=white@0.0:s=160x90:r=30:d=0.5,format=yuva444p10le",
+                "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", str(clear)])
+        problems = qa_checks.blank_problems(clear, expect_audio=False)
+        self.assertTrue(any("fully transparent" in p for p in problems), problems)
+        shown = self.tmp / "shown.mov"
+        ffmpeg(["-f", "lavfi", "-i", "color=white@0.0:s=160x90:r=30:d=0.5,format=yuva444p10le,"
+                "drawbox=x=40:y=20:w=60:h=40:color=white@1.0:t=fill:replace=1",
+                "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", str(shown)])
+        self.assertEqual(qa_checks.blank_problems(shown, expect_audio=False), [])
+
     def test_safe_zone(self) -> None:
-        boxes = [{"id": "ok", "x": 0.1, "y": 0.3, "w": 0.6, "h": 0.1},
+        boxes = [{"id": "ok", "x": 0.2, "y": 0.3, "w": 0.6, "h": 0.1},
                  {"id": "low", "x": 0.1, "y": 0.85, "w": 0.6, "h": 0.1}]
         bad = qa_checks.safe_zone_violations(boxes, 1080, 1920)
         self.assertEqual(len(bad), 1)

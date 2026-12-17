@@ -25,7 +25,16 @@ export interface TakeCandidate {
 
 export interface TakeGroup {
   id: string;
-  selectedIndex: number;
+  /** The take in the cut. Missing while the group is only proposed for review. */
+  selectedIndex?: number;
+  /** Same as selectedIndex; the engine writes both. */
+  selectedTake?: number;
+  /** The take the engine would pick. */
+  recommendedTake?: number;
+  /** True while every take is still in the cut, waiting for a person to pick one. */
+  proposed?: boolean;
+  /** The opening words of the line, for titles. */
+  phrase?: string;
   takes: TakeCandidate[];
 }
 
@@ -46,6 +55,16 @@ export interface CutRange {
   takeCount?: number;
   takeScore?: number;
   takeReason?: string;
+  /** Removed ranges that belong to one edit decision share this id (pauses and breaths next to a take). */
+  decisionId?: string;
+  /** Why that decision was made: the main reason of its ranges. */
+  decisionReason?: string;
+  /** A kept range the engine suggests cutting (a filler or a repeated take); one click cuts it. */
+  proposed?: boolean;
+  /** Plain words for that suggestion. */
+  proposal?: string;
+  /** A removed range a person should check before export. */
+  reviewNote?: string;
 }
 
 export interface JoinMetrics {
@@ -64,8 +83,11 @@ export interface JoinMetrics {
 }
 
 export interface AudioMetrics {
-  integratedLufs: number;
-  truePeakDbtp: number;
+  /** Null when there is nothing to measure: a silent track or a clip shorter than the loudness window. */
+  integratedLufs: number | null;
+  truePeakDbtp: number | null;
+  /** Why loudness is null, in plain words. */
+  unavailableReason?: string;
   sampleRate: number;
   channels: number;
   profile: MicProfile;
@@ -116,6 +138,13 @@ export interface FrameMark {
 }
 
 export interface FeedbackNote {
+  sourceCut?: string;
+  compare?: import("./notesImport.js").NoteMedia;
+  markedAtSec?: number;
+  frame?: number;
+  frameImage?: string;
+  rule?: Record<string, unknown>;
+  author?: string;
   id: string;
   versionId: string;
   tab: "review" | "motion";
@@ -203,7 +232,18 @@ export interface QAReport {
   safeZonesChecked?: boolean;
   safeZoneViolations: string[];
   blankFirstFrames: string[];
+  /** Why the file would ship blank: one flat colour, fully transparent, or silent when sound was expected. */
+  blank?: string[];
+  /** Short plain reasons the check failed, most serious first. Empty when it passed. */
+  failures?: string[];
   notes: string[];
+}
+
+export interface CaptionTiming {
+  checkedWords: number;
+  medianOffsetSec: number | null;
+  over010Share: number | null;
+  passed: boolean;
 }
 
 export interface VersionRecord {
@@ -226,6 +266,10 @@ export interface VersionRecord {
   };
   resolvesNoteIds: string[];
   qa?: QAReport;
+  /** Set when the version failed its QA check: the reasons, in plain words. The version is still saved. */
+  needsFix?: string[];
+  nextStep?: string;
+  captionTiming?: CaptionTiming;
   createdAt: string;
 }
 
@@ -241,6 +285,8 @@ export interface ProjectConfig {
   targetLufs?: number;
   autoRetakes?: boolean;
   removeFillers?: boolean;
+  /** Never treat a repeated word or phrase as a stutter ("yes, yes, yes"). */
+  keepRepeats?: boolean;
   joinFadeMs?: number;
   useAuphonicIfConfigured: boolean;
   preferredEngine: RenderEngine;
@@ -287,7 +333,7 @@ export interface ProjectState {
 }
 
 export type AssetKind = "video" | "audio" | "image" | "lut" | "font" | "doc";
-export type AssetSource = "local" | "url" | "web" | "commons" | "clip" | "narration" | "generated";
+export type AssetSource = "local" | "url" | "web" | "commons" | "brand-icon" | "clip" | "narration" | "generated";
 
 export interface Asset {
   id: string;
@@ -534,8 +580,8 @@ export interface Mix {
   height: number;
   /** How the main picture fills a different aspect: follow the face, centre crop, or fit with bars. */
   reframe: "face" | "center" | "fit";
-  /** Caption safe-zone profile for this mix. */
-  platform?: "generic" | "youtube" | "shorts" | "tiktok" | "reels";
+  /** Caption safe-zone profile for this mix. "all" fits every vertical app and is the vertical default. */
+  platform?: "generic" | "youtube" | "all" | "shorts" | "tiktok" | "reels";
   plan: EditPlan;
   /** Latest full render of this mix. */
   lastRender?: {
@@ -546,6 +592,10 @@ export interface Mix {
     edits: number;
     /** Second in this file where each rendered edit starts, by edit id. */
     editsAt?: Record<string, number>;
+    /** QA result for final renders, checked against the project targets. */
+    qa?: QAReport;
+    nextStep?: string;
+    captionTiming?: CaptionTiming;
   };
   createdAt: string;
   updatedAt: string;

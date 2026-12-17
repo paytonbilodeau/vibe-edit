@@ -14,6 +14,7 @@ import {
   Music,
   Scissors,
   Captions,
+  Pencil,
 } from "lucide-react";
 import type {
   FrameMark,
@@ -26,9 +27,21 @@ import { Player } from "./Player";
 import { Choices, Empty } from "./components";
 import { Library } from "./Library";
 import { StyleLab } from "./StyleLab";
-import { Feedback, useNotes } from "./Feedback";
-import { spokenAt } from "./timeline";
+import { Feedback, useNotes, type DraftMarks } from "./Feedback";
+import { typingIn } from "./keys";
 import { EditsView } from "./EditsPanel";
+import {
+  CHAPTERS_MIN_SEC,
+  EXPORT_FORMATS,
+  EXPORT_SOURCE_CHOICES,
+  asksExportSource,
+  captionTimingText,
+  exportRequest,
+  hexGrid,
+  qaFix,
+  type ExportSource,
+} from "./finish";
+import { levelText, markTime, wordIsHeard } from "./format";
 function paint(
   ctx: CanvasRenderingContext2D,
   marks: FrameMark[],
@@ -80,9 +93,11 @@ function paint(
   }
 }
 export function MotionTab() {
-  const { project } = useStudio(),
+  const { project, launch, endpoint, run, busy, setTab } = useStudio(),
     [view, setView] = useState("Video & feedback"),
     version = project?.versions.find((v) => v.id === project.activeVersionId);
+  const p = project;
+  const openNotes = p && version ? notesForVersion(p, version.id, "review").length : 0;
   return (
     <>
       <div className="subnav finish-nav">
@@ -99,7 +114,7 @@ export function MotionTab() {
       {view === "Edits" ? (
         <EditsView />
       ) : view === "Library & beats" ? (
-        <Library />
+        <Library watch={() => setView("Video & feedback")} />
       ) : view === "Style Lab" ? (
         <StyleLab />
       ) : project?.cutLocked && version ? (
@@ -108,11 +123,43 @@ export function MotionTab() {
           p={project}
           version={version}
         />
-      ) : (
+      ) : p && version && version.stage !== "raw" ? (
         <Empty>
-          Confirm the cut to annotate a mastered video. The motion library and
-          Style Lab are available now.
+          <p>
+            Lock the cut to master the sound and color, then draw notes on the finished video here. Library and Style Lab
+            work now.
+          </p>
+          <div className="toolbar">
+            <button
+              className="primary"
+              disabled={busy || p.cutsPending}
+              title={p.cutsPending ? "Render or reset your cut edits in Review first" : undefined}
+              onClick={() =>
+                void run(() =>
+                  launch(endpoint("lock-cut"), {
+                    micProfile: p.config.micProfile,
+                    colorGrade: p.config.colorGrade,
+                    colorPreset: p.config.colorPreset || undefined,
+                    colorLook: p.config.colorLook || undefined,
+                    fromLog: p.config.fromLog || undefined,
+                    targetLufs: p.config.targetLufs,
+                    customLutPath: p.config.customLutPath || undefined,
+                  }),
+                )
+              }
+            >
+              Lock and master
+            </button>
+            <button onClick={() => setTab("review")}>Back to Review</button>
+            {openNotes > 0 && (
+              <small>
+                {openNotes} review note{openNotes === 1 ? "" : "s"} not applied
+              </small>
+            )}
+          </div>
         </Empty>
+      ) : (
+        <Empty>Make the first cut, then lock it to finish here. Library and Style Lab work now.</Empty>
       )}
     </>
   );
@@ -139,8 +186,8 @@ function MotionStage({
   p: ProjectState;
   version: VersionRecord;
 }) {
-  const { launch, endpoint, busy, run, job, setError } = useStudio(),
-    { add, remove } = useNotes(p);
+  const { launch, endpoint, busy, run, job, setError, captionTiming, merge } = useStudio(),
+    { remove } = useNotes(p);
   const video = useRef<HTMLVideoElement>(null),
     canvas = useRef<HTMLCanvasElement>(null),
     stroke = useRef<FrameMark | null>(null),
@@ -151,7 +198,7 @@ function MotionStage({
     [time, setTime] = useState(0),
     [anchor, setAnchor] = useState(0),
     [playing, setPlaying] = useState(false),
-    [format, setFormat] = useState("fcpxml"),
+    [format, setFormat] = useState("premiere_xml"),
     [exportsList, setExportsList] = useState<ExportItem[]>([]),
     [copiedPath, setCopiedPath] = useState(""),
     [scopeData, setScopeData] = useState<{
@@ -162,10 +209,33 @@ function MotionStage({
       clipPct: { black: number; white: number };
       saturation: number;
       skin?: { angleDeg: number | null; coherence: number | null };
-      scopes?: { histogram: { luma: number[] } };
+      scopes?: {
+        histogram: { luma: number[]; red?: number[]; green?: number[]; blue?: number[] };
+        waveform?: string[];
+        paradeRGB?: string[][];
+        vectorscope?: string[];
+      };
     } | null>(null),
+    [scopeView, setScopeView] = useState<"waveform" | "parade" | "vectorscope" | "histogram">("waveform"),
+    [chapters, setChapters] = useState<{ count: number; text: string } | null>(null),
     [lookPreset, setLookPreset] = useState(p.config.colorPreset || "warm_editorial"),
-    [musicPath, setMusicPath] = useState("");
+    [musicPath, setMusicPath] = useState(""),
+    [musicPick, setMusicPick] = useState(""),
+    [drawing, setDrawing] = useState(false),
+    [draft, setDraft] = useState<DraftMarks | null>(null),
+    [focusSignal, setFocusSignal] = useState(0);
+  // Escape leaves draw mode, unless the user is typing in a field.
+  useEffect(() => {
+    if (!drawing) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || typingIn(e.target) || document.querySelector("dialog[open]")) return;
+      e.preventDefault();
+      stroke.current = null;
+      setDrawing(false);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [drawing]);
 
   useEffect(() => {
     let active = true;
@@ -181,10 +251,11 @@ function MotionStage({
   const frameNotes = notesForVersion(p, version.id, "motion").filter(
     (n) =>
       n.marks.length &&
-      Math.abs(n.timestampSec - time) < 0.5 / (version.fps || 30) &&
+      Math.abs(markTime(n) - time) < 0.5 / (version.fps || 30) &&
       !n.resolvedInVersion,
   );
-  const marks = frameNotes.flatMap((n) => n.marks);
+  const onDraftFrame = draft && Math.abs(draft.at - time) < 0.5 / (version.fps || 30);
+  const marks = [...frameNotes.flatMap((n) => n.marks), ...(onDraftFrame ? draft.marks : [])];
   function redraw() {
     const c = canvas.current;
     if (!c) return;
@@ -211,9 +282,9 @@ function MotionStage({
   function down(e: PointerEvent<HTMLCanvasElement>) {
     const v = video.current;
     if (
+      !drawing ||
       !v ||
       v.readyState < 2 ||
-      busy ||
       saving.current ||
       stroke.current ||
       e.button !== 0
@@ -263,62 +334,110 @@ function MotionStage({
         h: Math.abs(a.y - b.y),
       };
     }
-    saving.current = true;
-    void run(async () => {
-      try {
-        ctx.drawImage(v, 0, 0, capture.width, capture.height);
-        paint(ctx, [m], capture.width, capture.height);
-        await add({
-          versionId: version.id,
-          tab: "motion",
-          timestampSec: at,
-          spokenQuote: spokenAt(p, at, version),
-          text:
-            "Review this " +
-            (m.kind === "point" ? "pin" : m.kind) +
-            " annotation.",
-          category: "motion",
-          marks: [m],
-          annotatedPngDataUrl: capture.toDataURL("image/png"),
-        });
-      } finally {
-        saving.current = false;
-        redraw();
-      }
-    });
+    // Marks on one frame gather into one draft note. The note box takes focus so the
+    // user can say what is wrong; nothing is queued until they do.
+    const sameFrame = draft && Math.abs(draft.at - at) < 0.5 / (version.fps || 30);
+    const all = [...(sameFrame ? draft.marks : []), m];
+    let png: string | undefined;
+    try {
+      ctx.drawImage(v, 0, 0, capture.width, capture.height);
+      paint(ctx, all, capture.width, capture.height);
+      png = capture.toDataURL("image/png");
+    } catch {
+      png = undefined;
+    }
+    setDraft({ at: sameFrame ? draft.at : at, marks: all, png });
+    setFocusSignal((n) => n + 1);
+    redraw();
   }
   const qa = version.qa,
     metrics = qa?.audioMetrics || p.audioMetrics,
     ids = notesForVersion(p, version.id, "motion")
       .map((n) => n.id);
   const hasCaptions = useMemo(
-    () => p.words.some(({ word, start, end }) => {
-      const mid = (start + end) / 2;
-      return word.trim() && p.cutRanges.some((r) => r.kept && r.srcStart <= mid && mid < r.srcEnd);
-    }),
+    () => p.words.some((w) => w.word.trim() && wordIsHeard(w, p.cutRanges)),
     [p.words, p.cutRanges],
   );
   const hasTimeline = p.cutRanges.some((r) => r.kept);
+  const music = (p.assets ?? []).filter((a) => a.kind === "audio");
+  const pickedMusic = musicPick && (musicPick === "__path" || music.some((a) => a.path === musicPick))
+    ? musicPick
+    : music[0]?.path ?? "";
+  const musicFile = pickedMusic === "__path" ? musicPath.trim() : pickedMusic;
   const hasGraphics = p.beats.some((b) => b.templateSlug && b.shotType !== "a_roll");
-  const exportingCaptions = format === "srt" || format === "vtt";
   const exportBusy = busy || !!p.cutsPending;
   const qaWarning = job?.projectId === p.id && job.kind === "export_nle" && job.status === "succeeded"
     ? job.exportWarning
     : undefined;
-  function doExport(format: string) {
-    void run(() => launch(endpoint("export"), { format }));
+  const askSource = job?.projectId === p.id && asksExportSource(job);
+  const chosen = EXPORT_FORMATS.find((f) => f.value === format) ?? EXPORT_FORMATS[0];
+  // Chapters need enough video to split; the engine refuses anything shorter.
+  const tooShortForChapters = version.durationSec < CHAPTERS_MIN_SEC;
+  const canExport = (f: (typeof EXPORT_FORMATS)[number]) =>
+    f.need === "none" ||
+    (f.need === "timeline"
+      ? hasTimeline
+      : f.value === "chapters"
+        ? !tooShortForChapters && (hasCaptions || !!p.captionTracks?.length)
+        : hasCaptions);
+  const needsWords = p.words.length
+    ? "Captions and chapters need spoken words. Keep a spoken range in Review."
+    : "Captions and chapters need a transcript. Install Whisper in Setup and run the first cut again.";
+  const fix = qaFix(version.needsFix);
+  const timing = captionTimingText(captionTiming({ versionId: version.id, url: version.videoUrl }));
+  function doExport(value: string, source?: ExportSource) {
+    const req = exportRequest(value, source);
+    if (!req.waits) {
+      void run(() => launch(endpoint(req.path), req.body));
+      return;
+    }
+    void run(async () => {
+      const res = await api<{ chapters?: unknown[]; chaptersText?: string }>(endpoint(req.path), "POST", req.body);
+      setChapters({ count: res.chapters?.length ?? 0, text: res.chaptersText || "" });
+      const list = await api<{ exports: ExportItem[] }>("projects/" + p.id + "/exports");
+      setExportsList(list.exports);
+    });
   }
   return (
     <div className="finish-layout">
       <section className="panel finish-video">
         <header>
           <h2>{p.name}</h2>
-          <code>{version.id}</code>
+          <div className="version-badges">
+            {timing && (
+              <code className={"timing-chip" + (timing.passed ? "" : " warn")} title={timing.detail}>
+                {timing.badge}
+              </code>
+            )}
+            <code className={fix ? "needs-fix-chip" : undefined} title={fix ? `Needs a fix: ${fix.reason}. ${fix.step}` : undefined}>
+              {version.id}
+              {fix && " · needs a fix"}
+            </code>
+          </div>
         </header>
-        <div className="toolbar ink-tools">
+        {fix && (
+          <p className="needs-fix-line" role="status">
+            <strong>Needs a fix:</strong> {fix.reason}. {fix.step}
+          </p>
+        )}
+        <div className={"toolbar ink-tools" + (drawing ? " drawing" : "")}>
+          <button
+            className={drawing ? "primary" : ""}
+            aria-pressed={drawing}
+            title={drawing ? "Stop drawing (Esc)" : "Mark the frame, then say what is wrong"}
+            onClick={() => {
+              setDrawing((d) => !d);
+              video.current?.pause();
+            }}
+          >
+            <Pencil size={15} />
+            {drawing ? "Done drawing" : "Draw on frame"}
+          </button>
+          {drawing && (
+            <>
           {(
             [
-              ["freehand", PenLine, "Draw"],
+              ["freehand", PenLine, "Pen"],
               ["circle", Circle, "Circle"],
               ["box", Square, "Box"],
               ["arrow", MoveUpRight, "Arrow"],
@@ -348,24 +467,32 @@ function MotionStage({
             ))}
           </div>
           <button
-            disabled={busy || !frameNotes.length}
-            onClick={() =>
-              void run(() => remove(frameNotes[frameNotes.length - 1].id))
-            }
+            disabled={!draft?.marks.length && (busy || !frameNotes.length)}
+            title={draft?.marks.length ? "Remove the last mark" : "Remove the last note on this frame"}
+            onClick={() => {
+              if (draft?.marks.length) {
+                const rest = draft.marks.slice(0, -1);
+                setDraft(rest.length ? { ...draft, marks: rest, png: undefined } : null);
+              } else void run(() => remove(frameNotes[frameNotes.length - 1].id));
+            }}
           >
             <Undo2 size={15} />
             Undo
           </button>
           <button
-            disabled={busy || !frameNotes.length}
-            onClick={() =>
-              void run(async () => {
-                for (const n of frameNotes) await remove(n.id);
-              })
-            }
+            disabled={!draft?.marks.length && (busy || !frameNotes.length)}
+            onClick={() => {
+              setDraft(null);
+              if (frameNotes.length)
+                void run(async () => {
+                  for (const n of frameNotes) await remove(n.id);
+                });
+            }}
           >
             Clear frame
           </button>
+            </>
+          )}
         </div>
         <Player
           project={p}
@@ -377,7 +504,7 @@ function MotionStage({
           onPlayingChange={setPlaying}
           overlay={
             <canvas
-              className={"draw-overlay" + (playing ? " playing-hide" : "")}
+              className={"draw-overlay" + (playing ? " playing-hide" : "") + (drawing ? " drawing" : "")}
               ref={canvas}
               width={version.width || 1280}
               height={version.height || 720}
@@ -400,12 +527,12 @@ function MotionStage({
           </code>
           <code>
             {metrics
-              ? metrics.integratedLufs.toFixed(1) + " LUFS"
+              ? levelText(metrics.integratedLufs, "LUFS", metrics.unavailableReason)
               : "LUFS unchecked"}
           </code>
           <code>
             {metrics
-              ? metrics.truePeakDbtp.toFixed(1) + " dBTP"
+              ? levelText(metrics.truePeakDbtp, "dBTP")
               : "Peak unchecked"}
           </code>
           <code>
@@ -434,31 +561,78 @@ function MotionStage({
             ProRes 4444 Alpha Plates
           </button>}
           <select
-            aria-label="Timeline export format"
-            aria-describedby={!hasCaptions ? "caption-help" : undefined}
-            value={format}
-            onChange={(e) => setFormat(e.target.value)}
+            aria-label="Export format"
+            aria-describedby="export-help"
+            value={chosen.value}
+            onChange={(e) => {
+              setFormat(e.target.value);
+              setChapters(null);
+            }}
           >
-            <option value="fcpxml" disabled={!hasTimeline}>FCPXML · Final Cut / Resolve</option>
-            <option value="otio" disabled={!hasTimeline}>OTIO · Editorial interchange</option>
-            <option value="edl" disabled={!hasTimeline}>EDL · CMX 3600 universal NLE</option>
-            <option value="srt" disabled={!hasCaptions}>SRT · SubRip captions</option>
-            <option value="vtt" disabled={!hasCaptions}>VTT · WebVTT captions</option>
-            <option value="wav_stem">WAV · Mastered 48 kHz audio stem</option>
+            {(["Timeline", "Captions and chapters", "Audio"] as const).map((group) => (
+              <optgroup key={group} label={group}>
+                {EXPORT_FORMATS.filter((f) => f.group === group).map((f) => (
+                  // Options stay selectable so the line below can say why one is not ready yet.
+                  <option key={f.value} value={f.value}>
+                    {f.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
           </select>
-          <button
-            disabled={exportBusy || (format !== "wav_stem" && !hasTimeline) || (exportingCaptions && !hasCaptions)}
-            onClick={() => doExport(format)}
-          >
-            {exportingCaptions ? "Export captions" : format === "wav_stem" ? "Export WAV" : "Export timeline"}
+          <button disabled={exportBusy || !canExport(chosen)} onClick={() => doExport(chosen.value)}>
+            {chosen.action}
           </button>
         </div>
-        {!hasCaptions && (
-          <p className="inset" id="caption-help">
-            {p.words.length
-              ? "SRT and VTT need spoken words. Keep a spoken range in Review to enable captions."
-              : "For SRT and VTT captions, install Whisper in Setup and run the first cut again."}
-          </p>
+        {askSource && (
+          <div className="inset export-source" role="group" aria-labelledby="export-source-title">
+            <p id="export-source-title">
+              The edit plan and the active version both changed since the plan was last rendered. Choose which one to export as MP4.
+            </p>
+            {EXPORT_SOURCE_CHOICES.map((c) => (
+              <div key={c.source} className="export-source-choice">
+                <button disabled={exportBusy} onClick={() => doExport("mp4", c.source)}>
+                  {c.action}
+                </button>
+                <span>{c.help}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="inset export-help" id="export-help">
+          {canExport(chosen)
+            ? chosen.help
+            : chosen.need === "timeline"
+              ? "Keep at least one range in Review to export a timeline."
+              : chosen.value === "chapters" && tooShortForChapters
+                ? `Chapters need at least ${CHAPTERS_MIN_SEC} seconds of video. This version is ${Math.round(version.durationSec)} seconds.`
+                : needsWords}
+        </p>
+        {chapters && (
+          <div className="inset chapters-result" role="status">
+            <span>
+              {chapters.count} chapter{chapters.count === 1 ? "" : "s"} saved with a description draft. They are in the list below.
+            </span>
+            {chapters.text && (
+              <button
+                type="button"
+                onClick={() =>
+                  void run(async () => {
+                    try {
+                      await navigator.clipboard.writeText(chapters.text);
+                      setCopiedPath("__chapters");
+                      setTimeout(() => setCopiedPath(""), 1600);
+                    } catch {
+                      throw new Error("Copy is not available here. Download the chapters file from the list below.");
+                    }
+                  })
+                }
+              >
+                {copiedPath === "__chapters" ? <Check size={12} /> : <Copy size={12} />}
+                {copiedPath === "__chapters" ? "Copied" : "Copy chapters"}
+              </button>
+            )}
+          </div>
         )}
         {qaWarning && (
           <p className="inset" role="status">
@@ -592,21 +766,7 @@ function MotionStage({
                   {scopeData.detectedLog && <code>{scopeData.detectedLog}</code>}
                   {scopeData.detectedHdr && <code>{scopeData.detectedHdr}</code>}
                 </div>
-                {scopeData.scopes?.histogram?.luma && (
-                  <div className="scope-hist" aria-label="Luma histogram">
-                    {(() => {
-                      const bins = scopeData.scopes.histogram.luma;
-                      const peak = Math.max(1, ...bins);
-                      return bins.map((v, i) => (
-                        <span
-                          key={i}
-                          style={{ height: `${Math.max(4, Math.round((v / peak) * 100))}%` }}
-                          title={`Bin ${i + 1}: ${v} px`}
-                        />
-                      ));
-                    })()}
-                  </div>
-                )}
+                {scopeData.scopes && <Scopes scopes={scopeData.scopes} view={scopeView} setView={setScopeView} />}
               </div>
             )}
           </div>
@@ -622,20 +782,63 @@ function MotionStage({
           </summary>
           <div className="inset stack" style={{ gap: 10 }}>
             <label style={{ display: "grid", gap: 4 }}>
-              Background music file (local path)
-              <input
-                value={musicPath}
-                placeholder="/path/to/music.wav or .mp3"
-                onChange={(e) => setMusicPath(e.target.value)}
-              />
+              Music
+              <select
+                aria-label="Music"
+                value={pickedMusic}
+                onChange={(e) => setMusicPick(e.target.value)}
+              >
+                {!music.length && <option value="">No music in this project yet</option>}
+                {music.map((a) => (
+                  <option key={a.id} value={a.path}>
+                    {a.name}
+                    {a.durationSec ? ` · ${Math.floor(a.durationSec / 60)}:${String(Math.round(a.durationSec % 60)).padStart(2, "0")}` : ""}
+                  </option>
+                ))}
+                <option value="__path">Another file on this computer…</option>
+              </select>
             </label>
+            {pickedMusic === "__path" && (
+              <div className="toolbar" style={{ padding: 0 }}>
+                <input
+                  aria-label="Music file path"
+                  value={musicPath}
+                  placeholder="Full path to a .wav or .mp3 file"
+                  onChange={(e) => setMusicPath(e.target.value)}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  disabled={busy || !musicPath.trim()}
+                  title="Copy the file into this project so it shows in the Music list"
+                  onClick={() =>
+                    void run(async () => {
+                      const added = await api<{ asset?: { path: string } }>(endpoint("assets"), "POST", {
+                        path: musicPath.trim(),
+                        kind: "audio",
+                      });
+                      const fresh = await api<{ project: ProjectState }>("projects/" + encodeURIComponent(p.id));
+                      merge(fresh.project);
+                      if (added.asset?.path) setMusicPick(added.asset.path);
+                      setMusicPath("");
+                    })
+                  }
+                >
+                  Add to project
+                </button>
+              </div>
+            )}
+            {!music.length && pickedMusic !== "__path" && (
+              <small>Ask your AI to add a music file to this project, or pick Another file.</small>
+            )}
             <div className="toolbar" style={{ padding: 0 }}>
               <button
                 type="button"
-                disabled={busy || !musicPath.trim()}
+                disabled={busy || !musicFile}
+                title={musicFile ? "Lower the music under every spoken line and render a new file" : "Pick music first"}
                 onClick={() =>
                   void run(() =>
-                    launch(endpoint("audio/duck"), { musicPath: musicPath.trim() }),
+                    launch(endpoint("audio/duck"), { musicPath: musicFile }),
                   )
                 }
               >
@@ -672,6 +875,9 @@ function MotionStage({
         version={version}
         tab="motion"
         anchor={anchor}
+        draft={draft}
+        clearDraft={() => setDraft(null)}
+        focusSignal={focusSignal}
         freeze={() => {
           video.current?.pause();
           setAnchor(video.current?.currentTime || 0);
@@ -687,10 +893,90 @@ function MotionStage({
             )
           }
         >
-          Apply Queued Feedback
+          Apply {ids.length} note{ids.length === 1 ? "" : "s"}
         </button>
       </div>}
       </aside>
+    </div>
+  );
+}
+
+type ScopeData = {
+  histogram: { luma: number[]; red?: number[]; green?: number[]; blue?: number[] };
+  waveform?: string[];
+  paradeRGB?: string[][];
+  vectorscope?: string[];
+};
+type ScopeView = "waveform" | "parade" | "vectorscope" | "histogram";
+
+const SCOPE_HELP: Record<ScopeView, string> = {
+  waveform: "Brightness across the frame, left to right. Bottom is black, top is white. Look for flat lines at the top or bottom: that is clipping.",
+  parade: "Red, green and blue side by side. When the three shapes sit at the same height in grey areas, the color is neutral.",
+  vectorscope: "Color direction and strength from the center. Skin sits on a line toward the upper left. Dots far from the center are strong colors.",
+  histogram: "How much of the frame sits at each brightness, dark on the left, bright on the right, for luma and each color.",
+};
+
+/** A 16 by 16 scope grid drawn as cells; brighter cells hold more of the frame. */
+function ScopeGrid({ rows, color, label }: { rows: string[]; color: string; label: string }) {
+  const grid = hexGrid(rows);
+  return (
+    <div className="scope-grid" role="img" aria-label={label}>
+      {grid.flatMap((row, r) =>
+        row.map((v, c) => <span key={r * 16 + c} style={{ background: color, opacity: v ? 0.15 + (v / 15) * 0.85 : 0 }} />),
+      )}
+    </div>
+  );
+}
+
+function Scopes({ scopes, view, setView }: { scopes: ScopeData; view: ScopeView; setView: (v: ScopeView) => void }) {
+  const views = [
+    ...(scopes.waveform?.length ? [["waveform", "Waveform"] as const] : []),
+    ...(scopes.paradeRGB?.length === 3 ? [["parade", "RGB parade"] as const] : []),
+    ...(scopes.vectorscope?.length ? [["vectorscope", "Vectorscope"] as const] : []),
+    ["histogram", "Histogram"] as const,
+  ];
+  const shown = views.some(([v]) => v === view) ? view : views[0][0];
+  const hist = scopes.histogram;
+  const channels: [string, number[], string][] = [];
+  for (const [name, bins, color] of [
+    ["Luma", hist.luma, "var(--ink)"],
+    ["Red", hist.red, "#ff5a5f"],
+    ["Green", hist.green, "#72dfa5"],
+    ["Blue", hist.blue, "#5aa9ff"],
+  ] as [string, number[] | undefined, string][])
+    if (bins?.length) channels.push([name, bins, color]);
+  return (
+    <div className="scopes">
+      {views.length > 1 && <Choices label="Scope" items={views} value={shown} change={setView} />}
+      {shown === "waveform" && scopes.waveform && <ScopeGrid rows={scopes.waveform} color="var(--accent)" label="Waveform scope" />}
+      {shown === "parade" && scopes.paradeRGB && (
+        <div className="scope-parade">
+          {scopes.paradeRGB.map((rows, i) => (
+            <ScopeGrid key={i} rows={rows} color={["#ff5a5f", "#72dfa5", "#5aa9ff"][i]} label={["Red", "Green", "Blue"][i] + " parade"} />
+          ))}
+        </div>
+      )}
+      {shown === "vectorscope" && scopes.vectorscope && (
+        <div className="scope-vector">
+          <ScopeGrid rows={scopes.vectorscope} color="var(--accent)" label="Vectorscope" />
+          <i className="skin-line" aria-hidden="true" />
+        </div>
+      )}
+      {shown === "histogram" && (
+        <div className="scope-hists">
+          {channels.map(([name, bins, color]) => {
+            const peak = Math.max(1, ...bins);
+            return (
+              <div key={name} className="scope-hist" aria-label={name + " histogram"} title={name}>
+                {bins.map((v, i) => (
+                  <span key={i} style={{ height: `${Math.max(4, Math.round((v / peak) * 100))}%`, background: color }} title={`${name} ${i + 1} of ${bins.length}: ${v} px`} />
+                ))}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <small className="scope-help">{SCOPE_HELP[shown]}</small>
     </div>
   );
 }

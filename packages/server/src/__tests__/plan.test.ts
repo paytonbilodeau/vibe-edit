@@ -7,6 +7,7 @@ import { after, before, describe, test } from "node:test";
 import type { JobStatus, Mix, PlanEdit, ProjectState } from "@vibe-edit/shared";
 import { createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths, type Paths } from "../paths.js";
+import { PARAMS_BY_KIND } from "../schemas-plan.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none";
 
@@ -111,6 +112,14 @@ describe("edit plan routes", () => {
     assert.equal(readFileSync(path.join(ctx.store.dir(pid), "review-decisions.md"), "utf8").includes("Plan keep"), true);
   });
 
+  test("B-roll can keep the speaker in a corner inset", () => {
+    const ok = PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", mode: "full", speakerInset: { position: "corner_tr", scale: 0.25 } });
+    assert.equal(ok.success, true);
+    assert.equal(PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", speakerInset: true }).success, true);
+    assert.equal(PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", speakerInset: { scale: 0.9 } }).success, false);
+    assert.equal(PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", speakerInset: { position: "center" } }).success, false);
+  });
+
   test("updates map output time to source time and undo/redo walk the history", async () => {
     // Pretend the cut removed 1.0-2.0: output 1.5 is source 2.5.
     await ctx.store.update(pid, (p) => {
@@ -196,14 +205,15 @@ describe("edit plan routes", () => {
   });
 
   test("a vertical mix copies edits with face reframing and its own safe zone", async () => {
+    await ctx.store.update(pid, p => { p.words = [{ word: "hello", start: 0.55, end: 0.8 }]; });
     await call("POST", `/api/projects/${pid}/plan/edits`, { id: "caps", kind: "captions", srcStart: 0, params: { maxChars: 40 }, status: "kept" }, 201);
     const created = await call<{ mix: Mix }>("POST", `/api/projects/${pid}/mixes`, { name: "Short", aspect: "9:16" }, 201);
     assert.equal(created.mix.id, "short");
     assert.deepEqual([created.mix.width, created.mix.height], [180, 320]);
     assert.equal(created.mix.reframe, "face");
-    assert.equal(created.mix.platform, "shorts");
+    assert.equal(created.mix.platform, "all", "vertical mixes default to the zone that fits every app");
     const caps = created.mix.plan.edits.find((e) => e.id === "caps");
-    assert.equal(caps?.params.platform, "shorts");
+    assert.equal(caps?.params.platform, "all");
     assert.equal(caps?.params.maxChars, undefined);
     assert.ok(!created.mix.plan.edits.some((e) => e.status === "rejected"));
 
@@ -212,6 +222,9 @@ describe("edit plan routes", () => {
     const result = (await finish(job)).result as { width: number; height: number; frames: number };
     assert.deepEqual([result.width, result.height, result.frames], [180, 320, 30]);
     const short = await call<{ mix: Mix }>("GET", `/api/projects/${pid}/plan?mixId=short`);
+    const timing = short.mix.lastRender?.captionTiming;
+    assert.ok(timing && "medianOffsetSec" in timing && "over010Share" in timing);
+    assert.deepEqual(timing, (result as { captionTiming?: unknown }).captionTiming);
     const starts = Object.values(short.mix.lastRender?.editsAt ?? {});
     assert.ok(starts.every((t) => t >= 0 && t <= 1), "range render times are relative to the range start");
 
@@ -243,7 +256,12 @@ describe("edit plan routes", () => {
     const text = readFileSync(srt.out, "utf8");
     assert.doesNotMatch(text, /removed/);
     // "friend" ends at 3.2 s in the source: 1.9 s after the cut and the 0.3 s dip, plus the 0.25 s hold.
-    assert.match(text, /hello there friend/);
+    // The cut separates the two cues. The join lands within a few frames of 1 s: the source is one
+    // steady tone across the cut, so the quietest point the cut snaps to varies with the FFmpeg build.
+    const second = /hello\s+2\s+00:00:(\d\d),(\d{3}) --> [\d:,]+\s+there friend/.exec(text);
+    assert.ok(second, `the cut separates "hello" from "there friend":\n${text}`);
+    const secondStart = Number(second[1]) + Number(second[2]) / 1000;
+    assert.ok(secondStart >= 0.9 && secondStart <= 1.05, `second cue starts at the join near 1 s, got ${secondStart}`);
     assert.match(text, /--> 00:00:02,1\d\d/);
     const otio = await exportJob("otio");
     assert.match(readFileSync(otio.out, "utf8"), /Marker\.2/);

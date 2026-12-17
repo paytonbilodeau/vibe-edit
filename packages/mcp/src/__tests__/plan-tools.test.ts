@@ -28,7 +28,7 @@ class StubApi implements VibeApi {
 
 async function connect(api: VibeApi): Promise<Client> {
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
-  const server = createMcpServer(api);
+  const server = createMcpServer(api, "full");
   const client = new Client({ name: "test", version: "2.0.0" });
   await Promise.all([server.connect(serverT), client.connect(clientT)]);
   return client;

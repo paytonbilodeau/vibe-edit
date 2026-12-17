@@ -1,3 +1,4 @@
+import { mediaTool } from "./toolchain.js";
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, promises as fs, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -165,8 +166,8 @@ export async function collectDiagnostics(ctx: AppContext, opts: { outPath?: stri
     runEngine<{ tools: Array<{ id: string; installed: boolean; required?: boolean }>; categories?: unknown }>(paths, "setup_tools", ["check", "--grouped"])
       .then((r) => ({ tools: r.tools, categories: r.categories }))
       .catch((e: Error) => ({ error: e.message, tools: [] as Array<{ id: string; installed: boolean; required?: boolean }> })),
-    run("ffmpeg", ["-hide_banner", "-version"]),
-    run("ffprobe", ["-hide_banner", "-version"]),
+    run(mediaTool("ffmpeg"), ["-hide_banner", "-version"]),
+    run(mediaTool("ffprobe"), ["-hide_banner", "-version"]),
     run(paths.python, ["-c", PY_PROBE]),
     ctx.store.list().catch(() => [] as ProjectState[]),
     readServerInfo(paths.home),

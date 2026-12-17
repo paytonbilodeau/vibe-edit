@@ -4,6 +4,17 @@ import type { MotionTemplate, StyleTokens } from "@vibe-edit/shared";
 import { api, useStudio, download } from "./studio";
 import { PreviewCard } from "./PreviewCard";
 import { Sheet } from "./components";
+import { styleSlug } from "./format";
+
+/** Plain names for the palette slots. */
+const SWATCH_NAMES: Record<string, string> = {
+  bg: "Background",
+  surface: "Panel",
+  ink: "Text",
+  muted: "Subtle text",
+  accent: "Accent",
+  accentDeep: "Accent dark",
+};
 
 const REVERSE_STYLE_PROMPT = `Analyze the attached reference video or screenshots using structural design extraction (do not copy logos, text, or copyrighted artwork). Return ONLY valid JSON matching this exact Vibe Edit StyleTokens schema so I can import it into Style Lab:
 
@@ -130,7 +141,9 @@ export function StyleLab() {
     [exp, setExp] = useState<Exported>(),
     [copied, setCopied] = useState(""),
     [reverseOpen, setReverseOpen] = useState(false),
-    [pasteJson, setPasteJson] = useState("");
+    [pasteJson, setPasteJson] = useState(""),
+    [notice, setNotice] = useState(""),
+    [dragging, setDragging] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   useEffect(() => {
     let live = true;
@@ -157,22 +170,30 @@ export function StyleLab() {
     setStyle((s) => (s ? { ...s, ...delta } : s));
     setExp(undefined);
   }
+  /** Save the style under an id made from its name, so locking again updates the same skill. */
   async function lock() {
     if (!style) return;
+    const id = styleSlug(style.name);
     const { style: s } = await api<{ style: StyleTokens }>(
       "library/styles",
       "POST",
       {
         ...style,
-        id: "studio-" + crypto.randomUUID(),
+        id,
         name: style.name.trim(),
       },
     );
     const data = await api<Exported>(
       "library/styles/" + encodeURIComponent(s.id) + "/export-skill",
     );
-    setStyles((old) => [...old, s]);
+    const updated = styles.some((x) => x.id === s.id);
+    setStyles((old) => [...old.filter((x) => x.id !== s.id), s]);
     setStyle(s);
+    setNotice(
+      updated
+        ? `Updated the skill “${s.id}”.`
+        : `Saved the skill “${s.id}”. Lock again after changes to update it.`,
+    );
     const rules=project?.rules.map(r=>r.rule).filter(rule=>!data.skillMarkdown.includes(rule))||[];
     setExp(rules.length?{...data,skillMarkdown:data.skillMarkdown.trimEnd()+"\n\n## Permanent project rules\n\n"+rules.map(rule=>"- "+rule.replaceAll("\n","\n  ")).join("\n")+"\n"}:data);
     if (project) await patch("config", { activeStyleId: s.id });
@@ -197,10 +218,51 @@ export function StyleLab() {
       "application/json",
     );
   }
+  /** Read a dropped or chosen style file: a shareable kit is saved, plain style tokens load for preview. */
+  async function importText(text: string, from: string) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new Error(`${from} is not valid JSON. Export the style again and try once more.`);
+    }
+    const kit = raw as { format?: string; style?: unknown };
+    if (kit && kit.format === "vibe-kit" && isStyle(kit.style)) {
+      const res = await api<{ style: StyleTokens }>("library/kits/import", "POST", raw);
+      setStyles((old) => [...old.filter((x) => x.id !== res.style.id), res.style]);
+      setStyle(res.style);
+      setPalette("Custom");
+      setExp(undefined);
+      setNotice(`Imported the style “${res.style.name}”.`);
+      return;
+    }
+    if (!isStyle(raw))
+      throw new Error("This file needs Vibe Edit style tokens or a .vibe-kit.json bundle.");
+    setStyle({ ...raw, id: styleSlug(raw.name) });
+    setPalette("Custom");
+    setExp(undefined);
+    setNotice(`Loaded “${raw.name}”. Lock it to save it as a skill.`);
+  }
   if (!style) return <p>Loading starter styles…</p>;
   return (
     <div className="lab-grid">
-      <section className="panel">
+      <section
+        className={"panel" + (dragging ? " drop-target" : "")}
+        onDragOver={(e) => {
+          if (![...e.dataTransfer.types].includes("Files")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragging(false);
+          const f = [...e.dataTransfer.files].find((x) => /\.json$/i.test(x.name));
+          if (f) void run(async () => importText(await f.text(), f.name));
+        }}
+      >
         <header>
           <h2>Style controls</h2>
         </header>
@@ -256,7 +318,7 @@ export function StyleLab() {
               <label key={k}>
                 <input
                   type="color"
-                  aria-label={k + " hex color"}
+                  aria-label={(SWATCH_NAMES[k] || k) + " color"}
                   value={v}
                   onChange={(e) => {
                     edit({
@@ -265,7 +327,7 @@ export function StyleLab() {
                     setPalette("Custom");
                   }}
                 />
-                {k}
+                {SWATCH_NAMES[k] || k}
               </label>
             ))}
           </div>
@@ -356,14 +418,20 @@ export function StyleLab() {
           <button
             className="primary"
             disabled={busy || !style.name.trim()}
+            title={`Saves the skill “${styleSlug(style.name)}”. Locking again updates it.`}
             onClick={() => void run(lock)}
           >
             <LockKeyhole size={15} />
-            Lock Style into Portable SKILL.md
+            Lock style as a skill
           </button>
+          {notice && (
+            <p className="lab-notice" role="status">
+              {notice}
+            </p>
+          )}
           <button onClick={() => setReverseOpen(true)}>
             <Sparkles size={14} />
-            Reverse Any Video Style (Free)
+            Copy style from a reference (with your AI)
           </button>
           <button onClick={() => void run(exportVibeKit)} disabled={busy}>
             <Download size={14} />
@@ -371,11 +439,11 @@ export function StyleLab() {
           </button>
           <button onClick={() => file.current?.click()}>
             <Upload size={14} />
-            Import Style / .vibe-kit.json
+            Import a style file
           </button>
           <small>
-            Drop a style-tokens.json or shareable .vibe-kit.json (style +
-            curated templates + rules).
+            Or drop a style-tokens.json or .vibe-kit.json on this panel. A kit brings the style, its templates
+            and rules.
           </small>
           <input
             hidden
@@ -385,32 +453,7 @@ export function StyleLab() {
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
-              if (f)
-                void run(async () => {
-                  const raw = JSON.parse(await f.text());
-                  if (raw && raw.format === "vibe-kit" && isStyle(raw.style)) {
-                    const res = await api<{ style: StyleTokens }>(
-                      "library/kits/import",
-                      "POST",
-                      raw,
-                    );
-                    setStyles((old) => [
-                      ...old.filter((x) => x.id !== res.style.id),
-                      res.style,
-                    ]);
-                    setStyle(res.style);
-                    setPalette("Custom");
-                    setExp(undefined);
-                    return;
-                  }
-                  if (!isStyle(raw))
-                    throw new Error(
-                      "This file needs valid Vibe Edit style tokens or a .vibe-kit.json bundle.",
-                    );
-                  setStyle({ ...raw, id: "import-" + crypto.randomUUID() });
-                  setPalette("Custom");
-                  setExp(undefined);
-                });
+              if (f) void run(async () => importText(await f.text(), f.name));
             }}
           />
         </div>
@@ -473,14 +516,13 @@ export function StyleLab() {
       {reverseOpen && (
         <Sheet
           modal
-          title="Reverse any reference video into a style"
+          title="Copy style from a reference"
           close={() => setReverseOpen(false)}
         >
           <div className="sheet-body stack">
             <p>
-              Copy this prompt with 3–5 screenshots or a reference clip into
-              Claude, Gemini, or Codex. Paste the JSON back below to preview it
-              live across all 24 templates.
+              Give your AI this prompt with 3 to 5 screenshots or a short clip of the reference. Paste its JSON
+              reply below to preview the style on the templates.
             </p>
             <pre>{REVERSE_STYLE_PROMPT}</pre>
             <div className="toolbar">
@@ -515,12 +557,16 @@ export function StyleLab() {
                     .trim()
                     .replace(/^```(?:json)?\s*/i, "")
                     .replace(/\s*```$/, "");
-                  const parsed = JSON.parse(raw);
+                  let parsed: unknown;
+                  try {
+                    parsed = JSON.parse(raw);
+                  } catch {
+                    throw new Error("That JSON is incomplete. Paste the whole reply.");
+                  }
                   if (!isStyle(parsed))
-                    throw new Error(
-                      "Pasted JSON needs valid Vibe Edit StyleTokens fields.",
-                    );
-                  setStyle({ ...parsed, id: "reverse-" + crypto.randomUUID() });
+                    throw new Error("That JSON is missing style fields. Paste the whole reply, or ask your AI to follow the prompt exactly.");
+                  setStyle({ ...parsed, id: styleSlug(parsed.name) });
+                  setNotice(`Loaded “${parsed.name}”. Lock it to save it as a skill.`);
                   setPalette("Custom");
                   setExp(undefined);
                   setPasteJson("");
@@ -528,7 +574,7 @@ export function StyleLab() {
                 })
               }
             >
-              Load into Live Style Preview
+              Preview this style
             </button>
           </div>
         </Sheet>

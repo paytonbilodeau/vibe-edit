@@ -1,5 +1,23 @@
 import { z } from "zod";
 
+export function requestObject<T extends z.ZodRawShape>(shape: T) {
+  return z.strictObject(shape, { error: issue => {
+    if (issue.code !== "unrecognized_keys") return;
+    const fields = issue.inst instanceof z.ZodObject ? issue.inst.shape : shape;
+    return `Unknown: ${issue.keys.join(", ")}. Accepted: ${Object.keys(fields).join(", ") || "none"}.`;
+  } });
+}
+
+/** "invalid request: checkTimes: use at most 8 check times", naming each field that failed (first three). */
+export function invalidRequestMessage(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey>; message: string; code?: string }>): string {
+  const parts = [...issues]
+    .sort((a, b) => Number(b.code === "unrecognized_keys") - Number(a.code === "unrecognized_keys"))
+    .slice(0, 3)
+    .map(i => i.path.length ? `${i.path.map(String).join(".")}: ${i.message}` : i.message);
+  const more = issues.length > 3 ? ` (and ${issues.length - 3} more)` : "";
+  return parts.length ? `invalid request: ${parts.join("; ")}${more}` : "invalid request";
+}
+
 export const micProfile = z.enum(["no_mic", "wireless", "dynamic", "shotgun", "podcast", "broadcast", "off"]);
 export const cutLevel = z.enum(["conservative", "balanced", "tight"]);
 export const colorGradeLevel = z.enum(["off", "light", "normal", "heavy", "custom"]);
@@ -9,94 +27,89 @@ export const colorPreset = z.enum([
 export const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 export const agentRuntimeId = z.enum(["claude", "codex", "antigravity", "cursor", "grok", "manual"]);
 
-export const colorLook = z
-  .object({
-    exposure: z.number().min(-3).max(3),
-    contrast: z.number().min(-1).max(1),
-    warmth: z.number().min(-1).max(1),
-    tint: z.number().min(-1).max(1),
-    saturation: z.number().min(0).max(2.5),
-    shadows: z.number().min(-1).max(1),
-    highlights: z.number().min(-1).max(1),
-    fade: z.number().min(0).max(0.25),
-    shadowTint: z.tuple([z.number(), z.number(), z.number()]),
-    highlightTint: z.tuple([z.number(), z.number(), z.number()]),
-  })
-  .partial();
+export const colorLook = requestObject({
+  exposure: z.number().min(-3).max(3),
+  contrast: z.number().min(-1).max(1),
+  warmth: z.number().min(-1).max(1),
+  tint: z.number().min(-1).max(1),
+  saturation: z.number().min(0).max(2.5),
+  shadows: z.number().min(-1).max(1),
+  highlights: z.number().min(-1).max(1),
+  fade: z.number().min(0).max(0.25),
+  shadowTint: z.tuple([z.number(), z.number(), z.number()]),
+  highlightTint: z.tuple([z.number(), z.number(), z.number()]),
+}).partial();
 
-export const projectConfigPatch = z
-  .object({
-    micProfile,
-    cutLevel,
-    colorGrade: colorGradeLevel,
-    aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]),
-    customLutPath: z.string().nullable(),
-    colorPreset: colorPreset.nullable(),
-    colorLook: colorLook.nullable(),
-    fromLog: z.string().nullable(),
-    targetLufs: z.number().min(-30).max(-6),
-    autoRetakes: z.boolean(),
-    removeFillers: z.boolean(),
-    joinFadeMs: z.number().min(1).max(25),
-    useAuphonicIfConfigured: z.boolean(),
-    preferredEngine: renderEngine,
-    preferredAgent: agentRuntimeId,
-    activeStyleId: z.string(),
-    spokenMarkers: z.array(z.string()),
-  })
-  .partial()
-  .strict();
+export const projectConfigPatch = requestObject({
+  micProfile,
+  cutLevel,
+  colorGrade: colorGradeLevel,
+  aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]),
+  customLutPath: z.string().nullable(),
+  colorPreset: colorPreset.nullable(),
+  colorLook: colorLook.nullable(),
+  fromLog: z.string().nullable(),
+  targetLufs: z.number().min(-30).max(-6),
+  autoRetakes: z.boolean(),
+  removeFillers: z.boolean(),
+  keepRepeats: z.boolean(),
+  joinFadeMs: z.number().min(1).max(25),
+  useAuphonicIfConfigured: z.boolean(),
+  preferredEngine: renderEngine,
+  preferredAgent: agentRuntimeId,
+  activeStyleId: z.string(),
+  spokenMarkers: z.array(z.string()),
+}).partial();
 
-export const createProjectJson = z.object({
+export const createProjectJson = requestObject({
   name: z.string().min(1).max(120),
   sourceVideoPath: z.string().min(1),
   config: projectConfigPatch.optional(),
 });
 
-export const uploadMeta = z.object({
+export const uploadMeta = requestObject({
   filename: z.string().min(1).max(512),
   size: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   name: createProjectJson.shape.name,
   config: projectConfigPatch.optional(),
-}).strict();
+});
 
-export const cutPatch = z
-  .object({ kept: z.boolean().optional(), srcStart: z.number().min(0).optional(), srcEnd: z.number().min(0).optional() })
-  .strict();
+export const cutPatch = requestObject({ kept: z.boolean().optional(), srcStart: z.number().min(0).optional(), srcEnd: z.number().min(0).optional() });
 
-const point = z.object({ x: z.number(), y: z.number() });
-export const frameMark = z.object({
+const point = requestObject({ x: z.number(), y: z.number() });
+export const frameMark = requestObject({
   id: z.string(),
   kind: z.enum(["freehand", "circle", "box", "arrow", "point"]),
   color: z.string(),
   points: z.array(point),
-  box: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional(),
+  box: requestObject({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional(),
 });
 
 export const noteCategory = z.enum(["cut", "audio", "color", "motion", "caption", "pacing", "style", "other"]);
 
-export const createNote = z.object({
+export const createNote = requestObject({
   versionId: z.string(),
   tab: z.enum(["review", "motion"]),
   timestampSec: z.number().min(0),
   endTimestampSec: z.number().min(0).optional(),
   spokenQuote: z.string().optional(),
+  markedAtSec: z.number().min(0).optional(),
+  sourceCut: z.string().optional(),
+  rule: z.record(z.string(), z.unknown()).optional(),
   text: z.string().min(1),
   category: noteCategory,
-  bikeMethod: z.object({ whatFailed: z.string(), whyItHurts: z.string(), invariantRule: z.string() }).optional(),
+  bikeMethod: requestObject({ whatFailed: z.string(), whyItHurts: z.string(), invariantRule: z.string() }).optional(),
   marks: z.array(frameMark).default([]),
   annotatedPngDataUrl: z.string().optional(),
 });
 
-export const patchNote = z
-  .object({ resolvedInVersion: z.string().optional(), promotedToRule: z.boolean().optional(), text: z.string().optional() })
-  .strict();
+export const patchNote = requestObject({ resolvedInVersion: z.string().optional(), promotedToRule: z.boolean().optional(), text: z.string().optional() });
 
-export const styleTokens = z.object({
+export const styleTokens = requestObject({
   id: z.string().regex(/^[\w-]+$/),
   name: z.string().min(1),
   mode: z.enum(["dark", "light"]),
-  palette: z.object({
+  palette: requestObject({
     bg: z.string(),
     surface: z.string(),
     ink: z.string(),
@@ -104,12 +117,12 @@ export const styleTokens = z.object({
     accent: z.string(),
     accentDeep: z.string(),
   }),
-  fonts: z.object({ display: z.string(), body: z.string(), mono: z.string() }),
+  fonts: requestObject({ display: z.string(), body: z.string(), mono: z.string() }),
   cardStyle: z.enum(["none", "flat", "lifted", "accent-line", "lit-edge"]),
   backgroundTexture: z.enum(["flat", "centre-glow", "floor-wash", "grain"]),
   faceCamSlot: z.boolean(),
   neverList: z.array(z.string()),
-  pacingRules: z.object({
+  pacingRules: requestObject({
     maxConsecutiveAnimations: z.number().int().min(1),
     minHoldSec: z.number().min(0),
     maxSfxPer30s: z.number().min(0),
@@ -117,40 +130,64 @@ export const styleTokens = z.object({
   }),
 });
 
-export const motionBeatPatch = z
-  .object({
-    startSec: z.number().min(0),
-    endSec: z.number().min(0),
-    spokenText: z.string(),
-    templateSlug: z.string().nullable(),
-    shotType: z.enum(["a_roll", "split", "full_graphic", "pip_loom", "screen_zoom", "text_behind"]),
-    props: z.record(z.string(), z.unknown()),
-    sfxCue: z.string().optional(),
-    status: z.enum(["planned", "rendered", "flagged", "approved"]),
-  })
-  .partial();
+export const motionBeatPatch = requestObject({
+  startSec: z.number().min(0),
+  endSec: z.number().min(0),
+  spokenText: z.string(),
+  templateSlug: z.string().nullable(),
+  shotType: z.enum(["a_roll", "split", "full_graphic", "pip_loom", "screen_zoom", "text_behind"]),
+  props: z.record(z.string(), z.unknown()),
+  sfxCue: z.string().optional(),
+  status: z.enum(["planned", "rendered", "flagged", "approved"]),
+}).partial();
 
-export const lockCut = z
-  .object({
-    micProfile: micProfile.optional(),
-    colorGrade: colorGradeLevel.optional(),
-    customLutPath: z.string().optional(),
-    colorPreset: colorPreset.nullable().optional(),
-    colorLook: colorLook.nullable().optional(),
-    fromLog: z.string().nullable().optional(),
-    targetLufs: z.number().min(-30).max(-6).optional(),
-    declick: z.boolean().optional(),
-    dereverb: z.boolean().optional(),
-  })
-  .default({});
+export const lockCut = requestObject({
+  micProfile: micProfile.optional(),
+  colorGrade: colorGradeLevel.optional(),
+  customLutPath: z.string().optional(),
+  colorPreset: colorPreset.nullable().optional(),
+  colorLook: colorLook.nullable().optional(),
+  fromLog: z.string().nullable().optional(),
+  targetLufs: z.number().min(-30).max(-6).optional(),
+  declick: z.boolean().optional(),
+  dereverb: z.boolean().optional(),
+}).default({});
 
-export const exportBody = z.object({
+/** Which result an MP4 export uses when both the plan and the active version changed. */
+export const exportSource = z.enum(["active", "plan"]);
+
+export const exportBody = requestObject({
   format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
+  /** Audio channels for MP4 and WAV exports. Leave out to keep the version's own (mono for single-mic speech). */
+  channels: z.enum(["mono", "stereo"]).optional(),
+  preset: z.enum(["review", "phone"]).optional(),
+}).refine(a => !a.preset || a.format === "mp4", "Choose MP4 for a review or phone copy.")
+  .refine(a => !a.preset || a.channels !== "stereo", "Review and phone copies use mono. Omit channels or choose mono.");
+
+export const cutSpan = requestObject({
+  srcStart: z.number().min(0),
+  srcEnd: z.number().min(0),
+  kept: z.boolean(),
+  /** "words" moves an edge that falls inside a word to the quiet next to it. */
+  snap: z.enum(["none", "words"]).optional(),
 });
 
-export const batchCutEdits = z.object({
+/** Cut or keep a phrase inside a range, by its words. Word numbers are those of vibe_get_transcript. */
+export const cutWords = requestObject({
+  phrase: z.string().min(1).max(400).optional(),
+  occurrence: z.number().int().min(1).optional(),
+  nearSec: z.number().min(0).optional(),
+  startWord: z.number().int().min(0).optional(),
+  endWord: z.number().int().min(0).optional(),
+  keep: z.boolean().optional(),
+})
+  .refine((b) => b.phrase !== undefined || b.startWord !== undefined, {
+    message: "Give the phrase to cut, or startWord (and endWord) from the transcript.",
+  });
+
+export const batchCutEdits = requestObject({
   edits: z.array(
-    z.object({
+    requestObject({
       rangeId: z.string().min(1),
       kept: z.boolean().optional(),
       srcStart: z.number().min(0).optional(),
@@ -159,23 +196,33 @@ export const batchCutEdits = z.object({
   ).min(1),
 });
 
-export const selectTakeBody = z.object({
+export const selectTakeBody = requestObject({
   takeIndex: z.number().int().min(1),
 });
 
-export const transcriptFixBody = z.object({
-  replacements: z.array(
-    z.object({
-      index: z.number().int().min(0).optional(),
-      find: z.string().min(1).optional(),
-      replace: z.string(),
-      startSec: z.number().min(0).optional(),
-      endSec: z.number().min(0).optional(),
-    }),
-  ).min(1),
+export const transcriptEdit = requestObject({
+  /** replace (default), delete, insert, merge or split. An empty replace deletes; a replace with spaces splits. */
+  op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional(),
+  index: z.number().int().min(0).optional(),
+  find: z.string().min(1).optional(),
+  replace: z.string().optional(),
+  replacement: z.string().optional(),
+  text: z.string().min(1).max(200).optional(),
+  position: z.enum(["before", "after"]).optional(),
+  count: z.number().int().min(1).max(50).optional(),
+  startSec: z.number().min(0).optional(),
+  endSec: z.number().min(0).optional(),
+}).refine(e => !e.find || e.replace !== undefined || e.replacement !== undefined, {
+  message: "Find needs replacement text. Use an empty string to delete matches.",
 });
 
-export const colorAnalyzeBody = z.object({
+export const transcriptFixBody = requestObject({
+  replacements: z.array(transcriptEdit).max(500).optional(),
+  /** Same as replacements; either name works. */
+  edits: z.array(transcriptEdit).max(500).optional(),
+}).refine((b) => (b.replacements?.length ?? 0) + (b.edits?.length ?? 0) > 0, { message: "send at least one edit" });
+
+export const colorAnalyzeBody = requestObject({
   atSec: z.number().min(0).optional(),
   versionId: z.string().optional(),
   sourcePath: z.string().optional(),
@@ -184,7 +231,7 @@ export const colorAnalyzeBody = z.object({
   skin: z.boolean().default(true),
 });
 
-export const colorMatchBody = z.object({
+export const colorMatchBody = requestObject({
   referencePath: z.string().min(1),
   atSec: z.number().min(0).optional(),
   refAtSec: z.number().min(0).optional(),
@@ -192,7 +239,7 @@ export const colorMatchBody = z.object({
   saveLut: z.boolean().default(true),
 });
 
-export const createLutBody = z.object({
+export const createLutBody = requestObject({
   name: z.string().min(1).max(80).default("Vibe Edit Look"),
   preset: colorPreset.optional(),
   look: colorLook.optional(),
@@ -200,7 +247,7 @@ export const createLutBody = z.object({
   filename: z.string().optional(),
 });
 
-export const applyGradeBody = z.object({
+export const applyGradeBody = requestObject({
   level: colorGradeLevel.default("normal"),
   preset: colorPreset.optional(),
   look: colorLook.optional(),
@@ -209,12 +256,12 @@ export const applyGradeBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const audioSyncBody = z.object({
+export const audioSyncBody = requestObject({
   secondaryPath: z.string().min(1),
   referencePath: z.string().optional(),
 });
 
-export const duckMusicBody = z.object({
+export const duckMusicBody = requestObject({
   musicPath: z.string().min(1),
   depthDb: z.number().min(-40).max(0).default(-18),
   fadeDownSec: z.number().min(0.05).max(3).default(0.3),
@@ -224,19 +271,19 @@ export const duckMusicBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const audioBeatsBody = z.object({
+export const audioBeatsBody = requestObject({
   audioPath: z.string().optional(),
   minBpm: z.number().min(40).max(200).default(70),
   maxBpm: z.number().min(60).max(240).default(175),
 });
 
-export const audioClipBody = z.object({
+export const audioClipBody = requestObject({
   startSec: z.number().min(0),
   endSec: z.number().min(0),
   versionId: z.string().optional(),
 });
 
-export const inspectSheetBody = z.object({
+export const inspectSheetBody = requestObject({
   startSec: z.number().min(0).default(0),
   endSec: z.number().min(0).optional(),
   count: z.number().int().min(1).max(24).default(9),
@@ -247,7 +294,7 @@ export const inspectSheetBody = z.object({
   includeBase64: z.boolean().default(false),
 });
 
-export const inspectFrameBody = z.object({
+export const inspectFrameBody = requestObject({
   atSec: z.number().min(0),
   crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
   maxWidth: z.number().int().min(160).max(3840).default(1280),
@@ -255,16 +302,17 @@ export const inspectFrameBody = z.object({
   includeBase64: z.boolean().default(false),
 });
 
-export const inspectSoundPictureBody = z.object({
+export const inspectSoundPictureBody = requestObject({
   atSec: z.number().min(0),
   windowSec: z.number().min(0.4).max(10).default(2.0),
   count: z.number().int().min(2).max(12).default(6),
   versionId: z.string().optional(),
 });
 
-export const punchInBody = z.object({
+export const punchInBody = requestObject({
   aspect: z.string().optional(),
-  zoom: z.number().min(1.0).max(3.5).default(1.12),
+  /** Leave out for 1.05 on a close frame and 1.12 on a wider one. */
+  zoom: z.number().min(1.0).max(3.5).optional(),
   startSec: z.number().min(0).optional(),
   endSec: z.number().min(0).optional(),
   anchorX: z.number().min(0).max(1).optional(),
@@ -273,7 +321,7 @@ export const punchInBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const pipBody = z.object({
+export const pipBody = requestObject({
   overlayPath: z.string().min(1),
   layout: z.enum(["corner_br", "corner_bl", "corner_tr", "corner_tl", "split_lr", "split_tb"]).default("corner_br"),
   scalePct: z.number().min(0.1).max(0.8).default(0.28),
@@ -284,7 +332,7 @@ export const pipBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const transitionBody = z.object({
+export const transitionBody = requestObject({
   secondClipPath: z.string().min(1),
   kind: z.enum(["dissolve", "dip", "slide", "push", "wipe", "whip", "blur", "zoom"]).default("dissolve"),
   durationSec: z.number().min(0.1).max(3.0).default(0.45),
@@ -292,7 +340,7 @@ export const transitionBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const speedRampBody = z.object({
+export const speedRampBody = requestObject({
   startSec: z.number().min(0),
   endSec: z.number().min(0),
   speed: z.number().min(0.25).max(16).default(4.0),
@@ -300,21 +348,21 @@ export const speedRampBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const splitEditBody = z.object({
+export const splitEditBody = requestObject({
   secondClipPath: z.string().min(1),
   mode: z.enum(["j_cut", "l_cut"]).default("j_cut"),
   offsetSec: z.number().min(0.1).max(5.0).default(0.6),
   versionId: z.string().optional(),
 });
 
-export const multicamBody = z.object({
+export const multicamBody = requestObject({
   cameraPaths: z.array(z.string().min(1)).min(1),
   switchMinSec: z.number().min(1).max(30).default(3.0),
   masterIndex: z.number().int().min(0).default(0),
   autoSync: z.boolean().default(true),
 });
 
-export const burnCaptionsBody = z.object({
+export const burnCaptionsBody = requestObject({
   srtPath: z.string().optional(),
   style: z.enum(["clean", "bold_pop", "minimal", "highlight"]).default("clean"),
   safeZone: z.boolean().default(true),
@@ -324,7 +372,7 @@ export const burnCaptionsBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const extractClipsBody = z.object({
+export const extractClipsBody = requestObject({
   count: z.number().int().min(1).max(10).default(3),
   minSec: z.number().min(2).max(180).default(15),
   maxSec: z.number().min(5).max(240).default(60),
@@ -333,7 +381,7 @@ export const extractClipsBody = z.object({
   versionId: z.string().optional(),
 });
 
-export const renderHtmlGraphicBody = z.object({
+export const renderHtmlGraphicBody = requestObject({
   htmlPath: z.string().min(1),
   width: z.number().int().min(128).max(3840).default(1920),
   height: z.number().int().min(128).max(3840).default(1080),
@@ -341,12 +389,12 @@ export const renderHtmlGraphicBody = z.object({
   durationSec: z.number().min(0.2).max(120).default(3.0),
   alpha: z.boolean().default(true),
   previewOnly: z.boolean().default(false),
-  checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8).optional(),
+  checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8, "use at most 8 check times").optional(),
   overSec: z.number().min(0).optional(),
   versionId: z.string().optional(),
 });
 
-export const renderBlenderBody = z.object({
+export const renderBlenderBody = requestObject({
   blendPath: z.string().optional(),
   scriptPath: z.string().optional(),
   startFrame: z.number().int().min(1).default(1),
@@ -355,18 +403,41 @@ export const renderBlenderBody = z.object({
   alpha: z.boolean().default(true),
 });
 
-export const scaffoldBody = z.object({
+export const scaffoldBody = requestObject({
   template: z.enum(["html", "threejs", "blender", "hyperframes", "remotion"]),
   outDir: z.string().optional(),
 });
 
-export const vibeKitImport = z.object({
+export const vibeKitImport = requestObject({
   format: z.literal("vibe-kit").optional(),
   version: z.string().optional(),
+  exportedAt: z.string().optional(),
   style: styleTokens,
-  templateCuration: z.record(z.string(), z.object({
+  templateCuration: z.record(z.string(), requestObject({
     curation: z.enum(["keep", "cut", "unmarked"]).optional(),
     note: z.string().optional(),
   })).optional(),
   rules: z.array(z.string()).optional(),
 });
+
+const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional();
+export const cutFeedback = requestObject({
+  noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs,
+});
+export const motionFeedback = cutFeedback.extend({ agent: agentRuntimeId.optional() });
+export const planBeats = requestObject({
+  styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional(), timeoutMs,
+});
+
+export const noArgs = requestObject({});
+export const firstCut = requestObject({ config: projectConfigPatch.optional() });
+export const checkRepeats = requestObject({ minSilence: z.number().min(0.2).optional(), minClip: z.number().min(0.05).optional() });
+export const curation = requestObject({ curation: z.enum(["keep", "cut", "unmarked"]).optional(), note: z.string().optional() });
+export const renderMotion = requestObject({ beatIds: z.array(z.string()).optional(), engine: renderEngine.optional() });
+export const versionBody = requestObject({ versionId: z.string().optional() });
+export const facesBody = versionBody.extend({ atSec: z.number().min(0).optional() });
+export const activityBody = versionBody.extend({
+  startSec: z.number().min(0).optional(), endSec: z.number().min(0).optional(),
+  threshold: z.number().int().min(4).max(80).optional(),
+});
+export const approval = requestObject({ approved: z.enum(["yes", "maybe", "no"]).optional() });

@@ -1,5 +1,7 @@
-import { notesForVersion } from "@vibe-edit/shared";
-import { createReadStream, createWriteStream, promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { mediaTool } from "./toolchain.js";
+import { keptRangeForWord, MIN_WORD_OVERLAP_SEC, notesForVersion } from "@vibe-edit/shared";
+import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import type {
@@ -17,13 +19,14 @@ import type {
   TakeGroup,
   WordTiming,
 } from "@vibe-edit/shared";
+import { assignDecisions, decideRange, edgeAfter, edgeBefore, splitAt } from "./cut-span.js";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
-import { extractJson, runAgent } from "./runners.js";
+import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
-import { assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
+import { nextStep, assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
 
 export interface Ctx {
   paths: Paths;
@@ -44,8 +47,15 @@ interface CutResult {
 
 // One result per open store. Never trust a report loaded from a project file.
 const lastQA = new WeakMap<ProjectStore, {
-  sha256: string; profile?: string; report: QAReport; filename: string;
+  sha256: string; settings: string; report: QAReport; filename: string;
 }>();
+
+/** The cached verdict includes a join audit on the source, transcript and cut. */
+function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string, layoutHash?: string): string {
+  return createHash("sha256").update(JSON.stringify([
+    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash,
+  ])).digest("hex");
+}
 
 type Stems = Record<string, string>;
 
@@ -116,8 +126,9 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   job.log(`Cut level: ${p.config.cutLevel}`);
   const extraFlags: string[] = [];
   if (p.config.autoRetakes === false) extraFlags.push("--no-auto-retakes");
+  // Fillers are removed only when asked; otherwise the pace decides (listed for review, or kept as said).
   if (p.config.removeFillers === true) extraFlags.push("--remove-fillers");
-  else if (p.config.removeFillers === false) extraFlags.push("--keep-fillers");
+  if (p.config.keepRepeats === true) extraFlags.push("--keep-repeats");
   if (p.config.joinFadeMs !== undefined) extraFlags.push("--fade-ms", String(p.config.joinFadeMs));
   const res = await runEngine<CutResult>(
     ctx.paths,
@@ -143,25 +154,35 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
   if (!chosen) throw new Error(`take ${takeIndex} not found in group ${groupId}`);
 
   group.selectedIndex = takeIndex;
+  group.selectedTake = takeIndex;
+  delete group.proposed;
   for (const t of group.takes) t.selected = t.takeIndex === takeIndex;
 
   let ranges = p.cutRanges.map((r) => ({ ...r }));
+  const words = [...(p.words ?? [])].sort((a, b) => a.start - b.start);
   for (const t of group.takes) {
-    const keepThis = t.takeIndex === takeIndex;
+    if (ranges.some((r) => r.takeGroupId === groupId && r.takeIndex === t.takeIndex)) continue;
+    // No range of its own yet: split one out in the quiet around the take's words.
+    const first = words.findIndex((w) => w.end > t.start + 0.01);
+    let last = -1;
+    words.forEach((w, k) => {
+      if (w.start < t.end - 0.01) last = k;
+    });
+    const a = first >= 0 && words[first].start <= t.start + 0.05 ? edgeBefore(words, first) : t.start;
+    const b = last >= 0 && words[last].end >= t.end - 0.05 ? edgeAfter(words, last) : t.end;
+    ranges = splitAt(ranges, [a, b], words);
     for (const r of ranges) {
-      const overlap = Math.max(0, Math.min(r.srcEnd, t.end) - Math.max(r.srcStart, t.start));
-      if (r.takeGroupId === groupId && r.takeIndex === t.takeIndex) {
-        r.kept = keepThis;
-        r.reason = keepThis ? "speech" : "retake";
-      } else if (overlap > 0.5 * Math.max(0.05, Math.min(r.duration, t.end - t.start))) {
-        r.kept = keepThis;
-        r.takeGroupId = groupId;
-        r.takeIndex = t.takeIndex;
-        r.takeCount = group.takes.length;
-        r.takeScore = t.score;
-        r.reason = keepThis ? "speech" : "retake";
+      if (r.srcStart >= a - 1e-4 && r.srcEnd <= b + 1e-4 && (r.kept || r.reason === "retake" || r.reason === "mistake")) {
+        Object.assign(r, { takeGroupId: groupId, takeIndex: t.takeIndex, takeCount: group.takes.length, takeScore: t.score });
       }
     }
+  }
+  for (const r of ranges) {
+    if (r.takeGroupId !== groupId || r.takeIndex === undefined) continue;
+    const keepThis = r.takeIndex === takeIndex;
+    decideRange(r, keepThis);
+    r.reason = keepThis ? "speech" : "retake";
+    delete r.reviewNote;
   }
   let rec = 0;
   for (const r of ranges) {
@@ -170,7 +191,7 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
     if (r.kept) rec += r.duration;
   }
   if (!ranges.some((r) => r.kept)) throw new Error("At least one range must remain kept.");
-  return { cutRanges: ranges, takeGroups: groups };
+  return { cutRanges: assignDecisions(ranges), takeGroups: groups };
 }
 
 /** Apply a handle trim or put-it-back toggle to one range; ranges stay contiguous. */
@@ -183,17 +204,34 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
   if ((!i && parsed.srcStart !== undefined && parsed.srcStart !== r.srcStart) ||
       (i === list.length - 1 && parsed.srcEnd !== undefined && parsed.srcEnd !== r.srcEnd))
     throw new Error("The outer edges of the source are fixed. Adjust an interior cut instead.");
-  if (parsed.kept !== undefined) r.kept = parsed.kept;
+  if (parsed.kept !== undefined) decideRange(r, parsed.kept);
+  const used = new Set(list.map((x) => x.id));
+  // Trimming a kept range next to another kept range opens a cut between them: the neighbour never
+  // grows into the trimmed part.
+  const trimmed = (a: number, b: number, side: string): CutRange => {
+    let n = 1;
+    while (used.has(`${r.id}-${side}${n}`)) n++;
+    used.add(`${r.id}-${side}${n}`);
+    return { id: `${r.id}-${side}${n}`, srcStart: a, srcEnd: b, recStart: 0, duration: 0, kept: false, reason: "trim" };
+  };
+  let before: CutRange | null = null;
+  let after: CutRange | null = null;
   if (parsed.srcStart !== undefined) {
     const lo = i > 0 ? list[i - 1].srcStart : 0;
+    const old = r.srcStart;
     r.srcStart = Math.min(Math.max(parsed.srcStart, lo), r.srcEnd);
-    if (i > 0) list[i - 1].srcEnd = r.srcStart;
+    if (i > 0 && r.kept && list[i - 1].kept && r.srcStart > old) before = trimmed(old, r.srcStart, "t");
+    else if (i > 0) list[i - 1].srcEnd = r.srcStart;
   }
   if (parsed.srcEnd !== undefined) {
     const hi = i + 1 < list.length ? list[i + 1].srcEnd : r.srcEnd;
+    const old = r.srcEnd;
     r.srcEnd = Math.max(Math.min(parsed.srcEnd, hi), r.srcStart);
-    if (i + 1 < list.length) list[i + 1].srcStart = r.srcEnd;
+    if (i + 1 < list.length && r.kept && list[i + 1].kept && r.srcEnd < old) after = trimmed(r.srcEnd, old, "u");
+    else if (i + 1 < list.length) list[i + 1].srcStart = r.srcEnd;
   }
+  if (after) list.splice(i + 1, 0, after);
+  if (before) list.splice(i, 0, before);
   const cleaned = list.filter((x) => x.srcEnd - x.srcStart > 1e-4);
   let rec = 0;
   for (const x of cleaned) {
@@ -201,7 +239,7 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
     x.recStart = Number(rec.toFixed(6));
     if (x.kept) rec += x.duration;
   }
-  return cleaned;
+  return assignDecisions(cleaned);
 }
 
 function cutPrompt(p: ProjectState, notes: ProjectState["notes"], extra?: string): string {
@@ -221,22 +259,25 @@ export async function applyCutFeedback(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  body: { noteIds?: string[]; prompt?: string },
+  body: { noteIds?: string[]; prompt?: string; timeoutMs?: number },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   let ranges = p.cutRanges;
   if (!p.cutRanges.length) throw new Error("run the first cut before applying feedback");
   const requested = new Set(body.noteIds);
-  const notes = notesForVersion(p, p.activeVersionId, "review").filter(n => requested.has(n.id));
+  const queued = notesForVersion(p, p.activeVersionId, "review");
+  const notes = queued.filter(n => requested.has(n.id));
   if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
   let resolved: string[] = [];
   if (notes.length || body.prompt) {
-    if (p.config.preferredAgent === "manual") {
-      job.log("Preferred agent is manual: rendering your range edits only; notes stay open.");
-    } else {
+    const agent = p.config.preferredAgent;
+    const ready = agent !== "manual" && agent !== "grok" &&
+      (await detectAgents(ctx.paths)).some(a => a.id === agent && a.subscriptionReady);
+    if (!ready && !p.cutsPending) throw new Error("Notes need a connected AI. Open Setup and connect your AI.");
+    if (ready) {
       job.progress(5, `Asking ${p.config.preferredAgent}`);
       const reply = await runAgent(p.config.preferredAgent, cutPrompt(p, notes, body.prompt), ctx.paths, {
-        cwd: ctx.store.dir(id),
+        cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
         onLine: (l) => job.log(l),
       });
       const parsed = extractJson<{ edits?: Array<{ rangeId: string; kept?: boolean; srcStart?: number; srcEnd?: number }>; summary?: string }>(reply);
@@ -260,7 +301,16 @@ export async function applyCutFeedback(
   );
   job.signal.throwIfAborted();
   await saveCut(ctx, p, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
-  job.progress(100, "New cut ready");
+  const open = queued.filter(n => !resolved.includes(n.id));
+  if (open.length) {
+    const hint = notes.length && !resolved.length ? " Open Setup and connect your AI to apply them." : "";
+    const message = `Cut rendered. ${open.length} note${open.length === 1 ? " stays" : "s stay"} open on ${p.activeVersionId}.${hint}`;
+    job.job.result = { message, openNoteIds: open.map(n => n.id), versionId: p.activeVersionId };
+    job.log(message);
+    job.progress(100, message);
+  } else {
+    job.progress(100, "New cut ready");
+  }
 }
 
 // ---------------------------------------------------------------------------- lock: audio + colour
@@ -322,7 +372,8 @@ export async function lockCut(
     ctx.paths, "audio_master", audioArgs, engineLogger(job, 40, 85), {}, job.signal,
   );
   job.progress(88, "Delivery QA");
-  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser], undefined, {}, job.signal);
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser, ...qaTarget(p)], undefined, {}, job.signal);
+  foldJoinContacts(qa, await joinContacts(ctx, p, job.signal));
   const audioMetrics: AudioMetrics = {
     integratedLufs: audio.integratedLufs,
     truePeakDbtp: audio.truePeakDbtp,
@@ -361,7 +412,7 @@ export async function lockCut(
     move: true,
   });
   lastQA.set(ctx.store, {
-    sha256: version.sha256, profile: p.config.micProfile, report: qa, filename: path.basename(final),
+    sha256: version.sha256, settings: qaSettings(p, p.config.micProfile, audio.denoiser), report: qa, filename: path.basename(final),
   });
   job.log(`Master ${audio.integratedLufs} LUFS / ${audio.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
   job.progress(100, "Cut locked and mastered");
@@ -369,19 +420,61 @@ export async function lockCut(
 
 // ---------------------------------------------------------------------------- Tab 3: motion
 
-/** Map source words to the output timeline of the current cut. */
+/**
+ * The kept range a source word belongs to: the midpoint first, otherwise the range with the largest
+ * overlap if at least MIN_WORD_OVERLAP_SEC of the word is kept. The same rule as the engine, MCP and
+ * the Studio (keptRangeForWord in the shared package).
+ */
+export { MIN_WORD_OVERLAP_SEC };
+export const rangeForWord = keptRangeForWord;
+
+/** QA judges loudness against the project's own target (lock_cut_and_master targetLufs), not a fixed -16. */
+export function qaTarget(p: ProjectState): string[] {
+  return p.config.targetLufs !== undefined ? ["--target", String(p.config.targetLufs)] : [];
+}
+
+/** Cuts and words in output seconds of the current cut, for placing a punch-in. */
+export function punchSnapData(p: ProjectState): { joins: number[]; words: WordTiming[] } {
+  const joins: number[] = [];
+  let lastEnd: number | null = null;
+  for (const r of p.cutRanges) {
+    if (!r.kept) continue;
+    if (lastEnd !== null && Math.abs(r.srcStart - lastEnd) > 1e-4) joins.push(Number(r.recStart.toFixed(3)));
+    lastEnd = r.srcEnd;
+  }
+  return { joins, words: outputWords(p) };
+}
+
 export function outputWords(p: ProjectState): WordTiming[] {
   const kept = p.cutRanges.filter((r) => r.kept);
   if (!kept.length) return p.cutRanges.length ? [] : p.words;
   const out: WordTiming[] = [];
   for (const w of p.words) {
-    const mid = (w.start + w.end) / 2;
-    const r = kept.find((x) => x.srcStart <= mid && mid < x.srcEnd);
+    const r = rangeForWord(kept, w);
     if (!r) continue;
     const shift = r.recStart - r.srcStart;
     out.push({ ...w, start: Math.max(r.recStart, w.start + shift), end: Math.min(r.recStart + r.duration, w.end + shift) });
   }
   return out;
+}
+
+const LEAD_FILLER = new Set(["so", "and", "but", "okay", "ok", "now", "well", "um", "uh", "like", "basically", "actually"]);
+const WEAK_END = new Set([
+  "a", "an", "the", "to", "of", "and", "or", "but", "if", "for", "with", "in", "on", "at", "by", "from", "that", "this",
+  "is", "are", "was", "be", "get", "got", "you", "you're", "your", "my", "i", "i'm", "we", "it", "it's", "so", "just", "can",
+  "more", "most", "very", "really",
+]);
+
+/** A short on-screen line from a spoken sentence: no leading filler, cut at a clause, never ending on a small word. */
+export function beatHeadline(text: string, maxWords = 7): string {
+  const words = text.replace(/[.?!]+$/, "").split(/\s+/).filter(Boolean);
+  while (words.length > 2 && LEAD_FILLER.has(words[0].toLowerCase().replace(/[,.]/g, ""))) words.shift();
+  const clause = words.findIndex((w) => /[,;:]$/.test(w));
+  let out = clause >= 1 && clause < maxWords ? words.slice(0, clause + 1) : words.slice(0, maxWords);
+  while (out.length > 2 && WEAK_END.has(out[out.length - 1].toLowerCase().replace(/[,;:]$/, ""))) out = out.slice(0, -1);
+  let line = out.join(" ").replace(/[,;:]$/, "");
+  line = line.charAt(0).toUpperCase() + line.slice(1);
+  return out.length < words.length ? `${line}...` : line;
 }
 
 const CATEGORY_RULES: Array<[MotionTemplate["category"], RegExp]> = [
@@ -427,7 +520,7 @@ export function planBeatsFor(p: ProjectState, templates: MotionTemplate[], style
       spokenText: text,
       templateSlug: template?.slug ?? null,
       shotType: template ? (cat === "hook" ? "text_behind" : cat === "ui" ? "screen_zoom" : "split") : "a_roll",
-      props: template ? { text: number ?? text.split(/\s+/).slice(0, 5).join(" "), subtext: number ? text.split(/\s+/).slice(0, 6).join(" ") : "" } : {},
+      props: template ? { text: number ?? beatHeadline(text), subtext: number ? beatHeadline(text) : "" } : {},
       sfxCue: template ? (cat === "hook" ? "soft-whoosh" : "subtle-click") : undefined,
       status: "planned",
     });
@@ -435,7 +528,7 @@ export function planBeatsFor(p: ProjectState, templates: MotionTemplate[], style
   return beats;
 }
 
-export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { styleId?: string; prompt?: string; sixtySecondTest?: boolean }): Promise<void> {
+export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { styleId?: string; prompt?: string; sixtySecondTest?: boolean; timeoutMs?: number }): Promise<void> {
   const p = await mustGet(ctx, id);
   lockedMaster(p);
   if (!p.words.length) throw new Error("no transcript words: beat planning needs Whisper (run `vibe-edit doctor`) or an agent");
@@ -447,7 +540,7 @@ export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { s
   if (body.prompt && p.config.preferredAgent !== "manual") {
     job.progress(40, `Refining with ${p.config.preferredAgent}`);
     const reply = await runAgent(p.config.preferredAgent, motionPrompt(beats, templates, style, body.prompt), ctx.paths, {
-      cwd: ctx.store.dir(id),
+      cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
       onLine: (l) => job.log(l),
     });
     beats = mergeBeats(beats, extractJson(reply), templates);
@@ -459,8 +552,22 @@ export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { s
     if (styleId) proj.config.activeStyleId = styleId;
     proj.currentTab = "motion";
   });
-  job.log(`${beats.filter((b) => b.templateSlug).length} graphic beats of ${beats.length}`);
+  const summary = beatPlanSummary(beats, outputWords(p).at(-1)?.end ?? 0, Boolean(body.sixtySecondTest));
+  job.log(`${summary.graphicBeats} graphic beats of ${summary.beats}`);
+  if (summary.note) job.log(summary.note);
+  job.job.result = summary;
   job.progress(100, "Beats planned");
+}
+
+/** What a beat plan covers, with a note when the 60 second test left the rest of the video unplanned. */
+export function beatPlanSummary(beats: MotionBeat[], videoSec: number, sixtySecondTest: boolean) {
+  const partial = sixtySecondTest && videoSec > 60;
+  return {
+    beats: beats.length,
+    graphicBeats: beats.filter((b) => b.templateSlug).length,
+    plannedUntilSec: partial ? 60 : Number(videoSec.toFixed(3)),
+    ...(partial ? { note: `Planned the first 60 seconds of ${Math.round(videoSec)}. Turn off the 60 second test to plan the rest.` } : {}),
+  };
 }
 
 function motionPrompt(beats: MotionBeat[], templates: MotionTemplate[], style: StyleTokens | null, instruction: string): string {
@@ -501,7 +608,11 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
   const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "motion");
-  const chosen = plan.filter((b) => b.templateSlug && b.shotType !== "a_roll" && (!body.beatIds || body.beatIds.includes(b.id)));
+  // A template picked on an A-roll beat renders too, as a full graphic, and the log says so.
+  const chosen = plan.filter((b) => b.templateSlug && (!body.beatIds || body.beatIds.includes(b.id)));
+  for (const b of chosen) {
+    if (b.shotType === "a_roll") job.log(`${b.id}: a template on an A-roll beat renders as a full graphic. Use a mix overlay to keep the speaker in view.`);
+  }
   const scenes = [];
   for (const b of chosen) {
     if (!/^[\w-]+$/.test(b.id)) throw new Error("Invalid graphic beat ID.");
@@ -512,6 +623,10 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
     if (dir && engine === "hyperframes") {
       project = path.join(out, "beats", b.id);
       await fs.cp(dir, project, { recursive: true });
+      // HyperFrames renders the folder's index.html; library templates may ship viewer.html as their page.
+      if (!existsSync(path.join(project, "index.html")) && existsSync(path.join(project, "viewer.html"))) {
+        await fs.copyFile(path.join(project, "viewer.html"), path.join(project, "index.html"));
+      }
       await fs.writeFile(path.join(project, "props.json"), JSON.stringify({ ...b.props, style }, null, 2));
     }
     scenes.push({ id: b.id, start: b.startSec, end: b.endSec, kind: "graphic", engine, project, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "", props: b.props });
@@ -522,7 +637,15 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
   const res = await runEngine<{ outputPath: string; slices: Array<{ sceneId?: string; engine: string }> }>(
     ctx.paths, "motion_render", ["render", scenesFile, "--out", path.join(out, "motion.mp4")], engineLogger(job, 0, 85), {}, job.signal,
   );
-  for (const s of res.slices) if (s.sceneId) job.log(`${s.sceneId}: ${s.engine}`);
+  const fallbacks: string[] = [];
+  for (const s of res.slices) {
+    if (!s.sceneId) continue;
+    job.log(`${s.sceneId}: ${s.engine}`);
+    if (s.engine.includes("fallback")) fallbacks.push(s.sceneId);
+  }
+  if (fallbacks.length) {
+    job.job.exportWarning = `${fallbacks.length} beat(s) used the built-in text card because their template could not render: ${fallbacks.join(", ")}.`;
+  }
   const stillsDir = path.join(ctx.store.dir(id), "stills", path.basename(out));
   await fs.mkdir(stillsDir, { recursive: true });
   const stills: Record<string, string> = {};
@@ -536,16 +659,19 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
     if (chosen.some((c) => c.id === b.id)) return { ...b, status: "rendered", previewStillUrl: stills[b.id] };
     return { ...b, status: b.status === "rendered" ? "planned" : b.status, previewStillUrl: undefined };
   });
-  await ctx.store.addVersion(id, {
+  const { version } = await ctx.store.addVersion(id, {
     source: p, beats, resolvesNoteIds, filePath: res.outputPath, stage: "motion_draft", title: `Motion draft (${chosen.length} beats)`, move: true,
   });
+  const message = `Motion draft saved as ${version.id}. Open it in Video & feedback to watch it.`;
+  job.job.result = { versionId: version.id, outputPath: version.videoPath, beats: chosen.length, message };
+  job.log(message);
   job.progress(100, "Motion draft ready");
 }
 
 async function runEngineStill(video: string, at: number, out: string): Promise<void> {
   const { spawn } = await import("node:child_process");
   await new Promise<void>((resolve, reject) => {
-    const c = spawn(process.env.VIBE_FFMPEG ?? "ffmpeg", ["-hide_banner", "-y", "-ss", at.toFixed(3), "-i", video, "-frames:v", "1", "-q:v", "3", out]);
+    const c = spawn(mediaTool("ffmpeg"), ["-hide_banner", "-y", "-ss", at.toFixed(3), "-i", video, "-frames:v", "1", "-q:v", "3", out]);
     c.on("error", reject);
     c.on("close", (code) => (code === 0 ? resolve() : reject(new Error("still failed"))));
   });
@@ -555,7 +681,7 @@ export async function applyMotionFeedback(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  body: { noteIds: string[]; prompt?: string; agent?: AgentRuntimeId },
+  body: { noteIds: string[]; prompt?: string; agent?: AgentRuntimeId; timeoutMs?: number },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   lockedMaster(p);
@@ -572,7 +698,7 @@ export async function applyMotionFeedback(
     ...p.rules.map((r) => `Rule: ${r.rule}`),
   ].filter(Boolean).join("\n");
   job.progress(10, `Asking ${agent}`);
-  const reply = await runAgent(agent, motionPrompt(p.beats, templates, style, instruction), ctx.paths, { cwd: ctx.store.dir(id), onLine: (l) => job.log(l) });
+  const reply = await runAgent(agent, motionPrompt(p.beats, templates, style, instruction), ctx.paths, { cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs, onLine: (l) => job.log(l) });
   const beats = mergeBeats(p.beats, extractJson(reply), templates);
   job.signal.throwIfAborted();
   job.progress(40, "Rendering revised beats");
@@ -628,10 +754,14 @@ export async function inspectDeliverable(file: string) {
   return stat;
 }
 
-/** Feature modules may produce an export themselves (the edit plan does). Return null to pass. */
+/** A hook may render the file or just guard the normal export against stale inputs. */
 export type ExportHook = (
-  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext,
-) => Promise<{ label: string; warning?: string } | null>;
+  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo", source?: "active" | "plan",
+) => Promise<{
+  label?: string; warning?: string; qa?: QAReport; loudness?: unknown;
+  layout?: string; problems?: string[];
+  assertCurrent?: (current: ProjectState) => void | Promise<void>;
+} | null>;
 export const EXPORT_HOOKS: ExportHook[] = [];
 
 export async function exportDeliverable(
@@ -639,6 +769,7 @@ export async function exportDeliverable(
   id: string,
   job: JobContext,
   format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem",
+  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone"; source?: "active" | "plan" } = {},
 ): Promise<string> {
   const { signal } = job;
   signal.throwIfAborted();
@@ -651,49 +782,67 @@ export async function exportDeliverable(
   // Outside the project's media routes, on the same volume as the final destination.
   const stage = await fs.mkdtemp(path.join(ctx.paths.home, ".export-"));
   const base = `${p.id}-${stamp()}-${path.basename(stage).slice(-6)}`;
-  const suffix = format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
+  const suffix = opts.preset ? `-${opts.preset}.mp4` : format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
   const dest = path.join(dir, base + suffix);
   const output = path.join(stage, base + suffix);
-  let label = `Exported ${format.toUpperCase()}`;
+  let label = EXPORT_LABELS[format];
+  let qaReport: QAReport | undefined;
+  let loudness: unknown;
+  let channelCount: number | undefined;
+  let copy: { audioOnly: boolean; channelCount: number; width: number | null; height: number | null; fps: number | null } | undefined;
   const runExport = (...args: string[]) => runEngine<{
-    cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
+    channels?: number; cues?: number; clips?: number; verification?: { ok: boolean; clips: number };
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
   try {
     let hooked: Awaited<ReturnType<ExportHook>> = null;
-    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job))) break;
-    if (hooked) {
+    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels, opts.source))) break;
+    if (hooked?.label) {
       label = hooked.label;
+      qaReport = hooked.qa;
+      loudness = hooked.loudness;
       if (hooked.warning) job.job.exportWarning = hooked.warning;
     } else if (format === "mp4") {
       if (!active) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
-      await pipeline(createReadStream(active.videoPath), createWriteStream(output, { flags: "wx" }), { signal });
-      const sha256 = await sha256File(output);
+      const staged = opts.channels ? path.join(stage, "input.mp4") : output;
+      await pipeline(createReadStream(active.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
+      if (await sha256File(staged) !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
+      if (opts.channels) {
+        await runEngine(ctx.paths, "video_ops", ["channels", staged, "--out", output, "--channels", opts.channels],
+          undefined, {}, signal);
+      }
+      const sha256 = opts.channels ? await sha256File(output) : active.sha256;
       signal.throwIfAborted();
-      if (sha256 !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
       const profile = p.audioMetrics?.profile;
+      const denoiser = p.audioMetrics?.denoiser ?? "bypass";
+      const layout = hooked?.layout;
+      const settings = qaSettings(p, profile, denoiser, layout ? await sha256File(layout) : undefined);
       let checked = lastQA.get(ctx.store);
-      if (checked?.sha256 === sha256 && checked.profile === profile) {
-        job.log("Reused QA for identical MP4 and audio settings");
+      if (checked?.sha256 === sha256 && checked.settings === settings) {
+        job.log("Reused QA for identical MP4, audio settings, words and cuts");
       } else {
         job.progress(60, "Checking picture and sound");
         const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [
-          output, ...(profile ? ["--mic", profile] : ["--skip-loudness"]),
+          output, ...(layout ? ["--layout", layout] : []), ...(profile ? ["--mic", profile, "--denoiser", denoiser, ...qaTarget(p)] : ["--skip-loudness"]),
         ], undefined, {}, signal);
-        checked = { sha256, profile, report, filename: path.basename(output) };
+        foldJoinContacts(report, await joinContacts(ctx, p, signal));
+        checked = { sha256, settings, report, filename: path.basename(output) };
         lastQA.set(ctx.store, checked);
       }
-      const { report: qa, filename } = checked;
+      const { report, filename } = checked;
+      const qa = withPlanProblems(report, hooked?.problems);
+      qaReport = qa;
       const blank = qa.blankFirstFrames.map((note) => note.replace(`${filename}: `, ""));
       const issues = [...qa.notes, ...blank, ...qa.safeZoneViolations];
       if (qa.flashFrames.length) issues.push(`${qa.flashFrames.length} possible flash frames`);
       if (!qa.passed) {
-        label = "MP4 saved · Review QA flags";
+        label = "MP4 saved · needs a fix";
         job.job.exportWarning = issues.join("; ") || "Review the picture and sound.";
       }
       job.log(`QA ${qa.passed ? "passed" : "flagged"}: ${issues.join("; ") || "no notes"}`);
     } else if (format === "wav_stem") {
-      await runExport("--source", active?.videoPath ?? p.sourceVideoPath);
+      const stem = await runExport("--source", active?.videoPath ?? p.sourceVideoPath, ...(opts.channels ? ["--channels", opts.channels] : []));
+      channelCount = stem.channels;
     } else if (format === "prores_alpha_plates") {
       const scenes = p.beats.filter((b) => b.templateSlug && b.shotType !== "a_roll")
         .map((b) => ({ id: b.id, start: b.startSec, end: b.endSec, text: b.props.text ?? b.spokenText, subtext: b.props.subtext ?? "" }));
@@ -716,14 +865,27 @@ export async function exportDeliverable(
       await fs.writeFile(cutFile, JSON.stringify({ cutRanges: p.cutRanges, words }));
       const result = await runExport("--cut", cutFile, "--source", p.sourceVideoPath, "--fps", String(p.sourceFps || 30));
       if (captions && !(result.cues && result.cues > 0)) throw new Error(noCaptions);
-      if (format === "fcpxml" && (!result.verification?.ok || !result.verification.clips)) throw new Error("Final Cut timeline verification failed.");
+      if (format === "fcpxml" && (!result.verification?.ok || !result.verification.clips)) throw new Error("FCPXML timeline check failed.");
       if ((format === "otio" || format === "edl") && !result.clips) throw new Error("The timeline has no clips.");
     }
+    if (opts.preset) {
+      const original = path.join(stage, "original.mp4");
+      await fs.rename(output, original);
+      const name = opts.preset === "review" ? "Review copy" : "Phone copy";
+      job.progress(95, name);
+      copy = await runEngine<NonNullable<typeof copy>>(ctx.paths, "review_copy",
+        [original, "--out", output, "--preset", opts.preset], line => job.log(line), {}, signal);
+      channelCount = copy.channelCount;
+      label = name + (copy.audioOnly ? " (audio only)" : "") + (qaReport?.passed === false ? " needs a fix" : " saved");
+    }
     if (format !== "prores_alpha_plates" && !await inspectDeliverable(output)) throw new Error("The export was empty.");
-    assertEditCurrent(await mustGet(ctx, id), p);
-    signal.throwIfAborted();
-    // One rename publishes the complete file or the entire set of plates at once.
-    await fs.rename(output, dest);
+    channelCount ??= qaReport?.audioMetrics?.channels;
+    await ctx.store.withProjectLock(id, async (current) => {
+      assertEditCurrent(current, p);
+      await hooked?.assertCurrent?.(current);
+      signal.throwIfAborted();
+      await fs.rename(output, dest);
+    });
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
   }
@@ -731,10 +893,27 @@ export async function exportDeliverable(
     await fs.rm(dest, { recursive: true, force: true });
     signal.throwIfAborted();
   }
+  const size = await fs.stat(dest).then((st) => (st.isFile() ? st.size : null)).catch(() => null);
+  job.job.result = {
+    outputPath: dest, filename: path.basename(dest), format, label, sizeBytes: size,
+    ...(copy ? { ...copy, preset: opts.preset, qaScope: "original" } : {}),
+    ...(channelCount !== undefined ? { channelCount } : {}),
+    ...(channelCount === 1 || channelCount === 2 ? { channels: channelCount === 1 ? "mono" : "stereo" }
+      : opts.channels && channelCount === undefined ? { channels: opts.channels } : {}),
+    ...(loudness ? { loudness } : {}),
+    ...(qaReport ? { qa: qaReport, nextStep: nextStep(qaReport), needsFix: qaReport.passed ? null : (qaReport.failures ?? qaReport.notes) } : {}),
+  };
   job.log(`OUTPUT ${dest}`);
   job.progress(100, label);
   return dest;
 }
+
+const EXPORT_LABELS: Record<string, string> = {
+  mp4: "MP4 saved", prores_alpha_plates: "ProRes alpha plates saved", fcpxml: "FCPXML timeline saved",
+  otio: "OpenTimelineIO timeline saved", edl: "EDL saved", srt: "SRT captions saved", vtt: "WebVTT captions saved",
+  wav_stem: "WAV stem saved",
+};
+
 
 // ---------------------------------------------------------------------------- v2 Pro Editing Suite workflows
 
@@ -762,6 +941,29 @@ export async function auditJoins(ctx: Ctx, id: string): Promise<unknown> {
   const rf = path.join(dir, "ranges.json");
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
   return runEngine(ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf]);
+}
+
+/** Transcript problems that would show in captions (hidden characters, empty words, missing periods at cuts). */
+export async function checkTranscript(ctx: Ctx, id: string): Promise<TranscriptCheck> {
+  const p = await mustGet(ctx, id);
+  if (!p.words.length) return { count: 0, kinds: {}, issues: [], truncated: false };
+  const dir = await workDir(ctx, id, "transcript-check");
+  const wf = path.join(dir, "words.json");
+  const rf = path.join(dir, "ranges.json");
+  await fs.writeFile(wf, JSON.stringify({ words: p.words }));
+  await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges }));
+  try {
+    return await runEngine<TranscriptCheck>(ctx.paths, "captions", ["check", "--words", wf, ...(p.cutRanges.length ? ["--ranges", rf] : [])]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export interface TranscriptCheck {
+  count: number;
+  kinds: Record<string, number>;
+  issues: { index: number; word: string; startSec: number; kind: string; message: string; fix: string }[];
+  truncated: boolean;
 }
 
 export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45): Promise<unknown> {
@@ -971,29 +1173,113 @@ export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<Q
   const p = await mustGet(ctx, id);
   const media = targetVideoPath(p, versionId);
   const profile = p.audioMetrics?.profile;
-  return runEngine<QAReport>(ctx.paths, "qa_checks", [media, ...(profile ? ["--mic", profile] : ["--skip-loudness"])]);
+  return runEngine<QAReport>(ctx.paths, "qa_checks", [media, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"])]);
 }
 
 export async function reframePunchIn(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  opts: { aspect?: string; zoom: number; startSec?: number; endSec?: number; anchorX?: number; anchorY?: number; autoFace: boolean; versionId?: string },
+  opts: { aspect?: string; zoom?: number; startSec?: number; endSec?: number; anchorX?: number; anchorY?: number; autoFace: boolean; versionId?: string },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await exportPath(ctx, id, `${p.id}-reframe-${stamp()}.mp4`);
-  const args = ["punch-in", targetVideoPath(p, opts.versionId), "--out", out, "--zoom", String(opts.zoom)];
+  const args = ["punch-in", targetVideoPath(p, opts.versionId), "--out", out];
+  if (opts.zoom !== undefined) args.push("--zoom", String(opts.zoom));
+  // A timed punch-in on the current cut lands on its cuts and phrase edges.
+  if ((opts.startSec !== undefined || opts.endSec !== undefined) && !opts.versionId && p.cutRanges.length) {
+    const snapFile = path.join(await workDir(ctx, id, "punch-in"), "snap.json");
+    await fs.writeFile(snapFile, JSON.stringify(punchSnapData(p)));
+    args.push("--snap-json", snapFile);
+  }
   if (opts.aspect) args.push("--aspect", opts.aspect);
   if (opts.startSec !== undefined) args.push("--start", String(opts.startSec));
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
   if (opts.anchorX !== undefined) args.push("--anchor-x", String(opts.anchorX));
   if (opts.anchorY !== undefined) args.push("--anchor-y", String(opts.anchorY));
   if (!opts.autoFace) args.push("--no-face");
-  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
-  job.job.result = res;
+  const res = await runEngine<{ outputPath: string; zoom?: number }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
+  if (opts.zoom === undefined) opts.zoom = res.zoom;
+  const saved = await chainVersion(ctx, id, p, res.outputPath, "Reframe", `Punch-in ${opts.zoom}x${opts.aspect ? `, ${opts.aspect}` : ""}`, job, opts.versionId);
+  const { versionId } = saved;
+  job.job.result = { ...res, ...saved };
   job.log(`OUTPUT ${res.outputPath}`);
-  job.progress(100, "Reframe ready");
+  job.progress(100, versionId ? `Reframe ready as ${versionId}` : "Reframe ready");
+}
+
+/** Skipped edits and caption errors cannot be detected by measuring the encoded MP4. */
+export function withPlanProblems(qa: QAReport, problems?: string[]): QAReport {
+  if (!problems?.length) return qa;
+  return { ...qa, passed: false, failures: [...new Set([...(qa.failures ?? []), ...problems])], notes: [...qa.notes, ...problems] };
+}
+
+/** Measure the encoded file, even when the master already has a report. */
+export async function checkFinal(ctx: Ctx, p: ProjectState, file: string, job: JobContext, source: string, layout?: string) {
+  job.progress(90, "Checking picture and sound");
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [
+    file, "--source", source, "--target", String(p.config.targetLufs ?? -16),
+    "--mic", p.audioMetrics?.profile ?? p.config.micProfile, "--denoiser", p.audioMetrics?.denoiser ?? "bypass",
+    ...(layout ? ["--layout", layout] : []),
+  ], undefined, {}, job.signal);
+  job.signal.throwIfAborted();
+  foldJoinContacts(qa, await joinContacts(ctx, p, job.signal));
+  return qa;
+}
+
+export interface JoinContact { outputSec: number; issue: string }
+
+/**
+ * Joins of the rendered cut whose edge sits inside sound or a word, from the join audit. Pause
+ * length at a join is not checked here: wider pacing levels keep air on purpose.
+ */
+export async function joinContacts(ctx: Ctx, p: ProjectState, signal?: AbortSignal): Promise<JoinContact[] | string> {
+  let ranges = p.cutRanges;
+  if (p.cutsPending) {
+    const base = await ctx.store.readSide<{ ranges?: CutRange[] }>(p.id, "pending-base.json", {});
+    if (base.ranges?.length) ranges = base.ranges;
+  }
+  if (ranges.filter((r) => r.kept).length < 2) return [];
+  const dir = await workDir(ctx, p.id, "edge-check");
+  try {
+    const rf = path.join(dir, "ranges.json");
+    await fs.writeFile(rf, JSON.stringify({ cutRanges: ranges, words: p.words }));
+    const res = await runEngine<{ joins?: { outputSec: number; edgeContact?: boolean; issues?: string[] }[] }>(
+      ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf], undefined, {}, signal);
+    return (res.joins ?? []).filter((j) => j.edgeContact).map((j) => ({ outputSec: j.outputSec, issue: (j.issues ?? []).join("; ") }));
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    return e instanceof Error ? e.message : String(e);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** A cut that starts or ends inside sound fails the final check, so export is blocked until it moves. */
+export function foldJoinContacts(qa: QAReport, contacts: JoinContact[] | string): QAReport {
+  if (typeof contacts === "string") {
+    qa.notes.push(`The join edge check could not run: ${contacts.split("\n")[0].slice(0, 200)}`);
+    return qa;
+  }
+  if (!contacts.length) return qa;
+  const n = contacts.length;
+  const at = contacts.slice(0, 5).map((c) => `${c.outputSec.toFixed(2)} s`).join(", ");
+  const reason = `${n} join${n === 1 ? "" : "s"} start or end inside sound (at ${at}${n > 5 ? ` and ${n - 5} more` : ""}). ` +
+    "Move each cut out of the word, then render again.";
+  qa.passed = false;
+  qa.failures = [reason, ...(qa.failures ?? []).filter((f) => f !== reason)];
+  qa.notes.push(reason, ...contacts.slice(0, 5).map((c) => `Join at ${c.outputSec.toFixed(2)} s: ${c.issue}`));
+  return qa;
+}
+
+/** Only a render of the active cut can become its next version. */
+export async function chainVersion(ctx: Ctx, id: string, p: ProjectState, file: string, title: string, prompt: string,
+                                   job: JobContext, inputVersion?: string) {
+  if (!p.cutLocked || p.cutsPending || (inputVersion && inputVersion !== p.activeVersionId)) return { versionId: null };
+  const qa = await checkFinal(ctx, p, file, job, targetVideoPath(p));
+  job.progress(95, "Saving version");
+  const { version } = await ctx.store.addVersion(id, { filePath: file, stage: "final", title, prompt, source: p, qa });
+  return { versionId: version.id, qa, needsFix: version.needsFix ?? null, nextStep: version.nextStep };
 }
 
 export async function composePip(
@@ -1106,9 +1392,17 @@ export async function burnCaptions(
     const dir = await workDir(ctx, id, "captions");
     const cutFile = path.join(dir, "cut.json");
     srt = path.join(dir, "captions.srt");
-    const ranges = p.cutRanges.length ? p.cutRanges : [{ srcStart: 0, srcEnd: p.sourceDurationSec, recStart: 0, duration: p.sourceDurationSec, kept: true }];
-    await fs.writeFile(cutFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
-    await runEngine(ctx.paths, "motion_render", ["export", "--format", "srt", "--cut", cutFile, "--fps", String(p.sourceFps || 30), "--out", srt]);
+    const target = targetVersion(p, opts.versionId);
+    if (opts.versionId && opts.versionId !== "source" && !target) throw new Error("Choose an existing version.");
+    const timeline = target && (target.id !== p.activeVersionId || p.cutsPending)
+      ? await ctx.store.readSide<Pick<ProjectState, "words" | "cutRanges"> | null>(id, `versions/${target.id}.cuts.json`, null)
+      : p;
+    if (!timeline) throw new Error("This version has no saved transcript. Supply an SRT file.");
+    const ranges = opts.versionId !== "source" && timeline.cutRanges.length ? timeline.cutRanges
+      : [{ srcStart: 0, srcEnd: p.sourceDurationSec, recStart: 0, duration: p.sourceDurationSec, kept: true }];
+    await fs.writeFile(cutFile, JSON.stringify({ cutRanges: ranges, words: timeline.words }));
+    const portrait = target ? target.height > target.width : p.sourceHeight > p.sourceWidth;
+    await runEngine(ctx.paths, "deliver", ["captions", "--doc", cutFile, "--format", "srt", "--out", srt, ...(portrait ? ["--short-lines"] : [])]);
   }
   const out = await exportPath(ctx, id, `${p.id}-captioned-${stamp()}.mp4`);
   const args = [
@@ -1117,10 +1411,17 @@ export async function burnCaptions(
   ];
   if (!opts.safeZone) args.push("--no-safe-zone");
   if (opts.fontSize !== undefined) args.push("--font-size", String(opts.fontSize));
-  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 95), {}, job.signal);
-  job.job.result = res;
+  const res = await runEngine<{ outputPath: string }>(ctx.paths, "video_ops", args, engineLogger(job, 0, 92), {}, job.signal);
+  const saved = await chainVersion(ctx, id, p, res.outputPath, "Captions", `Burned captions (${opts.style})`, job, opts.versionId);
+  const { versionId } = saved;
+  job.job.result = { ...res, ...saved };
   job.log(`OUTPUT ${res.outputPath}`);
-  job.progress(100, "Captioned video ready");
+  job.progress(100, versionId ? `Captioned video ready as ${versionId}` : "Captioned video ready");
+}
+
+function targetVersion(p: ProjectState, versionId?: string) {
+  if (versionId === "source") return undefined;
+  return p.versions.find((v) => v.id === (versionId ?? p.activeVersionId));
 }
 
 export async function extractClips(

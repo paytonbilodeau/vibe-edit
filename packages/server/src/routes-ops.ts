@@ -1,8 +1,9 @@
+import { requestObject } from "./schemas.js";
 import { z } from "zod";
 import type { RouteModule } from "./extensions.js";
 import { collectDiagnostics, recordJobHistory } from "./wf-ops.js";
 
-const diagnosticsBody = z.object({ outPath: z.string().min(1).max(4096).optional() }).strict();
+const diagnosticsBody = requestObject({ outPath: z.string().min(1).max(4096).optional() });
 
 /** Operations: problem reports and a persistent job history for them. */
 export const register: RouteModule = (app, deps) => {

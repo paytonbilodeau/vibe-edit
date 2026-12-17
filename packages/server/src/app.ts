@@ -4,20 +4,28 @@ import path from "node:path";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import type { JobStatus, ProjectConfig } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
-import { JobRunner } from "./jobs.js";
+import { exportNotes, importFeedback } from "./feedback.js";
+import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
-import { extractWaveform, safeJoinReal, serveFile } from "./media.js";
+import { checkProjectTimes, checkTimes } from "./time-input.js";
+import { extractWaveform, probeMedia, safeJoinReal, serveFile } from "./media.js";
 import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
+import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
+import { applySpan, applySpanWithBounds, sameCut, snapSpanToWords, wordSpanFor } from "./cut-span.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
 export const VERSION: string = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
+
+export function isLoopbackHost(host: string | undefined): boolean {
+  return !!host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(host);
+}
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
@@ -25,6 +33,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 export function isAllowedLoopbackOrigin(origin: string): boolean {
   try {
     const u = new URL(origin);
+    if (u.username || u.password || u.search || u.hash || (u.pathname && u.pathname !== "/")) return false;
     if (u.protocol === "tauri:" && u.hostname === "localhost") return true;
     if (u.protocol === "https:" && u.hostname === "tauri.localhost") return true;
     if ((u.protocol === "http:" || u.protocol === "https:") && LOOPBACK_HOSTS.has(u.hostname)) return true;
@@ -52,6 +61,13 @@ export function createApp(ctx: AppContext): Hono {
   const wf: W.Ctx = { paths, store, library };
   const waveformInFlight = new Map<string, Promise<Awaited<ReturnType<typeof extractWaveform>>>>();
 
+  app.use("*", async (c, next) => {
+    // In-process CLI requests have a URL but no Host header.
+    if (!isLoopbackHost(c.req.header("host") ?? new URL(c.req.url).host))
+      throw new HTTPException(403, { message: "Use a loopback host." });
+    await next();
+  });
+
   // Block cross-site state-changing requests from arbitrary browser tabs while allowing local Studio, Tauri, CLI, and MCP.
   app.use("/api/*", async (c, next) => {
     c.header("X-Content-Type-Options", "nosniff");
@@ -60,20 +76,17 @@ export function createApp(ctx: AppContext): Hono {
     if (c.req.header("sec-fetch-site") === "cross-site") {
       throw new HTTPException(403, { message: "cross-site request forbidden" });
     }
-    const method = c.req.method.toUpperCase();
-    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
-      const origin = c.req.header("origin");
-      if (origin && !isAllowedLoopbackOrigin(origin)) {
-        throw new HTTPException(403, { message: "cross-origin mutation forbidden" });
-      }
-    }
+    const origin = c.req.header("origin");
+    if (origin !== undefined && !isAllowedLoopbackOrigin(origin))
+      throw new HTTPException(403, { message: "Use the local Studio origin." });
     await next();
   });
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
-    if (err instanceof ZodError) return c.json({ error: "invalid request", issues: err.issues }, 400);
+    if (err instanceof ZodError) return c.json({ error: S.invalidRequestMessage(err.issues), issues: err.issues }, 400);
     const msg = err instanceof Error ? err.message : String(err);
+    if (msg === CLOSING_MESSAGE) return c.json({ error: msg }, 503);
     return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
   });
 
@@ -82,14 +95,19 @@ export function createApp(ctx: AppContext): Hono {
     if (!p) throw new HTTPException(404, { message: `project ${id} not found` });
     return p;
   };
-  const body = async (c: { req: { json: () => Promise<unknown> } }) => {
+  const body = async (c: { req: { json: () => Promise<unknown>; raw?: Request } }) => {
     try {
-      return (await c.req.json()) as unknown;
+      if (!c.req.raw) return await c.req.json();
+      const text = await c.req.raw.text();
+      return text.trim() ? JSON.parse(text) as unknown : {};
     } catch {
-      return {};
+      throw new HTTPException(400, { message: "Send a valid JSON body." });
     }
   };
-  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => jobs.start(id, kind, fn);
+  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => {
+    if (jobs.closed) throw new HTTPException(503, { message: CLOSING_MESSAGE });
+    return jobs.start(id, kind, fn);
+  };
 
   // ------------------------------------------------------------------ projects and media
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, port: ctx.port, workspaceRoot: paths.home }));
@@ -171,6 +189,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   app.post("/api/projects/sample", async (c) => {
+    S.noArgs.parse(await body(c));
     const p = await W.createSampleProject(wf);
     return c.json({ project: p }, 201);
   });
@@ -199,31 +218,20 @@ export function createApp(ctx: AppContext): Hono {
   app.patch("/api/projects/:id/transcript", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const { replacements } = S.transcriptFixBody.parse(await body(c));
-    let changed = 0;
+    const b = S.transcriptFixBody.parse(await body(c));
+    const edits = [...(b.replacements ?? []), ...(b.edits ?? [])];
+    let result: ReturnType<typeof applyTranscriptEdits> | undefined;
     const updated = await store.update(id, (proj) => {
-      for (const rep of replacements) {
-        if (rep.index !== undefined) {
-          const w = proj.words[rep.index];
-          if (w) {
-            w.word = rep.replace;
-            changed++;
-          }
-        } else if (rep.find) {
-          for (const w of proj.words) {
-            if (rep.startSec !== undefined && w.end < rep.startSec) continue;
-            if (rep.endSec !== undefined && w.start > rep.endSec) continue;
-            if (w.word.toLowerCase() === rep.find.toLowerCase() || w.word.replace(/[.,!?;:]+$/, "").toLowerCase() === rep.find.toLowerCase()) {
-              w.word = rep.replace;
-              changed++;
-            }
-          }
-        }
-      }
+      result = applyTranscriptEdits(proj.words, edits);
+      proj.words = result.words;
+      if (proj.cutRanges.length) proj.cutRanges = refreshRangeTexts(proj.cutRanges, proj.words);
     });
-    await store.logDecision(id, `Transcript updated (${changed} word(s) fixed)`);
-    return c.json({ project: updated, changed });
+    const changed = result?.changed ?? 0;
+    await store.logDecision(id, `Transcript updated (${changed} word(s) changed)`);
+    return c.json({ project: updated, changed, applied: result?.applied ?? [], skipped: result?.skipped ?? [] });
   });
+
+  app.get("/api/projects/:id/transcript/check", async (c) => c.json(await W.checkTranscript(wf, c.req.param("id"))));
 
   app.get("/api/projects/:id/media/*", async (c) => {
     const p = await project(c.req.param("id"));
@@ -273,7 +281,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/first-cut", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { config?: unknown };
+    const b = S.firstCut.parse(await body(c));
     if (b.config) {
       const patch = S.projectConfigPatch.parse(b.config);
       await store.update(id, (proj) => {
@@ -325,6 +333,74 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: updated, editedCount: edits.length });
   });
 
+  // Cut or keep any span of the source; ranges crossing its edges are split.
+  app.post("/api/projects/:id/cuts/span", async (c) => {
+    const id = c.req.param("id");
+    const span = S.cutSpan.parse(await body(c));
+    const noChange = new Error("no change");
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+        throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
+      }
+      let ranges;
+      try {
+        const edges = span.snap === "words" ? snapSpanToWords(span, proj.words ?? []) : span;
+        ranges = applySpan(proj.cutRanges, { ...edges, kept: span.kept }, proj.words, { fps: proj.sourceFps });
+      } catch (e) {
+        throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
+      }
+      // A selection that keeps and removes the same time as now changes nothing: no lock, no log.
+      if (sameCut(ranges, proj.cutRanges)) throw noChange;
+      if (!proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
+      proj.cutRanges = ranges;
+      proj.cutsPending = true;
+      proj.cutLocked = false;
+    }).catch((e) => {
+      if (e === noChange) return null;
+      throw e;
+    });
+    if (!updated) return c.json({ project: await store.get(id), unchanged: true });
+    await store.logDecision(id, `Span ${span.srcStart.toFixed(3)}-${span.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
+    return c.json({ project: updated });
+  });
+
+  // Cut or keep a phrase inside a range, by its words; edges fall in the quiet between words.
+  app.post("/api/projects/:id/cuts/words", async (c) => {
+    const id = c.req.param("id");
+    const q = S.cutWords.parse(await body(c));
+    const noChange = new Error("no change");
+    let picked: ReturnType<typeof wordSpanFor> | undefined;
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+        throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
+      }
+      let ranges;
+      try {
+        picked = wordSpanFor(proj.words ?? [], q);
+        const applied = applySpanWithBounds(proj.cutRanges, { ...picked, kept: q.keep ?? false }, proj.words, { fps: proj.sourceFps });
+        ranges = applied.ranges;
+        picked = { ...picked, srcStart: applied.srcStart, srcEnd: applied.srcEnd };
+      } catch (e) {
+        throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
+      }
+      if (sameCut(ranges, proj.cutRanges)) throw noChange;
+      if (!proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
+      proj.cutRanges = ranges;
+      proj.cutsPending = true;
+      proj.cutLocked = false;
+    }).catch((e) => {
+      if (e === noChange) return null;
+      throw e;
+    });
+    if (!updated) return c.json({ project: await store.get(id), span: picked, unchanged: true });
+    await store.logDecision(id, `Words ${picked!.startWord}-${picked!.endWord} "${picked!.text.slice(0, 60)}" ${q.keep ? "kept" : "cut"}`);
+    return c.json({ project: updated, span: picked });
+  });
+
   app.post("/api/projects/:id/takes/:groupId/select", async (c) => {
     const id = c.req.param("id");
     const groupId = c.req.param("groupId");
@@ -346,14 +422,18 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: updated });
   });
 
-  app.post("/api/projects/:id/audit-joins", async (c) => c.json(await W.auditJoins(wf, c.req.param("id"))));
+  app.post("/api/projects/:id/audit-joins", async (c) => {
+    S.noArgs.parse(await body(c));
+    return c.json(await W.auditJoins(wf, c.req.param("id")));
+  });
 
   app.post("/api/projects/:id/check-repeats", async (c) => {
-    const b = (await body(c)) as { minSilence?: number; minClip?: number };
+    const b = S.checkRepeats.parse(await body(c));
     return c.json(await W.checkRepeats(wf, c.req.param("id"), b.minSilence, b.minClip));
   });
 
   app.post("/api/projects/:id/reset-cuts", async (c) => {
+    S.noArgs.parse(await body(c));
     const id = c.req.param("id");
     const project = await store.update(id, async (p) => {
       const base = await store.readSide<{ version: string; ranges: typeof p.cutRanges; locked: boolean } | null>(id, "pending-base.json", null);
@@ -369,7 +449,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/apply-cut-feedback", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { noteIds?: string[]; prompt?: string };
+    const b = S.cutFeedback.parse(await body(c));
     return c.json({ job: startJob(id, "apply_cut_feedback", (j) => W.applyCutFeedback(wf, id, j, b)) }, 202);
   });
 
@@ -383,10 +463,17 @@ export function createApp(ctx: AppContext): Hono {
   // ------------------------------------------------------------------ notes and versions
   app.get("/api/projects/:id/notes", async (c) => c.json({ notes: (await project(c.req.param("id"))).notes }));
 
+  app.post("/api/projects/:id/notes/import", bodyLimit({ maxSize: 128 * 1024 * 1024 }), async c =>
+    c.json(await importFeedback(store, c.req.param("id"), await body(c))));
+  app.get("/api/projects/:id/notes/export", async c =>
+    c.json(await exportNotes(store, await project(c.req.param("id")))));
+
   app.post("/api/projects/:id/notes", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const { annotatedPngDataUrl, ...note } = S.createNote.parse(await body(c));
+    checkProjectTimes(await project(id), {
+      versionId: note.versionId === "v0" ? "source" : note.versionId, startSec: note.timestampSec, endSec: note.endTimestampSec, atSec: note.markedAtSec,
+    });
     const saved = await store.addNote(id, note, annotatedPngDataUrl);
     return c.json({ note: saved }, 201);
   });
@@ -423,6 +510,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   app.post("/api/projects/:id/versions/:versionId/restore", async (c) => {
+    S.noArgs.parse(await body(c));
     await project(c.req.param("id"));
     return c.json({ project: await store.restore(c.req.param("id"), c.req.param("versionId")) });
   });
@@ -431,8 +519,7 @@ export function createApp(ctx: AppContext): Hono {
   app.get("/api/library/templates", async (c) => c.json({ templates: await library.templates() }));
 
   app.patch("/api/library/templates/:id", async (c) => {
-    const b = (await body(c)) as { curation?: "keep" | "cut" | "unmarked"; note?: string };
-    if (b.curation && !["keep", "cut", "unmarked"].includes(b.curation)) throw new HTTPException(400, { message: "bad curation" });
+    const b = S.curation.parse(await body(c));
     const t = await library.curate(c.req.param("id"), { curation: b.curation, note: b.note });
     if (!t) throw new HTTPException(404, { message: "template not found" });
     return c.json({ template: t });
@@ -455,7 +542,7 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/plan-beats", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { styleId?: string; prompt?: string; sixtySecondTest?: boolean };
+    const b = S.planBeats.parse(await body(c));
     return c.json({ job: startJob(id, "plan_beats", (j) => W.planBeats(wf, id, j, b)) }, 202);
   });
 
@@ -473,19 +560,24 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/render-motion", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { beatIds?: string[]; engine?: "hyperframes" | "remotion" | "canvas" | "threejs" | "blender" };
-    if (b.engine) S.renderEngine.parse(b.engine);
+    const b = S.renderMotion.parse(await body(c));
     return c.json({ job: startJob(id, "render_motion", (j) => W.renderMotion(wf, id, j, b)) }, 202);
   });
 
   // ------------------------------------------------------------------ v2 Pro Editing Suite routes (color, audio, inspection, ops, 3D)
   app.post("/api/projects/:id/color/analyze", async (c) => {
     const opts = S.colorAnalyzeBody.parse(await body(c));
+    if (opts.atSec !== undefined) {
+      if (opts.sourcePath) checkTimes(opts, (await probeMedia(opts.sourcePath)).durationSec);
+      else checkProjectTimes(await project(c.req.param("id")), opts);
+    }
     return c.json(await W.analyzeColor(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/color/match", async (c) => {
     const opts = S.colorMatchBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), { atSec: opts.atSec, versionId: opts.versionId });
+    if (opts.refAtSec !== undefined) checkTimes({ refAtSec: opts.refAtSec }, (await probeMedia(opts.referencePath)).durationSec);
     return c.json(await W.matchColor(wf, c.req.param("id"), opts));
   });
 
@@ -502,7 +594,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   app.post("/api/projects/:id/audio/loudness", async (c) => {
-    const b = (await body(c)) as { versionId?: string };
+    const b = S.versionBody.parse(await body(c));
     return c.json(await W.analyzeLoudness(wf, c.req.param("id"), b.versionId));
   });
 
@@ -525,55 +617,61 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/audio/clip", async (c) => {
     const opts = S.audioClipBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.extractAudioClip(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/sheet", async (c) => {
     const opts = S.inspectSheetBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.contactSheet(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/frame", async (c) => {
     const opts = S.inspectFrameBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.extractFrame(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/sound-picture", async (c) => {
     const opts = S.inspectSoundPictureBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), opts);
     return c.json(await W.soundPicture(wf, c.req.param("id"), opts));
   });
 
   app.post("/api/projects/:id/inspect/faces", async (c) => {
-    const b = (await body(c)) as { atSec?: number; versionId?: string };
+    const b = S.facesBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), b);
     return c.json(await W.detectFaces(wf, c.req.param("id"), b.atSec, b.versionId));
   });
 
   app.post("/api/projects/:id/inspect/screen-activity", async (c) => {
-    const b = (await body(c)) as { startSec?: number; endSec?: number; threshold?: number; versionId?: string };
+    const b = S.activityBody.parse(await body(c));
+    checkProjectTimes(await project(c.req.param("id")), b);
     return c.json(await W.detectScreenActivity(wf, c.req.param("id"), b));
   });
 
   app.post("/api/projects/:id/inspect/lip-sync", async (c) => {
-    const b = (await body(c)) as { versionId?: string };
+    const b = S.versionBody.parse(await body(c));
     return c.json(await W.checkLipSync(wf, c.req.param("id"), b.versionId));
   });
 
   app.post("/api/projects/:id/qa", async (c) => {
-    const b = (await body(c)) as { versionId?: string };
+    const b = S.versionBody.parse(await body(c));
     return c.json({ qa: await W.runQa(wf, c.req.param("id"), b.versionId) });
   });
 
   app.post("/api/projects/:id/ops/punch-in", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const opts = S.punchInBody.parse(await body(c));
+    checkProjectTimes(await project(id), opts);
     return c.json({ job: startJob(id, "video_op", (j) => W.reframePunchIn(wf, id, j, opts)) }, 202);
   });
 
   app.post("/api/projects/:id/ops/pip", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const opts = S.pipBody.parse(await body(c));
+    checkProjectTimes(await project(id), opts);
     return c.json({ job: startJob(id, "video_op", (j) => W.composePip(wf, id, j, opts)) }, 202);
   });
 
@@ -586,8 +684,8 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/ops/speed-ramp", async (c) => {
     const id = c.req.param("id");
-    await project(id);
     const opts = S.speedRampBody.parse(await body(c));
+    checkProjectTimes(await project(id), opts);
     return c.json({ job: startJob(id, "video_op", (j) => W.speedRamp(wf, id, j, opts)) }, 202);
   });
 
@@ -636,9 +734,8 @@ export function createApp(ctx: AppContext): Hono {
   app.post("/api/projects/:id/apply-motion-feedback", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const b = (await body(c)) as { noteIds?: string[]; prompt?: string; agent?: string };
-    const agent = b.agent ? S.agentRuntimeId.parse(b.agent) : undefined;
-    return c.json({ job: startJob(id, "agent_run", (j) => W.applyMotionFeedback(wf, id, j, { noteIds: b.noteIds ?? [], prompt: b.prompt, agent })) }, 202);
+    const b = S.motionFeedback.parse(await body(c));
+    return c.json({ job: startJob(id, "agent_run", (j) => W.applyMotionFeedback(wf, id, j, { ...b, noteIds: b.noteIds ?? [] })) }, 202);
   });
 
   app.get("/api/library/kits/:styleId", async (c) => {
@@ -683,7 +780,7 @@ export function createApp(ctx: AppContext): Hono {
     const sounds = await ensureSfx(paths.sfxDir);
     const approvals = await readJson<Record<string, "yes" | "maybe" | "no">>(path.join(paths.sfxDir, "approvals.json"), {});
     return c.json({
-      sounds: sounds.map((s) => ({ id: s.id, name: s.name, category: s.category, durationSec: s.durationSec, url: `/api/library/sfx/${s.id}.wav`, approved: approvals[s.id] })),
+      sounds: sounds.map((s) => ({ id: s.id, name: s.name, category: s.category, durationSec: s.durationSec, path: s.filePath, filePath: s.filePath, url: `/api/library/sfx/${s.id}.wav`, approved: approvals[s.id] })),
     });
   });
 
@@ -699,7 +796,7 @@ export function createApp(ctx: AppContext): Hono {
     if (!/^[\w-]+$/.test(sfxId) || sfxId === "__proto__" || sfxId === "constructor" || sfxId === "prototype") {
       throw new HTTPException(400, { message: "bad sfx id" });
     }
-    const b = (await body(c)) as { approved?: "yes" | "maybe" | "no" };
+    const b = S.approval.parse(await body(c));
     if (!b.approved || !["yes", "maybe", "no"].includes(b.approved)) throw new HTTPException(400, { message: "approved must be yes, maybe or no" });
     const file = path.join(paths.sfxDir, "approvals.json");
     const approvals = await readJson<Record<string, string>>(file, {});
@@ -709,11 +806,13 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ ok: true });
   });
 
+  const exportRequest = S.exportBody.safeExtend({ source: S.exportSource.optional() })
+    .refine(b => !b.source || b.format === "mp4", "Choose MP4 to select the active version or the plan.");
   app.post("/api/projects/:id/export", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const { format } = S.exportBody.parse(await body(c));
-    return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format))) }, 202);
+    const { format, ...options } = exportRequest.parse(await body(c));
+    return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format, options))) }, 202);
   });
 
   app.get("/api/projects/:id/exports", async (c) => {
@@ -768,16 +867,26 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   // ------------------------------------------------------------------ jobs (setup routes live in routes-setup.ts)
+  /** Every job this server holds, by id. `?active=1` keeps queued and running ones (checked before a desktop restart). */
+  app.get("/api/jobs", (c) => {
+    const active = c.req.query("active") === "1";
+    const list = jobs.list(c.req.query("projectId") || undefined)
+      .filter((j) => !active || j.status === "running" || j.status === "queued")
+      .map((j) => ({ ...j, logs: j.logs.slice(-20) }));
+    return c.json({ jobs: list });
+  });
+
   app.get("/api/jobs/:jobId", (c) => {
     const job = jobs.get(c.req.param("jobId"));
     if (!job) throw new HTTPException(404, { message: "job not found" });
     return c.json({ job });
   });
 
-  app.post("/api/jobs/:jobId/cancel", (c) => {
+  app.post("/api/jobs/:jobId/cancel", async (c) => {
+    S.noArgs.parse(await body(c));
     const job = jobs.cancel(c.req.param("jobId"));
     if (!job) throw new HTTPException(404, { message: "job not found" });
-    return c.json({ job });
+    return c.json({ job: await jobs.wait(job.id) });
   });
 
   // ------------------------------------------------------------------ static Studio + library
@@ -786,13 +895,19 @@ export function createApp(ctx: AppContext): Hono {
 
   app.get("/library/*", async (c) => {
     const rel = c.req.path.slice("/library/".length);
+    // Template previews run in a sandbox with no origin of their own; these public library
+    // files carry an open CORS header so the sandboxed page can still read them.
+    const open = (res: Response) => {
+      res.headers.set("Access-Control-Allow-Origin", "*");
+      return res;
+    };
     const builtFile = await safeJoinReal(path.join(paths.webDist, "library"), rel);
     if (builtFile && existsSync(builtFile) && (await fs.stat(builtFile)).isFile()) {
-      return serveFile(builtFile, c.req.header("range"));
+      return open(await serveFile(builtFile, c.req.header("range")));
     }
     const file = await safeJoinReal(paths.libraryDir, rel);
     if (!file) throw new HTTPException(403, { message: "forbidden" });
-    return serveFile(file, c.req.header("range"));
+    return open(await serveFile(file, c.req.header("range")));
   });
 
   app.get("*", async (c) => {

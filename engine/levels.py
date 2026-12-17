@@ -50,6 +50,10 @@ def _phrases(dbs: list[float], win: float) -> tuple[list[dict[str, float]], floa
     return out, line
 
 
+# Phrases within this p10 to p90 range already sound even.
+EVEN_RANGE_DB = 2.0
+
+
 def _spread(values: list[float]) -> dict[str, float]:
     if len(values) < 2:
         return {"stdevDb": 0.0, "rangeP10P90Db": 0.0}
@@ -115,9 +119,20 @@ def measure(src: Path) -> dict[str, Any]:
         raw, sr = sounddet.read_wav_int16(wav)
         dbs = sounddet.window_db(raw, sr)
     phrases, _ = _phrases(dbs, sounddet.WINDOW_MS / 1000.0)
-    return {"phrases": len(phrases), **_spread([p["levelDb"] for p in phrases]),
-            "quietest": sorted(phrases, key=lambda p: p["levelDb"])[:5],
-            "loudest": sorted(phrases, key=lambda p: -p["levelDb"])[:5]}
+    spread = _spread([p["levelDb"] for p in phrases])
+    # Only name quiet and loud phrases when the spread is worth fixing, so the summary and the list agree.
+    even = spread["rangeP10P90Db"] < EVEN_RANGE_DB
+    n = len(phrases)
+    if not n:
+        message = "No spoken phrases found."
+    elif even:
+        message = f"{n} phrase{'s' if n != 1 else ''}, already even ({spread['rangeP10P90Db']:.1f} dB apart)."
+    else:
+        message = (f"{n} phrases, {spread['rangeP10P90Db']:.1f} dB apart from quiet to loud. "
+                   "Even levels before the master.")
+    return {"phrases": n, **spread, "even": even, "message": message,
+            "quietest": [] if even else sorted(phrases, key=lambda p: p["levelDb"])[:5],
+            "loudest": [] if even else sorted(phrases, key=lambda p: -p["levelDb"])[:5]}
 
 
 def even_levels(src: Path, out: Path, max_boost: float = 6.0, max_cut: float = 6.0, strength: float = 0.8
@@ -173,7 +188,7 @@ def even_levels(src: Path, out: Path, max_boost: float = 6.0, max_cut: float = 6
         "largestMoves": sorted(changed, key=lambda p: -abs(p["gainDb"]))[:8],
         "integratedLufs": round(loud["integratedLufs"], 2),
         "truePeakDbtp": round(loud["truePeakDbtp"], 2),
-        "note": "Gain changes sit in the pauses between phrases. Run the master after this if the target loudness matters.",
+        "note": "Gain changes sit in the pauses between phrases. The master sets the final loudness.",
     }
 
 

@@ -2,6 +2,92 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.2.0] - 2026-12-16
+
+### Changes in behavior
+- **A shorter tool list by default.** The MCP server lists the core editing tools plus `vibe_list_tools` and `vibe_call`. Every other tool still works: call it through `vibe_call`, or by name from the CLI. Set `VIBE_EDIT_MCP=full` to list every tool as before.
+- **Unknown options are refused.** Tool inputs are checked strictly. A misspelled or extra key returns an error that lists the accepted keys, instead of being ignored. Impossible times are refused before any work starts.
+- **Local requests only.** The server answers only requests addressed to `127.0.0.1`, `localhost` or `[::1]`, and only from local pages or the desktop app.
+- **Node.js 22.6 or newer** is required by the installers, the launcher, the CLI and the desktop app.
+
+### Editing quality
+- **Pacing levels you can tell apart.** Tight cuts every pause of 0.15 s or more and the breaths between phrases. Balanced keeps pauses under 0.3 s and turns longer ones into a short beat. Conservative removes only mistakes and keeps breaths. Each level's description now matches what the engine does.
+- **Takes and fillers wait for you.** False starts and stutters are still removed. A complete line said twice and isolated fillers stay in the cut as proposals for you to approve or reject.
+- **Cut exact words or any span.** `vibe_cut_words` cuts a phrase as spoken, even inside one kept range, and `vibe_cut_span` cuts or restores any source span. Both are in the CLI as `cut-words` and `cut-span`. Span edits snap to source frames and the quiet between words.
+- **Joins inside sound fail the final check.** A cut that starts or ends inside a word or a sound now fails the final check and flags the export. Air at a join does not.
+- **A clearer cut review.** Join audits flag only real problems and rank them. The review lists short wordless pieces, sounds the transcript has no words for, and a complete line that is said twice.
+- **Framing.** The face crop follows a speaker who really moves. Punch-in strength follows the frame and lands on cuts. Portrait and landscape clips join with matching pixel shapes. B-roll can keep the speaker in a corner inset inside the safe zone.
+- **Finals are checked before they ship.** Every final carries a QA result. A failing final is saved and marked with what to fix. QA also fails a file that would ship blank or silent.
+- **One-frame edits keep exactly one frame.** A cut or edit one frame long stays one frame long after its times are stored and read back.
+- Word and span edits stay on source frames, and an edit that changes nothing leaves a locked cut locked. Join checks run again whenever the words or cuts change.
+- Sentence trims can be reversed, and a trim leaves room before the next line only where the transcript has a gap, so speech at a cut edge stays in.
+- **Graphics stay inside the safe zone.** A speaker inset too large for the safe zone shrinks to the largest size that fits, and the result says so. The lower third sits slightly higher, so its box ends on the safe-zone edge.
+
+### Captions
+- Captions start on the spoken sound and stop at every cut join. Only words a cut clipped leave the captions. A word kept by exactly the minimum overlap at a join keeps its caption, the same way the cut keeps the word.
+- Vertical videos get one-line captions centered in measured 9:16 safe zones. New settings cover word count, offset, margins and snapping to word onsets.
+- Final renders check caption timing against the voice and list caption problems with a one-line fix each. Caption files survive a round trip through SRT and VTT.
+- When the FFmpeg build cannot draw captions, the result says so and names the fix.
+
+### Audio
+- **One loudness target.** Finals land at -16 LUFS integrated with a true peak at or below -1 dBTP, measured on the encoded mix and corrected after music and effects are added. The QA check uses the project's own target.
+- **Mono speech stays mono** through the mix and every export.
+- **Music and effects sit under the voice.** With no level set, they default to 27 LU under the voice without ducking. Short effects are measured over a loudness window with a peak ceiling.
+- Speech detection handles quiet recordings and recordings with no pauses. Stereo WAV files keep their channels.
+- Even levels saves a new version, and its summary lists the phrases it moved.
+
+### Exports
+- **MP4 export asks which result to use.** An MP4 export keeps effects added after the edit plan, such as a grade or burned captions. When both the plan and the active version changed since the plan was last rendered, it stops and asks. Choose `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. The Studio shows both choices in plain words, and the CLI takes `vibe-edit export <projectId> --source active|plan`.
+- `preset: "review"` (or `vibe-edit export <projectId> --preset review`) makes a fast mono review copy. `preset: "phone"` keeps a copy under 30 MB.
+- MP4 export uses the saved active version when the main mix has no kept edits of its own, such as a vertical version made from its own mix.
+- MP4 exports notice a replaced overlay, graphic, audio or LUT file even when its name, size and modification time stay the same, and a file replaced during the render stops the export instead of shipping the old picture.
+- An overlay that cannot be read only blocks the exports that use it. The saved video, audio stems and captions still export.
+- Render cache pruning keeps the caches a running render is using, the caches touched within the last hour and the four most recent older sets of inputs per project.
+- Exports return their file path. The FCPXML export is named by its format and still opens in DaVinci Resolve and Final Cut Pro.
+
+### Studio
+- A simpler review flow: one Run button, grouped cuts, span edits and safe previews of older versions.
+- Finish shows plain export names, more scopes, music and speaker inset pickers, caption timing and what to fix on a final.
+- Frame labels read correctly at fractional frame rates, loudness readouts never show a blank number, and the pacing text uses the engine's numbers.
+- Setup shows its plan before it installs, and one background install keeps its progress while you switch projects.
+
+### Setup
+- **One command.** `vibe-edit setup` installs the free core (an FFmpeg that draws captions, a managed Python 3.12 or 3.11 and the speech model for this computer), connects the AI apps it finds, installs the core skills and runs a first cut on the sample. It shows the plan and asks first; `--confirm` skips the question.
+- **Ready means ready.** The doctor says ready only with a speech model and an FFmpeg that can draw captions. When something is missing it prints one `Fix:` line with the command.
+- Setup never installs into an active Python virtual environment, and misspelled setup options are refused.
+- The installers stop with the exact command to run when Git, Node.js, Python, FFmpeg or ffprobe is missing.
+- **Setup reports every failure.** Full setup lists each AI app it could not connect and each skill folder it could not update, with the skill that stopped it, and its result is not ok when one fails. Cancel stops before the next file, skill or launcher change, lists what finished (the launcher too), and stops every installer setup started. On Windows it ends each installer's whole process tree.
+- The Windows installer stops on any failed Git, npm, Node.js or FFmpeg command. It checks that the new build runs and matches the downloaded version before it writes the `vibe-edit` command or changes PATH.
+- On macOS, a file in a protected folder fails within two seconds with the setting to turn on, instead of waiting on a timeout. The CLI waits for that check to finish before it exits.
+- `vibe-edit serve` opens the Studio that is already running instead of failing on a busy port. `vibe-edit` with only flags does the same, and `-y` works like `--yes`.
+
+### AI connections
+- **A launcher that survives Node updates.** Every AI app entry runs one launcher in the Vibe Edit home `bin/` folder, which finds Node each time it starts.
+- **Repair.** The doctor marks an entry that will not start and prints `Repair: vibe-edit setup-mcp --repair`, which rewrites every stale `vibe-edit` entry after a backup and leaves other servers alone. Add `--client <id>` to repair only that app.
+- **Your settings stay as written.** An unreadable or malformed config stops the change and is reported with its path, including a config in an older location and a file that is not UTF-8. Backups keep the exact bytes of the file and get their name only once complete. Writes to one file run one at a time and start over if another program changed it. A switched-off entry is switched on and checked, and results leave out env values.
+- **Another program's save is kept.** If an app saves its config at the moment Vibe Edit swaps in the change, the result reports the conflict and the backup. When two saves collide, one stays in the config and the other is kept as a named copy listed in the result. A config file another program creates at the same moment is never replaced, including on drives without hard links. If the replaced file cannot be read back, the result says whether the config holds the change, with the real error and both saved copies.
+- **One owner per lock.** Only one process at a time owns a setup lock, including threads of the same process, and a lock left by a closed process is cleared by one process at a time. A lock held by a running Vibe Edit process is never taken over, however old, and a lock that could not be removed after a finished change is reported without hiding the change.
+- TOML configs are read in full: quoted keys, comments inside arrays and look-alike text in strings stay as written. An inline or dotted `vibe-edit` entry is reported with the fix, not rewritten. Dates and times that cannot exist, such as February 30, are refused and the file is left alone.
+- Skill updates install beside the current copy and then swap in. If the swap fails, the installed copy comes back and the error names the backup. Two updates of the same skill run one after the other, each backup gets its own folder, and the old copy is deleted only after its backup matches it. Backups keep links exactly as written, and a changed link counts as a change.
+- Config locations were checked for every supported client, and `vibe-edit install-skills` adds the six core skills. `install-skills all` adds every skill.
+- The skills now carry a full edit loop, a twelve-point final review mapped to the tools, and recipes for shorts, talking-head videos and tutorials that end at that review.
+
+### Desktop updates
+- The desktop app checks for signed updates at launch and every six hours, verifies each download, and asks before a restart would interrupt running work. Choose **Releases** (default) or **Every update** in Settings. See [docs/UPDATES.md](docs/UPDATES.md).
+- **Clean shutdown.** Quitting or updating the desktop app shuts its server down cleanly and stops every AI worker and engine process it started, including checks that ran outside a job. A cancelled job waits until every process its engine started has stopped. While the server shuts down it refuses new jobs and new engine work with a clear message and lets requests in progress finish. Helpers an engine leaves running when it exits, fails or is stopped are stopped too, and setup reports each installer it starts so quitting stops it even if setup stops responding. A server that has not stopped after 10 seconds is ended, and the workers it listed are asked to stop and forced after six more seconds. Settings the app gives its server stay out of the environment of AI apps and other child processes.
+- **Each window stops only its own work.** Closing one Vibe Edit window no longer stops work in another window that uses a different library.
+- **Restart for an update checks every running job** on the server, from any client, and asks again for work that starts while you confirm. If running work could not be checked, it says so and asks first, and **Restart anyway** installs the update.
+- Cancelling setup just as an installer starts no longer hangs. On Windows, a stop that taskkill refuses is forced, and a failure is logged with the next step.
+- **The Every update feed never moves backward** unless a rollback is run on purpose. New packages are checked before the feed changes, and the feed and its source tag move together, so the feed is never missing. Downloads of the previous build stay available.
+- **Rollback takes a commit.** Run the Every update workflow with rollback on and the full SHA of an earlier `main` commit. That build ships with a fresh update number.
+- Both update channels check every uploaded file, downloading and hashing it when GitHub gives no checksum. A first publish that stopped partway resumes from the same checked files.
+- **Release checks verify signatures.** Each updater signature is checked against its bundle, the configured key and the release version before upload.
+
+### Notes import
+- Review notes use the shared vibe-note format. Drop a notes `.json` file on the Studio, or call `vibe_import_feedback { projectId, path }`. Notes on the same cut keep their time and marked frame. After a recut, a note follows its quoted words. Notes from a file that names no video keep any time inside the cut and follow their quoted words when the time falls past it.
+- `vibe_export_notes` returns the active version's notes in the same format, with drawings and marked frames.
+- Comparison notes and marked frames survive export and reimport. Exported notes use the version's own clock, and a comparison stays only when it names a different cut.
+
 ## [3.1.0] - 2026-12-16
 
 ### Check a graphic before rendering it

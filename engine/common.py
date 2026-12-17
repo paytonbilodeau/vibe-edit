@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -11,10 +14,53 @@ import sys
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
-FFMPEG = os.environ.get("VIBE_FFMPEG", "ffmpeg")
-FFPROBE = os.environ.get("VIBE_FFPROBE", "ffprobe")
+# Homebrew's plain "ffmpeg" formula has no libass/freetype (no captions or titles); the keg-only
+# "ffmpeg-full" formula has them. Prefer an explicit VIBE_* path, then the saved pair, ffmpeg-full and PATH.
+FULL_FFMPEG_DIRS = ("/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin")
+
+
+def app_data_path(platform: str, home: str, env: Mapping[str, str]) -> str:
+    """Match the desktop shell's local data folder, including a custom setup location."""
+    app_id = "com.vibeeditors.vibeedit"
+    if env.get("VIBE_EDIT_APP_DATA"):
+        return env["VIBE_EDIT_APP_DATA"]
+    if platform == "macos":
+        return posixpath.join(home, "Library", "Application Support", app_id)
+    if platform == "windows":
+        return ntpath.join(env.get("LOCALAPPDATA") or ntpath.join(home, "AppData", "Local"), app_id)
+    return posixpath.join(env.get("XDG_DATA_HOME") or posixpath.join(home, ".local", "share"), app_id)
+
+
+def media_pins(folder: str) -> dict[str, str]:
+    try:
+        data = json.loads((Path(folder) / "toolchain.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict) and all(isinstance(data.get(k), str) and os.path.isfile(data[k])
+                                          for k in ("ffmpeg", "ffprobe")):
+            return {k: data[k] for k in ("ffmpeg", "ffprobe")}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _media_bin(name: str) -> str:
+    explicit = os.environ.get("VIBE_" + name.upper())
+    if explicit:
+        return explicit
+    if name in _PINS:
+        return _PINS[name]
+    for d in FULL_FFMPEG_DIRS:
+        p = os.path.join(d, name)
+        if os.access(p, os.X_OK):
+            return p
+    return name
+
+
+_PLATFORM = "macos" if sys.platform == "darwin" else "windows" if os.name == "nt" else "linux"
+_PINS = media_pins(app_data_path(_PLATFORM, str(Path.home()), os.environ))
+FFMPEG = _media_bin("ffmpeg")
+FFPROBE = _media_bin("ffprobe")
 
 
 class EngineError(RuntimeError):
@@ -143,6 +189,31 @@ def filters() -> set[str]:
     return set(_cached_filters(FFMPEG))
 
 
+# What each text filter needs, in words a user can act on.
+FILTER_NEEDS = {"ass": "libass", "subtitles": "libass", "drawtext": "text support (libfreetype)"}
+SETUP_HINT = "run `vibe-edit setup` to install a full FFmpeg"
+
+
+def filter_message(name: str, feature: str) -> str:
+    return f"{feature} need an FFmpeg build with {FILTER_NEEDS.get(name, name)}; {SETUP_HINT}."
+
+
+def require_filter(name: str, feature: str) -> None:
+    """Fail in one sentence when this FFmpeg cannot run a filter a feature needs."""
+    have = filters()
+    if have and name not in have:
+        raise EngineError(filter_message(name, feature))
+
+
+_NO_FILTER = re.compile(r"No such filter: '([\w]+)'")
+
+
+def missing_filter(text: str) -> str | None:
+    """The filter an FFmpeg error says is missing, if any."""
+    m = _NO_FILTER.search(text or "")
+    return m.group(1) if m else None
+
+
 def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True) -> list[str]:
     """h264_videotoolbox on macOS when available, libx264 elsewhere."""
     enc = encoders()
@@ -197,10 +268,30 @@ def extract_wav(src: str | Path, dst: str | Path, sr: int = 24000, af: str | Non
     return Path(dst)
 
 
+def strict_json(data: Any, *, indent: int | None = None) -> str:
+    """Keep missing measurements explicit without changing the values used for calculations."""
+    reasons: dict[str, str] = {}
+
+    def clean(value: Any, key: str) -> Any:
+        if isinstance(value, float) and not math.isfinite(value):
+            reasons[key] = "No finite measurement was available."
+            return None
+        if isinstance(value, dict):
+            return {k: clean(v, f"{key}.{k}" if key else str(k)) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [clean(v, f"{key}[{i}]") for i, v in enumerate(value)]
+        return value
+
+    result = clean(data, "")
+    if reasons and isinstance(result, dict):
+        result["measurementReasons"] = reasons
+    return json.dumps(result, indent=indent, allow_nan=False)
+
+
 def write_json(path: str | Path, data: Any) -> None:
-    Path(path).write_text(json.dumps(data, indent=2))
+    Path(path).write_text(strict_json(data, indent=2))
 
 
 def emit(data: Any) -> None:
     """Final machine-readable result on stdout."""
-    print(json.dumps(data))
+    print(strict_json(data))

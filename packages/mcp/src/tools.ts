@@ -1,6 +1,9 @@
-import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens } from "@vibe-edit/shared";
+import { promises as fs } from "node:fs";
+import { createNote, exportBody, exportSource } from "@vibe-edit/server/schemas";
+import { keptRangeForWord, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
+import { catalog } from "./catalog.js";
 import { EXTENSION_TOOLS } from "./tools-ext.js";
 import { AS_PLAN_EDIT, opAsPlanEdit } from "./tools-plan.js";
 
@@ -27,7 +30,7 @@ const colorPreset = z.enum([
   "clean_rec709", "warm_editorial", "crisp_studio", "film_matte", "teal_orange", "moody_dark", "high_contrast_mono",
 ]);
 const colorLook = z
-  .object({
+  .strictObject({
     exposure: z.number().min(-3).max(3).optional(),
     contrast: z.number().min(-1).max(1).optional(),
     warmth: z.number().min(-1).max(1).optional(),
@@ -40,7 +43,7 @@ const colorLook = z
     highlightTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
   })
   .describe("Parametric color look controls");
-const category = z.enum(["cut", "audio", "color", "motion", "caption", "pacing", "style", "other"]);
+const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
 const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 const enc = encodeURIComponent;
 
@@ -94,11 +97,12 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       name: z.string().min(1).max(120),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("tight for short-form, balanced for long-form"),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
       micProfile: micProfile.optional(),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
-      autoRetakes: z.boolean().optional().describe("Auto-detect repeated takes and pick the best take (default true)"),
-      removeFillers: z.boolean().optional().describe("Trim isolated verbal fillers like um/uh when surrounded by pauses"),
+      autoRetakes: z.boolean().optional().describe("Find repeated takes (default true). False starts are removed; a complete line said twice is listed for you to pick"),
+      removeFillers: z.boolean().optional().describe("Remove every isolated um or uh. Left out, fillers are listed for review and stay in the cut"),
+      keepRepeats: z.boolean().optional().describe("Never treat a repeated word or phrase as a stutter (\"yes, yes, yes\")"),
     },
     annotations: write("Create project"),
     handler: async (api, a) => {
@@ -108,6 +112,7 @@ const CORE_TOOLS: ToolDef[] = [
         aspectRatio: a.aspectRatio,
         autoRetakes: a.autoRetakes,
         removeFillers: a.removeFillers,
+        keepRepeats: a.keepRepeats,
       });
       const r = await api.request<{ project: ProjectState }>("POST", "/api/projects", { name: a.name, sourceVideoPath: a.sourceVideoPath, config });
       return { project: summary(r.project) };
@@ -135,13 +140,14 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_run_first_cut",
-    description: "Start the first cut: transcription (or acoustic fallback), articulation-safe silence/breath/marker removal, automatic retake & best-take selection, stop-consonant boundary checks, and single-pass render.",
+    description: "Start the first cut: transcription (or acoustic fallback), pause and breath removal at the chosen pace without clipping words, spoken markers, false starts removed, repeated takes and fillers listed for review, and a single-pass render.",
     inputSchema: {
       projectId: id,
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional(),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
       spokenMarkers: z.array(z.string()).optional(),
       autoRetakes: z.boolean().optional(),
       removeFillers: z.boolean().optional(),
+      keepRepeats: z.boolean().optional(),
       joinFadeMs: z.number().min(1).max(25).optional(),
     },
     annotations: write("Run first cut"),
@@ -151,6 +157,7 @@ const CORE_TOOLS: ToolDef[] = [
         spokenMarkers: a.spokenMarkers,
         autoRetakes: a.autoRetakes,
         removeFillers: a.removeFillers,
+        keepRepeats: a.keepRepeats,
         joinFadeMs: a.joinFadeMs,
       });
       return jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/first-cut`, { config }));
@@ -213,17 +220,32 @@ const CORE_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "vibe_import_feedback",
+    description: "Place feedback on the active cut by quote, then time. Give a local JSON path or the notes document.",
+    inputSchema: { projectId: id, path: z.string().min(1).optional(), document: z.record(z.string(), z.unknown()).optional() },
+    annotations: write("Import feedback"),
+    handler: async (api, a) => {
+      if (Boolean(a.path) === Boolean(a.document)) throw new Error("Give either path or document.");
+      const doc = a.path ? JSON.parse(await fs.readFile(String(a.path), "utf8")) : a.document;
+      const { project, ...report } = await api.request<Record<string, unknown>>("POST", `/api/projects/${enc(String(a.projectId))}/notes/import`, doc);
+      return report;
+    },
+  },
+  {
+    name: "vibe_export_notes",
+    description: "Return active version notes as a vibe-note JSON document with time ranges, drawings and marked frames.",
+    inputSchema: { projectId: id },
+    annotations: read("Export notes"),
+    handler: async (api, a) => api.request("GET", `/api/projects/${enc(String(a.projectId))}/notes/export`),
+  },
+  {
     name: "vibe_add_note",
     description: "Add a timestamped feedback note on a version (output time in seconds). Optional what-failed / why / rule breakdown.",
     inputSchema: {
+      ...createNote.shape,
       projectId: id,
-      versionId: z.string().optional().describe("Defaults to the active version"),
-      tab: z.enum(["review", "motion"]).default("review"),
-      timestampSec: z.number().min(0),
-      endTimestampSec: z.number().min(0).optional(),
-      text: z.string().min(1),
-      category,
-      spokenQuote: z.string().optional(),
+      versionId: createNote.shape.versionId.optional().describe("Defaults to the active version"),
+      tab: createNote.shape.tab.default("review"),
       whatFailed: z.string().optional(),
       whyItHurts: z.string().optional(),
       invariantRule: z.string().optional(),
@@ -235,13 +257,12 @@ const CORE_TOOLS: ToolDef[] = [
         const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
         versionId = project.activeVersionId ?? "source";
       }
-      const bikeMethod = a.whatFailed || a.whyItHurts || a.invariantRule
-        ? { whatFailed: String(a.whatFailed ?? ""), whyItHurts: String(a.whyItHurts ?? ""), invariantRule: String(a.invariantRule ?? "") }
-        : undefined;
-      return api.request("POST", `/api/projects/${enc(String(a.projectId))}/notes`, {
-        versionId, tab: a.tab ?? "review", timestampSec: a.timestampSec, endTimestampSec: a.endTimestampSec, text: a.text,
-        category: a.category, spokenQuote: a.spokenQuote, bikeMethod, marks: [],
-      });
+      const { projectId, whatFailed, whyItHurts, invariantRule, ...note } = a;
+      // Older calls sent the three rule fields separately.
+      const bikeMethod = note.bikeMethod ?? (whatFailed || whyItHurts || invariantRule
+        ? { whatFailed: whatFailed ?? "", whyItHurts: whyItHurts ?? "", invariantRule: invariantRule ?? "" }
+        : undefined);
+      return api.request("POST", `/api/projects/${enc(String(projectId))}/notes`, { ...note, versionId, bikeMethod });
     },
   },
   {
@@ -322,17 +343,17 @@ const CORE_TOOLS: ToolDef[] = [
     name: "vibe_save_style_pack",
     description: "Lock a style: saves style tokens and generates a portable SKILL.md any agent can load. Returns the folder path.",
     inputSchema: {
-      style: z.object({
+      style: z.strictObject({
         id: z.string().regex(/^[\w-]+$/),
         name: z.string(),
         mode: z.enum(["dark", "light"]),
-        palette: z.object({ bg: z.string(), surface: z.string(), ink: z.string(), muted: z.string(), accent: z.string(), accentDeep: z.string() }),
-        fonts: z.object({ display: z.string(), body: z.string(), mono: z.string() }),
+        palette: z.strictObject({ bg: z.string(), surface: z.string(), ink: z.string(), muted: z.string(), accent: z.string(), accentDeep: z.string() }),
+        fonts: z.strictObject({ display: z.string(), body: z.string(), mono: z.string() }),
         cardStyle: z.enum(["none", "flat", "lifted", "accent-line", "lit-edge"]),
         backgroundTexture: z.enum(["flat", "centre-glow", "floor-wash", "grain"]),
         faceCamSlot: z.boolean(),
         neverList: z.array(z.string()),
-        pacingRules: z.object({
+        pacingRules: z.strictObject({
           maxConsecutiveAnimations: z.number().int().min(1),
           minHoldSec: z.number().min(0),
           maxSfxPer30s: z.number().min(0),
@@ -351,10 +372,10 @@ const CORE_TOOLS: ToolDef[] = [
   {
     name: "vibe_plan_beats",
     description: "Plan motion-graphic beats on the locked cut from the transcript, template library and style pacing rules. Optional prompt refines the plan with your agent.",
-    inputSchema: { projectId: id, styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional() },
+    inputSchema: { projectId: id, styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional(), timeoutMs },
     annotations: write("Plan beats"),
     handler: async (api, a) =>
-      jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/plan-beats`, { styleId: a.styleId, prompt: a.prompt, sixtySecondTest: a.sixtySecondTest })),
+      jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/plan-beats`, { styleId: a.styleId, prompt: a.prompt, sixtySecondTest: a.sixtySecondTest, timeoutMs: a.timeoutMs })),
   },
   {
     name: "vibe_render_motion",
@@ -365,10 +386,17 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_deliverable",
-    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates.",
-    inputSchema: { projectId: id, format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]) },
+    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. MP4 and WAV keep the input channels unless specified. MP4 presets make mono copies. QA covers the original before compression.",
+    inputSchema: {
+      projectId: id,
+      format: exportBody.shape.format,
+      channels: exportBody.shape.channels.describe("Audio channels for mp4 and wav_stem. Omit to keep the original."),
+      preset: exportBody.shape.preset.describe("MP4 only. Review copy: 1080p or 720p H.264 at the original frame rate. Phone copy: under 30 MB, 540p or audio only."),
+      source: exportSource.optional().describe("MP4 only. When both the plan and the active version changed, \"active\" keeps the active version's effects and \"plan\" renders the plan from the master."),
+    },
     annotations: write("Export deliverable"),
-    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`, { format: a.format })),
+    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`,
+      { format: a.format, ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
   },
 
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
@@ -411,7 +439,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_update_config",
-    description: "Update project configuration: mic profile, cut level, autoRetakes, removeFillers, joinFadeMs, color grade/preset/look/fromLog, targetLufs, aspect ratio, preferred engine, or spoken markers.",
+    description: "Update project configuration: mic profile, cut level, autoRetakes, removeFillers, keepRepeats, joinFadeMs, color grade/preset/look/fromLog, targetLufs, aspect ratio, preferred engine, or spoken markers.",
     inputSchema: {
       projectId: id,
       micProfile: micProfile.optional(),
@@ -424,6 +452,7 @@ const CORE_TOOLS: ToolDef[] = [
       targetLufs: z.number().min(-30).max(-6).optional(),
       autoRetakes: z.boolean().optional(),
       removeFillers: z.boolean().optional(),
+      keepRepeats: z.boolean().optional(),
       joinFadeMs: z.number().min(1).max(25).optional(),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
       preferredEngine: renderEngine.optional(),
@@ -438,7 +467,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_transcript",
-    description: "Return the word-level transcript and full spoken text for a project (kept output timeline or raw source).",
+    description: "Return timed words and spoken text. Each word keeps its sourceIndex through cuts and time filters. Use that value as index in vibe_fix_transcript.",
     inputSchema: {
       projectId: id,
       scope: z.enum(["kept", "all"]).default("kept").describe("kept maps words onto current output timeline; all returns source words"),
@@ -448,12 +477,17 @@ const CORE_TOOLS: ToolDef[] = [
     annotations: read("Get transcript"),
     handler: async (api, a) => {
       const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
-      let words = project.words ?? [];
+      const duration = a.scope !== "all" && project.cutRanges.length
+        ? project.cutRanges.reduce((sum, r) => sum + (r.kept ? r.duration : 0), 0)
+        : project.sourceDurationSec;
+      if (typeof a.startSec === "number" && a.startSec > duration) throw new Error("startSec is past the end of this transcript.");
+      if (typeof a.endSec === "number" && a.endSec > duration) throw new Error("endSec is past the end of this transcript.");
+      if (typeof a.endSec === "number" && a.endSec <= Number(a.startSec ?? 0)) throw new Error("endSec must be later than startSec.");
+      let words = (project.words ?? []).map((w, sourceIndex) => ({ ...w, sourceIndex }));
       if (a.scope !== "all" && project.cutRanges.length) {
         const kept = project.cutRanges.filter((r) => r.kept);
         words = words.flatMap((w) => {
-          const mid = (w.start + w.end) / 2;
-          const r = kept.find((x) => x.srcStart <= mid && mid < x.srcEnd);
+          const r = keptRangeForWord(kept, w);
           if (!r) return [];
           const shift = r.recStart - r.srcStart;
           return [{ ...w, start: Number(Math.max(r.recStart, w.start + shift).toFixed(3)), end: Number(Math.min(r.recStart + r.duration, w.end + shift).toFixed(3)) }];
@@ -497,22 +531,30 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix misspelled words, proper nouns, or technical terms in the transcript before generating or burning captions. Returns how many words changed; read the result with vibe_get_transcript.",
+    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Use sourceIndex from vibe_get_transcript as index, even for a filtered read. Read again after edits. Find requires replace. An empty string deletes matches. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
-        z.object({
-          index: z.number().int().min(0).optional(),
+        z.strictObject({
+          op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional()
+            .describe("replace (default); delete; insert text before/after index; merge count words; split a token with spaces"),
+          index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
           find: z.string().min(1).optional(),
-          replace: z.string(),
+          replace: z.string().optional().describe("New text. Empty deletes the word; text with spaces splits it into timed words."),
+          replacement: z.string().optional().describe("Alias for replace"),
+          text: z.string().min(1).max(200).optional().describe("Word(s) to insert"),
+          position: z.enum(["before", "after"]).optional(),
+          count: z.number().int().min(1).max(50).optional(),
           startSec: z.number().min(0).optional(),
           endSec: z.number().min(0).optional(),
+        }).refine(e => !e.find || e.replace !== undefined || e.replacement !== undefined, {
+          message: "Find needs replacement text. Use an empty string to delete matches.",
         }),
       ).min(1),
     },
     annotations: write("Fix transcript", true),
     handler: async (api, a) => {
-      const res = await api.request<{ project: ProjectState; changed: number }>(
+      const res = await api.request<{ project: ProjectState; changed: number; applied?: string[]; skipped?: string[] }>(
         "PATCH",
         `/api/projects/${enc(String(a.projectId))}/transcript`,
         { replacements: a.replacements },
@@ -520,10 +562,30 @@ const CORE_TOOLS: ToolDef[] = [
       return {
         projectId: res.project.id,
         changed: res.changed,
+        applied: res.applied ?? [],
+        skipped: res.skipped ?? [],
         wordCount: res.project.words.length,
         next: res.changed
-          ? "Check the words with vibe_get_transcript, then burn or export captions."
+          ? "Check the words with vibe_check_transcript, then burn or export captions."
           : "No words matched. Use vibe_search_transcript or vibe_get_transcript to find the right index or spelling.",
+      };
+    },
+  },
+  {
+    name: "vibe_check_transcript",
+    description: "List transcript problems that would show in captions, with word indexes and a one-line fix each: hidden characters, empty words, two words in one slot, a comma before a capital at a cut, a missing period where a sentence ends at a cut or pause, and words that were hard to hear. Run it before rendering captions.",
+    inputSchema: { projectId: id },
+    annotations: read("Check transcript"),
+    handler: async (api, a) => {
+      const res = await api.request<{ count: number; kinds: Record<string, number>; issues: unknown[]; truncated: boolean }>(
+        "GET",
+        `/api/projects/${enc(String(a.projectId))}/transcript/check`,
+      );
+      return {
+        ...res,
+        next: res.count
+          ? "Apply the fixes with vibe_fix_transcript (all edits in one call), then check again."
+          : "The transcript is ready for captions.",
       };
     },
   },
@@ -545,7 +607,7 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       projectId: id,
       edits: z.array(
-        z.object({
+        z.strictObject({
           rangeId: z.string().min(1),
           kept: z.boolean().optional(),
           srcStart: z.number().min(0).optional(),
@@ -590,9 +652,9 @@ const CORE_TOOLS: ToolDef[] = [
   {
     name: "vibe_apply_cut_feedback",
     description: "Re-render pending cut range / take edits into a new version, optionally resolving review notes with the configured agent.",
-    inputSchema: { projectId: id, noteIds: z.array(z.string()).optional(), prompt: z.string().optional() },
+    inputSchema: { projectId: id, noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs },
     annotations: write("Apply cut feedback"),
-    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/apply-cut-feedback`, compact({ noteIds: a.noteIds, prompt: a.prompt }))),
+    handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/apply-cut-feedback`, compact({ noteIds: a.noteIds, prompt: a.prompt, timeoutMs: a.timeoutMs }))),
   },
   {
     name: "vibe_reset_cuts",
@@ -823,11 +885,11 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Video Ops, Captions & Repurposing
   {
     name: "vibe_reframe_punch_in",
-    description: "Apply an eye-line-anchored punch-in zoom (e.g. 1.12x to hide a jump cut) or reframe to 16:9, 9:16, 1:1, 4:5, or WxH.",
+    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes. Leave zoom out for 1.05x on a close frame and 1.12x on a wide one. A timed punch-in on the current cut starts and ends on a cut or a phrase edge, never mid-phrase. 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face, and 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
     inputSchema: {
       projectId: id,
       aspect: z.string().optional().describe("Target aspect like 9:16, 1:1, 4:5, 16:9, or WxH"),
-      zoom: z.number().min(1.0).max(3.5).default(1.12),
+      zoom: z.number().min(1.0).max(3.5).optional().describe("Leave out to match the frame: 1.05 close, 1.12 wide"),
       startSec: z.number().min(0).optional(),
       endSec: z.number().min(0).optional(),
       anchorX: z.number().min(0).max(1).optional(),
@@ -935,7 +997,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_burn_captions",
-    description: "Burn safe-zone-verified styled captions (clean, bold_pop, minimal, highlight) onto the video from the project transcript or a supplied .srt file.",
+    description: "One-shot burn of styled captions (clean, bold_pop, minimal, highlight) onto a rendered version from the transcript or a supplied .srt file. Vertical video gets one centered line of 1 to 4 words inside the all-apps safe zone. On a locked cut the result is saved as the next version. For captions timed to the spoken sound with music and graphics, use a captions edit on a mix and vibe_render_plan.",
     inputSchema: {
       projectId: id,
       srtPath: z.string().optional(),
@@ -986,7 +1048,7 @@ const CORE_TOOLS: ToolDef[] = [
       durationSec: z.number().min(0.2).max(120).default(3.0),
       alpha: z.boolean().default(true),
       previewOnly: z.boolean().default(false).describe("Capture sample timestamps + DOM layout/overflow/clipping audit + contact strip JPEG without encoding the full video."),
-      checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8).optional().describe("Sample timestamps in seconds when previewOnly is true (defaults to 15%, 50%, 85%)."),
+      checkTimes: z.array(z.number().min(0).max(120)).min(1).max(8, "use at most 8 check times").optional().describe("Up to 8 sample timestamps in seconds when previewOnly is true (defaults to 15%, 50%, 85%)."),
       overSec: z.number().min(0).optional().describe("Project timeline second to composite preview samples over the active video when previewOnly is true."),
       versionId: z.string().optional().describe("Optional project version to composite against when overSec is set."),
     },
@@ -1032,6 +1094,6 @@ const CORE_TOOLS: ToolDef[] = [
   },
 ];
 
-export const TOOLS: ToolDef[] = [...CORE_TOOLS, ...EXTENSION_TOOLS];
+export const TOOLS: ToolDef[] = catalog([...CORE_TOOLS, ...EXTENSION_TOOLS]);
 
 export const TOOL_NAMES = TOOLS.map((t) => t.name);

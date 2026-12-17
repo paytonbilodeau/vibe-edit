@@ -40,8 +40,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filters, log, probe, progress, run,
-                           video_encoder_args, which)
+from engine import qa_checks
+from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log, probe, progress,
+                           run, video_encoder_args, which)
 
 FONT_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
@@ -100,7 +101,12 @@ def canvas_card(scene: dict[str, Any], style: dict[str, Any], w: int, h: int, fp
     chain = [src]
     font = _font()
     tmp = out.parent
-    if "drawtext" in filters():
+    has_text = any(str(scene.get(k) or "").strip() for k in ("text", "subtext"))
+    avail = filters()
+    if has_text and avail and "drawtext" not in avail:
+        # Without drawtext the card would be the background colour only: fail instead of shipping a blank.
+        raise EngineError(filter_message("drawtext", "Graphic cards with text"))
+    if "drawtext" in avail:
         for key, color, size_div, dy in (("text", pal["accent"], 9, -0.04), ("subtext", pal["ink"], 22, 0.07)):
             text = str(scene.get(key) or "").strip()
             if not text:
@@ -221,12 +227,47 @@ try {
         const scrollHeight = Math.max(docEl?.scrollHeight || 0, body?.scrollHeight || 0);
         const clipped = [];
         let visibleArea = 0;
+        // Hidden when the element or any parent is invisible (opacity is not inherited, so walk up).
+        const hidden = (el) => {
+          if (typeof el.checkVisibility === 'function') {
+            try {
+              if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
+            } catch (e) { /* older browser: walk up below */ }
+          }
+          for (let n = el; n && n !== docEl; n = n.parentElement) {
+            const s = getComputedStyle(n);
+            if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity || '1') <= 0.01) return true;
+          }
+          return false;
+        };
+        // The part that parents with overflow hidden, clip, auto or scroll still show. A positioned
+        // element is only clipped by parents at or above its containing block.
+        const holds = (s, fixed) => s.transform !== 'none' || s.filter !== 'none' || s.perspective !== 'none' ||
+          /paint|layout|strict|content/.test(s.contain || '') || (!fixed && s.position !== 'static');
+        const shown = (el, r) => {
+          let left = r.left, top = r.top, right = r.right, bottom = r.bottom;
+          let mode = getComputedStyle(el).position;
+          for (let n = el.parentElement; n && n !== body && n !== docEl; n = n.parentElement) {
+            const s = getComputedStyle(n);
+            const escapes = (mode === 'absolute' && !holds(s, false)) || (mode === 'fixed' && !holds(s, true));
+            if (escapes) continue;
+            mode = s.position;
+            const cx = s.overflowX !== 'visible', cy = s.overflowY !== 'visible';
+            if (!cx && !cy) continue;
+            const p = n.getBoundingClientRect();
+            if (cx) { left = Math.max(left, p.left); right = Math.min(right, p.right); }
+            if (cy) { top = Math.max(top, p.top); bottom = Math.min(bottom, p.bottom); }
+          }
+          return { left, top, right, bottom, width: right - left, height: bottom - top };
+        };
+        let outX = false, outY = false;
         const nodes = document.querySelectorAll('body *');
         for (const el of nodes) {
-          const st = getComputedStyle(el);
-          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.01) continue;
-          const r = el.getBoundingClientRect();
+          if (hidden(el)) continue;
+          const r = shown(el, el.getBoundingClientRect());
           if (r.width <= 0.5 || r.height <= 0.5) continue;
+          if (r.left < -2 || r.right > vw + 2) outX = true;
+          if (r.top < -2 || r.bottom > vh + 2) outY = true;
           const isLeafOrVisual = el.children.length === 0 || el.tagName === 'CANVAS' || el.tagName === 'SVG' || el.tagName === 'IMG' || el.tagName === 'VIDEO';
           if (isLeafOrVisual) {
             const ix = Math.max(0, Math.min(vw, r.right) - Math.max(0, r.left));
@@ -260,8 +301,9 @@ try {
           rootWidth: docEl?.offsetWidth || vw,
           rootHeight: docEl?.offsetHeight || vh,
           scrollWidth, scrollHeight,
-          overflowX: scrollWidth > vw + 2,
-          overflowY: scrollHeight > vh + 2,
+          // Only visible content counts: hidden or masked layers waiting off frame are fine.
+          overflowX: scrollWidth > vw + 2 && outX,
+          overflowY: scrollHeight > vh + 2 && outY,
           clippedElements: clipped,
           brokenImages: brokenImages.slice(0, 8),
           loadedFonts: [...new Set(loadedFonts)].slice(0, 12),
@@ -522,10 +564,10 @@ def external_render(scene: dict[str, Any], engine: str, tmp: Path, fps: float,
     raw = tmp / f"{scene['id']}_{engine}.mp4"
     npx = which("npx")
     if engine == "hyperframes" and scene.get("project"):
-        exe = [which("hyperframes")] if which("hyperframes") else ([npx, "--yes", "hyperframes"] if npx else None)
+        exe = [which("hyperframes")] if which("hyperframes") else ([npx, "--no-install", "hyperframes"] if npx else None)
         cmd = exe and [*exe, "render", str(scene["project"]), "-o", str(raw), "--fps", str(fps), "--quiet"]
     elif engine == "remotion" and scene.get("entry") and scene.get("composition"):
-        exe = [which("remotion")] if which("remotion") else ([npx, "--yes", "remotion"] if npx else None)
+        exe = [which("remotion")] if which("remotion") else ([npx, "--no-install", "remotion"] if npx else None)
         props = tmp / f"{scene['id']}_props.json"
         props.write_text(json.dumps(scene.get("props") or {}))
         cmd = exe and [*exe, "render", str(scene["entry"]), str(scene["composition"]), str(raw), f"--props={props}"]
@@ -786,8 +828,41 @@ def _srt_time(t: float) -> str:
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
+# A word whose midpoint a cut removed still plays when at least this much of it is kept.
+MIN_WORD_OVERLAP_SEC = 0.08
+
+
+def meets_word_overlap(seconds: float, minimum: float) -> bool:
+    """Accept an exact boundary even when subtracting two times rounds down."""
+    return seconds >= minimum - 1e-9
+
+
+def range_for_word(kept: list[dict[str, Any]], w: dict[str, Any], starts: list[float] | None = None,
+                   disjoint: bool | None = None) -> dict[str, Any] | None:
+    """The kept range a source word plays in: the one holding its midpoint, else the one that keeps
+    the most of it if that is at least MIN_WORD_OVERLAP_SEC. One rule for delivery, plan renders,
+    the server and the Studio."""
+    mid = (w["start"] + w["end"]) / 2
+    if disjoint is None:
+        disjoint = all(a["srcEnd"] <= b["srcStart"] for a, b in zip(kept, kept[1:]))
+    if disjoint:
+        starts = starts if starts is not None else [r["srcStart"] for r in kept]
+        i = bisect.bisect_right(starts, mid) - 1
+        r = kept[i] if i >= 0 and mid < kept[i]["srcEnd"] else None
+    else:  # Preserve first-match semantics for imported, overlapping ranges.
+        r = next((r for r in kept if r["srcStart"] <= mid < r["srcEnd"]), None)
+    if r is not None:
+        return r
+    best, best_ov = None, MIN_WORD_OVERLAP_SEC
+    for x in kept:
+        ov = min(w["end"], x["srcEnd"]) - max(w["start"], x["srcStart"])
+        if meets_word_overlap(ov, best_ov):
+            best, best_ov = x, ov
+    return best
+
+
 def output_words(cut: dict[str, Any]) -> list[dict[str, Any]]:
-    """Map source word timings onto the cut's output timeline (kept words only)."""
+    """Map source word timings onto the cut's output timeline (kept words only, see range_for_word)."""
     out = []
     kept = kept_ranges(cut)
     if not kept:
@@ -795,12 +870,7 @@ def output_words(cut: dict[str, Any]) -> list[dict[str, Any]]:
     starts = [r["srcStart"] for r in kept]
     disjoint = all(a["srcEnd"] <= b["srcStart"] for a, b in zip(kept, kept[1:]))
     for w in cut.get("words", []):
-        mid = (w["start"] + w["end"]) / 2
-        if disjoint:
-            i = bisect.bisect_right(starts, mid) - 1
-            r = kept[i] if i >= 0 and mid < kept[i]["srcEnd"] else None
-        else:  # Preserve first-match semantics for imported, overlapping ranges.
-            r = next((r for r in kept if r["srcStart"] <= mid < r["srcEnd"]), None)
+        r = range_for_word(kept, w, starts, disjoint)
         if r is None:
             continue
         shift = r["recStart"] - r["srcStart"]
@@ -889,10 +959,12 @@ def export_edl(cut: dict[str, Any], source: Path, out: Path, name: str = "Vibe E
     return {"outputPath": str(out), "format": "edl", "clips": len(kept)}
 
 
-def export_wav_stem(source: Path, out: Path) -> dict[str, Any]:
+def export_wav_stem(source: Path, out: Path, channels: str | None = None) -> dict[str, Any]:
+    """Keep the source channel layout unless the caller requests a conversion."""
+    override = ["-ac", "2" if channels == "stereo" else "1"] if channels else []
     out.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg(["-i", str(source), "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
-    return {"outputPath": str(out), "format": "wav_stem", "sampleRate": 48000, "channels": 1}
+    ffmpeg(["-i", str(source), "-vn", *override, "-ar", "48000", "-c:a", "pcm_s24le", str(out)])
+    return {"outputPath": str(out), "format": "wav_stem", "sampleRate": 48000, "channels": probe(out)["channels"]}
 
 
 def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, Any]:
@@ -908,12 +980,16 @@ def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, 
         engine = sc.get("engine", "canvas")
         done = False
         if engine == "hyperframes" and sc.get("project") and (which("hyperframes") or which("npx")):
-            exe = [which("hyperframes")] if which("hyperframes") else [which("npx"), "--yes", "hyperframes"]
+            exe = [which("hyperframes")] if which("hyperframes") else [which("npx"), "--no-install", "hyperframes"]
             proc = run([str(c) for c in exe] + ["render", str(sc["project"]), "-o", str(path), "--format", "mov",
                                                  "--prores-profile", "4444", "--fps", str(fps), "--quiet"], check=False)
             done = proc.returncode == 0 and path.exists()
         if not done:
             canvas_card(sc, style, w, h, fps, frames, path, alpha=True)
+        empty = qa_checks.blank_problems(path, expect_audio=False)
+        if empty:
+            raise EngineError(f"Plate {sc['id']} came out fully transparent, so it would show nothing. "
+                              "Check the beat text and run `vibe-edit setup`.")
         plates.append({"id": sc["id"], "path": str(path), "startSec": float(sc["start"]), "frames": frames})
     return {"outputPath": str(out_dir), "format": "prores_alpha_plates", "plates": plates}
 
@@ -930,6 +1006,7 @@ def main() -> None:
     e.add_argument("--source", help="source video (fcpxml, otio, edl, wav_stem)")
     e.add_argument("--scenes", help="scenes.json (cutaways for fcpxml; plates)")
     e.add_argument("--fps", type=float, default=30.0)
+    e.add_argument("--channels", choices=["mono", "stereo"], help="WAV channels (default: keep source layout)")
     e.add_argument("--out", required=True)
 
     hg = sub.add_parser("html-graphic")
@@ -987,7 +1064,7 @@ def main() -> None:
         elif args.format == "wav_stem":
             if not args.source:
                 raise EngineError("--source is required for wav_stem")
-            emit(export_wav_stem(Path(args.source), out))
+            emit(export_wav_stem(Path(args.source), out, args.channels))
         elif cut is None:
             raise EngineError(f"--cut is required for {args.format}")
         elif args.format == "srt":

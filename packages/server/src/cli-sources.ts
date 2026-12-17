@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { JobStatus } from "@vibe-edit/shared";
 import { flag, outJson, positionals, type CliApi, type CliCommand, type CliContext } from "./cli-ext.js";
+import { assertReadable } from "./folder-access.js";
 import { runEngine } from "./engine.js";
 
 const enc = encodeURIComponent;
@@ -276,6 +277,7 @@ export const SOURCES_COMMANDS: Record<string, CliCommand> = {
       const cut = flag(args, "cut");
       const out = flag(args, "out");
       if (!source || !cut || !out) throw new Error(`usage: vibe-edit ${SOURCES_COMMANDS["premiere-xml"].usage}`);
+      await assertReadable(source);
       outJson(await runEngine(ctx.paths, "deliver", ["premiere-xml", "--cut", path.resolve(cut), "--source", path.resolve(source),
         "--out", path.resolve(out), "--name", flag(args, "name", path.parse(source).name)!]));
     },

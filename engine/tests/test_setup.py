@@ -147,6 +147,31 @@ def mac_system(**kw) -> FakeSystem:
 
 
 class MacDetectionTest(unittest.TestCase):
+    def test_saved_media_tools_in_engine_and_encoder_check(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            ff, fp = str(Path(root, "ffmpeg")), str(Path(root, "ffprobe"))
+            Path(ff).touch()
+            Path(fp).touch()
+            Path(root, "toolchain.json").write_text(json.dumps({"ffmpeg": ff, "ffprobe": fp}))
+            sx = mac_system(env={"VIBE_EDIT_APP_DATA": root})
+            st.detect_encoders(sx)
+            self.assertIn([ff, "-hide_banner", "-encoders"], sx.calls)
+            env = {**os.environ, "VIBE_EDIT_APP_DATA": root}
+            env.pop("VIBE_FFMPEG", None)
+            env.pop("VIBE_FFPROBE", None)
+            cmd = [sys.executable, "-c", "from engine.common import FFMPEG, FFPROBE; print(FFMPEG); print(FFPROBE)"]
+            self.assertEqual(subprocess.check_output(cmd, env=env, text=True).splitlines(), [ff, fp])
+            sx.env["VIBE_FFPROBE"] = "custom"
+            self.assertEqual(st._full_ffmpeg(sx, "ffprobe"), "custom")
+            Path(fp).unlink()
+            self.assertEqual(st.media_pins(root), {})
+
+    def test_node_minimum(self) -> None:
+        sx = mac_system()
+        for version, status in (("22.5.9", "outdated"), ("22.6.0", "ok"), ("23.0.0", "ok")):
+            sx.outputs[(sx.which("node"), "--version")] = (0, f"v{version}\n")
+            self.assertEqual(rows(sx)["node"]["status"], status)
+
     def test_full_mac_report(self) -> None:
         sx = mac_system()
         r = rows(sx)
@@ -222,7 +247,7 @@ class WindowsDetectionTest(unittest.TestCase):
                  "color=c=black:s=256x256:r=30:d=0.2", "-frames:v", "3", "-pix_fmt", "nv12", "-c:v", "h264_amf"):
                     (0, ""),
                 ("C:\\Windows\\System32\\nvidia-smi.exe",): (0, "NVIDIA GeForce RTX 4070\n"),
-                ("C:\\node\\node.exe", "--version"): (0, "v20.18.0\n"),
+                ("C:\\node\\node.exe", "--version"): (0, "v22.6.0\n"),
                 ("C:\\node\\npm.cmd", "root", "-g"): (0, "D:\\Home\\ed\\AppData\\Roaming\\npm\\node_modules\n"),
                 ("C:\\node\\node.exe", "-e"): (0, "{}"),
                 (bf + "\\Blender 4.3\\blender.exe", "--version"): (0, "Blender 4.3.2\nbuild date: 2024-12-17\n"),
@@ -277,7 +302,7 @@ class WindowsDetectionTest(unittest.TestCase):
     def test_pip_creates_env_when_engine_is_system_python(self) -> None:
         plan = st.plan_for(self.sx, st.TOOL_BY_ID["faster-whisper"])
         labels = [s["label"] for s in plan["steps"]]
-        self.assertEqual(labels[0], "Create the Vibe Edit Python environment")
+        self.assertEqual(labels[0], "Create the Vibe Edit Python environment on Python 3.12")
         self.assertEqual(plan["steps"][-1]["cmd"][-1], "faster-whisper")
         self.assertTrue(plan["steps"][-1]["cmd"][0].endswith("python-env\\Scripts\\python.exe"))
 
@@ -310,7 +335,8 @@ class LinuxDetectionTest(unittest.TestCase):
         self.assertEqual(r["ffmpeg"]["action"], "repair")
         self.assertEqual(r["ffprobe"]["version"], "6.1.1")
         self.assertEqual(r["node"]["status"], "outdated")
-        self.assertIn("20", r["node"]["detail"])
+        self.assertIn("22.6 or newer", r["node"]["detail"])
+        self.assertIn("Node.js 22 LTS", r["node"]["detail"])
         self.assertEqual((r["imagemagick"]["status"], r["imagemagick"]["version"]), ("ok", "6.9.12-98"))
         self.assertEqual((r["blender"]["status"], r["blender"]["version"]), ("ok", "4.2.3"))
         self.assertEqual(r["cuda"]["status"], "not_applicable")
@@ -448,7 +474,7 @@ class InstallFlowTest(unittest.TestCase):
         self.assertTrue(res["dryRun"])
         ids = [t["toolId"] for t in res["tools"]]
         self.assertEqual(ids, ["ffmpeg", "node", "python-env"])
-        self.assertIn("/opt/homebrew/bin/brew install ffmpeg", res["commandLines"])
+        self.assertIn("/opt/homebrew/bin/brew install ffmpeg-full", res["commandLines"])
 
     def test_linked_env_is_never_cleared(self) -> None:
         sx = mac_system()
@@ -594,3 +620,232 @@ class LiveMachineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FfmpegFilterCheckTest(unittest.TestCase):
+    """Homebrew's slim ffmpeg has no libass/freetype: Setup must say so instead of reporting ready."""
+
+    def test_missing_caption_filters_is_outdated(self) -> None:
+        class Sx:
+            os = "macos"
+            env: dict = {}
+            home = "/h"
+
+            def __init__(self):
+                self._cache = {}
+
+            def which(self, name):
+                return "/opt/homebrew/bin/" + name
+
+            def join(self, *parts):
+                return "/".join(parts)
+
+            def dirname(self, p):
+                return p.rsplit("/", 1)[0]
+
+            def is_file(self, p):
+                return False
+
+            def run(self, cmd, timeout=20.0, env=None, cwd=None):
+                if cmd[-1] == "-version":
+                    return 0, "ffmpeg version 8.0 Copyright"
+                return 0, " ... scale             V->V       Scale the input video size.\n ... crop V->V Crop."
+
+        res = st._detect_ffmpeg(Sx())
+        self.assertEqual(res["status"], "outdated")
+        self.assertIn("ffmpeg-full", res["detail"])
+
+
+FILTERS_FULL = (" ... ass               V->V       Render ASS subtitles.\n"
+                " ... subtitles         V->V       Render text subtitles.\n"
+                " ... drawtext          V->V       Draw text on top of video frames.\n")
+FILTERS_SLIM = " ... scale             V->V       Scale the input video size.\n"
+
+
+class CapturingSystem(FakeSystem):
+    """FakeSystem that records file writes instead of touching the disk."""
+
+    def __init__(self, *a, **kw) -> None:
+        super().__init__(*a, **kw)
+        self.written: dict[str, str] = {}
+
+    def write_text(self, p: str, text: str) -> None:
+        self.written[p] = text
+
+
+def mac_with(**kw) -> CapturingSystem:
+    base = mac_system()
+    sx = CapturingSystem("macos", arch=kw.pop("arch", "arm64"), bins=kw.pop("bins", base.bins),
+                         outputs=kw.pop("outputs", dict(base.outputs)), files=kw.pop("files", []),
+                         dists=kw.pop("dists", {"opencv-python-headless": "4.10.0.84"}), **kw)
+    return sx
+
+
+class ReadinessTest(unittest.TestCase):
+    """Doctor never says ready without a speech model or an FFmpeg that can draw captions and titles."""
+
+    def full_ffmpeg(self, sx: FakeSystem) -> None:
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+
+    def test_speech_model_is_recommended_per_platform(self) -> None:
+        self.assertIn("mlx-whisper", st.recommended_ids(mac_system()))
+        self.assertIn("faster-whisper", st.recommended_ids(mac_system(arch="x86_64")))
+        self.assertIn("faster-whisper", st.recommended_ids(FakeSystem("windows")))
+        self.assertIn("python-env", st.recommended_ids(mac_system(in_venv=True)))
+
+    def test_sound_only_until_a_speech_model_is_in(self) -> None:
+        sx = mac_with()
+        self.full_ffmpeg(sx)
+        report = st.check_report(sx)
+        s = report["summary"]
+        self.assertFalse(s["ready"])
+        self.assertEqual(s["state"], "sound_only")
+        self.assertFalse(s["speechReady"])
+        self.assertEqual(s["nextFix"]["id"], "mlx-whisper")
+        self.assertEqual(s["nextFix"]["command"], "vibe-edit setup mlx-whisper --confirm")
+        self.assertIn("sound only", s["nextFix"]["message"])
+        self.assertIn("mlx-whisper", report["recommended"]["missing"])
+
+        sx2 = mac_with(dists={"mlx-whisper": "0.4.3"})
+        self.full_ffmpeg(sx2)
+        s2 = st.check_report(sx2)["summary"]
+        self.assertTrue(s2["ready"])
+        self.assertEqual(s2["state"], "ready")
+        self.assertIsNone(s2["nextFix"])
+
+    def test_faster_whisper_also_counts_on_apple_silicon(self) -> None:
+        sx = mac_with(dists={"faster-whisper": "1.1.0"})
+        self.full_ffmpeg(sx)
+        report = st.check_report(sx)
+        self.assertTrue(report["summary"]["speechReady"])
+        self.assertNotIn("mlx-whisper", report["recommended"]["missing"])
+
+    def test_ffmpeg_without_caption_filters_is_not_ready(self) -> None:
+        sx = mac_with(dists={"mlx-whisper": "0.4.3"})
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
+        s = st.check_report(sx)["summary"]
+        self.assertFalse(s["ready"])
+        self.assertFalse(s["captionsReady"])
+        self.assertEqual(s["state"], "not_ready")
+        self.assertEqual(s["nextFix"]["id"], "ffmpeg")
+        self.assertIn("captions or titles", s["nextFix"]["message"])
+        self.assertEqual(s["nextFix"]["command"], "vibe-edit setup ffmpeg --confirm")
+
+    def test_ffmpeg_full_is_installed_not_reinstalled(self) -> None:
+        sx = mac_with()
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
+        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], repair=True)
+        self.assertEqual(plan["steps"][0]["cmd"], ["/opt/homebrew/bin/brew", "install", "ffmpeg-full"])
+        sx.dirs["/opt/homebrew/opt/ffmpeg-full"] = []
+        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], repair=True)
+        self.assertEqual(plan["steps"][0]["cmd"], ["/opt/homebrew/bin/brew", "reinstall", "ffmpeg-full"])
+
+    def test_a_full_ffmpeg_elsewhere_is_pinned_not_downloaded(self) -> None:
+        local = "/home-mac/ed/.local/bin/ffmpeg"
+        sx = mac_with(files=[local, "/home-mac/ed/.local/bin/ffprobe", "/opt/homebrew/bin/ffmpeg",
+                             "/opt/homebrew/bin/ffprobe"])
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
+        sx.outputs[(local, "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        row = rows(sx)["ffmpeg"]
+        self.assertEqual(row["status"], "outdated")
+        self.assertIn(local, row["detail"])
+        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], repair=True)
+        self.assertEqual(plan["method"], "pin")
+        self.assertEqual(plan["steps"][0]["cmd"][-2:], ["pin-ffmpeg", local])
+        res = st.pin_toolchain(local, sx)
+        self.assertTrue(res["ok"])
+        target = st.toolchain_path(sx)
+        self.assertTrue(target.endswith("com.vibeeditors.vibeedit/toolchain.json"))
+        data = json.loads(sx.written[target])
+        self.assertEqual((data["ffmpeg"], data["ffprobe"]), (local, "/home-mac/ed/.local/bin/ffprobe"))
+        refused = st.pin_toolchain("/opt/homebrew/bin/ffmpeg", sx)
+        self.assertFalse(refused["ok"])
+        self.assertIn("drawtext", refused["message"])
+
+
+class ManagedEnvTest(unittest.TestCase):
+    """Packages never go into a virtual environment the user activated for another project."""
+
+    def test_active_venv_is_left_alone(self) -> None:
+        sx = mac_system(in_venv=True)
+        py, pre, note = st._pip_target(sx)
+        self.assertTrue(py.endswith("com.vibeeditors.vibeedit/python-env/bin/python3"))
+        self.assertTrue(pre and pre[0]["cmd"][-1].endswith("python-env"))
+        self.assertIn("not touched", note)
+        env = rows(sx)["python-env"]
+        self.assertEqual(env["status"], "missing")
+        self.assertIn("Recommended", env["detail"])
+        self.assertNotIn("Optional", env["detail"])
+        plan = st.plan_for(sx, st.TOOL_BY_ID["faster-whisper"])
+        self.assertFalse(any(s["cmd"][0] == sx.python_exe and "pip" in s["cmd"] for s in plan["steps"]))
+
+    def test_explicit_vibe_edit_python_is_respected(self) -> None:
+        sx = mac_system(in_venv=True, env={"VIBE_EDIT_PYTHON": "/opt/homebrew/bin/python3"})
+        py, pre, note = st._pip_target(sx)
+        self.assertEqual((py, pre), ("/opt/homebrew/bin/python3", []))
+        self.assertIn("VIBE_EDIT_PYTHON", note)
+        self.assertNotIn("python-env", st.recommended_ids(sx))
+
+    def test_environment_prefers_python_312_over_a_newer_default(self) -> None:
+        good = "/opt/homebrew/opt/python@3.12/bin/python3.12"
+        sx = mac_system(python_version="3.15.0", files=[good])
+        base, version, pre = st.base_python(sx)
+        self.assertEqual((base, version, pre), ([good], "3.12", []))
+        step = st.plan_for(sx, st.TOOL_BY_ID["python-env"])["steps"][0]
+        self.assertEqual(step["cmd"][:3], [good, "-m", "venv"])
+        self.assertIn("Python 3.12", step["label"])
+
+    def test_a_venv_python_is_not_used_as_the_base(self) -> None:
+        venv_py = "/home-mac/ed/.venvs/proj/bin/python3.12"
+        sx = mac_system(python_version="3.15.0", bins={**mac_system().bins, "python3.12": venv_py},
+                        files=[venv_py, "/home-mac/ed/.venvs/proj/pyvenv.cfg",
+                               "/opt/homebrew/opt/python@3.11/bin/python3.11"])
+        base, version, _ = st.base_python(sx)
+        self.assertEqual((base, version), (["/opt/homebrew/opt/python@3.11/bin/python3.11"], "3.11"))
+
+    def test_only_a_new_python_installs_312_first(self) -> None:
+        sx = mac_system(python_version="3.15.0")
+        steps = st.plan_for(sx, st.TOOL_BY_ID["python-env"])["steps"]
+        self.assertEqual(steps[0]["cmd"], ["/opt/homebrew/bin/brew", "install", "python@3.12"])
+        self.assertEqual(steps[1]["cmd"][0], "/opt/homebrew/opt/python@3.12/bin/python3.12")
+        env = st._detect_env(mac_system(python_version="3.15.0"), st.TOOL_BY_ID["python-env"], {})
+        self.assertEqual(env["status"], "missing")
+
+    def test_rebuild_recreates_the_environment(self) -> None:
+        sx = mac_system()
+        res = st.install("python-env", sx=sx, rebuild=True)
+        self.assertTrue(res["dryRun"])
+        self.assertIn("--clear", res["commandLines"][0])
+        self.assertTrue(any("Rebuilding removes" in n for n in res["notes"]))
+
+    def test_speech_alias_and_recommended_dry_run_skip_duplicate_env_steps(self) -> None:
+        sx = mac_with(bins={"brew": "/opt/homebrew/bin/brew"})
+        res = st.install("recommended", sx=sx)
+        ids = [t["toolId"] for t in res["tools"]]
+        self.assertEqual(ids, ["ffmpeg", "node", "python-env", "mlx-whisper"])
+        venv_lines = [ln for ln in res["commandLines"] if " -m venv " in ln]
+        self.assertEqual(len(venv_lines), 1, res["commandLines"])
+        self.assertTrue(res["commandLines"][-1].endswith("-m pip install --upgrade mlx-whisper"))
+        self.assertEqual(st.install("speech", sx=sx)["toolId"], "mlx-whisper")
+
+
+class InstallProgressTest(unittest.TestCase):
+    def test_download_lines_become_short_labels(self) -> None:
+        self.assertEqual(st.download_label("  Downloading torch-2.5.1-cp312-none-macosx_11_0_arm64.whl (63.1 MB)"),
+                         "Downloading torch (63.1 MB)")
+        self.assertEqual(st.download_label("Downloading mlx_whisper-0.4.3-py3-none-any.whl (782 kB)"),
+                         "Downloading mlx_whisper (782 kB)")
+        self.assertIsNone(st.download_label("Collecting numpy"))
+
+    def test_recommended_progress_is_one_number(self) -> None:
+        lines: list[str] = []
+        orig = st.progress
+        st.progress = lambda pct, label: lines.append(f"{pct:.0f} {label}")  # type: ignore[assignment]
+        try:
+            st._SCALE.update(start=50.0, span=25.0)
+            st._progress(0, "a")
+            st._progress(100, "b")
+        finally:
+            st._SCALE.update(start=0.0, span=100.0)
+            st.progress = orig  # type: ignore[assignment]
+        self.assertEqual(lines, ["50 a", "75 b"])

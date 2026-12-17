@@ -1,14 +1,21 @@
-import { promises as fs } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type { ToolCategory } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
+import type { LauncherResult } from "./launcher.js";
 import type { Paths } from "./paths.js";
 import { managedPython } from "./python-env.js";
-import { listClients, setupPrompt, type ClientStatus } from "./setup-clients.js";
+import {
+  connectClients, detectedSkillTargets, installClientSkills, launcherStatus, launcherChange, listClients, setupPrompt,
+  type ClientEnv, type ClientStatus, type ConnectManyResult, type LauncherStatus, type SkillsInstallResult,
+} from "./setup-clients.js";
+import { checkCancelled, SetupCancelled, skillNames, type SkillSet } from "./skills-install.js";
+import { pinMediaTools, readToolchain, toolchainPath } from "./toolchain.js";
 import * as W from "./workflows.js";
 
-/** Setup workflows: the doctor report, tool installs, starters and their test plates. */
+/** Setup workflows: the doctor report, tool installs, the one-command setup, starters and their test plates. */
 
 export const STARTER_TEMPLATES = ["html", "threejs", "blender", "hyperframes", "remotion"] as const;
 export type StarterTemplate = (typeof STARTER_TEMPLATES)[number];
@@ -41,6 +48,22 @@ export interface SetupToolRow {
   [key: string]: unknown;
 }
 
+/** Readiness from the engine: ready only with a capable FFmpeg and a speech model. */
+export interface SetupSummary {
+  ready: boolean;
+  state?: "ready" | "sound_only" | "not_ready";
+  requiredMissing?: string[];
+  speechReady?: boolean;
+  speechModel?: string;
+  captionsReady?: boolean;
+  nextFix?: { id: string; message: string; command?: string; url?: string } | null;
+  setupCommand?: string;
+  ok?: number;
+  missing?: number;
+  needsAttention?: string[] | number;
+  [key: string]: unknown;
+}
+
 export interface SetupReport {
   platform: Record<string, unknown>;
   tools: SetupToolRow[];
@@ -49,42 +72,102 @@ export interface SetupReport {
   encoders: unknown[];
   folders: Record<string, unknown>;
   recommended: { ids: string[]; missing: string[] };
-  summary: Record<string, unknown>;
+  summary: SetupSummary;
   aiPrompts: Record<string, string>;
   computeTips: typeof COMPUTE_TIPS;
   clients: ClientStatus[];
+  launcher: LauncherStatus;
+  /** One command that fixes every broken AI client entry, when any needs it. */
+  repair: string | null;
+  toolchain?: Record<string, unknown>;
   setupPrompt: string;
   python: string;
+  /** The engine Python did not start and the report ran on another one. */
+  warning?: string;
   error?: string;
 }
 
-type EngineReport = Omit<SetupReport, "categories" | "computeTips" | "clients" | "setupPrompt" | "python" | "groups"> & {
+type EngineReport = Omit<SetupReport, "categories" | "computeTips" | "clients" | "setupPrompt" | "python" | "groups" | "launcher" | "repair"> & {
   groups: ToolCategory[];
 };
 
+const SYSTEM_PYTHON = process.platform === "win32" ? "python" : "python3";
+const REBUILD_ENV = "vibe-edit setup python-env --confirm --rebuild";
+
+/** True when this interpreter starts and is Python 3.10 or newer. */
+export function pythonWorks(python: string, timeoutMs = 8000): boolean {
+  if (path.isAbsolute(python) && !existsSync(python)) return false;
+  const r = spawnSync(python, ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 3)"], { timeout: timeoutMs, stdio: "ignore" });
+  return r.status === 0;
+}
+
+/**
+ * The interpreter to run the engine with: the configured one when it starts, otherwise the system Python.
+ * A managed environment breaks when the Python it was built from is removed (a Homebrew upgrade, for example);
+ * the system Python can still run the doctor and rebuild it.
+ */
+export function enginePaths(paths: Paths, opts: { probe?: boolean } = {}): { paths: Paths; fellBack: boolean } {
+  // Cheap check first: a managed environment whose base Python was removed leaves a dangling link.
+  const missing = path.isAbsolute(paths.python) && !existsSync(paths.python);
+  if (!missing && !opts.probe) return { paths, fellBack: false };
+  if (!missing && pythonWorks(paths.python)) return { paths, fellBack: false };
+  if (paths.python !== SYSTEM_PYTHON && pythonWorks(SYSTEM_PYTHON)) return { paths: { ...paths, python: SYSTEM_PYTHON }, fellBack: true };
+  return { paths, fellBack: false };
+}
+
+function pythonFix(paths: Paths, msg: string): string {
+  const managed = managedPython() === paths.python || /python-env/.test(paths.python);
+  if (managed) {
+    return `The Vibe Edit Python environment at ${paths.python} did not start (${msg}). Rebuild it: ${REBUILD_ENV}`;
+  }
+  if (process.env.VIBE_EDIT_PYTHON) {
+    return `VIBE_EDIT_PYTHON points at ${paths.python}, which did not start (${msg}). Point it at a working Python 3.11 or 3.12, or unset it and run: vibe-edit setup`;
+  }
+  return `Python did not start (${paths.python}: ${msg}). Install Python 3.12 from https://www.python.org/downloads/, then run: vibe-edit setup`;
+}
+
 export async function setupReport(paths: Paths): Promise<SetupReport> {
-  const clients = await listClients(paths);
-  const extra = { computeTips: COMPUTE_TIPS, clients, setupPrompt: setupPrompt(paths), python: paths.python };
+  const [clients, launcher] = await Promise.all([listClients(paths), launcherStatus(paths)]);
+  const stale = clients.filter((c) => c.stale);
+  const extra = {
+    computeTips: COMPUTE_TIPS, clients, launcher, setupPrompt: setupPrompt(paths), python: paths.python,
+    repair: stale.length ? "vibe-edit setup-mcp --repair" : null,
+  };
+  const run = async (p: Paths) => {
+    const r = await runEngine<EngineReport>(p, "setup_tools", ["check"]);
+    return { ...r, categories: r.groups, ...extra, python: p.python };
+  };
   try {
-    const r = await runEngine<EngineReport>(paths, "setup_tools", ["check"]);
-    return { ...r, categories: r.groups, ...extra };
+    return await run(paths);
   } catch (err) {
-    // Python itself is missing or broken: the engine cannot report, so say exactly that.
-    const msg = (err as Error).message;
+    const msg = ((err as Error).message.split("\n").pop() ?? "").slice(0, 300);
+    const fallback = enginePaths(paths, { probe: true });
+    if (fallback.fellBack) {
+      try {
+        return { ...(await run(fallback.paths)), warning: pythonFix(paths, msg) };
+      } catch {
+        /* report the original failure below */
+      }
+    }
+    const fix = pythonFix(paths, msg);
     return {
       platform: { os: process.platform, arch: process.arch },
       tools: [], groups: [], categories: [], encoders: [], folders: {},
-      recommended: { ids: ["python3"], missing: ["python3"] },
-      summary: { ready: false, requiredMissing: ["python3"], ok: 0, missing: 1, needsAttention: 1 },
+      recommended: { ids: ["python-env"], missing: ["python-env"] },
+      summary: {
+        ready: false, state: "not_ready", requiredMissing: ["python-env"], ok: 0, missing: 1, needsAttention: ["python-env"],
+        nextFix: { id: "python-env", message: fix, command: managedPython() === paths.python ? REBUILD_ENV : "vibe-edit setup" },
+        setupCommand: "vibe-edit setup",
+      },
       aiPrompts: {},
       ...extra,
-      error: `Could not run the engine with ${paths.python}: ${msg}. Install Python 3.10 or newer from https://www.python.org/downloads/ and run the doctor again.`,
+      error: fix,
     };
   }
 }
 
 export async function checkTool(paths: Paths, toolId: string): Promise<SetupToolRow> {
-  return runEngine<SetupToolRow>(paths, "setup_tools", ["check", "--tool", toolId]);
+  return runEngine<SetupToolRow>(enginePaths(paths).paths, "setup_tools", ["check", "--tool", toolId]);
 }
 
 export interface InstallResult {
@@ -101,15 +184,38 @@ export interface InstallResult {
   [key: string]: unknown;
 }
 
+const installArgs = (toolId: string, method: string, confirm: boolean, rebuild = false) =>
+  ["install", toolId, "--method", method, ...(confirm ? ["--confirm"] : []), ...(rebuild ? ["--rebuild"] : [])];
+
 /** Dry run: the exact commands that would run on this computer. Nothing is installed. */
-export async function installPlan(paths: Paths, toolId: string, method = "auto"): Promise<InstallResult> {
-  return runEngine<InstallResult>(paths, "setup_tools", ["install", toolId, "--method", method]);
+export async function installPlan(paths: Paths, toolId: string, method = "auto", rebuild = false): Promise<InstallResult> {
+  return runEngine<InstallResult>(enginePaths(paths).paths, "setup_tools", installArgs(toolId, method, false, rebuild));
+}
+
+/**
+ * After an install: point this process at the managed environment and the verified FFmpeg, so the next job uses
+ * them without a restart. Returns what changed.
+ */
+export function adoptInstalled(paths: Paths, toolId: string): string[] {
+  const notes: string[] = [];
+  if (!process.env.VIBE_EDIT_PYTHON && ["python-env", "recommended", "setup"].includes(toolId)) {
+    const py = managedPython();
+    if (py && py !== paths.python) {
+      paths.python = py;
+      notes.push(`Engine now uses ${py}`);
+    }
+  }
+  if (["ffmpeg", "ffprobe", "recommended", "setup"].includes(toolId)) {
+    const pinned = pinMediaTools(process.env, { afterInstall: true });
+    if (pinned.ffmpeg) notes.push(`FFmpeg now ${pinned.ffmpeg}`);
+  }
+  return notes;
 }
 
 /** Confirmed install as a job: streams installer output, verifies afterwards. */
-export async function installTool(paths: Paths, toolId: string, method: string, job: JobContext): Promise<void> {
+export async function installTool(paths: Paths, toolId: string, method: string, job: JobContext, rebuild = false): Promise<void> {
   job.progress(2, `Preparing ${toolId}`);
-  const res = await runEngine<InstallResult>(paths, "setup_tools", ["install", toolId, "--confirm", "--method", method],
+  const res = await runEngine<InstallResult>(enginePaths(paths).paths, "setup_tools", installArgs(toolId, method, true, rebuild),
     W.engineLogger(job, 0, 100), {}, job.signal);
   job.job.result = res;
   if (res.needsUser && res.userCommand) {
@@ -117,20 +223,221 @@ export async function installTool(paths: Paths, toolId: string, method: string, 
     throw new Error(`${res.message} Run this in a terminal, then press Verify:\n${res.userCommand}`);
   }
   if (!res.ok) throw new Error(res.message);
-  // A freshly made managed environment becomes the engine's interpreter (unless one is pinned).
-  if (!process.env.VIBE_EDIT_PYTHON && (toolId === "python-env" || toolId === "recommended")) {
-    const py = managedPython();
-    if (py && py !== paths.python) {
-      paths.python = py;
-      // The engine verified itself from the old interpreter; the switch above makes a restart unnecessary.
-      res.message = "Installed. Vibe Edit now runs the engine in this environment.";
-      job.job.result = res;
-      job.log(`Engine now uses ${py}`);
-    }
+  const notes = adoptInstalled(paths, toolId);
+  if (notes.some((n) => n.startsWith("Engine now uses"))) {
+    // The engine verified itself from the old interpreter; the switch above makes a restart unnecessary.
+    res.message = "Installed. Vibe Edit now runs the engine in this environment.";
+    job.job.result = res;
   }
+  for (const n of notes) job.log(n);
   job.log(res.message);
   job.progress(100, "Installed and verified");
 }
+
+// ------------------------------------------------------------------------------ one-command setup
+
+export interface FullSetupOptions {
+  /** Install the free core set (default true). */
+  installs?: boolean;
+  /** Connect every AI app found here (default true). */
+  clients?: boolean;
+  /** Install skills (default true) and which set. */
+  skills?: boolean;
+  skillSet?: SkillSet;
+  /** Run a first cut on the bundled sample (default true). */
+  sample?: boolean;
+  rebuild?: boolean;
+  method?: string;
+  /** Client lookup overrides (a sandboxed home or platform); the real environment by default. */
+  env?: Partial<ClientEnv>;
+}
+
+export interface FullSetupPlan {
+  installs: InstallResult;
+  clients: Array<{ id: string; name: string; configPath: string; current: boolean }>;
+  skills: { set: SkillSet; names: string[]; dirs: string[] };
+  sample: boolean;
+  launcher: string;
+}
+
+/** What `vibe-edit setup` would do. Changes nothing. */
+export async function fullSetupPlan(paths: Paths, opts: FullSetupOptions = {}): Promise<FullSetupPlan> {
+  const set = opts.skillSet ?? "core";
+  const [installs, clients, dirs, names, launcher] = await Promise.all([
+    opts.installs === false
+      ? Promise.resolve({ ok: true, toolId: "recommended", dryRun: true, message: "Skipped." } as InstallResult)
+      : installPlan(paths, "recommended", opts.method ?? "auto", opts.rebuild),
+    listClients(paths),
+    detectedSkillTargets(paths),
+    skillNames(paths, set),
+    launcherStatus(paths),
+  ]);
+  return {
+    installs,
+    clients: opts.clients === false ? [] : clients.filter((c) => c.detected).map((c) => ({ id: c.id, name: c.name, configPath: c.configPath, current: c.current })),
+    skills: { set, names: opts.skills === false ? [] : names, dirs: opts.skills === false ? [] : dirs.map((d) => d.dir) },
+    sample: opts.sample !== false,
+    launcher: launcher.path,
+  };
+}
+
+export interface SampleCheck {
+  ok: boolean;
+  outputPath?: string;
+  transcriber?: string;
+  inputSec?: number;
+  outputSec?: number;
+  cuts?: number;
+  message: string;
+}
+
+/** Dry run on the bundled sample: a real first cut into <home>/samples/setup-check. Proves FFmpeg, Python and speech. */
+export async function sampleCheck(paths: Paths, onLine?: (line: string, p?: { pct: number; label: string }) => void, signal?: AbortSignal): Promise<SampleCheck> {
+  const src = path.join(paths.repoRoot, "assets", "field-notes.mp4");
+  if (!existsSync(src)) return { ok: false, message: `The sample video is missing (${src}). Reinstall Vibe Edit.` };
+  const out = path.join(paths.home, "samples", "setup-check");
+  await fs.mkdir(out, { recursive: true });
+  try {
+    const res = await runEngine<{ outputPath: string; outputDurationSec: number; source?: { durationSec?: number }; transcriber?: string; cutRanges?: Array<{ kept: boolean }> }>(
+      paths, "cut_engine", ["cut", src, "--level", "balanced", "--out", out], onLine, {}, signal);
+    const cuts = res.cutRanges?.filter((r) => !r.kept).length ?? 0;
+    const speech = Boolean(res.transcriber && res.transcriber !== "acoustic");
+    return {
+      ok: true, outputPath: res.outputPath, transcriber: res.transcriber, inputSec: res.source?.durationSec, outputSec: res.outputDurationSec, cuts,
+      message: `Sample cut ready: ${res.outputPath} (${res.outputDurationSec.toFixed(1)} s, ${cuts} cut${cuts === 1 ? "" : "s"}, transcriber ${res.transcriber ?? "unknown"}).${speech ? "" : " No speech model ran, so this cut used sound only."}`,
+    };
+  } catch (err) {
+    return { ok: false, message: `The sample cut failed: ${((err as Error).message.split("\n").pop() ?? "").slice(0, 300)}. Run vibe-edit doctor for the fix.` };
+  }
+}
+
+export interface FullSetupResult {
+  /** True only when the engine is ready and every client, skill folder and the sample worked. */
+  ok: boolean;
+  /** The doctor's verdict on the editing engine alone. */
+  engineReady: boolean;
+  installs: InstallResult | null;
+  adopted: string[];
+  launcher: LauncherResult | null;
+  connect: ConnectManyResult | null;
+  skills: SkillsInstallResult | null;
+  sample: SampleCheck | null;
+  summary: SetupSummary;
+  message: string;
+}
+
+export interface SetupReporter {
+  progress(pct: number, label: string): void;
+  log(line: string): void;
+}
+
+/**
+ * The whole setup, confirmed: free core installs, then every AI app found here, then skills, then a first cut on
+ * the sample, then the doctor. Each part reports through one progress number from 0 to 100. A cancel stops before
+ * the next part, file or skill and throws SetupCancelled naming the changes that finished.
+ */
+export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: SetupReporter, signal?: AbortSignal): Promise<FullSetupResult> {
+  const out: FullSetupResult = {
+    ok: true, engineReady: false, installs: null, adopted: [], launcher: null, connect: null, skills: null, sample: null, summary: { ready: false }, message: "",
+  };
+  const completed: string[] = [];
+  const stop = () => checkCancelled(signal, completed);
+  const failures: string[] = [];
+  const span = (from: number, to: number) => (line: string, p?: { pct: number; label: string }) => {
+    if (p) rep.progress(Math.round(from + ((to - from) * p.pct) / 100), p.label);
+    else rep.log(line);
+  };
+  if (opts.installs !== false) {
+    rep.progress(1, "Checking tools");
+    out.installs = await runEngine<InstallResult>(enginePaths(paths).paths, "setup_tools",
+      installArgs("recommended", opts.method ?? "auto", true, opts.rebuild), span(1, 70), {}, signal);
+    out.adopted = adoptInstalled(paths, "setup");
+    for (const n of out.adopted) rep.log(n);
+    completed.push("the free core installs");
+    if (!out.installs.ok) {
+      out.ok = false;
+      if (out.installs.needsUser && out.installs.userCommand) for (const l of out.installs.userCommand.split("\n")) rep.log(`RUN YOURSELF ${l}`);
+    }
+  }
+  const part = async <T>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (err) {
+      if (err instanceof SetupCancelled) throw new SetupCancelled([...completed, ...err.completed]);
+      throw err;
+    }
+  };
+  if (opts.clients !== false) {
+    rep.progress(72, "Connecting AI apps");
+    stop();
+    const conn = await part(() => connectClients("detected", paths, { skills: false, env: opts.env, signal }));
+    if ("results" in conn) {
+      out.connect = conn;
+      out.launcher = conn.launcher ?? null;
+      completed.push(...launcherChange(conn.launcher));
+      for (const r of Object.values(conn.results)) {
+        if (!r.ok) failures.push(`${r.name ?? r.client} was not connected: ${r.message}`);
+        else if (r.changed) completed.push(`${r.name ?? r.client}: ${r.configPath}`);
+      }
+    }
+  }
+  if (opts.skills !== false) {
+    rep.progress(80, "Installing skills");
+    stop();
+    out.skills = await part(() => installClientSkills(paths, { target: "detected", set: opts.skillSet ?? "core", env: opts.env, signal }));
+    if (!out.skills.ok) failures.push(`Skills: ${out.skills.message}`);
+    else completed.push(`skills in ${out.skills.paths.join(", ")}`);
+  }
+  if (opts.sample !== false && out.ok) {
+    rep.progress(84, "First cut on the sample");
+    stop();
+    out.sample = await sampleCheck(paths, span(84, 97), signal);
+    stop();
+    if (!out.sample.ok) out.ok = false;
+  }
+  stop();
+  rep.progress(98, "Checking the result");
+  const report = await setupReport(paths);
+  out.summary = report.summary;
+  out.engineReady = Boolean(report.summary.ready);
+  if (!report.summary.ready || failures.length) out.ok = false;
+  const fixLater = failures.length ? ` ${failures.join(" ")} Fix it, then run vibe-edit setup-mcp.` : "";
+  out.message = report.summary.ready
+    ? failures.length
+      ? `The editing engine is ready, but setup did not finish for every AI app.${fixLater}`
+      : "Vibe Edit is ready. Open your AI app and ask it to edit a video."
+    : `${report.summary.nextFix?.message
+      ? `Not ready yet: ${report.summary.nextFix.message}${report.summary.nextFix.command ? ` Fix: ${report.summary.nextFix.command}` : ""}`
+      : out.installs?.message ?? "Setup finished with problems. Run vibe-edit doctor."}${fixLater}`;
+  rep.progress(100, out.ok ? "Ready" : "Finished with a fix to do");
+  return out;
+}
+
+/** The one-command setup as a background job, for the app and MCP. */
+export async function fullSetupJob(paths: Paths, opts: FullSetupOptions, job: JobContext): Promise<void> {
+  let res: FullSetupResult;
+  try {
+    res = await runFullSetup(paths, opts, { progress: (p, l) => job.progress(p, l), log: (l) => job.log(l) }, job.signal);
+  } catch (err) {
+    if (err instanceof SetupCancelled) {
+      // The job log is closed once the job is cancelled, so the report goes straight into the job.
+      job.job.result = { ok: false, cancelled: true, completed: err.completed, message: err.message };
+      job.job.logs.push(err.message);
+    }
+    throw err;
+  }
+  job.job.result = res;
+  job.log(res.message);
+  if (res.installs && !res.installs.ok) throw new Error(res.installs.message);
+}
+
+/** Where the pinned toolchain lives and what it holds, for the doctor. */
+export function toolchainInfo(): { file: string; ffmpeg?: string; ffprobe?: string } {
+  const tc = readToolchain();
+  return { file: toolchainPath(), ...(tc?.ffmpeg ? { ffmpeg: tc.ffmpeg } : {}), ...(tc?.ffprobe ? { ffprobe: tc.ffprobe } : {}) };
+}
+
+// ------------------------------------------------------------------------------------- starters
 
 export async function scaffoldStarter(paths: Paths, template: StarterTemplate, outDir?: string): Promise<Record<string, unknown>> {
   return (await W.scaffoldTool(paths, template, outDir)) as Record<string, unknown>;

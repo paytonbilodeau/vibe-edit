@@ -1,19 +1,22 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import path from "node:path";
 import { createApp, createContext, VERSION } from "./app.js";
+import { checkTimes } from "./time-input.js";
+import { probeMedia } from "./media.js";
+import { validateFlags } from "./cli-flags.js";
 import { runEngine } from "./engine.js";
 import { resolvePaths } from "./paths.js";
-import { startServer } from "./server.js";
 import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
 import { createCliApi } from "./connect.js";
-import { legacyHomeHint } from "./migrate.js";
+import { statSync } from "node:fs";
 
 const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + MCP tools)
 
 Usage
   vibe-edit [serve] [--port 4173] [--host 127.0.0.1] [--no-open]   start Studio and open the browser
   vibe-edit mcp                                                      MCP server on stdio (for Claude, Codex, Antigravity, Cursor, Grok...)
+  vibe-edit export <projectId> [--preset review|phone] [--source active|plan]
+                                                                     save MP4, mono review copy or phone copy under 30 MB
   vibe-edit tools [--json]                                           list every MCP tool callable via CLI
   vibe-edit tool <name> ['{"projectId":"..."}']                      call any MCP tool directly from the CLI
 
@@ -23,7 +26,7 @@ Setup, Creative Stack & AI Wiring
   unless you add --confirm.
 
 Direct Engine Commands (all support --json)
-  vibe-edit cut <file> [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--fade-ms 5]
+  vibe-edit cut <file> [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--keep-repeats] [--fade-ms 5]
   vibe-edit audit <file> --ranges <cut_result.json>
   vibe-edit check-repeats --ranges <cut_result.json>
   vibe-edit master <file> [--mic no_mic|wireless|dynamic|shotgun|podcast|broadcast|off] [--target -16] [--declick] [--dereverb] [--out file]
@@ -37,7 +40,7 @@ Direct Engine Commands (all support --json)
   vibe-edit loudness <file>
   vibe-edit contact-sheet <file> --out <sheet.jpg> [--mode uniform|scene|activity] [--count 9] [--columns 3]
   vibe-edit frame <file> --at <sec> --out <frame.jpg> [--crop l,t,r,b]
-  vibe-edit punch-in <file> --out <file> [--aspect 9:16] [--zoom 1.12] [--start s] [--end s]
+  vibe-edit punch-in <file> --out <file> [--aspect 9:16] [--zoom 1.05|1.12] [--start s] [--end s]
   vibe-edit pip <main> <overlay> --out <file> [--layout corner_br|split_lr|...] [--scale 0.28]
   vibe-edit transition <clipA> <clipB> --out <file> [--kind dissolve|dip|slide|push|wipe|whip|blur|zoom] [--duration 0.45]
   vibe-edit speed-ramp <file> --start <sec> --end <sec> [--speed 4] --out <file>
@@ -71,12 +74,6 @@ function positionals(args: string[], valueFlags: string[]): string[] {
   return out;
 }
 
-function openBrowser(url: string): void {
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
-  const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-  spawn(cmd, args, { stdio: "ignore", detached: true }).on("error", () => undefined).unref();
-}
-
 const progressLine = (line: string, p?: { pct: number; label: string }) =>
   process.stderr.write(p ? `  ${String(p.pct).padStart(3)}%  ${p.label}\n` : `  ${line}\n`);
 
@@ -85,7 +82,10 @@ function outJson(data: unknown): void {
 }
 
 async function main(argv: string[]): Promise<void> {
+  // Flags alone (`vibe-edit --port 4300`) mean serve: one command, which also attaches to a running Studio.
+  if (argv[0]?.startsWith("--") && !["--version", "--help"].includes(argv[0])) argv = ["serve", ...argv];
   const [cmd = "serve", ...rest] = argv;
+  await validateFlags(cmd, rest);
   const asJson = rest.includes("--json");
   const paths = resolvePaths();
   const logger = asJson ? undefined : progressLine;
@@ -118,6 +118,13 @@ async function main(argv: string[]): Promise<void> {
       }
       return;
     }
+    case "export": {
+      const [projectId] = positionals(rest, ["preset", "source"]);
+      if (!projectId) throw new Error("usage: vibe-edit export <projectId> [--preset review|phone] [--source active|plan]");
+      const preset = flag(rest, "preset");
+      const source = flag(rest, "source");
+      return main(["tool", "vibe_export_deliverable", JSON.stringify({ projectId, preset, source, format: "mp4" })]);
+    }
     case "tool": {
       const toolName = rest[0];
       if (!toolName) throw new Error("usage: vibe-edit tool <tool_name> ['{\"key\":\"val\"}']");
@@ -142,7 +149,7 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "cut": {
-      const [file] = positionals(rest, ["level", "out", "markers", "fade-ms", "line-offset"]);
+      const [file] = positionals(rest, ["level", "out", "markers", "fade-ms", "line-offset", "retakes", "fillers"]);
       if (!file) throw new Error("usage: vibe-edit cut <file> [--level balanced] [--out dir]");
       const out = flag(rest, "out", path.join(path.dirname(path.resolve(file)), `${path.parse(file).name}-vibe-cut`))!;
       const args = ["cut", path.resolve(file), "--level", flag(rest, "level", "balanced")!, "--out", path.resolve(out)];
@@ -151,6 +158,11 @@ async function main(argv: string[]): Promise<void> {
       if (rest.includes("--no-auto-retakes")) args.push("--no-auto-retakes");
       if (rest.includes("--remove-fillers")) args.push("--remove-fillers");
       if (rest.includes("--keep-fillers")) args.push("--keep-fillers");
+      if (rest.includes("--keep-repeats")) args.push("--keep-repeats");
+      for (const name of ["retakes", "fillers"]) {
+        const v = flag(rest, name);
+        if (v) args.push(`--${name}`, v);
+      }
       if (rest.includes("--no-render")) args.push("--no-render");
       const fadeMs = flag(rest, "fade-ms");
       if (fadeMs) args.push("--fade-ms", fadeMs);
@@ -297,6 +309,12 @@ async function main(argv: string[]): Promise<void> {
       const at = flag(rest, "at");
       const out = flag(rest, "out");
       if (!file || !at || !out) throw new Error("usage: vibe-edit frame <file> --at <sec> --out <frame.jpg>");
+      const source = statSync(file, { bigint: true });
+      const dest = statSync(out, { bigint: true, throwIfNoEntry: false });
+      if (dest && source.dev === dest.dev && source.ino === dest.ino) {
+        throw new Error("Choose a different file for the frame. The output points to the recording.");
+      }
+      checkTimes({ atSec: Number(at) }, (await probeMedia(file)).durationSec);
       const args = ["frame", path.resolve(file), "--at", at, "--out", path.resolve(out)];
       if (flag(rest, "crop")) args.push("--crop", flag(rest, "crop")!);
       if (flag(rest, "max-width")) args.push("--max-width", flag(rest, "max-width")!);
@@ -433,21 +451,8 @@ async function main(argv: string[]): Promise<void> {
         await ext.run(rest, { paths, logger, asJson, api: () => createCliApi(paths) });
         return;
       }
-      const args = cmd === "serve" ? rest : argv;
-      if (cmd !== "serve" && !cmd.startsWith("--")) {
-        console.error(`Unknown command: ${cmd}\n\n${HELP}`);
-        process.exitCode = 2;
-        return;
-      }
-      const server = await startServer({ port: Number(flag(args, "port", process.env.PORT ?? "4173")), host: flag(args, "host", "127.0.0.1"), paths });
-      console.log(`Vibe Edit Studio: ${server.url}`);
-      console.log(`Library:          ${paths.home}`);
-      const hint = await legacyHomeHint(paths.home);
-      if (hint) console.log(hint);
-      if (!args.includes("--no-open")) openBrowser(server.url);
-      const stop = () => server.close().then(() => process.exit(0));
-      process.on("SIGINT", stop);
-      process.on("SIGTERM", stop);
+      console.error(`Unknown command: ${cmd}\n\n${HELP}`);
+      process.exitCode = 2;
     }
   }
 }

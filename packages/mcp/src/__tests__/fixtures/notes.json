@@ -1,0 +1,14 @@
+{
+  "format": "vibe-note", "version": 1,
+  "media": { "kind": "video", "name": "old.mp4", "durationSec": 4 },
+  "compare": { "kind": "video", "name": "other.mp4", "durationSec": 10 },
+  "notes": [
+    { "id": "a", "category": "cut", "text": "Trim here", "atSec": 2, "endSec": 3, "markedAtSec": 2.5,
+      "quote": "start here", "rule": { "text": "Trim dead air." },
+      "marks": [{ "tool": "pin", "points": [{ "x": -1, "y": 0.5 }] }],
+      "frameImage": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=" },
+    { "id": "b", "category": "audio", "text": "Fade down", "sourceCut": "other.mp4", "atSec": 6, "markedAtSec": 7 },
+    { "id": "c", "category": "caption", "text": "Shorten", "atSec": 900 },
+    { "id": "d", "category": "pacing", "text": "Resolved", "atSec": 3, "resolved": true }
+  ]
+}

@@ -27,9 +27,9 @@ const KINDS = ["zoom", "overlay", "graphic", "captions", "title", "transition", 
 const PARAMS_HELP = [
   "Params by kind.",
   "zoom: scale, or from and to, rampSec, anchor {x,y} 0-1, panTo {x,y}, face true to aim at the detected face, easing, keyframes [{at, scale, x, y, ease}] (at = seconds from the edit start).",
-  "overlay (B-roll): path, mode full|pip, position corner_br|corner_bl|corner_tr|corner_tl|center|left|right|custom, x, y, scale, margin, radius, fit cover|contain, inSec, audio mute|mix|replace, gainDb, fadeSec, durationSec.",
+  "overlay (B-roll): path, mode full|pip, position corner_br|corner_bl|corner_tr|corner_tl|center|left|right|custom, x, y, scale, margin, radius, fit cover|contain, inSec, audio mute|mix|replace, gainDb, fadeSec, durationSec, speakerInset true or {position corner_br|corner_bl|corner_tr|corner_tl, scale 0.1-0.6 (default 0.3), margin, radius} to keep the whole speaker frame in a rounded corner inset over full-frame B-roll (inside the safe zone; vertical defaults to top right).",
   "graphic (alpha plate): path of a plate from vibe_render_html_graphic, vibe_render_blender_scene or vibe_render_motion, or htmlPath, or text with subtext; placement as overlay.",
-  "captions: font, size, weight regular|bold, color, highlightColor, outlineColor, outline, box, boxColor, position bottom|middle|top, maxChars, maxLines, highlightWords, uppercase, platform youtube|shorts|tiktok|reels|generic.",
+  "captions: font, size, weight regular|bold, color, highlightColor, outlineColor, outline, blur, box, boxColor, position bottom|middle|top, maxChars, maxLines, maxWords (portrait 4), highlightWords, uppercase, offsetSec (delay highlights), snapOnsets (start words on their sound, default on), holdSec, offsetX (-0.3 to 0.3, 0 centered), sideMargin, platform all|youtube|shorts|tiktok|reels|generic (vertical default all).",
   "title: text, subtext, style lower_third|card, position left|center|right, color, accent, bg, fontSize, durationSec.",
   "transition (at a cut join near srcStart): type dissolve|dip_black|dip_white|push|slide|wipe|zoom|whip, durationSec, direction left|right|up|down.",
   "speed (needs srcEnd): speed 0.1-16, audio pitch|mute.",
@@ -40,7 +40,7 @@ const PARAMS_HELP = [
   "audio_fx (needs srcEnd): gainDb or mute, rampSec.",
 ].join(" ");
 
-const editShape = z.object({
+const editShape = z.strictObject({
   id: z.string().regex(/^[\w-]{1,64}$/).optional().describe("Optional stable id, useful for linking in the same call"),
   kind: z.enum(KINDS),
   srcStart: z.number().min(0).describe("Start in seconds (source time unless timeBase is output)"),
@@ -147,6 +147,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       includeProposed: z.boolean().optional().describe("Also render proposed edits (default: kept only)"),
       previewHeight: z.union([z.literal(360), z.literal(540), z.literal(720)]).optional(),
       saveVersion: z.boolean().optional(),
+      channels: z.enum(["mono", "stereo"]).optional().describe("Leave out to keep the input channel layout."),
     },
     annotations: write("Render the edit plan"),
     handler: async (api, a) => {
@@ -182,7 +183,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       fromMixId: z.string().optional().describe("Mix to copy edits from. Default: main"),
       copyEdits: z.boolean().optional(),
       reframe: z.enum(["face", "center", "fit"]).optional(),
-      platform: z.enum(["generic", "youtube", "shorts", "tiktok", "reels"]).optional(),
+      platform: z.enum(["generic", "youtube", "all", "shorts", "tiktok", "reels"]).optional(),
     },
     annotations: write("Create a mix"),
     handler: async (api, a) => {
@@ -208,7 +209,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       width: z.number().int().min(64).max(8192).optional(),
       height: z.number().int().min(64).max(8192).optional(),
       reframe: z.enum(["face", "center", "fit"]).optional(),
-      platform: z.enum(["generic", "youtube", "shorts", "tiktok", "reels"]).optional(),
+      platform: z.enum(["generic", "youtube", "all", "shorts", "tiktok", "reels"]).optional(),
     },
     annotations: write("Update a mix", true),
     handler: async (api, a) => {
