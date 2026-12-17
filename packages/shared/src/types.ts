@@ -10,6 +10,7 @@ export interface WordTiming {
   start: number;
   end: number;
   confidence?: number;
+  dismissedIssues?: Record<string, string>;
 }
 
 export interface TakeCandidate {
@@ -138,6 +139,8 @@ export interface FrameMark {
 }
 
 export interface FeedbackNote {
+  reviewedMedia?: import("./notesImport.js").NoteMedia;
+  reviewedMixId?: string;
   sourceCut?: string;
   compare?: import("./notesImport.js").NoteMedia;
   markedAtSec?: number;
@@ -241,6 +244,9 @@ export interface QAReport {
 
 export interface CaptionTiming {
   checkedWords: number;
+  onsetWords?: number;
+  transcriptWords?: number;
+  unmeasurableWords?: number;
   medianOffsetSec: number | null;
   over010Share: number | null;
   passed: boolean;
