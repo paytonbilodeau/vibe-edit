@@ -574,6 +574,15 @@ class EdgePublishing(unittest.TestCase):
                     "https://raw.githubusercontent.com/example/editor/refs/heads/desktop-edge-feed/latest.json",
                 ])
 
+    def test_committed_updater_config_names_the_same_feeds_as_signed_builds(self):
+        committed = json.loads((release.TAURI / "tauri.updates.conf.json").read_text(encoding="utf-8"))
+        with patch.object(release, "TAURI", self.assets):
+            (self.assets / "runtime").mkdir()
+            (self.assets / "runtime/package.json").write_text("{}")
+            release.configure("3.2.0", "paytonbilodeau/vibe-edit")
+            generated = json.loads((self.assets / "target/ci.json").read_text())
+        self.assertEqual(committed["plugins"]["updater"]["endpoints"], generated["plugins"]["updater"]["endpoints"])
+
     def test_atomic_git_push_refuses_a_stale_lease_without_moving_either_ref(self):
         # Isolate all refs and credentials. This transport can only reach a local directory.
         env = {"PATH": os.environ["PATH"], "HOME": str(self.assets), "GIT_ALLOW_PROTOCOL": "file",

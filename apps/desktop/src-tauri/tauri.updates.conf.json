@@ -6,7 +6,7 @@
       "requireSignedVersion": true,
       "endpoints": [
         "https://github.com/paytonbilodeau/vibe-edit/releases/latest/download/latest.json",
-        "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/latest.json"
+        "https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/refs/heads/desktop-edge-feed/latest.json"
       ]
     }
   }

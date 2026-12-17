@@ -256,7 +256,7 @@ mod tests {
         );
         assert_eq!(
             Channel::Edge.endpoint(&feeds.endpoints).unwrap().as_str(),
-            "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/latest.json"
+            "https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/refs/heads/desktop-edge-feed/latest.json"
         );
         assert!(Channel::Edge.endpoint(&feeds.endpoints[..1]).is_none());
         assert!(Channel::Releases.endpoint(&[]).is_none());
