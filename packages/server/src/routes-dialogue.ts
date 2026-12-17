@@ -77,7 +77,7 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const rf = await rangesFile(deps, p, "tighten");
     const args = ["tighten", p.sourceVideoPath, "--ranges", rf];
     if (b.startSec !== undefined) args.push("--start", String(b.startSec));
-    if (b.endSec !== undefined) args.push("--end", String(b.endSec));
+    args.push("--end", String(b.endSec ?? p.sourceDurationSec));
     if (b.maxPauseSec !== undefined) args.push("--max-pause", String(b.maxPauseSec));
     const res = await runEngine<{ cutRanges: CutRange[]; pausesShortened: number; removedSec: number }>(ctx.paths, "cut_engine", args);
     const apply = b.apply ?? true;

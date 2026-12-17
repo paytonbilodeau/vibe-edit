@@ -74,6 +74,10 @@ describe("dialogue and story routes", () => {
       await send("POST", `/api/projects/${projectId}/cuts/review`, {}));
     assert.ok(review.items.some((i) => i.kind === "long_pause_kept"), JSON.stringify(review));
 
+    const full = await json<{ window: { endSec: number } }>(
+      await send("POST", `/api/projects/${projectId}/cuts/tighten`, { apply: false }));
+    assert.equal(full.window.endSec, created.project.sourceDurationSec);
+
     const preview = await json<{ pausesShortened: number; applied: boolean; cutRanges: CutRange[]; changed: Array<{ now: string }> }>(
       await send("POST", `/api/projects/${projectId}/cuts/tighten`, { startSec: 3, endSec: 6, apply: false }));
     assert.equal(preview.applied, false);
