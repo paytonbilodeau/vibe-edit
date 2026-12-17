@@ -3,7 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { Settings } from "lucide-react";
 import type { JobStatus } from "@vibe-edit/shared";
 import { Sheet } from "./components";
-import { checkRunningWork, restartWarning, type RestartWarning } from "./jobIndex";
+import { acceptWarning, checkRunningWork, installRequest, restartWarning, type RestartWarning } from "./jobIndex";
 import { api, useStudio } from "./studio";
 
 type Preferences = { channel: "releases" | "edge"; automatic: boolean };
@@ -32,6 +32,8 @@ export function DesktopUpdates({ setSheet }: { setSheet: (name: string) => void 
   const [status, setStatus] = useState("");
   const [working, setWorking] = useState(false);
   const checking = useRef(false);
+  /** Everything the person agreed to with Restart anyway since they last pressed Restart. */
+  const accepted = useRef<RestartWarning | null>(null);
 
   async function check() {
     if (!invoke || checking.current) return;
@@ -115,9 +117,10 @@ export function DesktopUpdates({ setSheet }: { setSheet: (name: string) => void 
     setWorking(false);
   }
 
-  /** `confirmed` is the warning the person answered with Restart anyway. */
+  /** `confirmed` is everything the person agreed to with Restart anyway, or null for a plain Restart. */
   async function restart(confirmed: RestartWarning | null = null) {
     if (!offer || working) return;
+    accepted.current = confirmed;
     setWorking(true);
     const ids = await checkRunningWork(() => api<{ jobs: JobStatus[] }>("jobs?active=1").then((r) => r.jobs));
     const next = restartWarning(ids, confirmed, busy);
@@ -130,7 +133,7 @@ export function DesktopUpdates({ setSheet }: { setSheet: (name: string) => void 
       // The app checks again just before it installs and returns any work that started meanwhile,
       // or that it could not check the work at all.
       const blocked = await invoke!<RestartWarning | null>("install_update", {
-        version: offer.version, confirmed: ids ?? [], unchecked: ids === null,
+        version: offer.version, ...installRequest(ids, confirmed),
       });
       if (blocked) {
         checking.current = false;
@@ -178,7 +181,7 @@ export function DesktopUpdates({ setSheet }: { setSheet: (name: string) => void 
                 </p>
                 <div className="actions">
                   <button className="primary" onClick={close}>Wait</button>
-                  <button onClick={() => void restart(warning)}>Restart anyway</button>
+                  <button onClick={() => void restart(acceptWarning(accepted.current, warning))}>Restart anyway</button>
                 </div>
               </>
             ) : build && !build.enabled ? <p>Updates are off in this build</p> : (

@@ -53,3 +53,23 @@ export function restartWarning(running: string[] | null, confirmed: RestartWarni
   if (!confirmed && (busy || running.length)) return { jobs: running, checked: true };
   return unconfirmed(running, confirmed?.jobs ?? []).length ? { jobs: running, checked: true } : null;
 }
+
+/**
+ * Everything the person agreed to with Restart anyway so far: the jobs of `answered` added to those of
+ * `previous`. `checked` is false once they agreed to restart although the work could not be checked.
+ */
+export function acceptWarning(previous: RestartWarning | null, answered: RestartWarning): RestartWarning {
+  return {
+    jobs: [...new Set([...(previous?.jobs ?? []), ...answered.jobs])],
+    checked: (previous?.checked ?? true) && answered.checked,
+  };
+}
+
+/**
+ * What the Studio sends the app to install: the jobs it may interrupt, and whether it may go ahead when the
+ * app cannot check the work itself. An accepted unchecked warning still counts after the Studio's own
+ * check succeeds; the app still asks about any job it finds that was not accepted.
+ */
+export function installRequest(running: string[] | null, accepted: RestartWarning | null): { confirmed: string[]; unchecked: boolean } {
+  return { confirmed: running ?? [], unchecked: running === null || accepted?.checked === false };
+}

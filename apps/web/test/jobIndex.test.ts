@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobStatus } from "@vibe-edit/shared";
-import { activeJobs, checkRunningWork, indexJob, restartWarning, unconfirmed } from "../src/jobIndex.ts";
+import { acceptWarning, activeJobs, checkRunningWork, indexJob, installRequest, restartWarning, unconfirmed } from "../src/jobIndex.ts";
 
 const job = (id: string, status: JobStatus["status"], progressPct = 0): JobStatus => ({
   id, projectId: "p1", kind: "export_nle", status, progressPct, stageLabel: status, logs: [], startedAt: "2026-01-01T00:00:00Z",
@@ -59,4 +59,22 @@ test("restart asks first when running work could not be checked", () => {
   assert.equal(restartWarning([], null, false), null);
   assert.equal(restartWarning(["a"], { jobs: ["a"], checked: true }, true), null);
   assert.deepEqual(restartWarning(["a", "b"], { jobs: ["a"], checked: true }, false), { jobs: ["a", "b"], checked: true });
+});
+
+test("Restart anyway on the unchecked warning reaches the app even when the Studio's next check succeeds", () => {
+  // The app's own check keeps timing out, so it answers each install with the unchecked warning.
+  const unchecked = { jobs: [], checked: false };
+  let accepted = acceptWarning(null, unchecked);
+  // The Studio's next check works and finds nothing running: the install goes ahead with that acceptance.
+  assert.equal(restartWarning([], accepted, false), null);
+  assert.deepEqual(installRequest([], accepted), { confirmed: [], unchecked: true });
+  // Agreeing to a known job and then to the unchecked warning keeps both answers.
+  accepted = acceptWarning(acceptWarning(null, { jobs: ["a"], checked: true }), unchecked);
+  assert.equal(restartWarning(["a"], accepted, false), null);
+  assert.deepEqual(installRequest(["a"], accepted), { confirmed: ["a"], unchecked: true });
+  // A job found later still asks again.
+  assert.deepEqual(restartWarning(["a", "b"], accepted, false), { jobs: ["a", "b"], checked: true });
+  // A plain Restart has nothing accepted yet.
+  assert.deepEqual(installRequest([], null), { confirmed: [], unchecked: false });
+  assert.deepEqual(installRequest(["a"], { jobs: ["a"], checked: true }), { confirmed: ["a"], unchecked: false });
 });
