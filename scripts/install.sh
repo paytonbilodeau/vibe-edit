@@ -94,10 +94,8 @@ for f in ass subtitles drawtext; do
   printf '%s\n' "$FILTERS" | grep -Eq "^ *[A-Z.|]+ +$f +" || MISSING="$MISSING $f"
 done
 if [ -n "$MISSING" ]; then
-  say "Note: $FFMPEG has no$MISSING filter, so captions and titles will not render."
-  say "Install a full build after this script:"
-  fix_for ffmpeg
-  say "vibe-edit setup then uses it for every job."
+  say "Note: $FFMPEG has no$MISSING filter, so captions and titles cannot render with it."
+  say "Nothing to do now. The next step, vibe-edit setup, offers a full FFmpeg build and uses it for every job."
 fi
 
 mkdir -p "$(dirname "$INSTALL_DIR")" "$BIN_DIR"

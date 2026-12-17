@@ -39,13 +39,13 @@
 | **Desktop app** | Watch the cut, mark frames, leave notes and export. Your AI sees the same projects. | The installer from Releases |
 | **CLI alone** | Run cuts, masters, grades and exports from a terminal or a script. | `vibe-edit --help` |
 
-There is no browser page for Vibe Edit. It edits files on your computer with FFmpeg, which a page cannot do.
+Vibe Edit always runs on your computer. The Studio opens in your browser at a local address (`vibe-edit serve`), but there is no hosted website to upload to: it edits files on your computer with FFmpeg, which a web page on the internet cannot do.
 
 ## Five-minute setup
 
 1. **Install** with one command, or install the [desktop app](#desktop-app).
 2. **Connect your AI.** `vibe-edit setup` writes the MCP entry for every AI app it finds and installs the core skills.
-3. **Dry run.** Setup ends with a first cut on the sample video, so you can see it work.
+3. **Dry run.** Setup ends with a real first cut on a sample project named **Setup check**, so you can see it work in the Studio or ask your AI about it. Run it again any time with `vibe-edit sample`.
 4. **First real job.** Ask your AI to edit one of your recordings.
 
 You need Git, Node.js 22.6 or newer, Python 3.10 or newer, FFmpeg and ffprobe. The installer stops with the exact command to run when one is missing.

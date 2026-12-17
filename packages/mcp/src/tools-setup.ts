@@ -99,13 +99,13 @@ export const SETUP_TOOLS: ToolDef[] = [
   {
     name: "vibe_setup_install",
     description:
-      "Install or repair one tool, `recommended` for the free core set (FFmpeg with captions, Node, the managed Python, the speech model), or `setup` for everything at once (core set, connect every AI app found here, core skills, a first cut on the sample). Without confirm this is a dry run that returns the exact commands for this computer (Homebrew, winget, apt, pip or npm) and changes nothing. Show those to the user; with confirm: true it runs them as one background job and verifies the result. It never installs into the user's own Python virtual environment. rebuild: true recreates the managed Python environment. If the result says needsUser (a sudo or password prompt), give the user the command instead of retrying. Blender, DaVinci Resolve and CUDA return the official download link unless method is package_manager.",
+      "Install or repair one tool, `recommended` for the free core set (FFmpeg with captions, Node, the managed Python, the speech model, OpenCV for face framing), or `setup` for everything at once (core set, connect every AI app found here, core skills, and a real first cut on the "Setup check" sample project). Without confirm this is a dry run that returns the exact commands for this computer (Homebrew, winget, apt, pip or npm) and changes nothing. Show those to the user; with confirm: true it runs them as one background job and verifies the result. It never installs into the user's own Python virtual environment. rebuild: true recreates the managed Python environment. If the result says needsUser (a sudo or password prompt), give the user the command instead of retrying. Blender, DaVinci Resolve and CUDA return the official download link unless method is package_manager.",
     inputSchema: {
       toolId: z.string().regex(/^[\w-]+$/).describe("Tool id from vibe_setup_check, recommended, or setup"),
       confirm: z.boolean().optional().describe("Run the commands. Only after the user agreed to the dry run."),
       method: z.enum(["auto", "package_manager", "pip", "npm", "node_tools", "download"]).optional(),
       rebuild: z.boolean().optional().describe("Recreate the managed Python environment from scratch"),
-      sample: z.boolean().optional().describe("For setup: run the first cut on the sample at the end (default true)"),
+      sample: z.boolean().optional().describe("For setup: make the Setup check sample project and run a first cut on it at the end (default true)"),
     },
     annotations: write("Install editing tool", false, true),
     handler: async (api, a) => {

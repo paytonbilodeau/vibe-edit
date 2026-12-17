@@ -57,7 +57,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 $missing = @("ass", "subtitles", "drawtext") | Where-Object { $filters -notmatch "(?m)^\s*[A-Z.|]+\s+$_\s+" }
 if ($missing) {
-  Write-Warning "This FFmpeg has no $($missing -join ', ') filter, so captions and titles will not render. Install a full build: $($Fixes['ffmpeg'])"
+  Write-Warning "This FFmpeg has no $($missing -join ', ') filter, so captions and titles cannot render with it. Nothing to do now. The next step, vibe-edit setup, offers a full FFmpeg build and uses it for every job."
 }
 
 if (Test-Path (Join-Path $InstallDir ".git")) {
