@@ -155,6 +155,7 @@ describe("routes", () => {
   let ctx: AppContext;
   let app: ReturnType<typeof createApp>;
   let clip: string;
+  let gapsClip: string;
   const send = (method: string, p: string, body?: unknown) =>
     app.request(p, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
 
@@ -170,6 +171,14 @@ describe("routes", () => {
       "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)':s=48000:d=5",
       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip]);
     assert.equal(res.status, 0, res.stderr?.toString());
+    // A tone under each word of WORDS and silence in the gaps between them, so the quiet the cut
+    // tools look for sits in those gaps on every FFmpeg build instead of in encoder noise.
+    gapsClip = path.join(tmp, "gaps.mp4");
+    const gaps = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=5",
+      "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)*gte(t,0.5)*lt(t,4.4)*lt(mod(t+0.3,0.4),0.3)':s=48000:d=5",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", gapsClip]);
+    assert.equal(gaps.status, 0, gaps.stderr?.toString());
   });
   after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
@@ -237,7 +246,7 @@ describe("routes", () => {
   });
 
   test("cut words inside one kept range, then put them back", async () => {
-    const created = await send("POST", "/api/projects", { name: "Words", sourceVideoPath: clip });
+    const created = await send("POST", "/api/projects", { name: "Words", sourceVideoPath: gapsClip });
     const { project } = (await created.json()) as { project: ProjectState };
     await ctx.store.update(project.id, (p) => {
       p.words = WORDS;
