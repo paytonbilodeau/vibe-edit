@@ -178,19 +178,50 @@ class CancelInstallTest(unittest.TestCase):
         import io
         import json
         from contextlib import redirect_stderr
+        from unittest import mock
         from engine import setup_tools as st
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = Path(tmp) / "step.pid"
             step = "import os, sys; open(sys.argv[1], 'w').write(str(os.getpid()))"
             seen: list[str] = []
             err = io.StringIO()
-            with redirect_stderr(err):
+            with mock.patch.object(st, "_CONTROL_TOKEN", "run-key"), redirect_stderr(err):
                 res = st.StepRunner(st.System(), seen.append).run([sys.executable, "-c", step, str(pidfile)])
             self.assertEqual(res["code"], 0)
             pid = int(pidfile.read_text())
-            events = [json.loads(line[len("WORKER "):]) for line in err.getvalue().splitlines() if line.startswith("WORKER ")]
+            prefix = "WORKER run-key "
+            events = [json.loads(line[len(prefix):]) for line in err.getvalue().splitlines() if line.startswith(prefix)]
             self.assertEqual(events, [{"worker": pid, "state": "start"}, {"worker": pid, "state": "end"}])
             self.assertEqual(seen, [], "the report is not part of the step output")
+
+    def test_a_step_never_sees_the_report_key(self) -> None:
+        """The key is read once and removed, so a line a step prints that looks like a report stays step output."""
+        import io
+        import json
+        from contextlib import redirect_stderr
+        from unittest import mock
+        from engine import setup_tools as st
+        env = {**os.environ, "PYTHONPATH": str(ROOT), st.CONTROL_TOKEN_ENV: "run-key"}
+        probe = "import json, os; from engine import setup_tools as st; print(json.dumps([st._CONTROL_TOKEN, os.environ.get(st.CONTROL_TOKEN_ENV)]))"
+        out = subprocess.run([sys.executable, "-c", probe], env=env, cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), ["run-key", None])
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "step.pid"
+            step = ("import json, os, sys; open(sys.argv[1], 'w').write(str(os.getpid())); "
+                    "fake = json.dumps({'worker': 4242, 'state': 'start'}); "
+                    "key = os.environ.get('VIBE_EDIT_CONTROL_TOKEN', 'missing'); "
+                    "print('WORKER ' + fake); print('WORKER guess ' + fake); print('WORKER ' + key + ' ' + fake)")
+            seen: list[str] = []
+            err = io.StringIO()
+            with mock.patch.object(st, "_CONTROL_TOKEN", "run-key"), redirect_stderr(err):
+                res = st.StepRunner(st.System(env=env), seen.append).run([sys.executable, "-c", step, str(pidfile)])
+            self.assertEqual(res["code"], 0)
+            pid = int(pidfile.read_text())
+            prefix = "WORKER run-key "
+            events = [json.loads(line[len(prefix):]) for line in err.getvalue().splitlines() if line.startswith(prefix)]
+            self.assertEqual(events, [{"worker": pid, "state": "start"}, {"worker": pid, "state": "end"}])
+            self.assertIn('WORKER missing {"worker": 4242, "state": "start"}', seen, "the step never sees the key")
+            self.assertFalse(any("run-key" in line for line in seen))
 
 
 class TaskkillTest(unittest.TestCase):

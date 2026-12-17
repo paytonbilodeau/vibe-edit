@@ -51,6 +51,11 @@ PLATE_FPS = 30
 THREE_CDN_VERSION = "0.187.0"
 REMOTION_VERSION = "^4.0.0"
 
+# The server's key for this run's reports (WORKER lines). Read once at startup and removed from the environment, so no
+# step, and nothing a step starts, can print a line the server would take as a report.
+CONTROL_TOKEN_ENV = "VIBE_EDIT_CONTROL_TOKEN"
+_CONTROL_TOKEN = os.environ.pop(CONTROL_TOKEN_ENV, "")
+
 # ---------------------------------------------------------------------------------------------- system
 
 
@@ -1684,7 +1689,7 @@ def _run_taskkill(cmd: list[str]) -> int | None:  # pragma: no cover - windows o
 def _report_worker(proc: subprocess.Popen, state: str) -> None:
     """Tell the server a step's process group started or ended. The server lists it with its worker groups, so
     the app can still stop the step if this engine stops responding."""
-    log("WORKER " + json.dumps({"worker": proc.pid, "state": state}))
+    log(f"WORKER {_CONTROL_TOKEN} " + json.dumps({"worker": proc.pid, "state": state}))
 
 
 def _end_group(proc: subprocess.Popen, force: bool) -> None:
@@ -1776,6 +1781,7 @@ class StepRunner:
 
     def run(self, cmd: list[str], cwd: str | None = None, extra_env: dict[str, str] | None = None) -> dict[str, Any]:
         env = {**self.sx.env, **NONINTERACTIVE_ENV, **(extra_env or {})}
+        env.pop(CONTROL_TOKEN_ENV, None)
         kwargs: dict[str, Any] = {}
         if os.name == "posix":
             kwargs["start_new_session"] = True  # no controlling terminal: sudo cannot open /dev/tty to prompt

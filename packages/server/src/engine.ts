@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { CLOSING_MESSAGE } from "./jobs.js";
 import type { Paths } from "./paths.js";
 import { enginesAdmitted, taskkillTree, trackWorkerGroup } from "./runners.js";
@@ -35,9 +36,12 @@ export function groupAlive(pgid: number): boolean {
 
 /**
  * A line an engine prints on stderr when it starts or ends a process in a separate process group (an installer
- * in its own session): `WORKER {"worker": <group id>, "state": "start" | "end"}`.
+ * in its own session): `WORKER <token> {"worker": <group id>, "state": "start" | "end"}`. The token is a new random
+ * one for each run, given to the engine in VIBE_EDIT_CONTROL_TOKEN, which the engine keeps from the installers it
+ * runs. Any other line, such as installer output that looks like a report, is ordinary log output.
  */
-const WORKER_LINE = /^WORKER (\{.*\})$/;
+const WORKER_LINE = /^WORKER (\S+) (\{.*\})$/;
+const CONTROL_TOKEN_ENV = "VIBE_EDIT_CONTROL_TOKEN";
 
 /** How often an exited engine's groups are checked for survivors, and how long they may take to empty after the forced stop. */
 const SURVIVOR_POLL_MS = 50;
@@ -66,9 +70,10 @@ export function runEngine<T = unknown>(
       return;
     }
     const detached = process.platform !== "win32";
+    const token = randomBytes(16).toString("hex");
     const child = spawn(paths.python, ["-m", `engine.${module}`, ...args], {
       cwd: paths.repoRoot,
-      env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...env },
+      env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...env, [CONTROL_TOKEN_ENV]: token },
       detached,
     });
     // On POSIX the engine leads its own process group; on Windows taskkill /T ends its tree from its pid.
@@ -159,8 +164,8 @@ export function runEngine<T = unknown>(
       for (const line of lines) {
         if (!line.trim()) continue;
         const worker = WORKER_LINE.exec(line);
-        if (worker) {
-          noteWorker(worker[1]);
+        if (worker && worker[1] === token) {
+          noteWorker(worker[2]);
           continue;
         }
         errTail = [...errTail.slice(-30), line];

@@ -88,7 +88,8 @@ const hungEngine = path.join(bin, "hung_engine.py");
 writeFileSync(hungEngine, `import json, os, subprocess, sys, time
 step = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True,
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-print("WORKER " + json.dumps({"worker": step.pid, "state": "start"}), file=sys.stderr, flush=True)
+print("WORKER " + os.environ["VIBE_EDIT_CONTROL_TOKEN"] + " " + json.dumps({"worker": step.pid, "state": "start"}),
+      file=sys.stderr, flush=True)
 pids = os.environ["VIBE_TEST_PIDS"]
 with open(pids + ".tmp", "w") as f:
     f.write(f"{os.getpid()} {step.pid}")
@@ -118,6 +119,63 @@ test("an installer in its own session is listed while it runs and stopped when t
     assert.match(await run, /cancelled/);
     assert.equal(exited(engine), true);
     assert.equal(exited(installer), true, "the installer kept running after its engine was stopped");
+    assert.deepEqual(listed(), []);
+  } finally {
+    listWorkersIn(undefined);
+    stopGroups(pids);
+  }
+});
+
+// A stand-in setup engine that runs one installer step through the real step runner, logging its output the way the
+// setup engine does. The step prints lines shaped like a worker report for a process group it does not own: with no
+// key, with a guessed key, and with whatever key it finds in its environment.
+const echoEngine = path.join(bin, "echo_engine.py");
+writeFileSync(echoEngine, `import json, os, subprocess, sys
+from engine import setup_tools as st
+from engine.common import log
+other = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+step = """
+import json, os, sys, time
+fake = json.dumps({"worker": int(sys.argv[2]), "state": "start"})
+key = os.environ.get("VIBE_EDIT_CONTROL_TOKEN", "missing")
+for line in ("WORKER " + fake, "WORKER 0123456789abcdef0123456789abcdef " + fake, "WORKER " + key + " " + fake):
+    print(line, flush=True)
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write(f"{os.getppid()} {os.getpid()} {sys.argv[2]}")
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(1)
+"""
+st.StepRunner(st.System(), log).run([sys.executable, "-c", step, os.environ["VIBE_TEST_PIDS"], str(other.pid)])
+print(json.dumps({"ok": True}))
+`);
+const echoing = script("echo-engine", `#!/bin/sh\nexec /usr/bin/env python3 "${echoEngine}"\n`);
+
+test("installer output shaped like a worker report is never listed or stopped, and the real report still is", posix, async () => {
+  const home = mkdtempSync(path.join(root, "echo-"));
+  const pidFile = path.join(home, "pids");
+  const { file, listed } = workerList(home);
+  listWorkersIn(file, "launch-echo");
+  const paths = { ...resolvePaths({ home, userHome: root }), python: echoing };
+  const lines: string[] = [];
+  const seen = new Set<number>();
+  let pids: number[] = [];
+  try {
+    let settled = false;
+    const run = runEngine(paths, "setup_tools", [], (line) => lines.push(line), { VIBE_TEST_PIDS: pidFile })
+      .finally(() => (settled = true));
+    pids = await readPids(pidFile);
+    const [, step, other] = pids;
+    while (!settled) {
+      for (const g of listed()) seen.add(g);
+      await delay(20);
+    }
+    assert.deepEqual(await run, { ok: true });
+    assert.ok(seen.has(step), "the step's own report was not listed");
+    assert.equal(seen.has(other), false, "a line printed by the step listed a group the engine does not own");
+    assert.equal(lines.filter((l) => l.startsWith("WORKER ")).length, 3, "the look-alike lines are not in the log");
+    assert.ok(lines.some((l) => l.startsWith("WORKER missing ")), "the step could read the run's key");
+    assert.equal(exited(other), false, "a group named only in step output was stopped");
     assert.deepEqual(listed(), []);
   } finally {
     listWorkersIn(undefined);
