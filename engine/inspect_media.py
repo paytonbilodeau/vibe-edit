@@ -304,6 +304,9 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     window = vertical_window(int(info.get("width") or 0), int(info.get("height") or 0), primary["centerX"])
     if window:
         res["crop916"] = window
+    if method == "opencv_haar" and not faces:
+        found = "Face detection ran and found no face in this frame. Try another atSec where the speaker faces the camera."
+        note = f"{note} {found}" if note else found
     if note:
         res["note"] = note
     return res

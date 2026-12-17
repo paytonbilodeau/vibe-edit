@@ -19,7 +19,7 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
 
 ### 0. Check face detection first
 
-`vibe_call` with `vibe_detect_faces { projectId }`. A result with `method: "fallback"` or `facesDetected: 0` means face detection is not installed, so the 9:16 crop and every `face: true` punch-in use a fixed center crop. Ask the user, then install it: `vibe_call` with `vibe_setup_install { toolId: "opencv", confirm: true }`, or `vibe-edit setup opencv --confirm` in a terminal. If the user says no, tell them the framing is center only and keep punch-ins small enough that the eyes stay in frame.
+`vibe_call` with `vibe_detect_faces { projectId, atSec }` at a moment where the speaker faces the camera. `method: "opencv_haar"` with `facesDetected: 0` means face detection is installed but found no face in that frame: try another `atSec`. `method: "fallback"` means face detection is not installed, so the 9:16 crop and every `face: true` punch-in use a fixed center crop. Ask the user, then install it: `vibe_call` with `vibe_setup_install { toolId: "opencv", confirm: true }`, or `vibe-edit setup opencv --confirm` in a terminal. If the user says no, tell them the framing is center only and keep punch-ins small enough that the eyes stay in frame.
 
 ### 1. Cut tight
 
@@ -41,7 +41,7 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
 
 1. `vibe_call` with `vibe_mix_create { projectId, name: "Short", aspect: "9:16", platform: "all" }`. With face detection installed, the crop follows the face, holds still while the speaker stays in place, and sets the caption safe zone for one file posted to every vertical app.
 2. **Captions over the whole short:** `vibe_edit_add { projectId, mixId, edits }` with one `captions` edit that starts at or before the first kept word and has no `srcEnd`, so it runs to the last word. Fix the transcript first (`vibe-edit-captions`).
-   - **Placement:** look at a frame first (`vibe_call` with `vibe_extract_frame { projectId, mixId, atSec }`). Put captions in the clear band below the chin and above the chest, off logos, hands, the throat and the mic. `params: { position: "middle", offsetY: 0.15 }` centers them at about 65% of the height; move `offsetY` a few hundredths up or down to clear what is there. The engine keeps them inside the safe zone.
+   - **Placement:** look at a frame first. Before the mix has a render, `vibe_call` with `vibe_extract_frame { projectId, atSec }` shows the cut; after a preview render (step 4), add `mixId` to see the 9:16 frame as it ships. Put captions in the clear band below the chin and above the chest, off logos, hands, the throat and the mic. `params: { position: "middle", offsetY: 0.15 }` centers them at about 65% of the height; move `offsetY` a few hundredths up or down to clear what is there. The engine keeps them inside the safe zone.
    - **Size:** bigger than the default on 9:16. `size` is in pixels of a 1080-wide frame and defaults to 54; about 70 to 76 reads well on a phone. Long phrases split into shorter groups before the type shrinks.
    - **First caption on frame 0:** `firstCueAtZero: true` in the params, so the opening words are on screen from the first frame.
    - The vertical defaults give one line of 1 to 4 words, each word starting on its sound. Leave `offsetSec` at 0 and word highlight off. Captions stay on for the whole short.
