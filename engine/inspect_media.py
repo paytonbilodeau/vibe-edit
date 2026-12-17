@@ -77,6 +77,20 @@ def _sample_times(start: float, end: float, count: int, events: list[float], foc
 
 
 SHEET_CELL_LONG = 320  # pixels on the long side of each contact sheet cell
+SHEET_CELL_SHORT = 96  # the fewest pixels on the short side, so a tall frame has room for its time label
+
+
+def _video_stream(info: dict[str, Any]) -> dict[str, Any]:
+    return next((x for x in (info.get("raw") or {}).get("streams", []) if x.get("codec_type") == "video"), {})
+
+
+def _pixel_aspect(info: dict[str, Any]) -> float:
+    """Width over height of one stored pixel (1.0 for square pixels or when the file does not say)."""
+    try:
+        n, d = (int(x) for x in str(_video_stream(info).get("sample_aspect_ratio") or "1:1").split(":"))
+        return n / d if n > 0 and d > 0 else 1.0
+    except ValueError:
+        return 1.0
 
 
 def _display_aspect(info: dict[str, Any]) -> float:
@@ -84,12 +98,8 @@ def _display_aspect(info: dict[str, Any]) -> float:
     w, h = int(info.get("width") or 0), int(info.get("height") or 0)
     if not w or not h:
         return 16 / 9
-    video = next((x for x in (info.get("raw") or {}).get("streams", []) if x.get("codec_type") == "video"), {})
-    try:
-        n, d = (int(x) for x in str(video.get("sample_aspect_ratio") or "1:1").split(":"))
-        sar = n / d if n > 0 and d > 0 else 1.0
-    except ValueError:
-        sar = 1.0
+    video = _video_stream(info)
+    sar = _pixel_aspect(info)
     rot = next((float(x["rotation"]) for x in video.get("side_data_list") or [] if "rotation" in x), None)
     if rot is None:
         try:
@@ -101,11 +111,34 @@ def _display_aspect(info: dict[str, Any]) -> float:
 
 
 def sheet_cell(aspect: float) -> tuple[int, int]:
-    """Cell size for a contact sheet: the video's own shape, SHEET_CELL_LONG on its long side."""
-    even = lambda v: max(96, int(round(v / 2)) * 2)  # noqa: E731
-    if aspect >= 1:
-        return SHEET_CELL_LONG, even(SHEET_CELL_LONG / aspect)
-    return even(SHEET_CELL_LONG * aspect), SHEET_CELL_LONG
+    """Cell size for a contact sheet in the video's own shape: SHEET_CELL_LONG on its long side.
+
+    A very wide or tall video grows the long side (up to twice) to keep SHEET_CELL_SHORT on the short side,
+    so the cell keeps the video's shape instead of adding bars.
+    """
+    even = lambda v: max(2, int(round(v / 2)) * 2)  # noqa: E731
+    ratio = max(aspect, 1.0 / aspect)
+    long_side = min(2.0 * SHEET_CELL_LONG, max(float(SHEET_CELL_LONG), SHEET_CELL_SHORT * ratio))
+    long_px, short_px = even(long_side), even(long_side / ratio)
+    return (long_px, short_px) if aspect >= 1 else (short_px, long_px)
+
+
+def _fill_description(times: list[float], scene: set[float], start: float, safe_end: float,
+                      focus: float | None) -> str:
+    """Says which frames fill a scene sheet: the focus time, the range's ends, then middles of the widest gaps."""
+    fill = [t for t in times if t not in scene]
+    ends = {round(start, 3): "start", round(safe_end, 3): "end"}
+    sides = [ends[t] for t in fill if t in ends]
+    at = round(max(start, min(safe_end, focus)), 3) if focus is not None else None
+    has_focus = at is not None and at in fill and at not in ends
+    middles = len(fill) - len(sides) - int(has_focus)
+    parts = ["the focus time"] if has_focus else []
+    if sides:
+        parts.append(f"the {' and '.join(sorted(set(sides), reverse=True))} of the range")
+    if middles:
+        parts.append(f"{middles} frame{'s' if middles != 1 else ''} in the middle of the widest "
+                     f"gap{'s' if middles != 1 else ''}")
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
 def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None = None,
@@ -152,7 +185,9 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         tiles: list[Path] = []
         for idx, ts in enumerate(times):
             tile = tmp / f"tile_{idx:03d}.jpg"
-            vf = [f"scale={cw}:{ch}:force_original_aspect_ratio=decrease", *color_vf,
+            # Square the pixels first, so a non-square-pixel video fills the cell at its true shape.
+            square = ["scale=trunc(iw*sar/2)*2:ih", "setsar=1"] if abs(_pixel_aspect(info) - 1.0) > 1e-3 else []
+            vf = [*square, f"scale={cw}:{ch}:force_original_aspect_ratio=decrease", *color_vf,
                   f"pad={cw}:{ch + 24}:(ow-iw)/2:({ch}-ih)/2:color=black"]
             if has_drawtext and font_path:
                 label = f"{ts:.2f}s".replace(":", "\\:")
@@ -179,14 +214,16 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         "labeled": has_drawtext,
         "cell": {"width": cw, "height": ch},
     }
+    if mode == "scene":
+        res["sceneChanges"] = scene_hits
+        res["fillFrames"] = len(times) - scene_hits
     if fallback:
         res["note"] = "No scene changes detected in this range. Frames are spaced evenly."
-    elif mode == "scene":
-        res["sceneChanges"] = scene_hits
-        if scene_hits < len(times):
-            rest = len(times) - scene_hits
-            res["note"] = (f"{scene_hits} of the {len(times)} frames {'is a scene change' if scene_hits == 1 else 'are scene changes'}; "
-                           f"the other {rest} {'is' if rest == 1 else 'are'} spaced evenly to fill the sheet.")
+    elif mode == "scene" and scene_hits < len(times):
+        rest = len(times) - scene_hits
+        how = _fill_description(times, {round(e, 3) for e in events}, t0, max(t0, t1 - 0.06), focus)
+        res["note"] = (f"{scene_hits} of the {len(times)} frames {'is a scene change' if scene_hits == 1 else 'are scene changes'}; "
+                       f"the other {rest} {'is' if rest == 1 else 'are'} {how}.")
     if include_base64 and out.exists():
         res["jpegBase64"] = base64.b64encode(out.read_bytes()).decode("ascii")
     return res

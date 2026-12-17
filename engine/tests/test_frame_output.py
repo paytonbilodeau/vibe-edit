@@ -69,7 +69,37 @@ class FrameOutput(unittest.TestCase):
         sheet = inspect_media.contact_sheet(src, self.out, start=0.2, count=3, mode="scene")
         self.assertEqual(sheet["mode"], "scene")
         self.assertEqual(sheet["sceneChanges"], 1)
-        self.assertIn("1 of the 3 frames is a scene change; the other 2 are spaced evenly", sheet["note"])
+        self.assertEqual(sheet["fillFrames"], 2)
+        self.assertEqual(sheet["timestamps"], [0.2, 0.8, 1.94])
+        self.assertIn("1 of the 3 frames is a scene change; the other 2 are the start and end of the range.",
+                      sheet["note"])
+
+    def test_scene_sheet_counts_are_explicit_even_at_zero(self):
+        src = self.src.with_name("scene.mp4")
+        ffmpeg(["-f", "lavfi", "-i", "color=black:s=160x90:r=25:d=2",
+                "-vf", "drawbox=c=white:t=fill:enable='gte(t,0.8)'", str(src)])
+        flat = inspect_media.contact_sheet(src, self.out, start=1, count=3, mode="scene")
+        self.assertEqual((flat["sceneChanges"], flat["fillFrames"]), (0, 3))
+        only = inspect_media.contact_sheet(src, self.out, start=0.2, count=1, mode="scene")
+        self.assertEqual((only["sceneChanges"], only["fillFrames"]), (1, 0))
+        self.assertNotIn("note", only)
+        plain = inspect_media.contact_sheet(src, self.out, count=2)
+        self.assertNotIn("sceneChanges", plain)
+
+    def test_scene_sheet_describes_the_gap_filling(self):
+        src = self.src.with_name("long.mp4")
+        ffmpeg(["-f", "lavfi", "-i", "color=black:s=160x90:r=25:d=10.06",
+                "-vf", "drawbox=c=white:t=fill:enable='gte(t,1)'", str(src)])
+        sheet = inspect_media.contact_sheet(src, self.out, count=5, mode="scene")
+        times = sheet["timestamps"]
+        self.assertEqual(times[:2], [0, 1])
+        self.assertEqual(len(times), 5)
+        self.assertAlmostEqual(times[3], (1 + times[4]) / 2, delta=0.002)
+        self.assertAlmostEqual(times[2], (1 + times[3]) / 2, delta=0.002)
+        self.assertEqual((sheet["sceneChanges"], sheet["fillFrames"]), (1, 4))
+        self.assertIn("the other 4 are the start and end of the range and 2 frames in the middle of the widest gaps",
+                      sheet["note"])
+        self.assertNotIn("even", sheet["note"])
 
     def test_sheet_cells_take_the_shape_of_the_video(self):
         tall = self.src.with_name("tall.mp4")
@@ -82,4 +112,24 @@ class FrameOutput(unittest.TestCase):
         self.assertEqual(tuple(int(v) for v in size.strip().split(",")), (3 * 180 + 2 * 2, 320 + 24))
         self.assertEqual(inspect_media.contact_sheet(self.src, self.out, count=2)["cell"], {"width": 320, "height": 240})
         self.assertEqual(inspect_media.sheet_cell(16 / 9), (320, 180))
+
+    def test_very_wide_or_tall_cells_keep_the_video_shape(self):
+        self.assertEqual(inspect_media.sheet_cell(4.0), (384, 96))
+        self.assertEqual(inspect_media.sheet_cell(0.25), (96, 384))
+        for aspect in (4.0, 32 / 9, 0.25, 9 / 32, 10.0, 0.1, 2.39, 1.0):
+            w, h = inspect_media.sheet_cell(aspect)
+            self.assertAlmostEqual(w / h, aspect, delta=aspect * 0.02, msg=(aspect, w, h))
+            self.assertEqual((w % 2, h % 2), (0, 0))
+            self.assertLessEqual(max(w, h), 2 * inspect_media.SHEET_CELL_LONG)
+
+    def test_non_square_pixels_fill_the_cell(self):
+        wide = self.src.with_name("anamorphic.mp4")
+        # 240x180 stored, shown 16:9 through a 4:3 pixel aspect.
+        ffmpeg(["-f", "lavfi", "-i", "color=white:s=240x180:r=25:d=1", "-vf", "setsar=4/3", "-pix_fmt", "yuv420p",
+                str(wide)])
+        sheet = inspect_media.contact_sheet(wide, self.out, count=1)
+        self.assertEqual(sheet["cell"], {"width": 320, "height": 180})
+        row = subprocess.check_output([FFMPEG, "-v", "error", "-i", str(self.out), "-vf",
+                                       "crop=320:180:0:0,scale=8:1,format=gray", "-f", "rawvideo", "-"])
+        self.assertGreater(min(row), 200, list(row))
 
