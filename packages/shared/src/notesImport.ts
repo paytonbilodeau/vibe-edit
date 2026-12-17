@@ -179,34 +179,40 @@ export function quoteSpans(words: WordTiming[], quote: string): { start: number;
 export interface Placement {
   atSec: number;
   endSec?: number;
+  markedAtSec?: number;
   how: "quote" | "time" | "out_of_range";
 }
 
-/**
- * Keep the marked time on the same timeline. After a recut, prefer the nearest matching quote.
- */
+/** Follow the source frame through a recut. When the old timing is unknown, use the quote. */
 export function placeNote(
   note: ParsedNote,
   opts: { words: WordTiming[]; durationSec: number; sameTimeline?: boolean; keepWithinQuote?: boolean;
-    previous?: { words: WordTiming[]; toOutput: (srcSec: number) => number };
+    previous?: { words: WordTiming[]; toOutput: (srcSec: number) => number; toSource?: (outputSec: number) => number };
     toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
 ): Placement {
   const span = note.endSec !== undefined ? note.endSec - note.atSec : undefined;
-  if (!opts.sameTimeline && note.quote && opts.words.length) {
-    const hits = quoteSpans(opts.words, note.quote).filter(hit => opts.isKept(hit.start) && opts.toOutput(hit.start) <= opts.durationSec);
+  if (!opts.sameTimeline) {
+    const hits = note.quote ? quoteSpans(opts.words, note.quote)
+      .filter(hit => opts.isKept(hit.start) && opts.toOutput(hit.start) <= opts.durationSec) : [];
     const containsMark = (hit: { start: number; end: number }, clock: Pick<typeof opts, "words" | "toOutput">) =>
       note.atSec >= clock.toOutput(hit.start) - 0.08 && (note.atSec <= clock.toOutput(hit.end) + 0.08 ||
         (note.category === "cut" && !clock.words.some(w => w.start >= hit.end && clock.toOutput(w.start) < note.atSec)));
     const old = opts.previous;
     if (old) {
-      // Follow the same occurrence through the cut, including a pause marked after its last word.
-      const original = quoteSpans(old.words, note.quote).filter(hit => containsMark(hit, old));
+      const original = note.quote ? quoteSpans(old.words, note.quote).filter(hit => containsMark(hit, old)) : [];
       const hit = hits.find(h => original.some(o => o.start === h.start));
-      if (hit) {
-        const shift = opts.toOutput(hit.start) - old.toOutput(hit.start);
-        const move = (s: number) => Math.min(opts.durationSec, Math.max(0, s + shift));
-        return { atSec: move(note.atSec), endSec: note.endSec === undefined ? undefined : move(note.endSec),
-          how: Math.abs(shift) < 0.05 ? "time" : "quote" };
+      const toSource = old.toSource;
+      if (toSource || hit) {
+        // A trim can fall between the quote, the marked frame and the end of the range.
+        const shift = hit && !toSource ? opts.toOutput(hit.start) - old.toOutput(hit.start) : 0;
+        const move = (s: number) => {
+          const mapped = toSource ? opts.toOutput(toSource(s)) : s + shift;
+          return Math.round(Math.min(opts.durationSec, Math.max(0, mapped)) * 1e6) / 1e6;
+        };
+        const atSec = move(note.atSec);
+        return { atSec, endSec: note.endSec === undefined ? undefined : move(note.endSec),
+          markedAtSec: note.markedAtSec === undefined ? undefined : move(note.markedAtSec),
+          how: hit && Math.abs(atSec - note.atSec) >= 0.05 ? "quote" : "time" };
       }
     }
     // A mark can lead speech by a couple of frames or fall anywhere inside the phrase.

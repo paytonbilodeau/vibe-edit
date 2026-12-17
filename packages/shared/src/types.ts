@@ -148,6 +148,8 @@ export interface FrameMark {
 export interface FeedbackNote {
   reviewedMedia?: import("./notesImport.js").NoteMedia;
   reviewedMixId?: string;
+  /** Earlier version of the reviewed file when import already moved the marks to a newer cut. */
+  reviewedVersionId?: string;
   sourceCut?: string;
   compare?: import("./notesImport.js").NoteMedia;
   markedAtSec?: number;

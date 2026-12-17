@@ -57,10 +57,12 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
     const names = new Set([media(p, v).name, path.basename(v.videoPath), v.title]);
     const matches = (name?: string) => names.has(name ?? "") || !!reviewedMix(p, name);
     const compared = matches(parsed.compare?.name) && !matches(parsed.mediaName);
-    const reviewedMedia = compared ? parsed.compare : parsed.media;
+    const details = compared ? parsed.compare : parsed.media;
     const name = compared ? parsed.compare?.name : parsed.mediaName;
     const duration = compared ? parsed.compare?.durationSec : parsed.durationSec;
     const match = reviewedMix(p, name);
+    // Older files put the video name and duration outside the media object.
+    const reviewedMedia: NoteMedia | undefined = match ? { kind: "video", ...details, name, durationSec: duration } : details;
     const sameMix = !!match && onCut(match.render, v);
     const prior = p.versions.find(x => x.id !== v.id && (x.id === match?.render.versionId || name === media(p, x).name));
     const previous = prior && timeline(p, prior);
@@ -79,21 +81,21 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
         continue;
       }
       // A mix can end later than its master, and the notes need not include a duration.
-      const at = sameMix ? { atSec: n.atSec, endSec: n.endSec, how: "time" } : placeNote(n, {
+      const at = sameMix ? { atSec: n.atSec, endSec: n.endSec, markedAtSec: n.markedAtSec, how: "time" } : placeNote(n, {
         ...clock, previous, isKept: () => true, sameTimeline: !hasIdentity && n.atSec < v.durationSec,
         keepWithinQuote: true,
       });
-      const markedAtSec = sameMix || n.markedAtSec === undefined ? n.markedAtSec :
-        Math.max(0, Math.min(v.durationSec, n.markedAtSec + (at.atSec - n.atSec)));
-      const fps = reviewedMedia?.fps || v.fps;
+      const markedAtSec = at.markedAtSec ?? (n.markedAtSec === undefined ? undefined :
+        Math.max(0, Math.min(v.durationSec, n.markedAtSec + (at.atSec - n.atSec))));
+      const fps = previous ? v.fps : reviewedMedia?.fps || v.fps;
       const note: FeedbackNote = {
         id: ids.has(n.id) ? `n-${randomUUID()}` : n.id, versionId: v.id, tab: p.cutLocked ? "motion" : "review",
-        reviewedMedia, reviewedMixId: match?.mix.id,
+        reviewedMedia, reviewedMixId: match?.mix.id, reviewedVersionId: prior?.id,
         createdAt: new Date().toISOString(), timestampSec: at.atSec,
         endTimestampSec: at.endSec && at.endSec > at.atSec ? at.endSec : undefined,
         spokenQuote: n.quote, category: n.category, text: n.text, marks: n.marks,
         sourceCut: n.sourceCut, compare: parsed.compare, markedAtSec, author: n.author, rule: n.rule,
-        frame: at.atSec === n.atSec && n.frame !== undefined ? n.frame :
+        frame: !previous && at.atSec === n.atSec && n.frame !== undefined ? n.frame :
           fps ? Math.floor((markedAtSec ?? at.atSec) * fps + 1e-7) : n.frame,
       };
       if (n.frameImage?.startsWith("data:")) {
@@ -126,10 +128,13 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
   const mix = p.mixes?.find(m => m.id === origin?.reviewedMixId);
   let target: NoteMedia = media(p, v);
   const reviewed = origin?.reviewedMedia;
-  const sameCut = reviewed && origin.versionId === v.id
+  const sameCut = reviewed && !origin.reviewedVersionId && origin.versionId === v.id
     && (reviewed.durationSec === undefined || Math.abs(reviewed.durationSec - v.durationSec) <= 0.05);
   const match = reviewedMix(p, reviewed?.name);
-  const render = match?.render ?? mix?.lastFinal ?? mix?.lastRender;
+  const originVersion = p.versions.find(x => x.id === origin?.versionId);
+  const canRemap = originVersion && originVersion.sha256 !== v.sha256;
+  // A later render of the same mix can have a different speed. Switch files only when moving the marks.
+  const render = match?.render ?? (canRemap ? mix?.lastFinal ?? mix?.lastRender : undefined);
   if (mix && render && !render.partial && onCut(render, v)) {
     const name = match && reviewed?.name ? path.basename(reviewed.name) : path.basename(render.path);
     // A review or phone copy can have a different frame size from its full final.
@@ -143,6 +148,8 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
       // Missing video: only use measurements from the named file, never from a different aspect.
       target = { ...reviewed, name };
     }
+  } else if (!match && !canRemap && origin?.reviewedMixId && !origin.reviewedVersionId && reviewed?.name) {
+    target = { ...reviewed, name: path.basename(reviewed.name) };
   } else if (!mix && sameCut) {
     Object.assign(target, Object.fromEntries(Object.entries(reviewed).filter(([, value]) => value !== undefined)));
   }

@@ -122,6 +122,69 @@ test("import from a known earlier cut carries the offset into the quote and the 
   assert.deepEqual([phrase.frame, pause.timestampSec, pause.endTimestampSec], [66, 2.7, 3]);
 });
 
+test("a trim inside a pause moves each note boundary and the marked frame independently", async () => {
+  const projectId = await project();
+  await ctx.store.update(projectId, p => {
+    p.words.push({ word: "Next", start: 5.5, end: 6 });
+    const v = p.versions[0];
+    v.cutMap = { removedSpans: [{ atOriginalSec: 0, removedSec: 0.5, outputSec: 0 }] };
+    p.versions.push({ ...v, id: "v2", sha256: "shorter", durationSec: 8,
+      cutMap: { removedSpans: [...v.cutMap.removedSpans, { atOriginalSec: 3.7, removedSec: 1, outputSec: 3.2 }] } });
+    p.activeVersionId = "v2";
+  });
+  const pause = { text: "Shorten the gap", category: "cut", quote: sample.quote, atSec: 4.5, markedAtSec: 4.5, endSec: 4.8, frame: 135 };
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1,
+    media: { name: "Talk-v1.mp4", durationSec: 9, fps: 30 }, notes: [
+      pause, { ...pause, atSec: 2.8 }, { ...pause, quote: undefined, atSec: 3.1 },
+    ] } });
+  const stored = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual(stored.map(n => [n.timestampSec, n.endTimestampSec, n.markedAtSec, n.frame]),
+    [[3.5, 3.8, 3.5, 105], [2.8, 3.8, 3.5, 105], [3.1, 3.8, 3.5, 105]]);
+});
+
+test("replacing a mix on the same cut keeps notes on the named video", async () => {
+  const projectId = await project();
+  const reviewed = { ...media, durationSec: 10 };
+  const note = { text: "Hold here", atSec: 8, markedAtSec: 8.1, frame: 243 };
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: reviewed, notes: [note] } });
+  const video = path.join(ctx.store.dir(projectId), "renders", "faster.mp4");
+  mkdirSync(path.dirname(video), { recursive: true });
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=180x320:r=25:d=5", "-c:v", "libx264", video]);
+  await ctx.store.update(projectId, p => {
+    p.mixes![0].lastRender = { path: video, url: "", renderedAt: p.updatedAt, versionId: p.activeVersionId!,
+      mode: "final", partial: false, edits: 1 };
+  });
+  const out = await dump.handler(api, { projectId }) as { media: typeof reviewed; notes: typeof note[] };
+  assert.deepEqual(out.media, reviewed);
+  assert.deepEqual([out.notes[0].atSec, out.notes[0].markedAtSec, out.notes[0].frame], [8, 8.1, 243]);
+});
+
+test("a legacy video name still identifies a mix after a new render", async () => {
+  const projectId = await project();
+  await add.handler(api, { projectId, document: { schemaVersion: "1.2.0", videoName: media.name, durationSec: 10,
+    notes: [{ text: "Hold here", timestampSec: 8 }] } });
+  await ctx.store.update(projectId, p => { p.mixes![0].lastRender!.path = filePath; });
+  const out = await dump.handler(api, { projectId }) as { media: { name: string; durationSec: number } };
+  assert.deepEqual([out.media.name, out.media.durationSec], [media.name, 10]);
+});
+
+test("marks already mapped from an earlier mix stay on the new cut when that mix is replaced", async () => {
+  const projectId = await project();
+  await ctx.store.update(projectId, p => {
+    const v = p.versions[0];
+    p.mixes![0].lastRender!.versionId = v.id;
+    p.versions.push({ ...v, id: "v2", sha256: "recut", durationSec: 8.5,
+      cutMap: { removedSpans: [{ atOriginalSec: 0, removedSec: 1, outputSec: 0 }] } });
+    p.activeVersionId = "v2";
+  });
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [sample] } });
+  await ctx.store.update(projectId, p => {
+    p.mixes![0].lastRender = { path: filePath, mode: "final", versionId: "v2", url: "", renderedAt: p.updatedAt, edits: 1 };
+  });
+  const out = await dump.handler(api, { projectId }) as { media: typeof media; notes: typeof sample[] };
+  assert.deepEqual([out.media.name, out.notes[0].atSec, out.notes[0].markedAtSec], ["Talk-v2.mp4", 1.8, 2.2]);
+});
+
 test("round trip preserves ids, reviewed mix, app version and an independent frame copy", async () => {
   const projectId = await project();
   const bytes = Buffer.from("ffd8ffe00010ffd9", "hex");
