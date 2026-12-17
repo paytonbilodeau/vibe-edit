@@ -66,10 +66,14 @@ export function acceptWarning(previous: RestartWarning | null, answered: Restart
 }
 
 /**
- * What the Studio sends the app to install: the jobs it may interrupt, and whether it may go ahead when the
- * app cannot check the work itself. An accepted unchecked warning still counts after the Studio's own
- * check succeeds; the app still asks about any job it finds that was not accepted.
+ * What the Studio sends the app to install: the jobs it may interrupt (every job accepted since the person pressed
+ * Restart, and the running jobs that passed the warning), and whether it may go ahead when the app cannot check the
+ * work itself. An accepted unchecked warning still counts after the Studio's own check succeeds; the app still asks
+ * about any job it finds that was not accepted.
  */
 export function installRequest(running: string[] | null, accepted: RestartWarning | null): { confirmed: string[]; unchecked: boolean } {
-  return { confirmed: running ?? [], unchecked: running === null || accepted?.checked === false };
+  return {
+    confirmed: [...new Set([...(accepted?.jobs ?? []), ...(running ?? [])])],
+    unchecked: running === null || accepted?.checked === false,
+  };
 }

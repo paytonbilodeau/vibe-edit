@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobStatus } from "@vibe-edit/shared";
-import { acceptWarning, activeJobs, checkRunningWork, indexJob, installRequest, restartWarning, unconfirmed } from "../src/jobIndex.ts";
+import { acceptWarning, activeJobs, checkRunningWork, indexJob, installRequest, restartWarning, unconfirmed, type RestartWarning } from "../src/jobIndex.ts";
 
 const job = (id: string, status: JobStatus["status"], progressPct = 0): JobStatus => ({
   id, projectId: "p1", kind: "export_nle", status, progressPct, stageLabel: status, logs: [], startedAt: "2026-01-01T00:00:00Z",
@@ -77,4 +77,29 @@ test("Restart anyway on the unchecked warning reaches the app even when the Stud
   // A plain Restart has nothing accepted yet.
   assert.deepEqual(installRequest([], null), { confirmed: [], unchecked: false });
   assert.deepEqual(installRequest(["a"], { jobs: ["a"], checked: true }), { confirmed: ["a"], unchecked: false });
+});
+
+test("a job only the app can see is asked about once, and Restart anyway on it goes ahead", () => {
+  // The Studio cannot check its jobs, and the app keeps finding job a until the request lists it.
+  const app = (req: { confirmed: string[]; unchecked: boolean }) =>
+    req.confirmed.includes("a") ? null : { jobs: ["a"], checked: true };
+  // Restart: the Studio asks first because it could not check.
+  let accepted: RestartWarning | null = null;
+  const unchecked = restartWarning(null, accepted, false)!;
+  assert.deepEqual(unchecked, { jobs: [], checked: false });
+  // Restart anyway: the app finds job a and asks about it.
+  accepted = acceptWarning(accepted, unchecked);
+  assert.equal(restartWarning(null, accepted, false), null);
+  const blocked = app(installRequest(null, accepted))!;
+  assert.deepEqual(blocked, { jobs: ["a"], checked: true });
+  // Restart anyway on job a: the restart goes ahead, whether the Studio's check fails or finds nothing.
+  accepted = acceptWarning(accepted, blocked);
+  assert.equal(restartWarning(null, accepted, false), null);
+  assert.deepEqual(installRequest(null, accepted), { confirmed: ["a"], unchecked: true });
+  assert.equal(app(installRequest(null, accepted)), null);
+  assert.equal(restartWarning([], accepted, false), null);
+  assert.equal(app(installRequest([], accepted)), null);
+  // A job found after that still asks, and a fresh Restart starts with nothing accepted.
+  assert.deepEqual(restartWarning(["a", "b"], accepted, false), { jobs: ["a", "b"], checked: true });
+  assert.deepEqual(installRequest(null, null), { confirmed: [], unchecked: true });
 });
