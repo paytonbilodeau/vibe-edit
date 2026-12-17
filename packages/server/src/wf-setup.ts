@@ -443,7 +443,10 @@ export async function sampleCheck(paths: Paths, onLine?: (line: string, p?: { pc
     },
   };
   try {
-    const existing = (await ctx.store.list()).find((p) => p.name === SAMPLE_PROJECT_NAME && path.resolve(p.sourceVideoPath) === file);
+    // Reuse the Setup check project only while nothing in it is waiting: an unrendered edit or a locked
+    // cut belongs to the user, so a rerun makes a fresh Setup check project instead of overwriting it.
+    const existing = (await ctx.store.list()).find((p) => p.name === SAMPLE_PROJECT_NAME
+      && path.resolve(p.sourceVideoPath) === file && !p.cutsPending && !p.cutLocked);
     const created = existing ?? (await ctx.store.create({
       name: SAMPLE_PROJECT_NAME, sourceVideoPath: file, config: { cutLevel: "balanced", micProfile: "off", colorGrade: "off" },
     }));

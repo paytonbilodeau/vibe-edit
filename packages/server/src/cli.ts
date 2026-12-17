@@ -51,7 +51,14 @@ async function main(argv: string[]): Promise<void> {
   if (argv[0]?.startsWith("--") && !["--version", "--help"].includes(argv[0])) argv = ["serve", ...argv];
   const [cmd = "serve", ...rest] = argv;
   // `vibe-edit <command> --help` (or -h) and `vibe-edit help <command>` print that command's usage and flags.
-  const helpFor = cmd === "help" && rest[0] ? rest[0] : rest.includes("--help") || rest.includes("-h") ? cmd : null;
+  const asksHelp = rest.includes("--help") || rest.includes("-h");
+  const helpArg = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : undefined;
+  // `help -h` and `help --help` are the general help, like plain `help`.
+  if (cmd === "help" && !helpArg && asksHelp) {
+    console.log(HELP + extensionHelp());
+    return;
+  }
+  const helpFor = helpArg ?? (asksHelp ? cmd : null);
   if (helpFor) {
     const text = commandHelp(helpFor);
     if (text) {
@@ -108,7 +115,10 @@ async function main(argv: string[]): Promise<void> {
         TOOLS: Array<{ name: string; handler: (api: unknown, args: Record<string, unknown>) => Promise<unknown> }>;
       };
       const tool = mod.TOOLS.find((t) => t.name === toolName);
-      if (!tool) throw new Error(`unknown tool ${toolName}; run \`vibe-edit tools\` to see all available tools`);
+      if (!tool) {
+        const near = closestNames(toolName, mod.TOOLS.map((t) => t.name));
+        throw new Error(`Unknown tool ${toolName}.${near.length ? ` Did you mean ${near.join(", ")}?` : ""} Run \`vibe-edit tools\` to see every tool.`);
+      }
       const rawArg = rest[1] && !rest[1].startsWith("--") ? rest[1] : "{}";
       const parsed = JSON.parse(rawArg) as Record<string, unknown>;
       const api = await createCliApi(paths);

@@ -92,6 +92,20 @@ describe("command help", () => {
     }
   });
 
+  test("help -h and help --help print the general help", () => {
+    for (const args of [["help", "-h"], ["help", "--help"]]) {
+      const r = runCli(args);
+      assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+      assert.match(r.stdout, /vibe-edit setup/, args.join(" "));
+    }
+  });
+
+  test("a mistyped tool name names the closest ones", () => {
+    const r = runCli(["tool", "vibe_cut_word"]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Unknown tool vibe_cut_word\. Did you mean vibe_cut_words/);
+  });
+
   test("a mistyped command names the closest ones", () => {
     assert.deepEqual(closestNames("setp", knownCommands()).slice(0, 1), ["setup"]);
     assert.ok(closestNames("setup-mpc", knownCommands()).includes("setup-mcp"));
@@ -119,6 +133,20 @@ describe("setup sample", () => {
     const all = await new ProjectStore(paths).list();
     assert.equal(all.filter((p) => p.name === SW.SAMPLE_PROJECT_NAME).length, 1);
     assert.equal(all.find((p) => p.id === first.projectId)?.versions.length, 2);
+  });
+
+  test("a Setup check project with an unrendered edit is left alone", async () => {
+    const store = new ProjectStore(paths);
+    const first = await SW.sampleCheck(paths, undefined, undefined, { store });
+    assert.ok(first.ok && first.projectId, first.message);
+    const p = await store.update(first.projectId!, (x) => { x.cutsPending = true; });
+    const before = p.versions.length;
+    const again = await SW.sampleCheck(paths, undefined, undefined, { store });
+    assert.ok(again.ok, again.message);
+    assert.notEqual(again.projectId, first.projectId);
+    const kept = await new ProjectStore(paths).get(first.projectId!);
+    assert.equal(kept?.cutsPending, true);
+    assert.equal(kept?.versions.length, before);
   });
 });
 
