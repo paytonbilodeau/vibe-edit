@@ -99,6 +99,15 @@ test("before the mix is rendered again, export names the active cut, not the old
   assert.equal(fresh.media.name, media.name);
 });
 
+test("notes from an earlier cut imported later do not name the old video", async () => {
+  const projectId = await project();
+  const v = (await ctx.store.get(projectId))!.versions[0];
+  const old = { ...media, durationSec: v.durationSec + 1 };
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: old, notes: [sample] } });
+  const out = await dump.handler(api, { projectId }) as { media: { name: string; durationSec: number } };
+  assert.equal(out.media.durationSec, v.durationSec);
+});
+
 test("export after a recut maps notes, identifies removed words and keeps resolutions", async () => {
   const projectId = await project();
   await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [

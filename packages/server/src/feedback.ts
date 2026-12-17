@@ -110,8 +110,13 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
   const origin = notes.find(n => n.reviewedMixId) ?? notes.find(n => n.reviewedMedia?.width && n.reviewedMedia.height);
   const mix = p.mixes?.find(m => m.id === origin?.reviewedMixId);
   const target = media(p, v);
-  if (origin?.reviewedMedia && origin.versionId === v.id) {
-    Object.assign(target, Object.fromEntries(Object.entries(origin.reviewedMedia).filter(([, value]) => value !== undefined)));
+  // The reviewed video names the export only while it still has this cut's length: notes made on an
+  // earlier cut and imported later keep their own reviewed media per note instead.
+  const reviewed = origin?.reviewedMedia;
+  const sameCut = reviewed && origin.versionId === v.id
+    && (reviewed.durationSec === undefined || Math.abs(reviewed.durationSec - v.durationSec) <= 0.05);
+  if (sameCut) {
+    Object.assign(target, Object.fromEntries(Object.entries(reviewed).filter(([, value]) => value !== undefined)));
   } else if (mix?.lastRender && Date.parse(mix.lastRender.renderedAt) >= Date.parse(v.createdAt)) {
     // Name a mix render only when it was made from the active cut; before the next render the active version is the video.
     Object.assign(target, { name: path.basename(mix.lastRender.path), label: mix.name, width: mix.width, height: mix.height });

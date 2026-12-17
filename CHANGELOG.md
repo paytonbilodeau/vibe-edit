@@ -9,7 +9,7 @@ All notable user-facing releases of Vibe Edit are documented here.
 - **Joins are judged by their sound.** The join check measures the sound at each cut edge against the room tone and the speech. A word label that runs past a quiet cut is a note, not a failure. A cut inside sound still fails and is listed first. A re-cut measures its joins again.
 - **Word cuts land in the quiet.** `vibe_cut_words` puts each edge on the quietest frame between the words and says how quiet each edge is. `vibe_cut_span` does the same with `snap: "words"`; by default it keeps your times on whole frames, as the Studio and CLI do. A one-frame span is accepted, and span times the tools report can be passed back without moving a frame.
 - **Short replies.** In AI apps, cut, tighten and fit tools reply with what changed, the new length, problems near the cut and the next step. A tighten preview lists what would change. `vibe_get_project` still shows the whole project.
-- Kept pieces under 80 ms left between cuts go with the next cut, and `vibe_review_cut` lists any that remain.
+- Kept pieces under 80 ms left between cuts go with the next cut unless a word sits in them, and `vibe_review_cut` lists any that remain.
 - **Takes.** New `vibe_reject_take` keeps every take of a group that is not one line said twice. Take proposals skip lines that only sound alike. In the closing they skip a call to action that is only loosely alike or starts with a different verb ("Use the template", "Download the template").
 - `vibe_fit_length` protects the closing call to action from its first step to the end, including steps said just before the last part of the talk.
 - `vibe_run_qa` runs the same checks as the lock and lists any it skipped.
