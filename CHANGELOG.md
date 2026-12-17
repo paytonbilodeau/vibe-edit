@@ -72,8 +72,10 @@ All notable user-facing releases of Vibe Edit are documented here.
 
 ### Desktop updates
 - The desktop app checks for signed updates at launch and every six hours, verifies each download, and asks before a restart would interrupt running work. Choose **Releases** (default) or **Every update** in Settings. See [docs/UPDATES.md](docs/UPDATES.md).
-- **Clean shutdown.** Quitting or updating the desktop app shuts its server down cleanly and stops every AI worker and engine job it started. A server that has not stopped after 10 seconds is ended along with every worker it listed. Settings the app gives its server stay out of the environment of AI apps and other child processes.
-- **Restart for an update checks every running job** on the server, from any client, and asks again for work that starts while you confirm.
+- **Clean shutdown.** Quitting or updating the desktop app shuts its server down cleanly and stops every AI worker and engine process it started, including checks that ran outside a job. A cancelled job waits until every process its engine started has stopped. While the server shuts down it refuses new jobs with a clear message and lets requests in progress finish. A server that has not stopped after 10 seconds is ended, and the workers it listed are asked to stop and forced after six more seconds. Settings the app gives its server stay out of the environment of AI apps and other child processes.
+- **Each window stops only its own work.** Closing one Vibe Edit window no longer stops work in another window that uses a different library.
+- **Restart for an update checks every running job** on the server, from any client, and asks again for work that starts while you confirm. If running work could not be checked, it says so and asks first.
+- Cancelling setup just as an installer starts no longer hangs. On Windows, a stop that taskkill refuses is forced, and a failure is logged with the next step.
 - **The Every update feed never moves backward** unless a rollback is run on purpose. New packages are checked before the feed changes, and the feed and its source tag move together, so the feed is never missing. Downloads of the previous build stay available.
 - **Rollback takes a commit.** Run the Every update workflow with rollback on and the full SHA of an earlier `main` commit. That build ships with a fresh update number.
 - Both update channels check every uploaded file, downloading and hashing it when GitHub gives no checksum. A first publish that stopped partway resumes from the same checked files.
