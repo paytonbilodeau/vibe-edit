@@ -484,8 +484,10 @@ TOOLS: list[dict[str, Any]] = [
 
 TOOL_BY_ID = {t["id"]: t for t in TOOLS}
 ALIASES = {"whisper": None}  # resolved per platform in resolve_tool_id
-# The core set. The speech model for this platform is added by recommended_ids().
+# The core set. The speech model for this platform and face detection are added by recommended_ids().
 RECOMMENDED = ["ffmpeg", "node", "python-env"]
+# Face detection for 9:16 crops and punch-ins. Without it framing falls back to a fixed center crop.
+FACE_TOOL = "opencv"
 # Transcribers the cut engine uses for words, retakes, fillers and captions.
 TRANSCRIBERS = ("mlx-whisper", "faster-whisper")
 # Speech and vision wheels arrive late for brand-new Python versions, so the environment prefers these.
@@ -1063,6 +1065,23 @@ def pin_toolchain(ffmpeg_bin: str, sx: System | None = None) -> dict[str, Any]:
             "message": f"The app, the CLI and every job now use {ffmpeg_bin}."}
 
 
+def ensure_pinned(sx: System) -> dict[str, Any] | None:
+    """Pin a caption-capable FFmpeg when none is saved yet.
+
+    AI apps start Vibe Edit through the launcher, which puts Node's folder first on PATH. Without a saved pair, that
+    PATH order could pick a plainer FFmpeg than the one a terminal finds. Pinning the verified build here means every
+    process runs the same FFmpeg. An FFmpeg the user chose with VIBE_FFMPEG is left alone.
+    """
+    if sx.env.get("VIBE_FFMPEG") or media_pins(app_data_dir(sx)):
+        return None
+    row = _detect_ffmpeg(sx)
+    candidate = row.get("path") if row.get("status") == "ok" else find_capable_ffmpeg(sx, skip=row.get("path"))
+    if not candidate:
+        return None
+    res = pin_toolchain(candidate, sx)
+    return res if res.get("ok") else None
+
+
 def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     tid = tool["id"]
     if tid == "ffmpeg":
@@ -1527,6 +1546,7 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
             cmd = None
         fix = {"id": tid, "message": why, "command": cmd, "url": row.get("docsUrl") if cmd is None else None}
         break
+    face_ok = (by_id.get(FACE_TOOL) or {}).get("status") == "ok"
     if fix is None and not speech_ok:
         name = TOOL_BY_ID[speech_id]["name"]
         fix = {"id": speech_id, "command": f"vibe-edit setup {speech_id} --confirm",
@@ -1540,6 +1560,11 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
         "speechReady": speech_ok,
         "speechModel": speech_id,
         "captionsReady": captions_ok,
+        "faceFramingReady": face_ok,
+        "faceFraming": None if face_ok else {
+            "id": FACE_TOOL, "command": f"vibe-edit setup {FACE_TOOL} --confirm",
+            "message": "Face framing is center only: 9:16 crops and punch-ins use a fixed center crop until "
+                       "OpenCV is installed."},
         "nextFix": fix,
         "setupCommand": "vibe-edit setup",
         "ok": sum(1 for r in rows if r["status"] == "ok"),
@@ -1554,11 +1579,13 @@ def check_all(sx: System | None = None) -> list[dict[str, Any]]:
 
 
 def recommended_ids(sx: System) -> list[str]:
-    """FFmpeg with caption filters, Node, the managed Python environment and this platform's speech model."""
+    """FFmpeg with caption filters, Node, the managed Python environment, this platform's speech model and face
+    detection for 9:16 framing."""
     ids = ["ffmpeg", "node"]
     if not _pinned_python(sx):
         ids.append("python-env")
     ids.append(speech_model_id(sx))
+    ids.append(FACE_TOOL)
     return ids
 
 
@@ -2029,7 +2056,7 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
 
 
 def install_recommended(confirm: bool, sx: System, runner: StepRunner | None = None) -> dict[str, Any]:
-    """FFmpeg with caption filters, Node, the managed environment and the speech model, in that order."""
+    """FFmpeg with caption filters, Node, the managed environment, the speech model and OpenCV, in that order."""
     report = check_report(sx)
     by_id = {r["id"]: r for r in report["tools"]}
     todo = list(report["recommended"]["missing"])
@@ -2040,8 +2067,8 @@ def install_recommended(confirm: bool, sx: System, runner: StepRunner | None = N
         previews = []
         for tid in todo:
             plan = by_id[tid]["install"] or {}
-            if tid in TRANSCRIBERS and "python-env" in todo:
-                # Once the environment exists the speech model installs straight into it.
+            if TOOL_BY_ID[tid].get("kind") == "python" and "python-env" in todo:
+                # Once the environment exists the speech model and OpenCV install straight into it.
                 plan = plan_preview(_into_new_env(sx, plan_for(sx, TOOL_BY_ID[tid])))
             previews.append({"toolId": tid, **plan})
         lines = [ln for p in previews for ln in p.get("commandLines", [])]
@@ -2482,7 +2509,10 @@ def main() -> None:
                     raise EngineError(f"Unknown tool {args.tool}. Run vibe-edit doctor to see the tool ids.")
                 emit(verify_tool(tid))
             else:
-                emit(check_report())
+                sx = System()
+                pinned = ensure_pinned(sx)
+                report = check_report(sx.fresh() if pinned else sx)
+                emit({**report, "pinned": pinned} if pinned else report)
         elif args.cmd == "scaffold":
             res = scaffold_starter(args.template, Path(args.out).resolve())
             emit(res)
@@ -2502,8 +2532,10 @@ def main() -> None:
                 sys.exit(2)
         else:
             # Always exit 0 here: the JSON carries ok, needsUser and the exact commands for the caller.
-            emit(install(args.tool, confirm=args.confirm and not args.dry_run, method=args.method,
-                         rebuild=args.rebuild))
+            confirm = args.confirm and not args.dry_run
+            res = install(args.tool, confirm=confirm, method=args.method, rebuild=args.rebuild)
+            pinned = ensure_pinned(System()) if confirm and args.tool in ("recommended", "ffmpeg", "ffprobe") else None
+            emit({**res, "pinned": pinned} if pinned else res)
     except EngineError as exc:
         print(str(exc), file=sys.stderr)
         emit({"ok": False, "message": str(exc)})

@@ -763,6 +763,74 @@ class ReadinessTest(unittest.TestCase):
         self.assertIn("drawtext", refused["message"])
 
 
+class PinAndFaceFramingTest(unittest.TestCase):
+    """Setup and doctor save the verified FFmpeg, and doctor says when framing is center only."""
+
+    def test_doctor_pins_the_capable_ffmpeg_when_none_is_saved(self) -> None:
+        local = "/home-mac/ed/.local/bin/ffmpeg"
+        sx = mac_with(files=[local, "/home-mac/ed/.local/bin/ffprobe", "/opt/homebrew/bin/ffmpeg",
+                             "/opt/homebrew/bin/ffprobe"], env={"PATH": "/opt/homebrew/bin:/home-mac/ed/.local/bin"})
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
+        sx.outputs[(local, "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        res = st.ensure_pinned(sx)
+        self.assertTrue(res and res["ok"])
+        data = json.loads(sx.written[st.toolchain_path(sx)])
+        self.assertEqual(data["ffmpeg"], local)
+
+    def test_a_working_ffmpeg_is_pinned_where_it_is(self) -> None:
+        sx = mac_with(files=["/opt/homebrew/bin/ffmpeg", "/opt/homebrew/bin/ffprobe"])
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        res = st.ensure_pinned(sx)
+        self.assertEqual(res["ffmpeg"], "/opt/homebrew/bin/ffmpeg")
+
+    def test_a_user_choice_or_saved_pair_is_left_alone(self) -> None:
+        sx = mac_with(files=["/opt/homebrew/bin/ffmpeg", "/opt/homebrew/bin/ffprobe"],
+                      env={"VIBE_FFMPEG": "/custom/ffmpeg"})
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        self.assertIsNone(st.ensure_pinned(sx))
+        self.assertEqual(sx.written, {})
+        with tempfile.TemporaryDirectory() as root:
+            ff, fp = str(Path(root, "ffmpeg")), str(Path(root, "ffprobe"))
+            Path(ff).touch()
+            Path(fp).touch()
+            Path(root, "toolchain.json").write_text(json.dumps({"ffmpeg": ff, "ffprobe": fp}))
+            sx = mac_with(files=["/opt/homebrew/bin/ffmpeg", "/opt/homebrew/bin/ffprobe"],
+                          env={"VIBE_EDIT_APP_DATA": root})
+            self.assertIsNone(st.ensure_pinned(sx))
+            self.assertEqual(sx.written, {})
+
+    def test_no_capable_ffmpeg_means_no_pin(self) -> None:
+        sx = mac_with(files=["/opt/homebrew/bin/ffmpeg", "/opt/homebrew/bin/ffprobe"])
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
+        self.assertIsNone(st.ensure_pinned(sx))
+        self.assertEqual(sx.written, {})
+
+    def test_opencv_is_core_and_doctor_names_center_only_framing(self) -> None:
+        sx = mac_with(dists={"mlx-whisper": "0.4.3"})
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        self.assertIn("opencv", st.recommended_ids(sx))
+        report = st.check_report(sx)
+        s = report["summary"]
+        self.assertTrue(s["ready"])
+        self.assertFalse(s["faceFramingReady"])
+        self.assertIn("center", s["faceFraming"]["message"])
+        self.assertEqual(s["faceFraming"]["command"], "vibe-edit setup opencv --confirm")
+        self.assertIn("opencv", report["recommended"]["missing"])
+        sx2 = mac_with(dists={"mlx-whisper": "0.4.3", "opencv-python-headless": "4.10.0.84"})
+        sx2.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        s2 = st.check_report(sx2)["summary"]
+        self.assertTrue(s2["faceFramingReady"])
+        self.assertIsNone(s2["faceFraming"])
+
+    def test_opencv_installs_into_the_new_environment(self) -> None:
+        sx = mac_with(bins={"brew": "/opt/homebrew/bin/brew"}, dists={})
+        res = st.install("recommended", sx=sx)
+        ids = [t["toolId"] for t in res["tools"]]
+        self.assertEqual(ids, ["ffmpeg", "node", "python-env", "mlx-whisper", "opencv"])
+        self.assertEqual(len([ln for ln in res["commandLines"] if " -m venv " in ln]), 1, res["commandLines"])
+        self.assertTrue(res["commandLines"][-1].endswith("-m pip install --upgrade opencv-python-headless"))
+
+
 class ManagedEnvTest(unittest.TestCase):
     """Packages never go into a virtual environment the user activated for another project."""
 
