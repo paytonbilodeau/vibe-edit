@@ -192,8 +192,12 @@ describe("routes", () => {
     const { job } = await (await send("POST", `/api/projects/${id}/apply-cut-feedback`, {})).json() as { job: { id: string } };
     const done = await ctx.jobs.wait(job.id);
     assert.equal(done.status, "succeeded", done.error);
-    const kept = (await ctx.store.get(id))!.cutRanges.filter(x => x.kept);
+    const after = (await ctx.store.get(id))!;
+    const kept = after.cutRanges.filter(x => x.kept);
     assert.deepEqual(spans(kept).slice(1, -1), [[1, 1.033333, true], [2.033333, 2.066667, true]]);
+    // The re-cut measures its joins again instead of keeping the first cut's numbers.
+    const metrics = after.joinMetrics as { joins?: number; measuredAfter?: string } | undefined;
+    assert.deepEqual([metrics?.joins, metrics?.measuredAfter], [3, "recut"]);
   });
 
   test("keeping an unchanged word preserves the lock and decision log", async () => {

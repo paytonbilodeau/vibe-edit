@@ -17,7 +17,9 @@ import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
-import { applySpan, applySpanWithBounds, sameCut, snapSpanToWords, wordSpanFor } from "./cut-span.js";
+import { isDeepStrictEqual } from "node:util";
+import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
+import { cutBounds, cutSummary, placeQuietEdges, type PlacedEdge } from "./cut-edges.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -333,72 +335,122 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: updated, editedCount: edits.length });
   });
 
-  // Cut or keep any span of the source; ranges crossing its edges are split.
+  // Cut or keep any span of the source; ranges crossing its edges are split. With snap "words" each
+  // edge goes to the quietest frame between the words, measured in the sound.
   app.post("/api/projects/:id/cuts/span", async (c) => {
     const id = c.req.param("id");
     const span = S.cutSpan.parse(await body(c));
     const noChange = new Error("no change");
+    const before = await project(id);
+    let edges = { srcStart: Math.min(span.srcStart, span.srcEnd), srcEnd: Math.max(span.srcStart, span.srcEnd) };
+    let placed: PlacedEdge[] | undefined;
+    let note: string | undefined;
+    if (span.snap === "words" && before.words?.length && before.cutRanges.length) {
+      const bounds = cutBounds(before.cutRanges);
+      const res = await placeQuietEdges(wf, before, [
+        spanEdgeWindow(before.words, edges.srcStart, "start", span.kept, bounds),
+        spanEdgeWindow(before.words, edges.srcEnd, "end", span.kept, bounds),
+      ]);
+      placed = res.edges;
+      note = res.note;
+      edges = { srcStart: placed[0].t, srcEnd: placed[1].t };
+    }
+    let prior = before.cutRanges;
+    let applied: ReturnType<typeof applySpanWithBounds> | undefined;
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
       }
-      let ranges;
+      if (placed && !isDeepStrictEqual(proj.words, before.words)) {
+        throw new HTTPException(409, { message: "The transcript changed while the cut edges were measured. Try again." });
+      }
       try {
-        const edges = span.snap === "words" ? snapSpanToWords(span, proj.words ?? []) : span;
-        ranges = applySpan(proj.cutRanges, { ...edges, kept: span.kept }, proj.words, { fps: proj.sourceFps });
+        applied = applySpanWithBounds(proj.cutRanges, { ...edges, kept: span.kept }, proj.words, { fps: proj.sourceFps });
       } catch (e) {
         throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
       }
       // A selection that keeps and removes the same time as now changes nothing: no lock, no log.
-      if (sameCut(ranges, proj.cutRanges)) throw noChange;
+      if (sameCut(applied.ranges, proj.cutRanges)) throw noChange;
       if (!proj.cutsPending) {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
-      proj.cutRanges = ranges;
+      prior = proj.cutRanges;
+      proj.cutRanges = applied.ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
       if (e === noChange) return null;
       throw e;
     });
-    if (!updated) return c.json({ project: await store.get(id), unchanged: true });
-    await store.logDecision(id, `Span ${span.srcStart.toFixed(3)}-${span.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
-    return c.json({ project: updated });
+    if (!updated) {
+      return c.json({ project: await store.get(id), unchanged: true, message: `Nothing changed: that span is already ${span.kept ? "kept" : "cut"}.` });
+    }
+    await store.logDecision(id, `Span ${applied!.srcStart.toFixed(3)}-${applied!.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
+    const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, {
+      placed, note, sliversMerged: applied!.sliversMerged,
+    });
+    return c.json({ project: updated, ...summary });
   });
 
-  // Cut or keep a phrase inside a range, by its words; edges fall in the quiet between words.
+  // Cut or keep a phrase inside a range, by its words; each edge goes to the quietest frame between
+  // the words, measured in the sound, so the cut clips no word.
   app.post("/api/projects/:id/cuts/words", async (c) => {
     const id = c.req.param("id");
     const q = S.cutWords.parse(await body(c));
     const noChange = new Error("no change");
-    let picked: ReturnType<typeof wordSpanFor> | undefined;
+    const before = await project(id);
+    if (!before.cutRanges.length) throw new HTTPException(400, { message: "This project has no cut yet. Make the first cut first." });
+    let picked: ReturnType<typeof wordSpanFor>;
+    try {
+      picked = wordSpanFor(before.words ?? [], q);
+    } catch (e) {
+      throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
+    }
+    const kept = q.keep ?? false;
+    const { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, cutBounds(before.cutRanges)));
+    let prior = before.cutRanges;
+    let applied: ReturnType<typeof applySpanWithBounds> | undefined;
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
       }
-      let ranges;
+      if (!isDeepStrictEqual(proj.words, before.words)) {
+        throw new HTTPException(409, { message: "The transcript changed while the cut edges were measured. Try again." });
+      }
       try {
-        picked = wordSpanFor(proj.words ?? [], q);
-        const applied = applySpanWithBounds(proj.cutRanges, { ...picked, kept: q.keep ?? false }, proj.words, { fps: proj.sourceFps });
-        ranges = applied.ranges;
-        picked = { ...picked, srcStart: applied.srcStart, srcEnd: applied.srcEnd };
+        applied = applySpanWithBounds(proj.cutRanges, { srcStart: placed[0].t, srcEnd: placed[1].t, kept }, proj.words, { fps: proj.sourceFps });
       } catch (e) {
         throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
       }
-      if (sameCut(ranges, proj.cutRanges)) throw noChange;
+      if (sameCut(applied.ranges, proj.cutRanges)) throw noChange;
       if (!proj.cutsPending) {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
-      proj.cutRanges = ranges;
+      prior = proj.cutRanges;
+      proj.cutRanges = applied.ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
       if (e === noChange) return null;
       throw e;
     });
-    if (!updated) return c.json({ project: await store.get(id), span: picked, unchanged: true });
-    await store.logDecision(id, `Words ${picked!.startWord}-${picked!.endWord} "${picked!.text.slice(0, 60)}" ${q.keep ? "kept" : "cut"}`);
-    return c.json({ project: updated, span: picked });
+    if (!updated) {
+      return c.json({
+        project: await store.get(id),
+        span: picked,
+        unchanged: true,
+        message: `Nothing changed: "${picked.text}" is already ${kept ? "kept" : "cut"}.`,
+      });
+    }
+    await store.logDecision(id, `Words ${picked.startWord}-${picked.endWord} "${picked.text.slice(0, 60)}" ${kept ? "kept" : "cut"}`);
+    const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, {
+      placed, note, text: picked.text, sliversMerged: applied!.sliversMerged,
+    });
+    return c.json({
+      project: updated,
+      ...summary,
+      span: { startWord: picked.startWord, endWord: picked.endWord, text: picked.text, ...summary.span },
+    });
   });
 
   app.post("/api/projects/:id/takes/:groupId/select", async (c) => {

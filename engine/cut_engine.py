@@ -2352,6 +2352,7 @@ def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
 QUIET_EDGE_CONTEXT_SEC = 1.0   # audio read on each side of an edge window, for the local speech level
 QUIET_EDGE_BELOW_SPEECH_DB = 24.0  # an edge this far under the nearby speech is quiet
 QUIET_EDGE_ABOVE_FLOOR_DB = 6.5    # ... and never closer than this to the quietest sound nearby
+QUIET_EDGE_TIE_DB = 1.5           # frames this close to the quietest one count as equally quiet
 
 
 def _window_levels(src: Path, t0: float, t1: float) -> list[float]:
@@ -2392,9 +2393,9 @@ def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict
         speech = sounddet.percentile(dbs, 85)
         floor = sounddet.percentile(dbs, 5)
         bar = max(floor + QUIET_EDGE_ABOVE_FLOOR_DB, speech - QUIET_EDGE_BELOW_SPEECH_DB)
+        how = e.get("round", "nearest")
         if fps and fps > 1:
             tol = fps * 0.0006
-            how = e.get("round", "nearest")
             k = (math.ceil(t_in * fps - tol) if how == "up" else math.floor(t_in * fps + tol) if how == "down"
                  else round(t_in * fps))
             start_t = k / fps
@@ -2406,7 +2407,12 @@ def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict
         if e.get("mode") == "keep" and level(start_t) <= bar:
             best = start_t
         elif cands:
-            best = min(cands, key=lambda t: (round(level(t)), abs(t - center)))
+            # Frames within a dB or two of the quietest are equally quiet: take the one nearest the
+            # middle of the gap, and between two equally near, the one the cut would round to.
+            lv = {t: level(t) for t in cands}
+            low = min(lv.values())
+            near = [t for t in cands if lv[t] <= low + QUIET_EDGE_TIE_DB]
+            best = min(near, key=lambda t: (round(abs(t - center), 6), -t if how == "up" else t))
         else:
             best = start_t
         lvl = level(best)

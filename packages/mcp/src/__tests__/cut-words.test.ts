@@ -39,3 +39,47 @@ test("word and span cuts reach their routes and the older cut tools stay", async
   await client.callTool({ name: "vibe_tighten_range", arguments: { projectId: "p1", startSec: 1 } });
   assert.deepEqual(api.calls.at(-1)!.body, { startSec: 1 });
 });
+
+class ProjectApi extends StubApi {
+  override async request<T>(method: string, p: string, body?: unknown): Promise<T> {
+    await super.request(method, p, body);
+    const project = { id: "p1", cutRanges: Array.from({ length: 400 }, (_, i) => ({ id: `r${i}`, srcStart: i, srcEnd: i + 1, kept: true })) };
+    return { project, span: { srcStart: 1, srcEnd: 2, startFrame: 30, endFrame: 60 }, changed: [{ srcStart: 1, srcEnd: 2, now: "cut" }],
+      durationSec: { before: 400, after: 399 }, review: [], nextStep: "Render with vibe_apply_cut_feedback." } as T;
+  }
+}
+
+const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0].text;
+
+test("cut edits reply with what changed, not the whole project", async () => {
+  const api = new ProjectApi();
+  const client = await connect(api);
+  for (const [name, args] of [
+    ["vibe_cut_words", { projectId: "p1", phrase: "of course" }],
+    ["vibe_cut_span", { projectId: "p1", srcStart: 1, srcEnd: 2, kept: false }],
+    ["vibe_tighten_range", { projectId: "p1", startSec: 1 }],
+    ["vibe_fit_length", { projectId: "p1", targetSec: 30, apply: true }],
+  ] as const) {
+    const out = JSON.parse(text(await client.callTool({ name, arguments: args }))) as Record<string, unknown>;
+    assert.equal(out.project, undefined, name);
+    assert.deepEqual(out.changed, [{ srcStart: 1, srcEnd: 2, now: "cut" }], name);
+    assert.ok(text(await client.callTool({ name, arguments: args })).length < 1000, name);
+  }
+});
+
+test("a span cut snaps to the quiet between words unless told not to", async () => {
+  const api = new StubApi();
+  const client = await connect(api);
+  await client.callTool({ name: "vibe_cut_span", arguments: { projectId: "p1", srcStart: 38.967, srcEnd: 39, kept: false } });
+  assert.deepEqual(api.calls.at(-1)!.body, { srcStart: 38.967, srcEnd: 39, kept: false, snap: "words" });
+  await client.callTool({ name: "vibe_cut_span", arguments: { projectId: "p1", srcStart: 1, srcEnd: 2, kept: false, snap: "none" } });
+  assert.deepEqual(api.calls.at(-1)!.body, { srcStart: 1, srcEnd: 2, kept: false, snap: "none" });
+});
+
+test("a take proposal can be rejected so every take stays", async () => {
+  assert.ok(TOOLS.some((t) => t.name === "vibe_reject_take"));
+  const api = new StubApi();
+  const client = await connect(api);
+  await client.callTool({ name: "vibe_reject_take", arguments: { projectId: "p1", groupId: "tg 2" } });
+  assert.deepEqual(api.calls.at(-1), { method: "POST", path: "/api/projects/p1/takes/tg%202/reject", body: {} });
+});

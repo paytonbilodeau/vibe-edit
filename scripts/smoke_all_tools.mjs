@@ -256,13 +256,13 @@ const CASES = [
   ["vibe_check_transcript", async () => JSON.stringify(await call("vibe_check_transcript", { projectId: S() })).slice(0, 90)],
   ["vibe_cut_words", async () => {
     const r = await call("vibe_cut_words", { projectId: S(), phrase: "after the rain" });
-    if (!r.project?.cutsPending) throw new Error("No pending word cut");
+    if (!r.changed?.length || r.project) throw new Error(`No short word cut reply: ${JSON.stringify(r).slice(0, 90)}`);
     await call("vibe_reset_cuts", { projectId: S() });
     return "word cut and reset";
   }],
   ["vibe_cut_span", async () => {
     const r = await call("vibe_cut_span", { projectId: S(), srcStart: 0.5, srcEnd: 1, kept: false });
-    if (!r.project?.cutsPending) throw new Error("No pending span cut");
+    if (!r.changed?.length || r.project) throw new Error(`No short span cut reply: ${JSON.stringify(r).slice(0, 90)}`);
     await call("vibe_reset_cuts", { projectId: S() });
     return "span cut and reset";
   }],
@@ -320,6 +320,14 @@ const CASES = [
     if (!r.cutsPending) throw new Error("selecting a take should leave the cut pending");
     await call("vibe_reset_cuts", { projectId: M() });
     return `${g.id} take ${other.takeIndex} selected, then reset`;
+  }],
+  ["vibe_reject_take", async () => {
+    const g = state.groups?.find((x) => x.takes.length > 1);
+    if (!g) skip("no retake group detected in this clip");
+    const r = await call("vibe_reject_take", { projectId: M(), groupId: g.id });
+    if (!r.rejected) throw new Error(`group not rejected: ${JSON.stringify(r).slice(0, 90)}`);
+    await call("vibe_reset_cuts", { projectId: M() }).catch(() => undefined);
+    return `${g.id} rejected, ${r.restored} take(s) put back`;
   }],
   ["vibe_toggle_cut_range", async () => {
     const removed = state.ranges.find((r) => !r.kept) ?? skip("no removed range to restore");

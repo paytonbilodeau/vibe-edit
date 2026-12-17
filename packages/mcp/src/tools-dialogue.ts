@@ -7,12 +7,18 @@ const read = (title: string) => ({ title, readOnlyHint: true, destructiveHint: f
 const write = (title: string) => ({ title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
 const post = (projectId: unknown, route: string) => `/api/projects/${enc(String(projectId))}/${route}`;
 const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+/** Cut edits reply with what changed; the whole project stays one call away in vibe_get_project. */
+const short = (res: unknown) => {
+  if (!res || typeof res !== "object" || Array.isArray(res) || !("project" in res)) return res;
+  const { project: _project, ...rest } = res as Record<string, unknown>;
+  return rest;
+};
 
 export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_cut_words",
     description:
-      "Cut (or keep) exact words, even inside one kept range: give the phrase as spoken, or startWord and endWord numbers from vibe_get_transcript (scope all). The cut falls in the quiet between words, so nothing around it is clipped, and the rest of the range keeps its state. A phrase said more than once needs occurrence (1 = first) or nearSec (SOURCE seconds). Saved as a pending cut edit; render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
+      "Cut (or keep) exact words, even inside one kept range: give the phrase as spoken, or startWord and endWord numbers from vibe_get_transcript (scope all). Each edge goes on the quietest frame between the words, measured in the sound, and the rest of the range keeps its state. A phrase said more than once needs occurrence (1 = first) or nearSec (SOURCE seconds). Replies with the frame-exact span, how quiet each edge is, the spans that changed, the new length, problems near the cut and the next step (vibe_get_project shows the whole project). Saved as a pending cut edit; render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
     inputSchema: {
       projectId: id,
       phrase: z.string().min(1).max(400).optional().describe("The words to cut, as spoken"),
@@ -24,24 +30,32 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
     },
     annotations: write("Cut words"),
     handler: async (api, a) =>
-      api.request("POST", post(a.projectId, "cuts/words"), compact({
+      short(await api.request("POST", post(a.projectId, "cuts/words"), compact({
         phrase: a.phrase, occurrence: a.occurrence, nearSec: a.nearSec, startWord: a.startWord, endWord: a.endWord, keep: a.keep,
-      })),
+      }))),
   },
   {
     name: "vibe_cut_span",
     description:
-      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. The same action as marking a span in the Studio. snap:\"words\" moves an edge that lands inside a word to the quiet beside it. Saved as a pending cut edit.",
+      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. Edges land on whole frames; a span of one frame is fine, and times this tool reports can be passed back as they are. snap (default \"words\") puts each edge on the quietest frame between the words, measured in the sound: an edge inside a word moves to the gap beside it, and an edge already in quiet stays. snap:\"none\" keeps your times, for a cut inside a word. Replies with the spans that changed, the new length, problems near the cut and the next step. Saved as a pending cut edit.",
     inputSchema: {
       projectId: id,
       srcStart: z.number().min(0),
       srcEnd: z.number().min(0),
       kept: z.boolean().describe("false cuts the span, true puts it back"),
-      snap: z.enum(["none", "words"]).optional(),
+      snap: z.enum(["none", "words"]).optional().describe("words (default): edges on the quietest frame between words. none: exact times"),
     },
     annotations: write("Cut or keep a span"),
     handler: async (api, a) =>
-      api.request("POST", post(a.projectId, "cuts/span"), compact({ srcStart: a.srcStart, srcEnd: a.srcEnd, kept: a.kept, snap: a.snap })),
+      short(await api.request("POST", post(a.projectId, "cuts/span"), { srcStart: a.srcStart, srcEnd: a.srcEnd, kept: a.kept, snap: a.snap ?? "words" })),
+  },
+  {
+    name: "vibe_reject_take",
+    description:
+      "Say a take group is not takes of one line (for example a line said once plus a different line that sounds alike): every take stays in the cut, any take the first cut removed goes back, and the group is not proposed again. Use vibe_select_take instead to keep one take. Group ids are in vibe_get_project { include: [\"takeGroups\"] }.",
+    inputSchema: { projectId: id, groupId: z.string().min(1).describe("Take group id, such as tg1") },
+    annotations: write("Keep every take"),
+    handler: async (api, a) => api.request("POST", post(a.projectId, `takes/${enc(String(a.groupId))}/reject`), {}),
   },
   {
     name: "vibe_review_cut",
@@ -64,12 +78,12 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
     },
     annotations: write("Tighten pauses in a range"),
     handler: async (api, a) =>
-      api.request("POST", post(a.projectId, "cuts/tighten"), compact({ startSec: a.startSec, endSec: a.endSec, maxPauseSec: a.maxPauseSec, apply: a.apply })),
+      short(await api.request("POST", post(a.projectId, "cuts/tighten"), compact({ startSec: a.startSec, endSec: a.endSec, maxPauseSec: a.maxPauseSec, apply: a.apply }))),
   },
   {
     name: "vibe_fit_length",
     description:
-      "Fit the cut to a target length by dropping whole low-value sentences (hedges, restatements, short connectives, long low-density lines) while protecting the opening and closing lines. Returns each proposed drop with its text, value score, seconds saved and reasons. Preview by default; pass apply:true to save the drops as pending cut edits.",
+      "Fit the cut to a target length by dropping whole low-value sentences (hedges, restatements, short connectives, long low-density lines) while protecting the opening lines, the closing lines and the closing call to action (every step of it, listed in protected). Returns each proposed drop with its text, value score, seconds saved and reasons. Preview by default; pass apply:true to save the drops as pending cut edits.",
     inputSchema: {
       projectId: id,
       targetSec: z.number().positive().describe("Target output length in seconds"),
@@ -79,7 +93,7 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
     },
     annotations: write("Fit cut to length"),
     handler: async (api, a) =>
-      api.request("POST", post(a.projectId, "story/fit"), compact({ targetSec: a.targetSec, keepFirst: a.keepFirst, keepLast: a.keepLast, apply: a.apply })),
+      short(await api.request("POST", post(a.projectId, "story/fit"), compact({ targetSec: a.targetSec, keepFirst: a.keepFirst, keepLast: a.keepLast, apply: a.apply }))),
   },
   {
     name: "vibe_find_hooks",
