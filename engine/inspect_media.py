@@ -76,6 +76,38 @@ def _sample_times(start: float, end: float, count: int, events: list[float], foc
     return sorted(pts)[:count]
 
 
+SHEET_CELL_LONG = 320  # pixels on the long side of each contact sheet cell
+
+
+def _display_aspect(info: dict[str, Any]) -> float:
+    """Width over height as the video plays: pixel aspect and rotation applied."""
+    w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+    if not w or not h:
+        return 16 / 9
+    video = next((x for x in (info.get("raw") or {}).get("streams", []) if x.get("codec_type") == "video"), {})
+    try:
+        n, d = (int(x) for x in str(video.get("sample_aspect_ratio") or "1:1").split(":"))
+        sar = n / d if n > 0 and d > 0 else 1.0
+    except ValueError:
+        sar = 1.0
+    rot = next((float(x["rotation"]) for x in video.get("side_data_list") or [] if "rotation" in x), None)
+    if rot is None:
+        try:
+            rot = float((video.get("tags") or {}).get("rotate") or 0)
+        except ValueError:
+            rot = 0.0
+    aspect = w * sar / h
+    return 1 / aspect if round(abs(rot)) % 180 == 90 else aspect
+
+
+def sheet_cell(aspect: float) -> tuple[int, int]:
+    """Cell size for a contact sheet: the video's own shape, SHEET_CELL_LONG on its long side."""
+    even = lambda v: max(96, int(round(v / 2)) * 2)  # noqa: E731
+    if aspect >= 1:
+        return SHEET_CELL_LONG, even(SHEET_CELL_LONG / aspect)
+    return even(SHEET_CELL_LONG * aspect), SHEET_CELL_LONG
+
+
 def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None = None,
                   count: int = 9, mode: str = "uniform", focus: float | None = None,
                   columns: int = 3, include_base64: bool = False) -> dict[str, Any]:
@@ -106,6 +138,8 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
 
     fallback = mode == "scene" and not events
     times = _sample_times(t0, t1, count, events, focus=None if fallback else focus)
+    scene_hits = len({round(e, 3) for e in events} & set(times)) if mode == "scene" else 0
+    cw, ch = sheet_cell(_display_aspect(info))
     cols = max(1, min(columns, len(times)))
     rows = math.ceil(len(times) / cols)
     has_drawtext = "drawtext" in filters() and bool(motion_render._font())
@@ -118,11 +152,11 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         tiles: list[Path] = []
         for idx, ts in enumerate(times):
             tile = tmp / f"tile_{idx:03d}.jpg"
-            vf = ["scale=320:180:force_original_aspect_ratio=decrease", *color_vf,
-                  "pad=320:204:(ow-iw)/2:(180-ih)/2:color=black"]
+            vf = [f"scale={cw}:{ch}:force_original_aspect_ratio=decrease", *color_vf,
+                  f"pad={cw}:{ch + 24}:(ow-iw)/2:({ch}-ih)/2:color=black"]
             if has_drawtext and font_path:
                 label = f"{ts:.2f}s".replace(":", "\\:")
-                vf.append(f"drawtext=fontfile='{motion_render._esc(font_path)}':text='{label}':fontcolor=white:fontsize=15:x=8:y=184")
+                vf.append(f"drawtext=fontfile='{motion_render._esc(font_path)}':text='{label}':fontcolor=white:fontsize=15:x=8:y={ch + 4}")
             vf.append("format=yuvj420p")
             ffmpeg(["-ss", f"{ts:.3f}", "-i", str(src), "-an", "-vf", ",".join(vf),
                     "-frames:v", "1", "-strict", "unofficial", "-q:v", "3", str(tile)])
@@ -143,9 +177,16 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         "rows": rows,
         "mode": "uniform" if fallback else mode,
         "labeled": has_drawtext,
+        "cell": {"width": cw, "height": ch},
     }
     if fallback:
         res["note"] = "No scene changes detected in this range. Frames are spaced evenly."
+    elif mode == "scene":
+        res["sceneChanges"] = scene_hits
+        if scene_hits < len(times):
+            rest = len(times) - scene_hits
+            res["note"] = (f"{scene_hits} of the {len(times)} frames {'is a scene change' if scene_hits == 1 else 'are scene changes'}; "
+                           f"the other {rest} {'is' if rest == 1 else 'are'} spaced evenly to fill the sheet.")
     if include_base64 and out.exists():
         res["jpegBase64"] = base64.b64encode(out.read_bytes()).decode("ascii")
     return res

@@ -61,3 +61,25 @@ class FrameOutput(unittest.TestCase):
         self.assertEqual(flat["mode"], "uniform")
         self.assertIn("even", flat["note"])
         self.assertEqual(flat["timestamps"], [1, 1.47, 1.94])
+
+    def test_scene_sampling_says_how_many_frames_are_spaced_evenly(self):
+        src = self.src.with_name("scene.mp4")
+        ffmpeg(["-f", "lavfi", "-i", "color=black:s=160x90:r=25:d=2",
+                "-vf", "drawbox=c=white:t=fill:enable='gte(t,0.8)'", str(src)])
+        sheet = inspect_media.contact_sheet(src, self.out, start=0.2, count=3, mode="scene")
+        self.assertEqual(sheet["mode"], "scene")
+        self.assertEqual(sheet["sceneChanges"], 1)
+        self.assertIn("1 of the 3 frames is a scene change; the other 2 are spaced evenly", sheet["note"])
+
+    def test_sheet_cells_take_the_shape_of_the_video(self):
+        tall = self.src.with_name("tall.mp4")
+        ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=90x160:r=25:d=1", str(tall)])
+        sheet = inspect_media.contact_sheet(tall, self.out, count=3, columns=3)
+        self.assertEqual(sheet["cell"], {"width": 180, "height": 320})
+        size = subprocess.check_output([FFMPEG.replace("ffmpeg", "ffprobe"), "-v", "error", "-select_streams", "v:0",
+                                        "-show_entries", "stream=width,height", "-of", "csv=p=0", str(self.out)], text=True)
+        # Three 180x320 frames side by side, each with a 24 px label strip, 2 px apart.
+        self.assertEqual(tuple(int(v) for v in size.strip().split(",")), (3 * 180 + 2 * 2, 320 + 24))
+        self.assertEqual(inspect_media.contact_sheet(self.src, self.out, count=2)["cell"], {"width": 320, "height": 240})
+        self.assertEqual(inspect_media.sheet_cell(16 / 9), (320, 180))
+
