@@ -58,6 +58,22 @@ test("a cut inside sound fails the final check with the join time", async () => 
   assert.match(qa.notes.join("\n"), /edge (ends|starts) in sound/);
 });
 
+test("a join checked by ear and dismissed passes QA until a new cut lands there", async () => {
+  const ranges = [r("a", 0, 0.5, true), r("b", 0.5, 2.5, false, 0.5), r("c", 2.5, 3, true, 0.5)];
+  const p = await project(ranges);
+  p.reviewDismissals = [{ kind: "join", srcOutSec: 0.5, srcInSec: 2.5, reason: "The tone runs on; it sounds right.", at: "" }];
+  const contacts = await joinContacts(ctx, p);
+  assert.ok(Array.isArray(contacts) && contacts.length === 1 && contacts[0].dismissed, JSON.stringify(contacts));
+  const qa = foldJoinContacts(report(), contacts);
+  assert.equal(qa.passed, true);
+  assert.deepEqual(qa.failures, []);
+  assert.match(qa.notes.join("\n"), /checked by ear and dismissed: The tone runs on/);
+  // Moving the edge makes a new join, so the old dismissal no longer applies.
+  p.cutRanges = [r("a", 0, 0.6, true), r("b", 0.6, 2.5, false, 0.6), r("c", 2.5, 3, true, 0.6)];
+  const moved = foldJoinContacts(report(), await joinContacts(ctx, p));
+  assert.equal(moved.passed, false);
+});
+
 test("a join check that cannot run is a note, not a pass or a block", () => {
   const qa = foldJoinContacts(report(), "the source file is missing");
   assert.equal(qa.passed, true);

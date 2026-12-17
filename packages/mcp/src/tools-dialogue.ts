@@ -60,10 +60,25 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_review_cut",
     description:
-      "Final review of the current cut (hand edits included) before export: joins that fall inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny kept pieces. Each item has a source time, kind, severity (fix, check, info) and a plain message. Run it before vibe_lock_cut_and_master.",
+      "Final review of the current cut (hand edits included) before export: joins that fall inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny kept pieces. Each item has a source time (atSec), kind, severity (fix, check, info) and a plain message. Joins dismissed with vibe_dismiss_review_item are listed under dismissed with their reasons. Run it before vibe_lock_cut_and_master.",
     inputSchema: { projectId: id },
     annotations: read("Review cut before export"),
     handler: async (api, a) => api.request("POST", post(a.projectId, "cuts/review"), {}),
+  },
+  {
+    name: "vibe_dismiss_review_item",
+    description:
+      "Dismiss a review item you checked by ear, with a reason. kind \"join\": a join item from vibe_review_cut (edge_in_sound, tail_contact, head_contact or connected_cut) where the source has no quiet frame to move the edge to and the join sounds right; pass the item's atSec. vibe_review_cut then lists it under dismissed, and QA and the lock no longer fail on it. A new cut at that join clears the dismissal. kind \"repeat\": a repeat from vibe_check_repeats that is meant to stay; pass its secondSrcStart as atSec. undo:true checks the item again.",
+    inputSchema: {
+      projectId: id,
+      kind: z.enum(["join", "repeat"]),
+      atSec: z.number().min(0).describe("SOURCE seconds: atSec of the join item, or secondSrcStart of the repeat"),
+      reason: z.string().min(1).max(300).optional().describe("What you heard when you played it; required unless undo"),
+      undo: z.boolean().optional().describe("true removes the dismissal"),
+    },
+    annotations: write("Dismiss a checked review item"),
+    handler: async (api, a) =>
+      api.request("POST", post(a.projectId, "review/dismiss"), compact({ kind: a.kind, atSec: a.atSec, reason: a.reason, undo: a.undo })),
   },
   {
     name: "vibe_tighten_range",

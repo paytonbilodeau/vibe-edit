@@ -338,6 +338,23 @@ export interface ProjectState {
   watchFolder?: WatchFolderConfig | null;
   /** Output mixes, each with its own edit plan. A "main" mix exists once any plan tool runs. */
   mixes?: Mix[];
+  /** Review items a person checked and dismissed with a reason. */
+  reviewDismissals?: ReviewDismissal[];
+}
+
+/**
+ * A dismissed review item. A join entry names the join by the source times where the cut leaves
+ * and re-enters the recording, so it applies only while that exact join is in the cut: a new cut
+ * there clears it. A repeat entry names the phrase and the source start of its second saying.
+ */
+export interface ReviewDismissal {
+  kind: "join" | "repeat";
+  srcOutSec?: number;
+  srcInSec?: number;
+  phrase?: string;
+  secondSrcStart?: number;
+  reason: string;
+  at: string;
 }
 
 export type AssetKind = "video" | "audio" | "image" | "lut" | "font" | "doc";

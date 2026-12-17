@@ -298,6 +298,14 @@ const CASES = [
     if (!Array.isArray(r.items)) throw new Error(`no review items list: ${JSON.stringify(r).slice(0, 90)}`);
     return `${r.joins} joins, ${r.items.length} item(s)`;
   }],
+  ["vibe_dismiss_review_item", async () => {
+    const review = await call("vibe_review_cut", { projectId: M() });
+    const join = (review.items ?? []).find((i) => ["edge_in_sound", "tail_contact", "head_contact", "connected_cut"].includes(i.kind));
+    if (!join) skip("no join item in the review to dismiss");
+    const r = await call("vibe_dismiss_review_item", { projectId: M(), kind: "join", atSec: join.atSec, reason: "Smoke check" });
+    await call("vibe_dismiss_review_item", { projectId: M(), kind: "join", atSec: join.atSec, undo: true });
+    return r.message;
+  }],
   ["vibe_tighten_range", async () => {
     const r = await call("vibe_tighten_range", { projectId: M(), startSec: 0, endSec: 20, maxPauseSec: 0.15, apply: false });
     if (r.applied !== false || typeof r.removedSec !== "number") throw new Error(`unexpected ${JSON.stringify(r).slice(0, 90)}`);

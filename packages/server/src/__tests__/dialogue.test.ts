@@ -168,3 +168,31 @@ test("two sentence trims can each be restored by range id", async () => {
     await json(await send("PATCH", route, { kept: false }));
   }
 });
+
+test("a join and a repeat checked by ear can be dismissed with a reason", async () => {
+  const { project: { id } } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Dismiss", sourceVideoPath: clip }));
+  const said = (text: string, at: number) => text.split(" ").map((word, i) => ({ word, start: at + i * 0.4, end: at + i * 0.4 + 0.35 }));
+  await ctx.store.update(id, (p) => {
+    p.words = [...said("open the door now", 0.5), ...said("open the door now", 3.6)];
+    // The tone runs from 0.5 to 2.5 s, so leaving the source at 1.5 s cuts into sound.
+    p.cutRanges = [range("a", 0, 1.5, true), range("b", 1.5, 3.4, false), range("c", 3.4, 9.5, true)];
+  });
+  type Review = { items: Array<{ atSec: number; kind: string }>; dismissed: Array<{ atSec: number; reason: string }> };
+  const before = await json<Review>(await send("POST", `/api/projects/${id}/cuts/review`, {}));
+  const join = before.items.find((i) => i.atSec === 1.5 && ["edge_in_sound", "tail_contact"].includes(i.kind));
+  assert.ok(join, JSON.stringify(before.items));
+  assert.equal((await send("POST", `/api/projects/${id}/review/dismiss`, { kind: "join", atSec: 1.5 })).status, 400);
+  const done = await json<{ message: string }>(await send("POST", `/api/projects/${id}/review/dismiss`,
+    { kind: "join", atSec: 1.5, reason: "Played it; the word ends clean." }));
+  assert.match(done.message, /Dismissed the join at 1\.500 s/);
+  const after = await json<Review>(await send("POST", `/api/projects/${id}/cuts/review`, {}));
+  assert.ok(!after.items.some((i) => i.atSec === 1.5 && i.kind === join.kind));
+  assert.deepEqual(after.dismissed.map((d) => d.reason), ["Played it; the word ends clean."]);
+
+  type Repeats = { passed: boolean; repeats: Array<{ secondSrcStart: number }>; dismissed: unknown[] };
+  const reps = await json<Repeats>(await send("POST", `/api/projects/${id}/check-repeats`, {}));
+  assert.equal(reps.repeats.length, 1);
+  await json(await send("POST", `/api/projects/${id}/review/dismiss`, { kind: "repeat", atSec: reps.repeats[0].secondSrcStart, reason: "Said twice on purpose." }));
+  const again = await json<Repeats>(await send("POST", `/api/projects/${id}/check-repeats`, {}));
+  assert.deepEqual([again.repeats.length, again.dismissed.length], [0, 1]);
+});

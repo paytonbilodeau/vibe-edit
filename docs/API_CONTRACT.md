@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **116-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **117-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -29,7 +29,8 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/reset-cuts` -> Discards unrendered range/take edits -> `{ project }`
 - `POST /api/projects/:id/audit-joins` -> Real source RMS audit across every cut join
 - `POST /api/projects/:id/check-repeats` -> `{ minSilence?, minClip? }` -> Flags remaining duplicate phrases, long pauses, or short kept slivers
-- `POST /api/projects/:id/cuts/review` -> `{}` -> `{ items: [{ atSec, kind, severity, message }], counts, joins }` (pre-export review of the current cut, hand edits included: joins inside speech, repeats across joins, dropped final line, mid-sentence ending, long kept pauses, tiny pieces)
+- `POST /api/projects/:id/cuts/review` -> `{}` -> `{ items: [{ atSec, kind, severity, message }], counts, joins, dismissed }` (pre-export review of the current cut, hand edits included: joins inside speech, repeats across joins, dropped final line, mid-sentence ending, long kept pauses, tiny pieces)
+- `POST /api/projects/:id/review/dismiss` -> `{ kind: "join" | "repeat", atSec, reason?, undo? }` -> `{ message, reviewDismissals }` (dismiss a join item from the review, by its source time, or a repeat, by its secondSrcStart, after checking it by ear; a reason is required unless undo. A join dismissal applies only while that join is in the cut, and QA and the lock honor it)
 - `POST /api/projects/:id/cuts/tighten` -> `{ startSec?, endSec?, maxPauseSec?, apply? }` -> `{ pausesShortened, removedSec, applied, project? }` (shortens pauses in one source range; saved as pending cut edits unless `apply: false`)
 - `POST /api/projects/:id/story/fit` -> `{ targetSec, keepFirst?, keepLast?, apply? }` -> `{ currentSec, predictedSec, drops, applied, project? }` (drops whole low-value sentences; preview unless `apply: true`; dropped ranges carry reason `trim`)
 - `POST /api/projects/:id/story/hooks` -> `{ count? }` -> `{ hooks: [{ start, end, text, score, why, positionPct }] }`
@@ -109,8 +110,8 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
-## 9. MCP Tool Index (116 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 116 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (117 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 117 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ## 10. Sources and Deliverables
 Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).

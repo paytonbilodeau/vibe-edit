@@ -8,7 +8,8 @@ import { z } from "zod";
 import type { CutRange, ProjectState } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import type { RouteDeps } from "./extensions.js";
-import { mustGet, workDir } from "./workflows.js";
+import { checkRepeats, mustGet, workDir } from "./workflows.js";
+import { applyJoinDismissals, updateDismissals, type ReviewItem } from "./review-dismiss.js";
 import { cutChange, rejectTakeInState, sameCut } from "./cut-span.js";
 import { changeReview } from "./cut-edges.js";
 
@@ -31,6 +32,12 @@ const fitBody = requestObject({
   apply: z.boolean().optional(),
 });
 const hooksBody = requestObject({ count: z.number().int().min(1).max(20).optional() });
+const dismissBody = requestObject({
+  kind: z.enum(["join", "repeat"]),
+  atSec: z.number().min(0),
+  reason: z.string().max(300).optional(),
+  undo: z.boolean().optional(),
+});
 
 async function rangesFile(deps: RouteDeps, p: ProjectState, label: string): Promise<string> {
   if (!p.cutRanges.length) throw new HTTPException(400, { message: "Run the first cut first." });
@@ -66,7 +73,30 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     reviewBody.parse(await body(c));
     const p = await mustGet(deps.wf, c.req.param("id"));
     const rf = await rangesFile(deps, p, "review");
-    return c.json(await runEngine(ctx.paths, "cut_engine", ["review", p.sourceVideoPath, "--ranges", rf]));
+    const review = await runEngine<{ items?: ReviewItem[] }>(ctx.paths, "cut_engine", ["review", p.sourceVideoPath, "--ranges", rf]);
+    // Joins a person checked by ear and dismissed are listed apart, with their reasons.
+    return c.json(applyJoinDismissals(review, p, p.cutRanges));
+  });
+
+  app.post("/api/projects/:id/review/dismiss", async (c) => {
+    const b = dismissBody.parse(await body(c));
+    const id = c.req.param("id");
+    const p = await mustGet(deps.wf, id);
+    if (!p.cutRanges.length) throw new HTTPException(400, { message: "Run the first cut first." });
+    const check = b.kind === "repeat" && !b.undo ? await checkRepeats(deps.wf, id) : null;
+    const known = check ? [...check.repeats, ...check.dismissed] : [];
+    let message = "";
+    const project = await ctx.store.update(id, async (proj) => {
+      try {
+        const next = updateDismissals(proj, b, new Date().toISOString(), known);
+        proj.reviewDismissals = next.dismissals;
+        message = next.message;
+      } catch (e) {
+        throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
+      }
+    });
+    await ctx.store.logDecision(id, message);
+    return c.json({ message, reviewDismissals: project.reviewDismissals ?? [] });
   });
 
   app.post("/api/projects/:id/cuts/tighten", async (c) => {

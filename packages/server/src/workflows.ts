@@ -28,6 +28,7 @@ import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
 import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
+import { applyRepeatDismissals, liveJoinDismissals, sameJoin, type RepeatItem } from "./review-dismiss.js";
 import { nextStep, assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
 
 export interface Ctx {
@@ -981,13 +982,16 @@ export interface TranscriptCheck {
   truncated: boolean;
 }
 
-export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45): Promise<unknown> {
+export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45) {
   const p = await mustGet(ctx, id);
   if (!p.cutRanges.length) throw new Error("run the first cut before checking repeats");
   const dir = await workDir(ctx, id, "repeats");
   const rf = path.join(dir, "ranges.json");
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
-  return runEngine(ctx.paths, "cut_engine", ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)]);
+  const res = await runEngine<{ repeats?: RepeatItem[]; shortClips?: unknown[] }>(ctx.paths, "cut_engine",
+    ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)]);
+  // Repeats a person dismissed are listed apart and no longer fail the check.
+  return applyRepeatDismissals(res, p);
 }
 
 export async function analyzeColor(
@@ -1290,7 +1294,8 @@ export async function checkFinal(ctx: Ctx, p: ProjectState, file: string, job: J
   return qa;
 }
 
-export interface JoinContact { outputSec: number; issue: string }
+/** `dismissed` holds the reason when a person checked the join by ear and dismissed it. */
+export interface JoinContact { outputSec: number; issue: string; dismissed?: string }
 
 /**
  * Joins of the rendered cut whose edge sits inside sound or a word, from the join audit. Pause
@@ -1307,9 +1312,14 @@ export async function joinContacts(ctx: Ctx, p: ProjectState, signal?: AbortSign
   try {
     const rf = path.join(dir, "ranges.json");
     await fs.writeFile(rf, JSON.stringify({ cutRanges: ranges, words: p.words }));
-    const res = await runEngine<{ joins?: { outputSec: number; edgeContact?: boolean; issues?: string[] }[] }>(
+    const res = await runEngine<{ joins?: { outputSec: number; srcOutSec?: number; srcInSec?: number; edgeContact?: boolean; issues?: string[] }[] }>(
       ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf], undefined, {}, signal);
-    return (res.joins ?? []).filter((j) => j.edgeContact).map((j) => ({ outputSec: j.outputSec, issue: (j.issues ?? []).join("; ") }));
+    const dismissed = liveJoinDismissals(p, ranges);
+    return (res.joins ?? []).filter((j) => j.edgeContact).map((j) => {
+      const d = j.srcOutSec === undefined || j.srcInSec === undefined ? undefined
+        : dismissed.find((x) => sameJoin(x, { srcOutSec: j.srcOutSec!, srcInSec: j.srcInSec! }));
+      return { outputSec: j.outputSec, issue: (j.issues ?? []).join("; "), ...(d ? { dismissed: d.reason } : {}) };
+    });
   } catch (e) {
     if (signal?.aborted) throw e;
     return e instanceof Error ? e.message : String(e);
@@ -1324,6 +1334,10 @@ export function foldJoinContacts(qa: QAReport, contacts: JoinContact[] | string)
     qa.notes.push(`The join edge check could not run: ${contacts.split("\n")[0].slice(0, 200)}`);
     return qa;
   }
+  for (const c of contacts.filter((x) => x.dismissed)) {
+    qa.notes.push(`Join at ${c.outputSec.toFixed(2)} s was checked by ear and dismissed: ${c.dismissed}`);
+  }
+  contacts = contacts.filter((x) => !x.dismissed);
   if (!contacts.length) return qa;
   const n = contacts.length;
   const at = contacts.slice(0, 5).map((c) => `${c.outputSec.toFixed(2)} s`).join(", ");
