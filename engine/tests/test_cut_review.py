@@ -242,5 +242,21 @@ class LabelsOffEdgeTest(unittest.TestCase):
         self.assertTrue(1.02 <= edge["t"] <= 1.18)
 
 
+
+class SnapNeverLouderTest(unittest.TestCase):
+    def test_an_edge_given_by_time_never_moves_to_a_louder_frame(self):
+        # Voice decays into the next word with no quiet frame: the gap is louder than the given time.
+        db = [-20.0 if 0.0 <= k * 0.005 < 1.0 else -45.0 if k * 0.005 < 1.2 else -30.0 if k * 0.005 < 1.4
+              else -20.0 if k * 0.005 < 2.0 else -80.0 for k in range(600)]
+        edge = {"t": 1.3, "lo": 1.22, "hi": 1.38, "center": 1.3, "round": "down", "mode": "min"}
+        moved = cut_engine._place_quiet_edge(db, 0.0, edge, 30.0, 3.0)
+        self.assertGreater(moved["levelDbfs"], -45.0)  # the gap's quietest frame is still louder than 1.1 s
+        kept = cut_engine._place_quiet_edge(db, 0.0, {**edge, "from": 1.1}, 30.0, 3.0)
+        self.assertAlmostEqual(kept["t"], 1.1, places=4)
+        self.assertEqual(kept["levelDbfs"], -45.0)
+        quieter = cut_engine._place_quiet_edge(db, 0.0, {**edge, "from": 0.5}, 30.0, 3.0)
+        self.assertNotAlmostEqual(quieter["t"], 0.5, places=3)  # a quieter frame still wins
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -94,6 +94,8 @@ export function cutSummary(
   extra: {
     placed?: PlacedEdge[]; note?: string; text?: string; sliversMerged?: Array<{ srcStart: number; srcEnd: number }>;
     silent?: SilentPieces;
+    /** The edges the cut really has once it joins the ranges around it (see measureEdgesAfterMerge). */
+    edges?: [number, number];
   } = {},
 ) {
   const fps = after.sourceFps;
@@ -102,7 +104,8 @@ export function cutSummary(
   const change = cutChange(before.cutRanges, after.cutRanges, fps);
   const what = extra.text ? `"${extra.text.length > 80 ? `${extra.text.slice(0, 77)}...` : extra.text}"` : "the span";
   const lines = [`${applied.kept ? "Kept" : "Cut"} ${what} from ${s.sec.toFixed(6)} to ${e.sec.toFixed(6)} s.`];
-  const edges = extra.placed ? edgeSentence(extra.placed, applied) : "";
+  const at = extra.edges ?? [applied.srcStart, applied.srcEnd];
+  const edges = extra.placed ? edgeSentence(extra.placed, { srcStart: at[0], srcEnd: at[1] }) : "";
   if (edges) lines.push(edges);
   if (extra.note) lines.push(extra.note);
   if (extra.sliversMerged?.length) {
@@ -113,7 +116,7 @@ export function cutSummary(
   }
   const review = [
     ...(extra.placed ?? [])
-      .map((p, k) => ({ p, at: k ? applied.srcEnd : applied.srcStart }))
+      .map((p, k) => ({ p, at: at[k] }))
       .filter(({ p, at }) => p.measured && p.quiet === false && Math.abs(p.t - at) <= 0.001)
       .map(({ p }) => ({
         srcSec: Number(p.t.toFixed(3)),
@@ -269,4 +272,40 @@ export async function silentPiecesFor(ctx: Ctx, p: ProjectState, span: Span & { 
   } catch {
     return NO_SILENT_PIECES;
   }
+}
+
+/**
+ * The edges a cut really has: a span that starts or ends inside a region already cut (or kept)
+ * joins it, so that region's edge is the one a viewer hears.
+ */
+export function edgesAfterMerge(ranges: CutRange[], applied: Span & { kept: boolean }): [number, number] {
+  const list = [...ranges].sort((a, b) => a.srcStart - b.srcStart);
+  let lo = applied.srcStart;
+  let hi = applied.srcEnd;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const r = list[i];
+    if (r.kept === applied.kept && r.srcStart < lo - 1e-4 && r.srcEnd >= lo - 1e-4) lo = r.srcStart;
+  }
+  for (const r of list) {
+    if (r.kept === applied.kept && r.srcEnd > hi + 1e-4 && r.srcStart <= hi + 1e-4) hi = r.srcEnd;
+  }
+  return [lo, hi];
+}
+
+/**
+ * Measure the edges that exist after the merge in place of span edges that fell inside a region
+ * already cut (or kept), so the reply warns about real joins only.
+ */
+export async function measureEdgesAfterMerge(ctx: Ctx, after: ProjectState, applied: Span & { kept: boolean },
+                                             placed?: PlacedEdge[]): Promise<{ placed?: PlacedEdge[]; edges: [number, number] }> {
+  const edges = edgesAfterMerge(after.cutRanges, applied);
+  const own = [applied.srcStart, applied.srcEnd];
+  const moved = [0, 1].filter((k) => Math.abs(edges[k] - own[k]) > 1e-3);
+  if (!placed || !moved.length) return { placed, edges };
+  const res = await placeQuietEdges(ctx, after, moved.map((k) => ({
+    t: edges[k], lo: edges[k], hi: edges[k], center: edges[k], round: "nearest" as const, mode: "keep" as const,
+  })));
+  const next = [...placed];
+  moved.forEach((k, n) => { next[k] = { ...res.edges[n], t: edges[k] }; });
+  return { placed: next, edges };
 }

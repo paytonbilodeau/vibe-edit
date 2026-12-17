@@ -2431,6 +2431,14 @@ def _place_quiet_edge(dbs: list[float], a: float, e: dict[str, Any], fps: float,
         best = min(near, key=lambda t: (round(abs(t - center), 6), -t if how == "up" else t))
     else:
         best = start_t
+    if e.get("from") is not None and fps and fps > 1:
+        # A time a person gave: the edge may move to a quieter frame, never to a louder one.
+        f = float(e["from"])
+        tol = fps * 0.0006
+        from_t = (math.ceil(f * fps - tol) if how == "up" else math.floor(f * fps + tol) if how == "down"
+                  else round(f * fps)) / fps
+        if level(best) > level(from_t):
+            best = from_t
     lvl = level(best)
     by_sound = False
     reach = float(e.get("reach") or 0.0)
@@ -2461,13 +2469,16 @@ def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict
     nearest `center` among equals. Quiet means at least 24 dB under the nearby speech: the cut clips
     nothing. With `reach`, an edge that finds no quiet frame between lo and hi (the word labels are
     off) may move up to `reach` seconds outside, to a quiet frame past at most 0.1 s of sound, and is
-    marked bySound.
+    marked bySound. With `from` (a time a person gave), the edge never lands on a louder frame than
+    the one at that time.
     """
     dur = float(probe(src).get("durationSec") or 0.0)
     out = []
     for e in edges:
         _, lo, hi = _edge_window(e, dur)
         reach = float(e.get("reach") or 0.0)
+        if e.get("from") is not None:
+            lo, hi = min(lo, float(e["from"])), max(hi, float(e["from"]))
         a = max(0.0, lo - reach - QUIET_EDGE_CONTEXT_SEC)
         out.append(_place_quiet_edge(_window_levels(src, a, hi + reach + QUIET_EDGE_CONTEXT_SEC), a, e, fps, dur))
     return out

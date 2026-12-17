@@ -437,6 +437,8 @@ export interface EdgeWindow {
   mode: "min" | "keep";
   /** When no frame between lo and hi is quiet, the edge may look this far outside (labels off). */
   reach?: number;
+  /** The time a person gave: the edge never moves to a louder frame than this one. */
+  from?: number;
 }
 
 /** How far outside the label gap a word-cut edge may look for the quiet the sound shows. */
@@ -508,14 +510,14 @@ export function spanEdgeWindow(words: WordTiming[], t: number, side: "start" | "
   if (i >= 0) {
     const w = words[i];
     const g = t - w.start < w.end - t ? gapWindow(words[i - 1], w, bounds) : gapWindow(w, words[i + 1], bounds);
-    return { ...g, round, mode: "min" };
+    return { ...g, round, mode: "min", from: t };
   }
   let k = -1;
   words.forEach((w, n) => {
     if (mid(w) <= t) k = n;
   });
   const g = gapWindow(words[k], words[k + 1], bounds, t);
-  return { ...g, lo: Math.min(g.lo, t), hi: Math.max(g.hi, t), t, round, mode: "keep" };
+  return { ...g, lo: Math.min(g.lo, t), hi: Math.max(g.hi, t), t, round, mode: "keep", from: t };
 }
 
 /**

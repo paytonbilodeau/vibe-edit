@@ -19,7 +19,7 @@ import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
-import { cutBounds, cutSilentPieces, cutSummary, placeQuietEdges, silentPiecesFor, type PlacedEdge } from "./cut-edges.js";
+import { cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, placeQuietEdges, silentPiecesFor, type PlacedEdge } from "./cut-edges.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -397,8 +397,9 @@ export function createApp(ctx: AppContext): Hono {
       return c.json({ project: await store.get(id), unchanged: true, message: `Nothing changed: that span is already ${span.kept ? "kept" : "cut"}.` });
     }
     await store.logDecision(id, `Span ${applied!.srcStart.toFixed(3)}-${applied!.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
+    const real = await measureEdgesAfterMerge(wf, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, placed);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, {
-      placed, note, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
+      placed: real.placed, edges: real.edges, note, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
     });
     return c.json({ project: updated, ...summary });
   });
@@ -458,8 +459,9 @@ export function createApp(ctx: AppContext): Hono {
       });
     }
     await store.logDecision(id, `Words ${picked.startWord}-${picked.endWord} "${picked.text.slice(0, 60)}" ${kept ? "kept" : "cut"}`);
+    const real = await measureEdgesAfterMerge(wf, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, placed);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, {
-      placed, note, text: picked.text, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
+      placed: real.placed, edges: real.edges, note, text: picked.text, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
     });
     return c.json({
       project: updated,

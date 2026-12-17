@@ -196,3 +196,17 @@ test("a join and a repeat checked by ear can be dismissed with a reason", async 
   const again = await json<Repeats>(await send("POST", `/api/projects/${id}/check-repeats`, {}));
   assert.deepEqual([again.repeats.length, again.dismissed.length], [0, 1]);
 });
+
+test("a cut reply judges the edge that exists after the merge, not one inside an earlier cut", async () => {
+  const { project: { id } } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Merge", sourceVideoPath: clip }));
+  await ctx.store.update(id, (p) => {
+    // One tone runs from 0.5 to 2.5 s, so no frame between these words is quiet.
+    p.words = ["one", "two", "three", "four"].map((word, i) => ({ word, start: 0.5 + i * 0.5, end: 1.0 + i * 0.5 }));
+    p.cutRanges = [range("a", 0, 0.3, true), range("b", 0.3, 1.6, false), range("c", 1.6, 9.5, true)];
+  });
+  const body = await json<{ message: string; review: Array<{ kind: string; srcSec: number }> }>(
+    await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "three" }));
+  // The start edge lands inside the cut that already runs from 0.3 s, so the real join starts at 0.3 s, in quiet.
+  assert.deepEqual(body.review.filter((x) => x.kind === "edge_in_sound").map((x) => x.srcSec < 1.9), [false], JSON.stringify(body.review));
+  assert.doesNotMatch(body.message, /start edge at 1\.\d+ s is in sound/);
+});
