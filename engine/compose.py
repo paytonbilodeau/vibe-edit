@@ -663,7 +663,7 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
     tag = inspect_media.face_detector_tag()
     if tag is None:
         return None
-    seen = ctx.__dict__.setdefault("_face_looks", {"samples": 0, "failed": 0, "error": None})
+    seen = ctx.__dict__.setdefault("_face_looks", {"samples": 0, "failed": 0, "found": 0, "error": None})
     seen["samples"] += 1
     key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
     store = ctx.cache / "faces.json"
@@ -674,7 +674,10 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
     if key not in known:
         try:
             det = inspect_media.detect_faces(ctx.media, max(0.0, at))
-        except EngineError:
+        except EngineError as exc:
+            # The frame itself could not be read: a failed look with its reason, never a face-free answer.
+            seen["failed"] += 1
+            seen["error"] = seen["error"] or str(exc) or type(exc).__name__
             return None
         if det.get("method") != "opencv_haar":
             seen["failed"] += 1
@@ -687,16 +690,24 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
         except OSError:
             pass
     value = known.get(key)
-    return (float(value[0]), float(value[1])) if value else None
+    if not value:
+        return None
+    seen["found"] += 1
+    return float(value[0]), float(value[1])
 
 
 def face_problem_note(ctx: Any) -> str | None:
-    """A render note when the face model loaded but failed on sampled frames, with the error it gave."""
+    """A render note when the face model loaded but failed on sampled frames, with the error it gave.
+
+    It says the framing used a fixed center only when no sampled frame gave a face to follow.
+    """
     seen = ctx.__dict__.get("_face_looks") or {}
     if not seen.get("failed"):
         return None
+    result = ("framing had no face position for those frames" if seen.get("found")
+              else "face framing used a fixed center there")
     return (f"Face detection failed on {seen['failed']} of {seen['samples']} sampled frames "
-            f"({seen.get('error') or 'unknown error'}), so face framing used a fixed center there. "
+            f"({seen.get('error') or 'unknown error'}), so {result}. "
             "Fix it with: vibe-edit setup opencv --confirm")
 
 

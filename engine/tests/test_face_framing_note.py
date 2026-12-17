@@ -157,6 +157,26 @@ class FaceCacheFollowsTheDetector(unittest.TestCase):
             compose._faces(self.ctx, 1.0)
         self.assertIsNone(compose.face_problem_note(self.ctx))
 
+    def test_a_frame_that_cannot_be_read_counts_as_a_failed_look(self):
+        with self.faces(compose.EngineError("No frame could be read. Check the video file.")):
+            self.assertIsNone(compose._faces(self.ctx, 1.0))
+        note = compose.face_problem_note(self.ctx)
+        self.assertIsNotNone(note)
+        self.assertIn("1 of 1", note)
+        self.assertIn("No frame could be read", note)
+        self.assertIn("fixed center", note)
+        self.assertFalse(json_has_cache_entries(self.ctx.cache))
+
+    def test_a_failure_beside_a_found_face_does_not_claim_a_center_crop(self):
+        with self.faces(self.FACE, self.FAILED):
+            self.assertEqual(compose._faces(self.ctx, 1.0), (0.6, 0.3))
+            self.assertIsNone(compose._faces(self.ctx, 3.0))
+        note = compose.face_problem_note(self.ctx)
+        self.assertIn("1 of 2", note)
+        self.assertIn("RuntimeError: detector stopped", note)
+        self.assertNotIn("center", note)
+        self.assertIn("no face position", note)
+
 
 @unittest.skipUnless(__import__("shutil").which("ffmpeg"), "FFmpeg is not on PATH")
 class DetectionErrorInARender(unittest.TestCase):
