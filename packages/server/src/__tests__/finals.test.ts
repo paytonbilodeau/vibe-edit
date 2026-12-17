@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -220,6 +220,31 @@ test("MP4 uses a replaced overlay even when its size and modification time match
   assert.ok(after[2] > 240 && after[0] < 15, after.join(","));
   await finish(id, "ops/punch-in", { autoFace: false });
   assert.match((await run(id, "export", { format: "mp4" })).error ?? "", /active.*plan/i);
+});
+
+test("MP4 picks up a changed middle stripe in a same-size BMP", async () => {
+  const id = await project();
+  const bmp = path.join(home, `${id}.bmp`);
+  function stripe(color: string) {
+    execFileSync("ffmpeg", ["-loglevel", "error", "-y", "-f", "lavfi", "-i",
+      `color=black:s=1920x1080,drawbox=y=480:h=120:c=${color}:t=fill`, "-frames:v", "1", bmp]);
+    utimesSync(bmp, 1700000000, 1700000000);
+    return readFileSync(bmp);
+  }
+  const center = (video: string) => execFileSync("ffmpeg", ["-loglevel", "error", "-ss", "0.5", "-i", video,
+    "-vf", "crop=4:4,scale=1:1:flags=area,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "-"]);
+  const red = stripe("red");
+  await post(id, "plan/edits", { kind: "overlay", srcStart: 0, srcEnd: 2, status: "kept",
+    params: { path: bmp, mode: "full" } }, 201);
+  const before = center((await finish(id, "plan/render", { mode: "final" })).exportPath);
+  assert.ok(before[0] > 240 && before[2] < 15, before.join(","));
+  const blue = stripe("blue");
+  assert.equal(red.length, 6220854);
+  assert.equal(blue.length, red.length);
+  assert.ok(blue.subarray(0, 1 << 20).equals(red.subarray(0, 1 << 20)));
+  assert.ok(blue.subarray(-(1 << 20)).equals(red.subarray(-(1 << 20))));
+  const after = center((await finish(id, "export", { format: "mp4" })).outputPath);
+  assert.ok(after[2] > 240 && after[0] < 15, after.join(","));
 });
 
 for (const stage of ["Saving version", "Rendering Main (final)", "Staging MP4"]) {

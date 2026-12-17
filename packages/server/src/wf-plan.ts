@@ -617,8 +617,9 @@ function editStarts(res: Pick<ComposeResult, "edits" | "range" | "videoDurationS
 }
 
 const SAMPLE_BYTES = 1024 * 1024;
+const FULL_HASH_LIMIT = 64 * SAMPLE_BYTES;
 
-/** Hash small inputs in full and sample both ends of larger media without reading the whole file. */
+/** Hash up to 64 MiB in full. Sample the start, middle and end of larger media. */
 async function inputIdentity(file: string, buffer: Buffer) {
   const handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK).catch(error => {
     // A missing layer is skipped and reported by the renderer. Adding it later changes the revision.
@@ -631,14 +632,16 @@ async function inputIdentity(file: string, buffer: Buffer) {
     if (!stat.isFile()) return null;
     const size = Number(stat.size);
     const hash = createHash("sha256");
-    let offset = 0;
-    while (offset < size) {
-      const end = offset < SAMPLE_BYTES ? Math.min(SAMPLE_BYTES, size) : size;
-      const { bytesRead } = await handle.read(buffer, 0, end - offset, offset);
-      if (!bytesRead) throw new Error("A media file changed while it was being read. Try again.");
-      hash.update(buffer.subarray(0, bytesRead));
-      offset += bytesRead;
-      if (offset === SAMPLE_BYTES) offset = Math.max(offset, size - SAMPLE_BYTES);
+    const starts = size <= FULL_HASH_LIMIT ? [0] : [0, Math.floor((size - SAMPLE_BYTES) / 2), size - SAMPLE_BYTES];
+    for (const start of starts) {
+      const end = size <= FULL_HASH_LIMIT ? size : start + SAMPLE_BYTES;
+      let offset = start;
+      while (offset < end) {
+        const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - offset), offset);
+        if (!bytesRead) throw new Error("A media file changed while it was being read. Try again.");
+        hash.update(buffer.subarray(0, bytesRead));
+        offset += bytesRead;
+      }
     }
     return [size, String(stat.mtimeNs), hash.digest("hex")];
   } finally {
