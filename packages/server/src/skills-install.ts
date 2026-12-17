@@ -213,14 +213,14 @@ async function upgradeOne(paths: Pick<Paths, "skillsDir" | "home">, dir: string,
     return { kind: "installed" };
   }
   if (await sameTree(src, dest)) return { kind: "unchanged" };
-  const label = dir.replace(/[\\/:]+/g, "_").replace(/^_+/, "").slice(-80);
+  const label = dir.replace(/[\\/:]+/g, "_").replace(/^_+/, "").slice(0, 80);
   let backup: string;
   try {
     backup = await saveBackup(dest, paths.home, when, label, s);
   } catch (err) {
     throw new Error(`Could not save a copy of the ${s} skill in ${dir} before updating it (${errText(err)}). Nothing was changed.`);
   }
-  const kept = `Your edited copy is also saved at ${backup}.`;
+  const kept = `The previous copy is also saved at ${backup}.`;
   let tmp: string;
   try {
     tmp = await stageCopy(src, dir, s);

@@ -121,7 +121,7 @@ function printGeneric(entry: string): void {
 
 function printSkills(res: SkillsInstallResult): void {
   console.log(`${res.ok ? "ok" : "!!"}  ${res.message}`);
-  for (const r of res.results) for (const b of r.backups) console.log(`    edited copy saved: ${b}`);
+  for (const r of res.results) for (const b of r.backups) console.log(`    previous copy saved: ${b}`);
   for (const n of res.notes) console.log(`    note: ${n}`);
 }
 
