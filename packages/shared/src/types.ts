@@ -11,6 +11,11 @@ export interface WordTiming {
   end: number;
   confidence?: number;
   dismissedIssues?: Record<string, string>;
+  /**
+   * For silent_word and cut_edge_word: the kept source spans next to the word when the issue was
+   * dismissed. The dismissal holds only while the cut keeps the same spans there.
+   */
+  dismissedCut?: Record<string, string>;
 }
 
 export interface TakeCandidate {
@@ -345,13 +350,14 @@ export interface ProjectState {
 /**
  * A dismissed review item. A join entry names the join by the source times where the cut leaves
  * and re-enters the recording, so it applies only while that exact join is in the cut: a new cut
- * there clears it. A repeat entry names the phrase and the source start of its second saying.
+ * there clears it. A repeat entry names the phrase and the source starts of both sayings.
  */
 export interface ReviewDismissal {
   kind: "join" | "repeat";
   srcOutSec?: number;
   srcInSec?: number;
   phrase?: string;
+  firstSrcStart?: number;
   secondSrcStart?: number;
   reason: string;
   at: string;
