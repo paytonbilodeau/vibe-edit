@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { z, ZodError } from "zod";
-import type { JobStatus, ProjectConfig } from "@vibe-edit/shared";
+import type { JobStatus, ProjectConfig, WordTiming } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
 import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
@@ -18,8 +18,11 @@ import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
-import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
-import { cutBounds, cutSummary, placeQuietEdges, type PlacedEdge } from "./cut-edges.js";
+import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
+import {
+  cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, middlesLeftByCut, placeQuietEdges, silentPiecesFor, wordsLeftByCut,
+  type PlacedEdge,
+} from "./cut-edges.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -224,7 +227,7 @@ export function createApp(ctx: AppContext): Hono {
     const edits = [...(b.replacements ?? []), ...(b.edits ?? [])];
     let result: ReturnType<typeof applyTranscriptEdits> | undefined;
     const updated = await store.update(id, (proj) => {
-      result = applyTranscriptEdits(proj.words, edits);
+      result = applyTranscriptEdits(proj.words, edits, proj.cutRanges);
       proj.words = result.words;
       if (proj.cutRanges.length) proj.cutRanges = refreshRangeTexts(proj.cutRanges, proj.words);
     });
@@ -363,6 +366,9 @@ export function createApp(ctx: AppContext): Hono {
     }
     let prior = before.cutRanges;
     let applied: ReturnType<typeof applySpanWithBounds> | undefined;
+    // A kept piece the cut leaves between two cuts with no voice in it is cut too, or flagged.
+    const silent = await silentPiecesFor(wf, before, { ...edges, kept: span.kept });
+    let silentMerged: Array<{ srcStart: number; srcEnd: number }> = [];
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
@@ -381,7 +387,9 @@ export function createApp(ctx: AppContext): Hono {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
       prior = proj.cutRanges;
-      proj.cutRanges = applied.ranges;
+      const cleaned = cutSilentPieces(applied.ranges, silent, proj.words, proj.sourceFps);
+      silentMerged = cleaned.merged;
+      proj.cutRanges = cleaned.ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
@@ -392,8 +400,9 @@ export function createApp(ctx: AppContext): Hono {
       return c.json({ project: await store.get(id), unchanged: true, message: `Nothing changed: that span is already ${span.kept ? "kept" : "cut"}.` });
     }
     await store.logDecision(id, `Span ${applied!.srcStart.toFixed(3)}-${applied!.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
+    const real = await measureEdgesAfterMerge(wf, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, placed);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, {
-      placed, note, sliversMerged: applied!.sliversMerged,
+      placed: real.placed, edges: real.edges, live: real.live, note, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
     });
     return c.json({ project: updated, ...summary });
   });
@@ -413,9 +422,29 @@ export function createApp(ctx: AppContext): Hono {
       throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
     }
     const kept = q.keep ?? false;
-    const { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, cutBounds(before.cutRanges)));
+    const bounds = cutBounds(before.cutRanges);
+    let { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, bounds));
+    // On whole frames a cut must take the middle of every word it names. When the quietest pair
+    // leaves one in, measure again past those middles: an edge in sound that removes the word is
+    // listed as edge_in_sound, which beats a quiet edge that removes only the pause.
+    if (!kept && middlesLeftByCut(before, picked.startWord, picked.endWord, [placed[0].t, placed[1].t]).length) {
+      const strict = wordEdgeWindowsPastMiddle(before.words, picked.startWord, picked.endWord, bounds);
+      const again = strict ? await placeQuietEdges(wf, before, strict) : undefined;
+      if (again && !middlesLeftByCut(before, picked.startWord, picked.endWord, [again.edges[0].t, again.edges[1].t]).length) {
+        ({ edges: placed, note } = again);
+      }
+    }
+    // Never save, or report as done, a span that misses the words asked for.
+    const miss = wordEdgesMiss(before.words, picked.startWord, picked.endWord, [placed[0].t, placed[1].t], before.sourceFps);
+    if (miss) {
+      throw new HTTPException(400, { message: `Nothing changed: the measured edges do not cover "${picked.text}" (${miss}). ` +
+        `Listen there and ${kept ? "keep" : "cut"} it by time with vibe_cut_span.` });
+    }
     let prior = before.cutRanges;
     let applied: ReturnType<typeof applySpanWithBounds> | undefined;
+    const silent = await silentPiecesFor(wf, before, { srcStart: placed[0].t, srcEnd: placed[1].t, kept });
+    let silentMerged: Array<{ srcStart: number; srcEnd: number }> = [];
+    let stillKept: WordTiming[] = [];
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
@@ -433,7 +462,11 @@ export function createApp(ctx: AppContext): Hono {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
       prior = proj.cutRanges;
-      proj.cutRanges = applied.ranges;
+      const cleaned = cutSilentPieces(applied.ranges, silent, proj.words, proj.sourceFps);
+      silentMerged = cleaned.merged;
+      // A word that still counts as kept is reported, never passed off as cut.
+      if (!kept) stillKept = wordsLeftByCut(cleaned.ranges, proj.words, picked.startWord, picked.endWord, "heard");
+      proj.cutRanges = cleaned.ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
@@ -449,8 +482,10 @@ export function createApp(ctx: AppContext): Hono {
       });
     }
     await store.logDecision(id, `Words ${picked.startWord}-${picked.endWord} "${picked.text.slice(0, 60)}" ${kept ? "kept" : "cut"}`);
+    const real = await measureEdgesAfterMerge(wf, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, placed);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, {
-      placed, note, text: picked.text, sliversMerged: applied!.sliversMerged,
+      placed: real.placed, edges: real.edges, live: real.live, note, text: picked.text, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
+      stillKept,
     });
     return c.json({
       project: updated,
@@ -862,6 +897,7 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   const exportRequest = S.exportBody.safeExtend({ source: S.exportSource.optional() })
+    .refine(b => !b.source || !b.mixId, "Choose either mixId or source for MP4.")
     .refine(b => !b.source || b.format === "mp4", "Choose MP4 to select the active version or the plan.");
   app.post("/api/projects/:id/export", async (c) => {
     const id = c.req.param("id");

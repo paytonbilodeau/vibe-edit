@@ -18,7 +18,7 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_cut_words",
     description:
-      "Cut (or keep) exact words, even inside one kept range: give the phrase as spoken, or startWord and endWord numbers from vibe_get_transcript (scope all). Each edge goes on the quietest frame between the words, measured in the sound, and the rest of the range keeps its state. A phrase said more than once needs occurrence (1 = first) or nearSec (SOURCE seconds). Replies with the frame-exact span, how quiet each edge is, the spans that changed, the new length, problems near the cut and the next step (vibe_get_project shows the whole project). Saved as a pending cut edit; render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
+      "Cut (or keep) exact words, even inside one kept range: give the phrase as spoken, or startWord and endWord numbers from vibe_get_transcript (scope all). Each edge goes on the quietest frame between the words, measured in the sound, and the rest of the range keeps its state. When the labels are off and no frame between them is quiet, an edge may move up to 0.15 s outside to the quiet the sound shows (past no more than 0.1 s of sound), never past the middle of a word it must cover; when no quiet is found the edge stays between the labels and is listed as edge_in_sound. The cut always takes the middle of every word it names; a word that would still count as kept is listed as a word_still_kept fix item to play. A kept piece of 1 s or less that the cut leaves between two cuts with no voice in it is cut too when it holds no words, and listed as a silent_piece fix item when it does; longer pieces are not checked. A phrase said more than once needs occurrence (1 = first) or nearSec (SOURCE seconds). Replies with the frame-exact span, how quiet each edge is, the spans that changed, the new length, problems near the cut and the next step (vibe_get_project shows the whole project). Saved as a pending cut edit; render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
     inputSchema: {
       projectId: id,
       phrase: z.string().min(1).max(400).optional().describe("The words to cut, as spoken"),
@@ -37,7 +37,7 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_cut_span",
     description:
-      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. Edges land on whole frames; a span of one frame is fine, and times this tool reports can be passed back as they are. By default your times are kept (snap \"none\"), as in the Studio and CLI. snap:\"words\" puts each edge on the quietest frame between the words, measured in the sound: an edge inside a word moves to the gap beside it, an edge already in quiet stays, and a span that sits inside one gap keeps your times. To cut whole words, vibe_cut_words is simpler. Replies with the spans that changed, the new length, problems near the cut and the next step. Saved as a pending cut edit.",
+      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. Edges land on whole frames; a span of one frame is fine, and times this tool reports can be passed back as they are. By default your times are kept (snap \"none\"), as in the Studio and CLI. snap:\"words\" puts each edge on the quietest frame between the words, measured in the sound: an edge inside a word moves to the gap beside it, an edge already in quiet stays, an edge never moves to a louder frame than your time, and a span that sits inside one gap keeps your times. Warnings are about the edges that exist after the cut joins any cut next to it and that have kept footage beside them. To cut whole words, vibe_cut_words is simpler. A kept piece of 1 s or less that a cut leaves between two cuts with no voice in it is cut too when it holds no words, and listed as a silent_piece fix item when it does; longer pieces are not checked. Replies with the spans that changed, the new length, problems near the cut and the next step. Saved as a pending cut edit.",
     inputSchema: {
       projectId: id,
       srcStart: z.number().min(0),
@@ -60,15 +60,30 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_review_cut",
     description:
-      "Final review of the current cut (hand edits included) before export: joins that fall inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny kept pieces. Each item has a source time, kind, severity (fix, check, info) and a plain message. Run it before vibe_lock_cut_and_master.",
+      "Final review of the current cut (hand edits included) before export: joins that fall inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny kept pieces. Each item has a source time (atSec), kind, severity (fix, check, info) and a plain message. Joins dismissed with vibe_dismiss_review_item are listed under dismissed with their reasons. Run it before vibe_lock_cut_and_master.",
     inputSchema: { projectId: id },
     annotations: read("Review cut before export"),
     handler: async (api, a) => api.request("POST", post(a.projectId, "cuts/review"), {}),
   },
   {
+    name: "vibe_dismiss_review_item",
+    description:
+      "Dismiss a review item you checked by ear, with a reason. kind \"join\": a join item from vibe_review_cut (edge_in_sound, tail_contact, head_contact or connected_cut) where the source has no quiet frame to move the edge to and the join sounds right; pass the item's atSec. vibe_review_cut then lists it under dismissed, and QA and the lock no longer fail on it. A new cut at that join clears the dismissal. kind \"repeat\": a repeat from vibe_check_repeats that is meant to stay; pass its secondSrcStart as atSec. undo:true checks the item again.",
+    inputSchema: {
+      projectId: id,
+      kind: z.enum(["join", "repeat"]),
+      atSec: z.number().min(0).describe("SOURCE seconds: atSec of the join item, or secondSrcStart of the repeat"),
+      reason: z.string().min(1).max(300).optional().describe("What you heard when you played it; required unless undo"),
+      undo: z.boolean().optional().describe("true removes the dismissal"),
+    },
+    annotations: write("Dismiss a checked review item"),
+    handler: async (api, a) =>
+      api.request("POST", post(a.projectId, "review/dismiss"), compact({ kind: a.kind, atSec: a.atSec, reason: a.reason, undo: a.undo })),
+  },
+  {
     name: "vibe_tighten_range",
     description:
-      "Tighten pauses here: cut every pause of 0.15 s or more inside kept speech between startSec and endSec (SOURCE seconds), leaving 10 ms after the last sound and 10 ms before the next (40 ms before a breathy onset). Pass maxPauseSec to shorten longer pauses to that length instead. Edges only move inward and word decays and onsets stay whole. Leaves the rest of the cut alone. Applies as pending cut edits (render or reset like hand edits); pass apply:false to preview only.",
+      "Tighten pauses here: cut every pause of 0.15 s or more inside kept speech between startSec and endSec (SOURCE seconds), leaving 10 ms after the last sound and 10 ms before the next (40 ms before a breathy onset). Pass maxPauseSec to shorten longer pauses to that length instead. Edges only move inward, sit on frame edges, and word decays and onsets stay whole: a pause whose cut edge would land in sound (the same quiet check the cut tools use) is left alone and listed in review as trim_skipped. Leaves the rest of the cut alone. Applies as pending cut edits (render or reset like hand edits); pass apply:false to preview only.",
     inputSchema: {
       projectId: id,
       startSec: z.number().min(0).optional().describe("Source start; default 0"),

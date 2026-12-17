@@ -104,5 +104,6 @@ Every mark is `{ "kind", "points", "color"? }`. Points are `{ "x", "y" }` from 0
 - A note whose `sourceCut` names `compare.name` belongs to the second file: use its times, size and duration.
 - Draw marks on the frame at `markedAtSec` when present, otherwise at `atSec`.
 - Clamp coordinates to 0 to 1. Drop a mark with too few points and keep the note.
-- When `media.name` or the duration does not match the open file, import anyway and say so once.
-- After a recut, place a note by `quote` first, then by `atSec`.
+- For a 9:16 Short or any other Vibe Edit mix, put the exact file name, including `.mp4`, in `media.name`. Keep the name Vibe Edit gave the render or its review copy. That name identifies the mix on the current cut, even if the wide master differs by a few frames. Keep `atSec`, `markedAtSec` and `frame` as marked. A cut note on a pause stays on the pause after its quoted words.
+- If the file cannot be matched by name or duration, import anyway and say so once.
+- After a recut, place a note by `quote` first, then by `atSec`. Keep its offset within the phrase when the earlier timing is known.

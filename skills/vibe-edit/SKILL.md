@@ -70,13 +70,13 @@ Read these before you change anything:
 - `vibe_review_cut { projectId }`: every item has a source time, a kind and a severity. Fix every `fix` item (a cut inside a word, the next line starting before the cut, the same word on both sides of a join). Play every `check` item (proposals, a dropped final line, a mid-sentence ending, very short pieces). Read every `info` item (long pauses kept).
 - `vibe_get_project { projectId, include: ["cutRanges", "takeGroups"] }`: the kept and removed ranges, the take groups, and the join numbers in `joinMetrics` (`medianSec`, `maxSec`, `over010Count`). On camera, aim for a median near 0.05 s and no join over 0.10 s unless the pause is chosen.
 - `vibe_get_transcript { projectId }`: the kept words in output time. Read the whole cut as text once. `scope: "all"` returns the source words with their numbers.
-- `vibe_call` with `vibe_audit_joins` and `vibe_check_repeats` for join levels, repeated phrases and stray short clips.
+- Use `vibe_call` with `vibe_audit_joins` and `vibe_check_repeats` for edge levels and repeated phrases. If a join has no quiet frame, try keeping or dropping the next whole word. Only dismiss a join after listening: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, where `atSec` is the join item's source time from `vibe_review_cut` and the reason says what you heard. A repeat you checked by ear is dismissed the same way with `kind: "repeat"` and `atSec` set to its `secondSrcStart` from `vibe_check_repeats`. `undo: true` reverses a dismissal. QA and the lock honor a dismissed join until a new cut lands there. Protect complete words even when a pause needs more room.
 
 ### 5. Fix
 
 Each fix is a pending cut edit. Render pending edits with `vibe_apply_cut_feedback { projectId }`; it makes the next version. `vibe_call` with `vibe_reset_cuts` throws pending edits away.
 
-- **Exact words:** `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. The cut falls in the quiet between words. A phrase said more than once needs `occurrence` or `nearSec` (source seconds). `startWord` and `endWord` take word numbers from `vibe_get_transcript { projectId, scope: "all" }`. `keep: true` puts the words back.
+- **Exact words:** `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. The cut falls in the quiet between words. A phrase said more than once needs `occurrence` or `nearSec` (source seconds). `startWord` and `endWord` take word numbers from `vibe_get_transcript { projectId, scope: "all" }`. `keep: true` puts the words back. When the word labels are slightly off, an edge follows the measured sound by up to 0.15 s, never past the middle of a word it must cover; with no quiet there it stays on the word and is listed as `edge_in_sound`. A kept piece of 1 s or less left between two cuts with no voice and no words is cut; one that still holds words is flagged as `silent_piece` for you to play. Longer pieces are not checked: play them.
 - **Any span:** `vibe_cut_span { projectId, srcStart, srcEnd, kept, snap }`. `kept: false` cuts, `kept: true` restores. `snap: "words"` moves an edge that lands inside a word to the quiet beside it; without it your times are kept on whole frames.
 - **Takes:** `vibe_select_take { projectId, groupId, takeIndex }` keeps a different take from a group in `takeGroups`.
 - **One section drags:** `vibe_call` with `vibe_tighten_range { projectId, startSec, endSec, apply: false }` to preview, then apply.
@@ -84,14 +84,14 @@ Each fix is a pending cut edit. Render pending edits with `vibe_apply_cut_feedba
 
 Rules for fixing:
 
-- A cut that starts or ends inside sound is moved, never cleared because the transcript reads clean. The final check fails while one remains.
+- Move an edge that clips a word. A clean transcript alone cannot clear a join flag. Listen to the cut and resolve each open flag before the final check.
 - Keep the speaker's own clean asides, even when they are not in a script. Flag a doubtful line with its time instead of cutting it.
 - Never leave a piece of a few frames between two cuts; merge it or drop it.
 - Run `vibe_review_cut` again after every round of fixes.
 
 ### 6. Show the user
 
-- A fast review copy: `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }` (1080p or 720p, the original frame rate, mono). For a phone: `preset: "phone"` keeps the file under 30 MB.
+- To review the cut before adding a mix, use `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }` (1080p or 720p, the original frame rate, mono). Use `preset: "phone"` for a copy under 30 MB. To review a Short, render the vertical mix first and include its `mixId` with either preset.
 - To watch and mark the cut: `vibe_open_studio { projectId }`.
 - Notes from Vibe Feedback or another reviewer arrive as a vibe-note JSON file: `vibe_import_feedback { projectId, path }` places each note on the active cut: at its time when the notes match this cut, and at the words it quotes after a recut. Then follow the `vibe-edit-feedback` skill.
 
@@ -108,7 +108,9 @@ Build finishing work as reviewable edits on a mix, then render once.
 1. For a vertical version: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. It follows the face when face detection is installed (check with `vibe_call` and `vibe_detect_faces`; `method: "fallback"` means a fixed center crop) and sets the caption safe zone. For a short, load the `vibe-edit-short` recipe.
 2. `vibe_edit_add { projectId, mixId, edits }` with `captions`, `zoom`, `music`, `sfx`, `title`, `overlay`, `graphic` and other kinds. Times are source seconds unless `timeBase: "output"`. New edits are proposed.
    - A `captions` edit with no `srcEnd` runs to the end of the video. Its params place and size it: `position` with `offsetY` (a fraction of the height, positive moves down, kept inside the safe zone), `size`, and `firstCueAtZero: true` to show the first caption from frame 0.
-   - A `zoom` edit holds from `srcStart` to `srcEnd`; put both on cuts. `face: true` pivots on the eyes.
+   - A `zoom` edit holds from `srcStart` to `srcEnd`. Put both on cuts about 3 s or more apart, ending at the next card or sentence. `face: true` pivots on the eyes.
+   - HTML graphics need Playwright. With permission, run `vibe-edit setup playwright --confirm` if needed. Keep cards about a tenth of the frame height, beside or below the head on tight shots. Check a frame inside every overlapping punch-in. Keep the head, cap, face, eyes and captions clear.
+   - For built-in effects, use `vibe_call { name: "vibe_list_sfx", arguments: {} }`. Use the returned WAV `path` in an `sfx` edit.
 3. `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }` for the edits the user approves. `vibe_plan_get` shows the plan; `vibe_call` with `vibe_plan_validate` finds anchors the cut removed, overlaps and offscreen placement.
 4. `vibe_render_plan { projectId, mixId, mode: "preview" }` while reviewing, then `mode: "final"`. The final render measures and corrects loudness on the encoded mix, checks caption timing against the voice and the transcript, and runs QA with the safe-zone check.
 
@@ -118,14 +120,16 @@ Run the `vibe-edit-final-review` skill on the final file and report every line a
 
 ### 10. Deliver
 
-`vibe_run_qa { projectId }`, then `vibe_export_deliverable { projectId, format }` with `mp4`, `fcpxml`, `otio`, `edl`, `srt`, `vtt`, `wav_stem` or `prores_alpha_plates`. FCPXML opens in DaVinci Resolve and Final Cut Pro. Confirm the file plays and report the path. A finished export alone does not approve the cut; if QA flags the MP4, say what it flagged.
+For a Short or other mix, read the final render's QA and use `vibe_export_deliverable { projectId, format: "mp4", mixId }`. Keep the same `mixId` for review and phone presets. For the active version, check `vibe_run_qa { projectId }` and use `source: "active"` without a mix ID.
+
+Other formats include `fcpxml`, `otio`, `edl`, `srt`, `vtt`, `wav_stem` and `prores_alpha_plates`. Confirm the file plays and report its path and any QA flags.
 
 ## Loudness and channels
 
 - **Delivery target:** -16 LUFS integrated, true peak at or below -1 dBTP, measured on the encoded file after the mix. The master lands within 0.5 LU; QA allows 1 LU.
 - **Limiter:** the master and the final mix limit at -2 dBFS on purpose. That extra decibel is room for encoding, so the encoded file stays at or under -1 dBTP. It is not a second target.
 - **Mono:** single-mic speech stays mono. The master writes one channel at 48 kHz.
-- **Music and effects:** about 27 LU under the voice. A `music` or `sfx` edit with no `gainDb` gets that level from the engine; set `luUnderVoice` in its params to change it.
+- **Music and effects.** For phone playback, start music 22 to 24 LU under the voice and effects 18 to 22 LU under. Set `luUnderVoice` in the `music` or `sfx` params and omit `gainDb`. The default is a quiet 27 LU under the voice.
 - **Another target:** pass `targetLufs` to `vibe_lock_cut_and_master`. QA and the final mix then follow the project's target.
 
 ## Where files land

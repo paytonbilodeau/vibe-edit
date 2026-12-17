@@ -655,7 +655,17 @@ def _between(ctx: Ctx, f0: int, f1: int) -> str:
 # --------------------------------------------------------------------------- faces and reframing
 
 def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
-    key = hashlib.sha1(f"{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
+    """The face anchor at media time ``at``, or None for a fixed center.
+
+    Answers are stored per detector, so a repaired or upgraded OpenCV looks again. Only a detector that ran
+    is stored: no detector, a detection error or an unreadable frame is asked again on the next render.
+    """
+    tag = inspect_media.face_detector_tag()
+    if tag is None:
+        return None
+    seen = ctx.__dict__.setdefault("_face_looks", {"samples": 0, "failed": 0, "found": 0, "error": None})
+    seen["samples"] += 1
+    key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
     store = ctx.cache / "faces.json"
     try:
         known = json.loads(store.read_text()) if store.is_file() else {}
@@ -664,16 +674,41 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
     if key not in known:
         try:
             det = inspect_media.detect_faces(ctx.media, max(0.0, at))
-            known[key] = [det["recommendedAnchor"]["x"], det["recommendedAnchor"]["eyeLineY"]] \
-                if det.get("facesDetected") else None
-        except EngineError:
-            known[key] = None
+        except EngineError as exc:
+            # The frame itself could not be read: a failed look with its reason, never a face-free answer.
+            seen["failed"] += 1
+            seen["error"] = seen["error"] or str(exc) or type(exc).__name__
+            return None
+        if det.get("method") != "opencv_haar":
+            seen["failed"] += 1
+            seen["error"] = seen["error"] or det.get("detectorError") or det.get("detectorProblem")
+            return None
+        known[key] = [det["recommendedAnchor"]["x"], det["recommendedAnchor"]["eyeLineY"]] \
+            if det.get("facesDetected") else None
         try:
             store.write_text(json.dumps(known))
         except OSError:
             pass
     value = known.get(key)
-    return (float(value[0]), float(value[1])) if value else None
+    if not value:
+        return None
+    seen["found"] += 1
+    return float(value[0]), float(value[1])
+
+
+def face_problem_note(ctx: Any) -> str | None:
+    """A render note when the face model loaded but failed on sampled frames, with the error it gave.
+
+    It says the framing used a fixed center only when no sampled frame gave a face to follow.
+    """
+    seen = ctx.__dict__.get("_face_looks") or {}
+    if not seen.get("failed"):
+        return None
+    result = ("framing had no face position for those frames" if seen.get("found")
+              else "face framing used a fixed center there")
+    return (f"Face detection failed on {seen['failed']} of {seen['samples']} sampled frames "
+            f"({seen.get('error') or 'unknown error'}), so {result}. "
+            "Fix it with: vibe-edit setup opencv --confirm")
 
 
 def _crop_geometry(ctx: Ctx) -> tuple[int, int] | None:
@@ -944,12 +979,15 @@ class Plan:
 
 def face_fallback_note(reframe: str, crops: bool, edits: list[dict[str, Any]],
                        has_detector: bool | None = None) -> str | None:
-    """A plan note when the plan asks for face framing but no face detector is installed."""
+    """A plan note when the plan asks for face framing but face detection does not work here."""
+    why = None
     if has_detector is None:
-        import importlib.util
-        has_detector = importlib.util.find_spec("cv2") is not None
+        clf, why = inspect_media.face_detector()
+        has_detector = clf is not None
     if has_detector:
         return None
+    cause = ("OpenCV is installed but face detection is unavailable" if why and "installed but" in why
+             else "face detection (OpenCV) is not installed")
     zooms = 0
     for e in edits:
         params = e.get("params") or {}
@@ -961,8 +999,8 @@ def face_fallback_note(reframe: str, crops: bool, edits: list[dict[str, Any]],
     if not parts:
         return None
     verb = "uses" if len(parts) == 1 and zooms <= 1 else "use"
-    return (f"Face framing is center only: face detection (OpenCV) is not installed, so {' and '.join(parts)} "
-            f"{verb} a fixed center instead of the face. Install it with: vibe-edit setup opencv --confirm")
+    return (f"Face framing is center only: {cause}, so {' and '.join(parts)} "
+            f"{verb} a fixed center instead of the face. Fix it with: vibe-edit setup opencv --confirm")
 
 
 def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
@@ -1303,27 +1341,38 @@ def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str,
     return ",".join(parts)
 
 
+CAPTION_REF_PX = 1080.0  # caption sizes are given for a frame whose short side is this many pixels
+
+
+def caption_px_scale(width: int, height: int) -> float:
+    """Output pixels per caption-size pixel: the frame's short side over 1080."""
+    short = min(int(width or 0), int(height or 0))
+    return short / CAPTION_REF_PX if short > 0 else 1.0
+
+
 def _caption_style(ctx: Ctx, params: dict[str, Any]) -> dict[str, Any]:
     """Caption look and layout. Portrait defaults: one centered line of 1 to 4 words, about 18
     characters, 5% of the frame width tall, white with a subtle stroke and a soft shadow."""
     style = dict(params.get("style") or {}) if isinstance(params.get("style"), dict) else {}
     style.update({k: v for k, v in params.items() if k != "style"})
     portrait = ctx.height > ctx.width
-    size = int(_num(style.get("size"), 0) * ctx.px) or int(ctx.width * 0.05 if portrait else ctx.height * 0.055)
+    # Explicit size, outline and shadow are pixels of a 1080p frame: 1080 wide for vertical, 1080 tall for
+    # landscape. One number gives the same look on a 1080 or 4K mix and in previews.
+    ref = caption_px_scale(ctx.width, ctx.height)
+    size = int(_num(style.get("size"), 0) * ref) or int(ctx.width * 0.05 if portrait else ctx.height * 0.055)
     platform = str(style.get("platform") or style.get("safeZone") or ctx.platform)
     if platform not in SAFE_ZONES:
         platform = ctx.platform
     return {
         "font": str(style.get("font") or "Arial"),
-        # Explicit sizes are in plan pixels: scale them so previews match the final framing.
         "size": size,
         "bold": str(style.get("weight") or ("bold" if portrait else "regular")) == "bold",
         "color": _hex(style.get("color"), "#FFFFFF"),
         "highlight": _hex(style.get("highlightColor"), "#72DFA5"),
         "outlineColor": _hex(style.get("outlineColor"), "#000000"),
-        "outline": max(0.0, _num(style.get("outline"), 0.0) * ctx.px if style.get("outline") is not None
+        "outline": max(0.0, _num(style.get("outline"), 0.0) * ref if style.get("outline") is not None
                        else round(size * 0.045, 1)),
-        "shadow": max(0.0, _num(style.get("shadow"), 0.0) * ctx.px if style.get("shadow") is not None
+        "shadow": max(0.0, _num(style.get("shadow"), 0.0) * ref if style.get("shadow") is not None
                       else round(size * 0.04, 1)),
         "blur": max(0.0, _num(style.get("blur"), round(size * 0.025, 1))),
         "box": bool(style.get("box", False)),
@@ -1379,12 +1428,12 @@ def offset_words(words: list[dict[str, Any]], offset: float) -> list[dict[str, A
 def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int = 2,
                max_sec: float = 3.0, pause: float = 0.6, *, max_words: int | None = None,
                joins: list[float] | None = None, hold: float = 0.25,
-               first_cue_at_zero: bool = False) -> list[dict[str, Any]]:
+               first_cue_at_zero: bool = False, fps: float = 30.0) -> list[dict[str, Any]]:
     """Group output words into caption cues of at most max_lines lines of max_chars.
 
     A cue never holds more than max_words words, never leaves one word alone on a line it
     broke for length, never holds words from both sides of a cut join, and never stays on screen
-    past the next join.
+    past the next join. Cues timed to start together take turns, each from its own frame at fps.
     """
     marks = sorted(joins or [])
     cues: list[dict[str, Any]] = []
@@ -1426,11 +1475,58 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
     _no_widows(cues, max_chars, limit)
     if cues and first_cue_at_zero:
         cues[0]["start"] = 0.0
+    _take_turns(cues, marks, fps, max_chars, max_lines)
     for i, c in enumerate(cues):
         nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
         cut = next((j for j in marks if j >= c["end"] - 1e-6), math.inf)
         c["end"] = max(c["end"], min(nxt, c["end"] + hold, cut))
+        if c["end"] <= c["start"]:
+            c["end"] = min(nxt, c["start"] + 1.0 / fps)  # moved past its own words: show it for a frame
+        # A next cue whose first word starts before this one's last word ends takes over at its start,
+        # so two caption lines never share a frame.
+        c["end"] = min(c["end"], nxt)
     return cues
+
+
+def _take_turns(cues: list[dict[str, Any]], marks: list[float], fps: float, max_chars: int, max_lines: int) -> None:
+    """Cues timed to start together show one after another in their order, each from a later frame.
+
+    The first keeps its start. The group is spoken until its last word ends, so no cue in it ends before the
+    one shown ahead of it. Each next one starts where the one before it ends, or halfway through its own
+    words if that comes first, and never before the frame after the previous start. When the frames before
+    the next cue or join are fewer than the cues, the last ones share one cue so none is dropped or overlapped.
+    """
+    i = 0
+    while i < len(cues):
+        j = i + 1
+        while j < len(cues) and cues[j]["start"] <= cues[i]["start"] + 1e-6:
+            j += 1
+        if j - i > 1:
+            s = cues[i]["start"]
+            stop = min([m for m in marks if m > s + 1e-6] + ([cues[j]["start"]] if j < len(cues) else []),
+                       default=math.inf)
+            f0 = round(s * fps)
+            room = round(stop * fps) - f0 if stop < math.inf else j - i
+            keep = max(1, min(j - i, room))
+            if keep < j - i:
+                head = cues[i + keep - 1]
+                for extra in cues[i + keep:j]:
+                    ws = head["words"] + extra["words"]
+                    lined = _relines(ws, max_chars, max_lines)
+                    lines, counts = lined if lined else (head["lines"] + extra["lines"], head["counts"] + extra["counts"])
+                    head.update(words=ws, lines=lines, counts=counts, end=max(head["end"], extra["end"]))
+                del cues[i + keep:j]
+                j = i + keep
+            last = f0
+            for k in range(i + 1, j):
+                prev, cue = cues[k - 1], cues[k]
+                cue["end"] = max(cue["end"], prev["end"])
+                want = min(prev["end"], (prev["start"] + cue["end"]) / 2.0)
+                hi = round(stop * fps) - (j - k) if stop < math.inf else math.inf
+                f = min(max(round(want * fps), last + 1), hi)
+                cue["start"] = want if round(want * fps) == f else f / fps
+                last = f
+        i = j
 
 
 def _relines(words: list[dict[str, Any]], max_chars: int, max_lines: int) -> tuple[list[str], list[int]] | None:
@@ -1539,8 +1635,11 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
                           "w": round(w / W, 4), "h": round(h / H, 4)})
         return tag
 
-    for cue in cues:
-        a, b = cue["start"] - shift, min(cue["end"], limit) - shift
+    for ci, cue in enumerate(cues):
+        end = min(cue["end"], limit)
+        if ci + 1 < len(cues) and cue["start"] < cues[ci + 1]["start"] < end:
+            end = cues[ci + 1]["start"]  # end exactly where the next cue starts, after the same rounding
+        a, b = cue["start"] - shift, end - shift
         if b <= 0 or a >= limit - shift:
             continue
         a, b = _frame_time(a, fps), _frame_time(b, fps)
@@ -1563,8 +1662,8 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
             per_line.append(list(range(idx, idx + count)))
             idx += count
         for k, w in enumerate(words):
-            ws = w["start"] - shift
-            we = (words[k + 1]["start"] if k + 1 < len(words) else min(cue["end"], limit)) - shift
+            ws = max(w["start"], cue["start"]) - shift
+            we = (words[k + 1]["start"] if k + 1 < len(words) else end) - shift
             if we <= 0 or ws >= limit - shift:
                 continue
             ws, we = _frame_time(ws, fps), _frame_time(we, fps)
@@ -2091,7 +2190,8 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 raise EngineError("No timed words to caption. Transcribe the recording first.")
             _, _, fits = caption_lane(ctx, style)
             cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
-                              joins=_hard_joins(tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"])
+                              joins=_hard_joins(tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"],
+                              fps=ctx.fps)
             ass = ctx.tmp / "captions.ass"
             cue_count = write_ass(ctx, cues, style, ass, shift=shift, limit=end_frame / fps, boxes=layout_boxes)
             if cue_count:
@@ -2284,6 +2384,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
     if not quiet:
         progress(100, "Plan render ready")
     used_ids = {e.get("id") for e in used} | {r["id"] for r in plan.resolved if r["kind"] in STRUCTURAL}
+    face_note = face_problem_note(ctx)
+    if face_note and all(n.get("note") != face_note for n in plan.notes):
+        plan.notes.append({"id": None, "note": face_note})
     return {
         "outputPath": str(out), "wavPath": str(wav) if wav else None,
         "width": W, "height": H, "fps": round(fps, 6), "fpsRational": rate,
@@ -2453,7 +2556,8 @@ def caption_file(doc: dict[str, Any], out: Path, fmt: str, *, source: Path | Non
             raise EngineError("No timed words to caption. Transcribe the recording first.")
         _, _, fits = caption_lane(ctx, style)
         cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
-                          joins=_hard_joins(plan.tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"])
+                          joins=_hard_joins(plan.tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"],
+                          fps=plan.tl.fps)
     fps = plan.tl.fps
     lines = ["WEBVTT\n"] if fmt == "vtt" else []
     prev = 0

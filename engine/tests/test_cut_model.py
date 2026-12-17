@@ -232,6 +232,30 @@ class TakeTest(unittest.TestCase):
                                                    "we built the color pipeline".split()), 0.55)
 
 
+class RepeatCheckRule(unittest.TestCase):
+    """The review's repeat check only reports a phrase of three or more words said again within about 10 s."""
+
+    def check(self, said: list[tuple[str, float]]) -> list[dict]:
+        words = []
+        for text, at in said:
+            for i, word in enumerate(text.split()):
+                words.append({"word": word, "start": round(at + i * 0.4, 3), "end": round(at + i * 0.4 + 0.35, 3)})
+        ranges = [{"id": "r1", "srcStart": 0.0, "srcEnd": 60.0, "kept": True, "recStart": 0.0, "duration": 60.0}]
+        return cut_engine.check_repeats(ranges, words)["repeats"]
+
+    def test_two_words_far_apart_are_not_a_repeat(self):
+        self.assertEqual(self.check([("open the plan", 1.0), ("then we wait", 10.0), ("the plan", 29.0)]), [])
+
+    def test_three_words_more_than_ten_seconds_apart_are_not_a_repeat(self):
+        self.assertEqual(self.check([("open the door now", 1.0), ("and then wait", 6.0), ("open the door now", 14.0)]), [])
+
+    def test_three_words_said_again_soon_are_a_repeat_with_source_times(self):
+        reps = self.check([("open the door now", 1.0), ("open the door now", 4.0), ("and rest", 8.0)])
+        self.assertEqual(len(reps), 1)
+        self.assertEqual(reps[0]["phrase"], "open the door now")
+        self.assertEqual((reps[0]["firstSrcStart"], reps[0]["secondSrcStart"]), (1.0, 4.0))
+
+
 class RepeatTest(unittest.TestCase):
     def detect(self, words, **kw):
         return cut_engine.detect_retakes_and_mistakes(words, [], WIN, [], sounds=None, **kw)
@@ -428,8 +452,8 @@ class EndToEndTest(unittest.TestCase):
         self.assertGreaterEqual(out["pausesShortened"], 2)
         self.assertGreater(out["removedSec"], 0.4)
         self.assertTrue(all(a >= 0.0 and b <= 4.3 for a, b in kept))
-        # the pause at the shared edge is cut to small margins
-        self.assertLess(sum(max(0.0, min(b, 3.1) - max(a, 2.6)) for a, b in kept), 0.12)
+        # the pause at the shared edge is cut to small margins (plus up to a frame of rounding per edge)
+        self.assertLess(sum(max(0.0, min(b, 3.1) - max(a, 2.6)) for a, b in kept), 0.14)
         # with a maximum pause, longer pauses keep that much air
         out = cut_engine.tighten_range(self.src, ranges, [], 0.0, 9.0, max_pause=0.3)
         kept = [(r["srcStart"], r["srcEnd"]) for r in out["cutRanges"] if r["kept"]]
@@ -437,6 +461,53 @@ class EndToEndTest(unittest.TestCase):
         self.assertGreater(air, 0.25)
         self.assertLess(air, 0.45)
         json.dumps(out)
+
+    def test_tighten_puts_every_new_edge_on_a_frame(self):
+        ranges = [{"id": "a", "srcStart": 0.0, "srcEnd": 4.3, "kept": True, "reason": "speech"},
+                  {"id": "c", "srcStart": 4.3, "srcEnd": 9.0, "kept": False, "reason": "silence"}]
+        fps = float(probe(self.src)["fps"])
+        out = cut_engine.tighten_range(self.src, ranges, [], 0.0, 9.0)
+        self.assertGreaterEqual(out["pausesShortened"], 1)
+        edges = [t for r in out["cutRanges"] if r["kept"] for t in (r["srcStart"], r["srcEnd"])]
+        self.assertTrue(all(abs(t * fps - round(t * fps)) < 1e-3 for t in edges), edges)
+        self.assertEqual(out["review"], [])
+
+
+def _levels(spans: list[tuple[float, float, float]], total: float) -> list[float]:
+    """5 ms levels: each span (start, end, dBFS) over a -80 dBFS floor."""
+    out = []
+    for k in range(int(round(total / 0.005))):
+        t = k * 0.005
+        out.append(next((db for a, b, db in spans if a <= t < b), -80.0))
+    return out
+
+
+class TrimGuardTest(unittest.TestCase):
+    """A tighten trim keeps only edges the cut tools would call quiet, on frame edges."""
+
+    def test_a_quiet_pause_is_cut_on_frame_edges(self):
+        db = _levels([(0.0, 1.0, -20.0), (1.4, 2.4, -20.0)], 3.0)
+        pieces, review = cut_engine.guard_trims([[0.0, 1.01], [1.39, 2.4]], 0.0, 2.4, db, 0.005, 30.0, 3.0)
+        self.assertEqual(review, [])
+        self.assertEqual(len(pieces), 2)
+        for t in (pieces[0][1], pieces[1][0]):
+            self.assertAlmostEqual(t * 30, round(t * 30), places=4)
+        self.assertGreaterEqual(pieces[0][1], 1.01)
+        self.assertLessEqual(pieces[1][0], 1.39)
+
+    def test_a_trim_whose_edge_lands_in_sound_is_left_out_and_listed(self):
+        # The "pause" holds sound well inside 24 dB of the speech and far above the room nearby,
+        # so no edge in it is quiet.
+        db = _levels([(0.0, 1.0, -20.0), (1.0, 1.4, -30.0), (1.4, 1.9, -20.0)], 3.0)
+        pieces, review = cut_engine.guard_trims([[0.0, 1.01], [1.39, 1.9]], 0.0, 1.9, db, 0.005, 30.0, 3.0)
+        self.assertEqual(pieces, [[0.0, 1.9]])
+        self.assertEqual([(r["kind"], r["severity"], r["atSec"]) for r in review], [("trim_skipped", "check", 1.01)])
+        self.assertIn("in sound", review[0]["message"])
+
+    def test_a_pause_at_the_end_of_a_run_checks_its_new_edge(self):
+        db = _levels([(0.0, 1.0, -20.0), (1.0, 1.4, -30.0)], 3.0)
+        pieces, review = cut_engine.guard_trims([[0.0, 1.01]], 0.0, 1.4, db, 0.005, 30.0, 3.0)
+        self.assertEqual((pieces, len(review)), ([[0.0, 1.4]], 1))
 
 
 if __name__ == "__main__":

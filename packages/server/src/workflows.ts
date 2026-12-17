@@ -28,6 +28,8 @@ import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
 import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
+import { applyRepeatDismissals, liveJoinDismissals, sameJoin, type RepeatItem } from "./review-dismiss.js";
+import { wordsForCheck } from "./transcript.js";
 import { nextStep, assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
 
 export interface Ctx {
@@ -52,10 +54,14 @@ const lastQA = new WeakMap<ProjectStore, {
   sha256: string; settings: string; report: QAReport; filename: string;
 }>();
 
-/** The cached verdict includes a join audit on the source, transcript and cut. */
+/**
+ * The cached verdict includes a join audit on the source, transcript and cut, and the joins a
+ * person dismissed with their reasons: a dismiss, an undo or a new reason checks again.
+ */
 function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string, layoutHash?: string): string {
+  const joinMarks = (p.reviewDismissals ?? []).filter((d) => d.kind === "join").map((d) => [d.srcOutSec, d.srcInSec, d.reason]);
   return createHash("sha256").update(JSON.stringify([
-    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash,
+    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash, joinMarks,
   ])).digest("hex");
 }
 
@@ -758,8 +764,9 @@ export async function inspectDeliverable(file: string) {
 
 /** A hook may render the file or just guard the normal export against stale inputs. */
 export type ExportHook = (
-  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo", source?: "active" | "plan",
+  ctx: Ctx, p: ProjectState, format: string, output: string, job: JobContext, channels?: "mono" | "stereo", source?: "active" | "plan", mixId?: string,
 ) => Promise<{
+  video?: { videoPath: string; sha256: string };
   label?: string; warning?: string; qa?: QAReport; loudness?: unknown;
   layout?: string; problems?: string[];
   assertCurrent?: (current: ProjectState) => void | Promise<void>;
@@ -771,12 +778,13 @@ export async function exportDeliverable(
   id: string,
   job: JobContext,
   format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem",
-  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone"; source?: "active" | "plan" } = {},
+  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone"; source?: "active" | "plan"; mixId?: string } = {},
 ): Promise<string> {
   const { signal } = job;
   signal.throwIfAborted();
   const p = await mustGet(ctx, id);
   if (p.cutsPending) throw new Error("Render or reset the pending cut changes before exporting.");
+  if (opts.mixId !== undefined && (format !== "mp4" || opts.source || !opts.mixId)) throw new Error("Choose MP4 and omit source to export a mix.");
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   const dir = path.join(ctx.store.dir(id), "exports");
   await ensureDiskSpace(dir);
@@ -785,7 +793,7 @@ export async function exportDeliverable(
   const stage = await fs.mkdtemp(path.join(ctx.paths.home, ".export-"));
   const base = `${p.id}-${stamp()}-${path.basename(stage).slice(-6)}`;
   const suffix = opts.preset ? `-${opts.preset}.mp4` : format === "wav_stem" ? "-master.wav" : format === "prores_alpha_plates" ? "-plates" : `.${format}`;
-  const dest = path.join(dir, base + suffix);
+  let dest = path.join(dir, base + suffix);
   const output = path.join(stage, base + suffix);
   let label = EXPORT_LABELS[format];
   let qaReport: QAReport | undefined;
@@ -797,23 +805,29 @@ export async function exportDeliverable(
   }>(ctx.paths, "motion_render", ["export", "--format", format, ...args, "--out", output], engineLogger(job, 0, 95), {}, signal);
   try {
     let hooked: Awaited<ReturnType<ExportHook>> = null;
-    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels, opts.source))) break;
+    for (const hook of EXPORT_HOOKS) if ((hooked = await hook(ctx, p, format, output, job, opts.channels, opts.source, opts.mixId))) break;
+    if (opts.mixId && !hooked?.video) throw new Error("Could not load the mix for export.");
+    if (hooked?.video) {
+      // Keep the render name at the end so notes on this copy identify its timeline.
+      dest = path.join(dir, `${base}${opts.preset ? "-" + opts.preset : ""}-${path.basename(hooked.video.videoPath)}`);
+    }
     if (hooked?.label) {
       label = hooked.label;
       qaReport = hooked.qa;
       loudness = hooked.loudness;
       if (hooked.warning) job.job.exportWarning = hooked.warning;
     } else if (format === "mp4") {
-      if (!active) throw new Error("Render a version before exporting MP4.");
+      const video = hooked?.video ?? active;
+      if (!video) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
       const staged = opts.channels ? path.join(stage, "input.mp4") : output;
-      await pipeline(createReadStream(active.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
-      if (await sha256File(staged) !== active.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
+      await pipeline(createReadStream(video.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
+      if (await sha256File(staged) !== video.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
       if (opts.channels) {
         await runEngine(ctx.paths, "video_ops", ["channels", staged, "--out", output, "--channels", opts.channels],
           undefined, {}, signal);
       }
-      const sha256 = opts.channels ? await sha256File(output) : active.sha256;
+      const sha256 = opts.channels ? await sha256File(output) : video.sha256;
       signal.throwIfAborted();
       const profile = p.audioMetrics?.profile;
       const denoiser = p.audioMetrics?.denoiser ?? "bypass";
@@ -898,6 +912,7 @@ export async function exportDeliverable(
   const size = await fs.stat(dest).then((st) => (st.isFile() ? st.size : null)).catch(() => null);
   job.job.result = {
     outputPath: dest, filename: path.basename(dest), format, label, sizeBytes: size,
+    ...(opts.mixId ? { mixId: opts.mixId } : {}),
     ...(copy ? { ...copy, preset: opts.preset, qaScope: "original" } : {}),
     ...(channelCount !== undefined ? { channelCount } : {}),
     ...(channelCount === 1 || channelCount === 2 ? { channels: channelCount === 1 ? "mono" : "stereo" }
@@ -952,10 +967,15 @@ export async function checkTranscript(ctx: Ctx, id: string): Promise<TranscriptC
   const dir = await workDir(ctx, id, "transcript-check");
   const wf = path.join(dir, "words.json");
   const rf = path.join(dir, "ranges.json");
-  await fs.writeFile(wf, JSON.stringify({ words: p.words }));
+  // A dismissal of a word next to a cut holds only while the cut there is the one it was checked on.
+  await fs.writeFile(wf, JSON.stringify({ words: wordsForCheck(p.words, p.cutRanges) }));
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges }));
   try {
-    return await runEngine<TranscriptCheck>(ctx.paths, "captions", ["check", "--words", wf, ...(p.cutRanges.length ? ["--ranges", rf] : [])]);
+    // The source's sound lets the check flag kept words nobody hears; without it the check still runs.
+    const media = p.sourceVideoPath && existsSync(p.sourceVideoPath)
+      ? ["--media", p.sourceVideoPath, "--cache", path.join(ctx.store.dir(id), "work", "sound-levels")] : [];
+    return await runEngine<TranscriptCheck>(ctx.paths, "captions",
+      ["check", "--words", wf, ...(p.cutRanges.length ? ["--ranges", rf] : []), ...media]);
   } finally {
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -968,13 +988,16 @@ export interface TranscriptCheck {
   truncated: boolean;
 }
 
-export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45): Promise<unknown> {
+export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45) {
   const p = await mustGet(ctx, id);
   if (!p.cutRanges.length) throw new Error("run the first cut before checking repeats");
   const dir = await workDir(ctx, id, "repeats");
   const rf = path.join(dir, "ranges.json");
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
-  return runEngine(ctx.paths, "cut_engine", ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)]);
+  const res = await runEngine<{ repeats?: RepeatItem[]; shortClips?: unknown[] }>(ctx.paths, "cut_engine",
+    ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)]);
+  // Repeats a person dismissed are listed apart and no longer fail the check.
+  return applyRepeatDismissals(res, p);
 }
 
 export async function analyzeColor(
@@ -1277,7 +1300,8 @@ export async function checkFinal(ctx: Ctx, p: ProjectState, file: string, job: J
   return qa;
 }
 
-export interface JoinContact { outputSec: number; issue: string }
+/** `dismissed` holds the reason when a person checked the join by ear and dismissed it. */
+export interface JoinContact { outputSec: number; issue: string; dismissed?: string }
 
 /**
  * Joins of the rendered cut whose edge sits inside sound or a word, from the join audit. Pause
@@ -1294,9 +1318,14 @@ export async function joinContacts(ctx: Ctx, p: ProjectState, signal?: AbortSign
   try {
     const rf = path.join(dir, "ranges.json");
     await fs.writeFile(rf, JSON.stringify({ cutRanges: ranges, words: p.words }));
-    const res = await runEngine<{ joins?: { outputSec: number; edgeContact?: boolean; issues?: string[] }[] }>(
+    const res = await runEngine<{ joins?: { outputSec: number; srcOutSec?: number; srcInSec?: number; edgeContact?: boolean; issues?: string[] }[] }>(
       ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf], undefined, {}, signal);
-    return (res.joins ?? []).filter((j) => j.edgeContact).map((j) => ({ outputSec: j.outputSec, issue: (j.issues ?? []).join("; ") }));
+    const dismissed = liveJoinDismissals(p, ranges);
+    return (res.joins ?? []).filter((j) => j.edgeContact).map((j) => {
+      const d = j.srcOutSec === undefined || j.srcInSec === undefined ? undefined
+        : dismissed.find((x) => sameJoin(x, { srcOutSec: j.srcOutSec!, srcInSec: j.srcInSec! }));
+      return { outputSec: j.outputSec, issue: (j.issues ?? []).join("; "), ...(d ? { dismissed: d.reason } : {}) };
+    });
   } catch (e) {
     if (signal?.aborted) throw e;
     return e instanceof Error ? e.message : String(e);
@@ -1311,6 +1340,10 @@ export function foldJoinContacts(qa: QAReport, contacts: JoinContact[] | string)
     qa.notes.push(`The join edge check could not run: ${contacts.split("\n")[0].slice(0, 200)}`);
     return qa;
   }
+  for (const c of contacts.filter((x) => x.dismissed)) {
+    qa.notes.push(`Join at ${c.outputSec.toFixed(2)} s was checked by ear and dismissed: ${c.dismissed}`);
+  }
+  contacts = contacts.filter((x) => !x.dismissed);
   if (!contacts.length) return qa;
   const n = contacts.length;
   const at = contacts.slice(0, 5).map((c) => `${c.outputSec.toFixed(2)} s`).join(", ");
@@ -1502,12 +1535,19 @@ export async function extractClips(
   job.progress(100, "Clips extracted");
 }
 
+export function graphicFilename(htmlPath: string, label: string | undefined, alpha: boolean): string {
+  const title = label?.trim() || path.parse(htmlPath).name;
+  const stem = title.replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 48).replace(/^-+|-+$/g, "");
+  return `graphic-${stem || "plate"}-${stamp()}${alpha ? ".mov" : ".mp4"}`;
+}
+
 export async function renderHtmlGraphic(
   ctx: Ctx,
   id: string,
   job: JobContext,
   opts: {
     htmlPath: string;
+    label?: string;
     width: number;
     height: number;
     fps: number;
@@ -1543,8 +1583,7 @@ export async function renderHtmlGraphic(
     job.progress(100, res.ok ? "Graphic layout preview clean" : "Graphic layout preview found issues");
     return;
   }
-  const ext = opts.alpha ? ".mov" : ".mp4";
-  const out = await exportPath(ctx, id, `graphic-${stamp()}${ext}`);
+  const out = await exportPath(ctx, id, graphicFilename(opts.htmlPath, opts.label, opts.alpha));
   const args = [
     "html-graphic", path.resolve(opts.htmlPath), "--out", out,
     "--width", String(opts.width), "--height", String(opts.height),

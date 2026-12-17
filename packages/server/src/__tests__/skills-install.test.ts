@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { resolvePaths } from "../paths.js";
+import { installClientSkills } from "../setup-clients.js";
+
+test("skill installs skip identical copies and describe upgrades without guessing who changed them", async t => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "vibe-skills-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = resolvePaths({ home, userHome: path.join(home, "folder".repeat(15)) });
+  paths.skillsDir = path.join(home, "bundled");
+  const skill = path.join(paths.skillsDir, "vibe-edit", "SKILL.md");
+  mkdirSync(path.dirname(skill), { recursive: true });
+  writeFileSync(skill, "First edition");
+  const install = () => installClientSkills(paths, { target: "agents" });
+  await install();
+  const same = await install();
+  assert.deepEqual(same.results[0].unchanged, ["vibe-edit"]);
+  assert.deepEqual(same.results[0].backups, []);
+  assert.doesNotMatch(same.message, /saved/i);
+  writeFileSync(skill, "Second edition");
+  const next = await install();
+  assert.doesNotMatch(next.message, /edited/i);
+  const [backup] = next.results[0].backups;
+  assert.equal(readFileSync(path.join(backup, "SKILL.md"), "utf8"), "First edition");
+  const label = next.paths[0].replace(/[\\/:]+/g, "_").replace(/^_+/, "");
+  assert.equal(path.basename(path.dirname(backup)), label.slice(0, 80));
+});

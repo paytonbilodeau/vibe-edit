@@ -212,5 +212,69 @@ class MeasuredEdgesTest(unittest.TestCase):
         self.assertIn("roomToneP99Dbfs", metrics)
 
 
+
+def _db(spans: list[tuple[float, float]], total: float = 3.0) -> list[float]:
+    """5 ms levels: -20 dBFS voice in the spans over a -80 dBFS room."""
+    return [-20.0 if any(a <= k * 0.005 < b for a, b in spans) else -80.0 for k in range(int(round(total / 0.005)))]
+
+
+class LabelsOffEdgeTest(unittest.TestCase):
+    """An edge whose label window holds no quiet frame looks just outside it, past no more than 0.1 s of sound."""
+
+    def place(self, db: list[float], reach: float) -> dict:
+        edge = {"t": 1.1, "lo": 1.02, "hi": 1.18, "center": 1.1, "round": "down", "mode": "min", "reach": reach}
+        return cut_engine._place_quiet_edge(db, 0.0, edge, 30.0, 3.0)
+
+    def test_labels_early_by_a_little_move_the_edge_to_the_measured_quiet(self):
+        db = _db([(0.0, 1.25), (1.35, 2.0)])
+        self.assertFalse(self.place(db, 0.0)["quiet"])
+        edge = self.place(db, 0.15)
+        self.assertTrue(edge["quiet"] and edge.get("bySound"), edge)
+        self.assertGreater(edge["t"], 1.25)
+        self.assertLess(edge["t"], 1.35)
+        self.assertAlmostEqual(edge["t"] * 30, round(edge["t"] * 30), places=4)
+
+    def test_never_moves_past_a_whole_word_of_sound(self):
+        # The nearest quiet is past 0.14 s of voice: that is a word, not a label offset.
+        edge = self.place(_db([(0.0, 1.32), (1.4, 2.0)]), 0.25)
+        self.assertFalse(edge["quiet"])
+        self.assertNotIn("bySound", edge)
+        self.assertTrue(1.02 <= edge["t"] <= 1.18)
+
+    def test_never_moves_past_the_middle_of_a_word_the_cut_must_take(self):
+        # Speech runs from 0.5 through the short word "it" (1.00-1.10), then quiet until 1.40. The
+        # start edge of a cut of "it" finds no quiet before the word; the quiet after it belongs to
+        # the next gap, and an edge there would cut only silence.
+        db = _db([(0.5, 1.1), (1.4, 1.8)])
+        edge = {"t": 1.0, "lo": 0.92, "hi": 1.05, "center": 1.0, "round": "up", "mode": "min", "reach": 0.15}
+        free = cut_engine._place_quiet_edge(db, 0.0, edge, 30.0, 3.0)
+        self.assertTrue(free.get("bySound") and free["t"] > 1.1, free)  # what the limit prevents
+        held = cut_engine._place_quiet_edge(db, 0.0, {**edge, "maxT": 1.05}, 30.0, 3.0)
+        self.assertNotIn("bySound", held)
+        self.assertFalse(held["quiet"])
+        self.assertTrue(0.92 <= held["t"] <= 1.05, held)
+        # The far side of a word, for the end edge, the same way round.
+        end = {"t": 1.25, "lo": 1.15, "hi": 1.3, "center": 1.2, "round": "down", "mode": "min", "reach": 0.15}
+        db2 = _db([(0.0, 1.0), (1.1, 1.8)])
+        self.assertLess(cut_engine._place_quiet_edge(db2, 0.0, end, 30.0, 3.0)["t"], 1.1)
+        self.assertNotIn("bySound", cut_engine._place_quiet_edge(db2, 0.0, {**end, "minT": 1.15}, 30.0, 3.0))
+
+
+
+class SnapNeverLouderTest(unittest.TestCase):
+    def test_an_edge_given_by_time_never_moves_to_a_louder_frame(self):
+        # Voice decays into the next word with no quiet frame: the gap is louder than the given time.
+        db = [-20.0 if 0.0 <= k * 0.005 < 1.0 else -45.0 if k * 0.005 < 1.2 else -30.0 if k * 0.005 < 1.4
+              else -20.0 if k * 0.005 < 2.0 else -80.0 for k in range(600)]
+        edge = {"t": 1.3, "lo": 1.22, "hi": 1.38, "center": 1.3, "round": "down", "mode": "min"}
+        moved = cut_engine._place_quiet_edge(db, 0.0, edge, 30.0, 3.0)
+        self.assertGreater(moved["levelDbfs"], -45.0)  # the gap's quietest frame is still louder than 1.1 s
+        kept = cut_engine._place_quiet_edge(db, 0.0, {**edge, "from": 1.1}, 30.0, 3.0)
+        self.assertAlmostEqual(kept["t"], 1.1, places=4)
+        self.assertEqual(kept["levelDbfs"], -45.0)
+        quieter = cut_engine._place_quiet_edge(db, 0.0, {**edge, "from": 0.5}, 30.0, 3.0)
+        self.assertNotAlmostEqual(quieter["t"], 0.5, places=3)  # a quieter frame still wins
+
+
 if __name__ == "__main__":
     unittest.main()

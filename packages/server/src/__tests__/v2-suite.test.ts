@@ -78,8 +78,10 @@ describe("v2 pro editing server suite", () => {
       p.words = [
         { word: "Welcom", start: 0.3, end: 0.6 },
         { word: "back", start: 0.65, end: 0.9 },
+        { word: "everyone", start: 0.95, end: 1.35 },
         { word: "Welcome", start: 2.2, end: 2.5 },
         { word: "back", start: 2.55, end: 2.85 },
+        { word: "everyone", start: 2.9, end: 3.3 },
       ];
       p.cutRanges = [
         { id: "r0000", srcStart: 0.0, srcEnd: 0.3, recStart: 0.0, duration: 0.3, kept: false, reason: "silence" },
@@ -92,8 +94,8 @@ describe("v2 pro editing server suite", () => {
         id: "tg001",
         selectedIndex: 2,
         takes: [
-          { takeIndex: 1, start: 0.3, end: 1.5, wordCount: 2, score: 60, selected: false, text: "Welcom back" },
-          { takeIndex: 2, start: 2.2, end: 3.4, wordCount: 2, score: 88, selected: true, text: "Welcome back" },
+          { takeIndex: 1, start: 0.3, end: 1.5, wordCount: 3, score: 60, selected: false, text: "Welcom back everyone" },
+          { takeIndex: 2, start: 2.2, end: 3.4, wordCount: 3, score: 88, selected: true, text: "Welcome back everyone" },
         ],
       }];
     });
@@ -123,6 +125,7 @@ describe("v2 pro editing server suite", () => {
     const audit = await json<{ joinsTotal: number }>(await send("POST", `/api/projects/${projectId}/audit-joins`, {}));
     assert.equal(audit.joinsTotal, 1);
 
+    // The repeat check reports a phrase of three or more words said again.
     const rep = await json<{ repeats: unknown[] }>(await send("POST", `/api/projects/${projectId}/check-repeats`, {}));
     assert.equal(rep.repeats.length, 1);
   });

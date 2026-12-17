@@ -81,11 +81,13 @@ export const graphicParams = requestObject({
 
 export const captionsParams = requestObject({
   font: z.string().min(1).max(80),
+  /** Pixels of a 1080p frame (1080 wide for vertical, 1080 tall for landscape), scaled to the mix and previews. */
   size: z.number().int().min(8).max(240),
   weight: z.enum(["regular", "bold"]),
   color: hex,
   highlightColor: hex,
   outlineColor: hex,
+  /** Same pixels as size. */
   outline: z.number().min(0).max(12),
   shadow: z.number().min(0).max(12),
   box: z.boolean(),

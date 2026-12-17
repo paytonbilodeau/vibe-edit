@@ -24,7 +24,7 @@ A final render with captions fails QA while the transcript check still lists a p
    - Every word starts on its spoken sound (`snapOnsets` is on). Leave `offsetSec` at 0.
    - No word is left alone on a line. Word-by-word highlight is off; leave it off unless the user asks for it.
    - Placement on a talking head: look at a frame of the mix first. Keep captions off the face, mouth, throat, mic, hands and any logo. `position: "middle"` with `offsetY: 0.15` centers them at about 65% of the height, the clear band below the chin on most vertical crops; nudge `offsetY` to clear what is there. The engine keeps them inside the safe zone.
-   - Size on 9:16: `size` is in pixels of a 1080-wide frame (default 54); about 70 to 76 reads better on a phone.
+   - `size` uses a 1080-wide reference frame for vertical video and a 1080-tall frame for landscape. The vertical default is 54. Try 70 to 76 for phone viewing. Use the same value for HD and 4K because the renderer scales it.
    - `firstCueAtZero: true` shows the first caption from frame 0 instead of waiting for the first word's sound.
 3. Keep the edit: `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }`.
 4. `vibe_render_plan { projectId, mixId, mode: "preview" }` to look, then `mode: "final"`.
@@ -46,7 +46,7 @@ The final render checks caption timing against the voice. It passes when the med
 
 ## 5. Check on the render
 
-- `safeZonesChecked: true` and an empty `safeZoneViolations` in the final render's QA. If `safeZonesChecked` is false, look at frames with `vibe_call` and `vibe_extract_frame { projectId, atSec }` at the start, middle and end, and at the longest captions.
+- Look for `safeZonesChecked: true` and an empty `safeZoneViolations` in the final render's QA. Inspect the longest captions and the start, middle and end using `vibe_call` with `vibe_extract_frame { projectId, mixId, atSec }`. Check every punch-in that overlaps a card. Keep both text layers clear of each other and the speaker's head.
 - Watch a few seconds at full speed: each caption appears with its word and leaves before the next phrase.
 
 ## Before you call it done

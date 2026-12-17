@@ -114,6 +114,25 @@ class OnsetSnapTests(unittest.TestCase):
                 self.assertGreater(report["transcriptWords"], 180)
                 self.assertEqual(report["passed"], delay == 0)
 
+    def test_check_command_reads_the_source_sound(self) -> None:
+        import json
+        import subprocess
+        words = [{"word": "Open", "start": 0.62, "end": 1.0}, {"word": "And", "start": 1.02, "end": 1.28},
+                 {"word": "then", "start": 1.31, "end": 1.61}, {"word": "close.", "start": 1.88, "end": 2.43}]
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.29, "kept": True}, {"srcStart": 1.29, "srcEnd": 1.85, "kept": False},
+                  {"srcStart": 1.85, "srcEnd": 9.5, "kept": True}]
+        (self.tmp / "w.json").write_text(json.dumps({"words": words}))
+        (self.tmp / "r.json").write_text(json.dumps({"cutRanges": ranges}))
+        base = [sys.executable, "-m", "engine.captions", "check", "--words", str(self.tmp / "w.json"),
+                "--ranges", str(self.tmp / "r.json")]
+        root = str(Path(__file__).resolve().parents[2])
+        run = lambda extra: json.loads(subprocess.run(base + extra, cwd=root, capture_output=True, text=True,
+                                                      check=True).stdout)
+        with_sound = run(["--media", str(self.wav), "--cache", str(self.tmp)])
+        self.assertEqual([(x["kind"], x["index"]) for x in with_sound["issues"] if x["kind"] == "silent_word"],
+                         [("silent_word", 1)])
+        self.assertNotIn("silent_word", run([])["kinds"])
+
     def test_envelope_is_cached(self) -> None:
         self.assertTrue(list(self.tmp.glob("env-*.f32")))
         again = captions.envelope_for(self.wav, self.tmp)
@@ -166,6 +185,109 @@ class TranscriptCheckTests(unittest.TestCase):
                          [("possible_ghost", 0), ("split_word", 2), ("split_word", 5)])
 
 
+def voice_levels(spans: list[tuple[float, float]], total: float = 3.0) -> list[float]:
+    """5 ms levels: -20 dBFS inside the spans, room tone elsewhere."""
+    n = int(round(total / 0.005))
+    return [-20.0 if any(a <= k * 0.005 < b for a, b in spans) else -70.0 for k in range(n)]
+
+
+class TranscriptGhostTests(unittest.TestCase):
+    """Words the captions show but nobody hears, and words a cut edge splits."""
+
+    def w(self, text: str, start: float, end: float, **extra: object) -> dict:
+        return {"word": text, "start": start, "end": end, **extra}
+
+    def kinds(self, report: dict) -> set[tuple[str, int]]:
+        return {(x["kind"], x["index"]) for x in report["issues"]}
+
+    def test_a_word_kept_by_overlap_is_still_checked(self) -> None:
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("Maybe", 1.0, 1.6, confidence=0.27),
+                 self.w("Start", 2.0, 2.4), self.w("now.", 2.4, 2.8)]
+        # The cut takes the midpoint of "Maybe" but keeps 0.12 s of it, so the captions still show it.
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.12, "kept": True}, {"srcStart": 1.12, "srcEnd": 1.9, "kept": False},
+                  {"srcStart": 1.9, "srcEnd": 3.0, "kept": True}]
+        self.assertIn(("possible_ghost", 2), self.kinds(captions.check_transcript(words, ranges)))
+
+    def test_a_kept_word_with_no_voice_next_to_a_cut_is_flagged(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.0, 2.8)]))
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("And", 1.2, 1.5),
+                 self.w("start", 2.0, 2.4), self.w("now.", 2.4, 2.8)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.55, "kept": True}, {"srcStart": 1.55, "srcEnd": 1.95, "kept": False},
+                  {"srcStart": 1.95, "srcEnd": 3.0, "kept": True}]
+        report = captions.check_transcript(words, ranges, env=env)
+        self.assertIn(("silent_word", 2), self.kinds(report))
+        self.assertEqual([x for x in report["issues"] if x["kind"] == "silent_word" and x["index"] != 2], [])
+        # Without the sound levels the word cannot be judged, and a dismissal is honoured.
+        self.assertNotIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges)))
+        words[2]["dismissedIssues"] = {"silent_word": "Heard it at the join."}
+        self.assertNotIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+
+    def test_a_word_across_touching_kept_ranges_is_whole(self) -> None:
+        # 0-1 and 1-2 touch, so they play as one piece: "across" (0.8-1.2) plays in full.
+        env = captions.Envelope(voice_levels([(0.0, 2.0), (2.4, 2.8)]))
+        words = [self.w("We", 0.1, 0.5), self.w("go", 0.5, 0.8), self.w("across", 0.8, 1.2), self.w("it", 1.3, 1.9),
+                 self.w("now.", 2.4, 2.8)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.0, "kept": True}, {"srcStart": 1.0, "srcEnd": 2.0, "kept": True},
+                  {"srcStart": 2.0, "srcEnd": 2.3, "kept": False}, {"srcStart": 2.3, "srcEnd": 3.0, "kept": True}]
+        report = captions.check_transcript(words, ranges, env=env)
+        self.assertEqual([x for x in report["issues"] if x["kind"] == "cut_edge_word"], [])
+        # A real cut at 1.0 still splits it.
+        ranges[1]["kept"] = False
+        self.assertIn(("cut_edge_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+
+    def test_a_word_with_no_length_is_checked_like_the_caption_shows_it(self) -> None:
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("uh", 1.0, 1.0, confidence=0.1),
+                 self.w("Start", 1.2, 1.6), self.w("now.", 1.6, 2.0)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 2.0, "kept": True}]
+        self.assertIn(("possible_ghost", 2), self.kinds(captions.check_transcript(words, ranges)))
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (1.2, 2.0)]))
+        report = captions.check_transcript(words, ranges, env=env)
+        self.assertIn(("possible_ghost", 2), self.kinds(report))
+        # Cut away, it is not shown and not checked.
+        cut = [{"srcStart": 0.0, "srcEnd": 0.9, "kept": True}, {"srcStart": 0.9, "srcEnd": 1.1, "kept": False},
+               {"srcStart": 1.1, "srcEnd": 2.0, "kept": True}]
+        self.assertNotIn(("possible_ghost", 2), self.kinds(captions.check_transcript(words, cut)))
+
+    def test_a_quiet_word_inside_uncut_speech_is_not_flagged(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.0, 2.8)]))
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("of", 1.2, 1.3),
+                 self.w("start", 2.0, 2.4), self.w("now.", 2.4, 2.8)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 3.0, "kept": True}]
+        self.assertEqual(self.kinds(captions.check_transcript(words, ranges, env=env)), set())
+        # A label that runs past the edge into the next kept piece still finds its voice there.
+        words[2] = self.w("so", 1.7, 1.95)  # shown: 0.1 s of it is kept before the cut
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (1.98, 2.8)]))
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.8, "kept": True}, {"srcStart": 1.8, "srcEnd": 1.9, "kept": False},
+                  {"srcStart": 1.9, "srcEnd": 3.0, "kept": True}]
+        self.assertNotIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.2, 2.8)]))
+        self.assertIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+
+    def test_only_an_edge_inside_the_voice_splits_a_word(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (2.0, 2.8)]))
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.95), self.w("Start", 2.0, 2.4),
+                 self.w("now.", 2.4, 2.8)]
+        quiet_edge = [{"srcStart": 0.0, "srcEnd": 0.85, "kept": True}, {"srcStart": 0.85, "srcEnd": 1.95, "kept": False},
+                      {"srcStart": 1.95, "srcEnd": 3.0, "kept": True}]
+        self.assertNotIn(("cut_edge_word", 1), self.kinds(captions.check_transcript(words, quiet_edge, env=env)))
+        in_voice = [{"srcStart": 0.0, "srcEnd": 0.6, "kept": True}, {"srcStart": 0.6, "srcEnd": 1.95, "kept": False},
+                    {"srcStart": 1.95, "srcEnd": 3.0, "kept": True}]
+        report = captions.check_transcript(words, in_voice, env=env)
+        self.assertIn(("cut_edge_word", 1), self.kinds(report))
+        self.assertIn("0.60 s", next(x["message"] for x in report["issues"] if x["kind"] == "cut_edge_word"))
+
+
+class VoicedSpanTests(unittest.TestCase):
+    def test_a_kept_piece_with_no_voice_reads_zero_and_names_the_next_voice(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (1.21, 1.5), (2.0, 2.8)]))
+        out = captions.voiced_spans(env, [{"srcStart": 0.93, "srcEnd": 1.2}, {"srcStart": 2.0, "srcEnd": 2.3}])
+        self.assertTrue(out["reliable"])
+        first, second = out["spans"]
+        self.assertEqual(first["voicedSec"], 0.0)
+        self.assertAlmostEqual(first["nextVoiceSec"], 1.21, places=2)
+        self.assertGreater(second["voicedSec"], 0.25)
+
+
 class CueTests(unittest.TestCase):
     def words(self, text: str, step: float = 0.3) -> list[dict]:
         return [{"word": t, "start": i * step, "end": i * step + step * 0.8} for i, t in enumerate(text.split())]
@@ -214,6 +336,55 @@ class CueTests(unittest.TestCase):
         for cue in two:
             if len(cue["lines"]) > 1:
                 self.assertGreater(cue["counts"][-1], 1, cue["lines"])
+
+    def test_a_cue_ends_where_the_next_starts_when_words_overlap(self) -> None:
+        # Onset snapping can start the next word before the last one's transcribed end.
+        words = [{"word": "Morning", "start": 0.0, "end": 0.4}, {"word": "light.", "start": 0.4, "end": 1.0},
+                 {"word": "Blue", "start": 0.93, "end": 1.3}, {"word": "sky", "start": 1.3, "end": 1.6}]
+        cues = compose.build_cues(words, max_chars=18, max_lines=1, max_words=4)
+        self.assertEqual([c["lines"] for c in cues], [["Morning light."], ["Blue sky"]])
+        self.assertEqual(cues[0]["end"], cues[1]["start"])
+
+    @staticmethod
+    def _events(path: Path) -> list[tuple[int, int, str]]:
+        def cs(t: str) -> int:
+            h, m, rest = t.split(":")
+            sec, frac = rest.split(".")
+            return ((int(h) * 60 + int(m)) * 60 + int(sec)) * 100 + int(frac)
+
+        out = []
+        for line in path.read_text().splitlines():
+            if line.startswith("Dialogue:"):
+                parts = line.split(",", 9)
+                out.append((cs(parts[1]), cs(parts[2]), parts[9]))
+        return out
+
+    def test_no_frame_shows_two_caption_lines(self) -> None:
+        from types import SimpleNamespace
+        rng = random.Random(11)
+        tmp = Path(tempfile.mkdtemp(prefix="vibe-cue-overlap-"))
+        try:
+            for fps in (30, 29.97, 25, 60):
+                ctx = SimpleNamespace(width=1080, height=1920, px=1, platform="all", fps=fps)
+                t, words = 0.0, []
+                for i in range(240):
+                    dur = rng.uniform(0.12, 0.45)
+                    # Some words start a little before the previous one ends, as snapped onsets do.
+                    start = max(0.0, t - (rng.uniform(0.0, 0.09) if rng.random() < 0.35 else -rng.uniform(0, 0.3)))
+                    text = rng.choice(["one", "two", "three.", "four", "five?", "six", "seven,"])
+                    words.append({"word": text, "start": round(start, 3), "end": round(start + dur, 3)})
+                    t = start + dur
+                for highlight in (False, True):
+                    style = compose._caption_style(ctx, {"highlightWords": highlight})
+                    cues = compose.build_cues(words, style["maxChars"], style["maxLines"], max_words=style["maxWords"])
+                    ass = tmp / f"o{fps}{highlight}.ass"
+                    compose.write_ass(ctx, cues, style, ass)
+                    events = sorted(self._events(ass))
+                    self.assertGreater(len(events), 20)
+                    for (a0, a1, ta), (b0, b1, tb) in zip(events, events[1:]):
+                        self.assertLessEqual(a1, b0, f"{fps} fps: {ta!r} ends at {a1} after {tb!r} starts at {b0}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
@@ -340,6 +511,19 @@ class StandaloneBurnTests(unittest.TestCase):
         self.assertEqual(ml, mr)
         self.assertEqual(ml, round(1080 * 0.198))
         self.assertEqual(mv, round(1920 * 0.264))
+
+    def test_burn_font_size_is_pixels_of_a_1080p_frame(self) -> None:
+        from engine import video_ops
+
+        def size(w: int, h: int, fs: int | None) -> int:
+            ass = self.tmp / f"s{w}{fs}.ass"
+            video_ops._srt_to_ass(self.srt, ass, w, h, font_size=fs)
+            return int(next(ln for ln in ass.read_text().splitlines() if ln.startswith("Style:")).split(",")[2])
+
+        self.assertEqual(size(1080, 1920, 72), 72)
+        self.assertEqual(size(2160, 3840, 72), 144)
+        self.assertEqual(size(3840, 2160, 60), 120)
+        self.assertEqual(size(2160, 3840, None), 108, "the default size is unchanged")
 
     def test_missing_libass_says_so_in_one_sentence(self) -> None:
         from unittest import mock

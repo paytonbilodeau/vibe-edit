@@ -8,7 +8,8 @@ import { z } from "zod";
 import type { CutRange, ProjectState } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import type { RouteDeps } from "./extensions.js";
-import { mustGet, workDir } from "./workflows.js";
+import { checkRepeats, mustGet, workDir } from "./workflows.js";
+import { applyJoinDismissals, updateDismissals, type ReviewItem } from "./review-dismiss.js";
 import { cutChange, rejectTakeInState, sameCut } from "./cut-span.js";
 import { changeReview } from "./cut-edges.js";
 
@@ -31,6 +32,12 @@ const fitBody = requestObject({
   apply: z.boolean().optional(),
 });
 const hooksBody = requestObject({ count: z.number().int().min(1).max(20).optional() });
+const dismissBody = requestObject({
+  kind: z.enum(["join", "repeat"]),
+  atSec: z.number().min(0),
+  reason: z.string().max(300).optional(),
+  undo: z.boolean().optional(),
+});
 
 async function rangesFile(deps: RouteDeps, p: ProjectState, label: string): Promise<string> {
   if (!p.cutRanges.length) throw new HTTPException(400, { message: "Run the first cut first." });
@@ -66,7 +73,32 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     reviewBody.parse(await body(c));
     const p = await mustGet(deps.wf, c.req.param("id"));
     const rf = await rangesFile(deps, p, "review");
-    return c.json(await runEngine(ctx.paths, "cut_engine", ["review", p.sourceVideoPath, "--ranges", rf]));
+    const review = await runEngine<{ items?: ReviewItem[] }>(ctx.paths, "cut_engine", ["review", p.sourceVideoPath, "--ranges", rf]);
+    // Joins a person checked by ear and dismissed are listed apart, with their reasons.
+    return c.json(applyJoinDismissals(review, p, p.cutRanges));
+  });
+
+  app.post("/api/projects/:id/review/dismiss", async (c) => {
+    const b = dismissBody.parse(await body(c));
+    const id = c.req.param("id");
+    const p = await mustGet(deps.wf, id);
+    if (!p.cutRanges.length) throw new HTTPException(400, { message: "Run the first cut first." });
+    const check = b.kind === "repeat" && !b.undo ? await checkRepeats(deps.wf, id) : null;
+    const known = check ? [...check.repeats, ...check.dismissed] : [];
+    let message = "";
+    const project = await ctx.store.update(id, async (proj) => {
+      // While edits are pending, a dismissal of a join in the rendered cut still applies to it.
+      const base = proj.cutsPending ? (await ctx.store.readSide<{ ranges?: CutRange[] }>(id, "pending-base.json", {})).ranges : undefined;
+      try {
+        const next = updateDismissals(proj, b, new Date().toISOString(), known, base);
+        proj.reviewDismissals = next.dismissals;
+        message = next.message;
+      } catch (e) {
+        throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
+      }
+    });
+    await ctx.store.logDecision(id, message);
+    return c.json({ message, reviewDismissals: project.reviewDismissals ?? [] });
   });
 
   app.post("/api/projects/:id/cuts/tighten", async (c) => {
@@ -77,16 +109,20 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const rf = await rangesFile(deps, p, "tighten");
     const args = ["tighten", p.sourceVideoPath, "--ranges", rf];
     if (b.startSec !== undefined) args.push("--start", String(b.startSec));
-    if (b.endSec !== undefined) args.push("--end", String(b.endSec));
+    args.push("--end", String(b.endSec ?? p.sourceDurationSec));
     if (b.maxPauseSec !== undefined) args.push("--max-pause", String(b.maxPauseSec));
-    const res = await runEngine<{ cutRanges: CutRange[]; pausesShortened: number; removedSec: number }>(ctx.paths, "cut_engine", args);
+    const res = await runEngine<{ cutRanges: CutRange[]; pausesShortened: number; removedSec: number; skippedTrims?: number; review?: unknown[] }>(
+      ctx.paths, "cut_engine", args);
     const apply = b.apply ?? true;
     // The preview keeps the proposed ranges for the Studio and adds the same short diff an applied edit has.
     if (!apply || !res.pausesShortened) return c.json({ ...res, applied: false, ...cutChange(p.cutRanges, res.cutRanges, p.sourceFps) });
     const project = await savePending(deps, id, res.cutRanges,
       `Tightened ${res.pausesShortened} pause(s) between ${b.startSec ?? 0}s and ${b.endSec ?? "end"}s (-${res.removedSec}s)`);
     const change = cutChange(p.cutRanges, project.cutRanges, project.sourceFps);
-    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, applied: true, ...change, ...changeReview(project, change.changed), project });
+    const reviewed = changeReview(project, change.changed);
+    // Pauses left because a cut edge there would land in sound come first: a person should listen.
+    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, skippedTrims: res.skippedTrims ?? 0, applied: true,
+      ...change, ...reviewed, review: [...(res.review ?? []), ...reviewed.review], project });
   });
 
   app.post("/api/projects/:id/story/fit", async (c) => {

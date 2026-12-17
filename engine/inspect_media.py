@@ -76,6 +76,71 @@ def _sample_times(start: float, end: float, count: int, events: list[float], foc
     return sorted(pts)[:count]
 
 
+SHEET_CELL_LONG = 320  # pixels on the long side of each contact sheet cell
+SHEET_CELL_SHORT = 96  # the fewest pixels on the short side, so a tall frame has room for its time label
+
+
+def _video_stream(info: dict[str, Any]) -> dict[str, Any]:
+    return next((x for x in (info.get("raw") or {}).get("streams", []) if x.get("codec_type") == "video"), {})
+
+
+def _pixel_aspect(info: dict[str, Any]) -> float:
+    """Width over height of one stored pixel (1.0 for square pixels or when the file does not say)."""
+    try:
+        n, d = (int(x) for x in str(_video_stream(info).get("sample_aspect_ratio") or "1:1").split(":"))
+        return n / d if n > 0 and d > 0 else 1.0
+    except ValueError:
+        return 1.0
+
+
+def _display_aspect(info: dict[str, Any]) -> float:
+    """Width over height as the video plays: pixel aspect and rotation applied."""
+    w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+    if not w or not h:
+        return 16 / 9
+    video = _video_stream(info)
+    sar = _pixel_aspect(info)
+    rot = next((float(x["rotation"]) for x in video.get("side_data_list") or [] if "rotation" in x), None)
+    if rot is None:
+        try:
+            rot = float((video.get("tags") or {}).get("rotate") or 0)
+        except ValueError:
+            rot = 0.0
+    aspect = w * sar / h
+    return 1 / aspect if round(abs(rot)) % 180 == 90 else aspect
+
+
+def sheet_cell(aspect: float) -> tuple[int, int]:
+    """Cell size for a contact sheet in the video's own shape: SHEET_CELL_LONG on its long side.
+
+    A very wide or tall video grows the long side (up to twice) to keep SHEET_CELL_SHORT on the short side,
+    so the cell keeps the video's shape instead of adding bars.
+    """
+    even = lambda v: max(2, int(round(v / 2)) * 2)  # noqa: E731
+    ratio = max(aspect, 1.0 / aspect)
+    long_side = min(2.0 * SHEET_CELL_LONG, max(float(SHEET_CELL_LONG), SHEET_CELL_SHORT * ratio))
+    long_px, short_px = even(long_side), even(long_side / ratio)
+    return (long_px, short_px) if aspect >= 1 else (short_px, long_px)
+
+
+def _fill_description(times: list[float], scene: set[float], start: float, safe_end: float,
+                      focus: float | None) -> str:
+    """Says which frames fill a scene sheet: the focus time, the range's ends, then middles of the widest gaps."""
+    fill = [t for t in times if t not in scene]
+    ends = {round(start, 3): "start", round(safe_end, 3): "end"}
+    sides = [ends[t] for t in fill if t in ends]
+    at = round(max(start, min(safe_end, focus)), 3) if focus is not None else None
+    has_focus = at is not None and at in fill and at not in ends
+    middles = len(fill) - len(sides) - int(has_focus)
+    parts = ["the focus time"] if has_focus else []
+    if sides:
+        parts.append(f"the {' and '.join(sorted(set(sides), reverse=True))} of the range")
+    if middles:
+        parts.append(f"{middles} frame{'s' if middles != 1 else ''} in the middle of the widest "
+                     f"gap{'s' if middles != 1 else ''}")
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
 def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None = None,
                   count: int = 9, mode: str = "uniform", focus: float | None = None,
                   columns: int = 3, include_base64: bool = False) -> dict[str, Any]:
@@ -106,6 +171,8 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
 
     fallback = mode == "scene" and not events
     times = _sample_times(t0, t1, count, events, focus=None if fallback else focus)
+    scene_hits = len({round(e, 3) for e in events} & set(times)) if mode == "scene" else 0
+    cw, ch = sheet_cell(_display_aspect(info))
     cols = max(1, min(columns, len(times)))
     rows = math.ceil(len(times) / cols)
     has_drawtext = "drawtext" in filters() and bool(motion_render._font())
@@ -118,11 +185,13 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         tiles: list[Path] = []
         for idx, ts in enumerate(times):
             tile = tmp / f"tile_{idx:03d}.jpg"
-            vf = ["scale=320:180:force_original_aspect_ratio=decrease", *color_vf,
-                  "pad=320:204:(ow-iw)/2:(180-ih)/2:color=black"]
+            # Square the pixels first, so a non-square-pixel video fills the cell at its true shape.
+            square = ["scale=trunc(iw*sar/2)*2:ih", "setsar=1"] if abs(_pixel_aspect(info) - 1.0) > 1e-3 else []
+            vf = [*square, f"scale={cw}:{ch}:force_original_aspect_ratio=decrease", *color_vf,
+                  f"pad={cw}:{ch + 24}:(ow-iw)/2:({ch}-ih)/2:color=black"]
             if has_drawtext and font_path:
                 label = f"{ts:.2f}s".replace(":", "\\:")
-                vf.append(f"drawtext=fontfile='{motion_render._esc(font_path)}':text='{label}':fontcolor=white:fontsize=15:x=8:y=184")
+                vf.append(f"drawtext=fontfile='{motion_render._esc(font_path)}':text='{label}':fontcolor=white:fontsize=15:x=8:y={ch + 4}")
             vf.append("format=yuvj420p")
             ffmpeg(["-ss", f"{ts:.3f}", "-i", str(src), "-an", "-vf", ",".join(vf),
                     "-frames:v", "1", "-strict", "unofficial", "-q:v", "3", str(tile)])
@@ -143,9 +212,18 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         "rows": rows,
         "mode": "uniform" if fallback else mode,
         "labeled": has_drawtext,
+        "cell": {"width": cw, "height": ch},
     }
+    if mode == "scene":
+        res["sceneChanges"] = scene_hits
+        res["fillFrames"] = len(times) - scene_hits
     if fallback:
         res["note"] = "No scene changes detected in this range. Frames are spaced evenly."
+    elif mode == "scene" and scene_hits < len(times):
+        rest = len(times) - scene_hits
+        how = _fill_description(times, {round(e, 3) for e in events}, t0, max(t0, t1 - 0.06), focus)
+        res["note"] = (f"{scene_hits} of the {len(times)} frames {'is a scene change' if scene_hits == 1 else 'are scene changes'}; "
+                       f"the other {rest} {'is' if rest == 1 else 'are'} {how}.")
     if include_base64 and out.exists():
         res["jpegBase64"] = base64.b64encode(out.read_bytes()).decode("ascii")
     return res
@@ -256,6 +334,42 @@ def sound_picture(src: Path, at_sec: float, out: Path, *, window_sec: float = 2.
     }
 
 
+FACE_FIX = "vibe-edit setup opencv --confirm"
+_FACE_MODEL: dict[str, Any] = {}
+
+
+def face_detector() -> tuple[Any, str | None]:
+    """The OpenCV face classifier, or None and the reason face detection is unavailable (checked once)."""
+    if "clf" in _FACE_MODEL:
+        return _FACE_MODEL["clf"], _FACE_MODEL["why"]
+    clf, why, version = None, None, ""
+    try:
+        import cv2  # type: ignore
+    except ImportError:
+        why = "OpenCV is not installed"
+    except Exception as exc:  # a broken install can fail with any error on import
+        why = f"OpenCV did not load ({type(exc).__name__}: {exc})"
+    else:
+        version = getattr(cv2, "__version__", "")
+        try:
+            if not hasattr(cv2, "CascadeClassifier"):
+                raise RuntimeError("this build has no CascadeClassifier")
+            model = cv2.CascadeClassifier(str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"))
+            if model.empty():
+                raise RuntimeError("the bundled face model did not load")
+            clf = model
+        except Exception as exc:
+            why = f"OpenCV {version} is installed but face detection is unavailable ({exc})"
+    _FACE_MODEL.update(clf=clf, why=why, version=version)
+    return clf, why
+
+
+def face_detector_tag() -> str | None:
+    """Names the working face detector, so answers stored by another one (or by none) are not reused."""
+    clf, _ = face_detector()
+    return None if clf is None else f"opencv-{_FACE_MODEL.get('version') or 'unknown'}-haar-frontalface"
+
+
 def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     """Detect face boxes and speaker eye-line anchor in normalized 0..1 coordinates."""
     info = probe(src)
@@ -265,19 +379,23 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     faces: list[dict[str, float]] = []
     method = "fallback"
     note = None
+    error = None
+    clf, why = face_detector()
     with tempfile.TemporaryDirectory(prefix="vibe-face-") as tmpd:
         frame_path = Path(tmpd) / "frame.jpg"
         shot = extract_frame(src, ts, frame_path, max_width=640)
         note = shot.get("note")
         ts = float(shot["timestampSec"])
         try:
+            if clf is None:
+                raise _NoDetector()
             import cv2  # type: ignore
             img = cv2.imread(str(frame_path))
-            if img is not None:
+            if img is None:
+                why = "The frame could not be read for face detection"
+            else:
                 ih, iw = img.shape[:2]
                 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-                clf = cv2.CascadeClassifier(str(cascade_path))
                 rects = clf.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
                 method = "opencv_haar"
                 for (x, y, w, h) in rects:
@@ -290,8 +408,13 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
                         "eyeLineY": round((y + h * 0.38) / ih, 4),
                     })
                 faces.sort(key=lambda f: f["w"] * f["h"], reverse=True)
-        except Exception:
+        except _NoDetector:
             pass
+        except Exception as exc:
+            # Keep the center fallback, but say why detection did not run.
+            method, faces = "fallback", []
+            error = f"{type(exc).__name__}: {exc}"
+            why = f"Face detection failed on this frame ({error})"
 
     primary = faces[0] if faces else {"x": 0.35, "y": 0.16, "w": 0.30, "h": 0.38, "centerX": 0.5, "eyeLineY": 0.32}
     res: dict[str, Any] = {
@@ -307,9 +430,19 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     if method == "opencv_haar" and not faces:
         found = "Face detection ran and found no face in this frame. Try another atSec where the speaker faces the camera."
         note = f"{note} {found}" if note else found
+    if method == "fallback" and why:
+        res["detectorProblem"] = why
+        if error:
+            res["detectorError"] = error
+        fallback = f"{why}, so the anchor is a fixed center. Fix: {FACE_FIX}."
+        note = f"{note} {fallback}" if note else fallback
     if note:
         res["note"] = note
     return res
+
+
+class _NoDetector(Exception):
+    """Face detection is unavailable; the reason comes from face_detector()."""
 
 
 def vertical_window(width: int, height: int, center_x: float) -> dict[str, float] | None:

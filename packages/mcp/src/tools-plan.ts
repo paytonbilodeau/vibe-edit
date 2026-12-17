@@ -29,12 +29,12 @@ const PARAMS_HELP = [
   "zoom: scale, or from and to, rampSec, anchor {x,y} 0-1, panTo {x,y}, face true to aim at the detected face, easing, keyframes [{at, scale, x, y, ease}] (at = seconds from the edit start).",
   "overlay (B-roll): path, mode full|pip, position corner_br|corner_bl|corner_tr|corner_tl|center|left|right|custom, x, y, scale, margin, radius, fit cover|contain, inSec, audio mute|mix|replace, gainDb, fadeSec, durationSec, speakerInset true or {position corner_br|corner_bl|corner_tr|corner_tl, scale 0.1-0.6 (default 0.3), margin, radius} to keep the whole speaker frame in a rounded corner inset over full-frame B-roll (inside the safe zone; vertical defaults to top right).",
   "graphic (alpha plate): path of a plate from vibe_render_html_graphic, vibe_render_blender_scene or vibe_render_motion, or htmlPath, or text with subtext; placement as overlay.",
-  "captions: font, size, weight regular|bold, color, highlightColor, outlineColor, outline, blur, box, boxColor, position bottom|middle|top, maxChars, maxLines, maxWords (portrait 4), highlightWords, uppercase, offsetSec (delay highlights), snapOnsets (start words on their sound, default on), firstCueAtZero (show the first cue from frame 0), holdSec, offsetX (-0.3 to 0.3, 0 centered), offsetY (fraction of height, positive down, clamped to the safe zone, middle + 0.15 centers at 65%), sideMargin, platform all|youtube|shorts|tiktok|reels|generic (vertical default all).",
+  "captions: font, size (pixels of a 1080p frame: 1080 wide for vertical, 1080 tall for landscape; scaled to the mix, so the same number looks the same on a 4K mix; default 54 vertical, about 59 landscape), weight regular|bold, color, highlightColor, outlineColor, outline and shadow (same pixels as size), blur, box, boxColor, position bottom|middle|top, maxChars, maxLines, maxWords (portrait 4), highlightWords, uppercase, offsetSec (delay highlights), snapOnsets (start words on their sound, default on), firstCueAtZero (show the first cue from frame 0), holdSec, offsetX (-0.3 to 0.3, 0 centered), offsetY (fraction of height, positive down, clamped to the safe zone, middle + 0.15 centers at 65%), sideMargin, platform all|youtube|shorts|tiktok|reels|generic (vertical default all).",
   "title: text, subtext, style lower_third|card, position left|center|right, color, accent, bg, fontSize, durationSec.",
   "transition (at a cut join near srcStart): type dissolve|dip_black|dip_white|push|slide|wipe|zoom|whip, durationSec, direction left|right|up|down.",
   "speed (needs srcEnd): speed 0.1-16, audio pitch|mute.",
-  "music: path, gainDb, fadeInSec, fadeOutSec, duck words|sidechain|none, duckDb, attackSec, releaseSec.",
-  "sfx: path, gainDb, durationSec.",
+  "music: path, luUnderVoice (22 to 24 LU below the voice for phones, quiet default 27), gainDb, fadeInSec, fadeOutSec, duck words|sidechain|none, duckDb, attackSec, releaseSec.",
+  "sfx: path from vibe_list_sfx or a local file, luUnderVoice (18 to 22 for phones, quiet default 27), gainDb, durationSec.",
   "move (needs srcEnd): mode move|copy, to start|end|before, toSrc (source seconds, with to before).",
   "grade: preset, look, lutPath (.cube) or level light|normal|heavy; srcEnd limits it to a range.",
   "audio_fx (needs srcEnd): gainDb or mute, rampSec.",
@@ -68,7 +68,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_edit_add",
-    description: "Add one or more reviewable edits to a mix's plan. Use it instead of rendering separate files for zooms, B-roll, graphics, captions, titles, transitions, speed, music, sound and grades. Times anchor to the source recording so they survive cut changes. New edits are proposed until reviewed with vibe_edit_review; nothing renders until vibe_render_plan. Set link true to review a B-roll and its camera move as one.",
+    description: "Add one or more reviewable edits to a mix's plan. Use it instead of rendering separate files for zooms, B-roll, graphics, captions, titles, transitions, speed, music, sound and grades. Set luUnderVoice in music or sfx params for levels relative to speech. Times anchor to the recording through cut changes. Review proposed edits with vibe_edit_review before vibe_render_plan. Set link true to review a B-roll and its camera move as one.",
     inputSchema: {
       projectId: id,
       mixId,
@@ -173,7 +173,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_mix_create",
-    description: "Create another mix (for example a 9:16 short) from an existing one. Copies its edits, follows the face when the aspect changes, and sets caption safe zones for the platform. Use it instead of reframing renders by hand.",
+    description: "Use a new mix for a different shape such as a 9:16 Short. It copies edits, follows the face when the aspect changes and sets caption safe zones. Pass its mixId to vibe_edit_add. For phone playback set luUnderVoice in params to 22 to 24 for music and 18 to 22 for effects. The default of 27 is quiet.",
     inputSchema: {
       projectId: id,
       name: z.string().min(1).max(80),

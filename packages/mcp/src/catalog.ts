@@ -14,7 +14,7 @@ function group(name: string): string {
   if (/mix|plan|edit_|preview/.test(name)) return "Plan";
   if (/project|config|version|note|rule/.test(name)) return "Project";
   if (/transcript|cut|range|hook|sponsor|take|repeat|join|length/.test(name)) return "Dialogue";
-  if (/audio|loudness|beat|level|music|waveform|narrat|sound|sync/.test(name)) return "Audio";
+  if (/audio|loudness|beat|level|music|waveform|narrat|sound|sfx|sync/.test(name)) return "Audio";
   if (/asset|import|image|web_|fetch|watch|icon/.test(name)) return "Media";
   if (/export|caption|clips/.test(name)) return "Delivery";
   return "Picture";

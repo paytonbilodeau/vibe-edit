@@ -435,7 +435,17 @@ export interface EdgeWindow {
   center: number;
   round: "up" | "down" | "nearest";
   mode: "min" | "keep";
+  /** When no frame between lo and hi is quiet, the edge may look this far outside (labels off). */
+  reach?: number;
+  /** The time a person gave: the edge never moves to a louder frame than this one. */
+  from?: number;
+  /** A move outside the window never puts the edge before minT or after maxT. */
+  minT?: number;
+  maxT?: number;
 }
+
+/** How far outside the label gap a word-cut edge may look for the quiet the sound shows. */
+export const LABEL_REACH_SEC = 0.15;
 
 /**
  * The window for a cut edge between two words: from just before the first word's labelled end to
@@ -482,14 +492,52 @@ export function gapWindow(
   return { t: t ?? Math.min(hi, Math.max(lo, center)), lo, hi, center: Math.min(hi, Math.max(lo, center)) };
 }
 
-/** The two edge windows for cutting (or keeping) words a to b, as vibe_cut_words picks them. */
+/**
+ * The two edge windows for cutting (or keeping) words a to b, as vibe_cut_words picks them. When
+ * the labels are off, an edge may look outside its window, but never past the middle of the words
+ * it must cover: quiet found there belongs to another gap.
+ */
 export function wordEdgeWindows(words: WordTiming[], a: number, b: number, kept: boolean, bounds: { lo: number; hi: number }): [EdgeWindow, EdgeWindow] {
   const first = gapWindow(words[a - 1], words[a], bounds);
   const last = gapWindow(words[b], words[b + 1], bounds);
   return [
-    { ...first, round: kept ? "down" : "up", mode: "min" },
-    { ...last, round: kept ? "up" : "down", mode: "min" },
+    { ...first, round: kept ? "down" : "up", mode: "min", reach: LABEL_REACH_SEC, maxT: mid(words[a]) },
+    { ...last, round: kept ? "up" : "down", mode: "min", reach: LABEL_REACH_SEC, minT: mid(words[b]) },
   ];
+}
+
+/**
+ * The edge windows of a word cut narrowed so that, on whole frames, the start edge falls at or
+ * before the first word's middle and the end edge after the last word's middle: a cut ending on a
+ * word's middle keeps that word, because the kept footage starts there. Null when a window has no
+ * room for that.
+ */
+export function wordEdgeWindowsPastMiddle(words: WordTiming[], a: number, b: number, bounds: { lo: number; hi: number }): [EdgeWindow, EdgeWindow] | null {
+  const [first, last] = wordEdgeWindows(words, a, b, false, bounds);
+  // Frame edges within FRAME_TOLERANCE_SEC of a limit count as on it, so stay twice that far away.
+  const before = mid(words[a]) - 2 * FRAME_TOLERANCE_SEC;
+  const after = mid(words[b]) + 2 * FRAME_TOLERANCE_SEC;
+  const hi = Math.min(first.hi, before);
+  const lo = Math.max(last.lo, after);
+  if (hi < first.lo || lo > last.hi) return null;
+  const clamp = (t: number, x: number, y: number) => Math.min(y, Math.max(x, t));
+  return [
+    { ...first, hi, t: clamp(first.t, first.lo, hi), center: clamp(first.center, first.lo, hi), maxT: before },
+    { ...last, lo, t: clamp(last.t, lo, last.hi), center: clamp(last.center, lo, last.hi), minT: after },
+  ];
+}
+
+/**
+ * Both measured edges of a word cut, checked together: the span runs forward and reaches the
+ * middle of the first and the last word it must cover. Returns why not, or null when it does.
+ */
+export function wordEdgesMiss(words: WordTiming[], a: number, b: number, edges: [number, number], fps?: number): string | null {
+  const frame = fps && Number.isFinite(fps) && fps > 1 ? 1 / fps : MIN_SPAN_SEC;
+  const [s, e] = edges;
+  if (e - s < frame - 1e-6) return "the two edges cross or meet";
+  if (s > mid(words[a]) + FRAME_TOLERANCE_SEC) return `the start edge at ${s.toFixed(3)} s is past the middle of "${words[a].word}"`;
+  if (e < mid(words[b]) - FRAME_TOLERANCE_SEC) return `the end edge at ${e.toFixed(3)} s is before the middle of "${words[b].word}"`;
+  return null;
 }
 
 /**
@@ -503,14 +551,14 @@ export function spanEdgeWindow(words: WordTiming[], t: number, side: "start" | "
   if (i >= 0) {
     const w = words[i];
     const g = t - w.start < w.end - t ? gapWindow(words[i - 1], w, bounds) : gapWindow(w, words[i + 1], bounds);
-    return { ...g, round, mode: "min" };
+    return { ...g, round, mode: "min", from: t };
   }
   let k = -1;
   words.forEach((w, n) => {
     if (mid(w) <= t) k = n;
   });
   const g = gapWindow(words[k], words[k + 1], bounds, t);
-  return { ...g, lo: Math.min(g.lo, t), hi: Math.max(g.hi, t), t, round, mode: "keep" };
+  return { ...g, lo: Math.min(g.lo, t), hi: Math.max(g.hi, t), t, round, mode: "keep", from: t };
 }
 
 /**

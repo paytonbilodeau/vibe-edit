@@ -99,6 +99,23 @@ DIST_DUMP = ("import importlib.metadata as m, json, re, sys\n"
              "    if n: out[re.sub(r'[-_.]+', '-', n).lower()] = d.version\n"
              "print(json.dumps({'dists': out, 'version': '.'.join(map(str, sys.version_info[:3]))}))\n")
 
+# Loads the bundled face model and runs it on a small blank image, in a fresh process so an install made a moment
+# ago is the one checked. OpenCV 5 builds have no CascadeClassifier, so they import fine but cannot find faces.
+FACE_PROBE = ("import json\n"
+              "try:\n"
+              "    import os, cv2, numpy as np\n"
+              "    v = getattr(cv2, '__version__', '')\n"
+              "    if not hasattr(cv2, 'CascadeClassifier'):\n"
+              "        raise RuntimeError(f'OpenCV {v} has no CascadeClassifier')\n"
+              "    clf = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, "
+              "'haarcascade_frontalface_default.xml'))\n"
+              "    if clf.empty():\n"
+              "        raise RuntimeError('the bundled face model did not load')\n"
+              "    clf.detectMultiScale(np.zeros((64, 64), dtype=np.uint8))\n"
+              "    print(json.dumps({'ok': True, 'version': v}))\n"
+              "except Exception as e:\n"
+              "    print(json.dumps({'ok': False, 'error': f'{type(e).__name__}: {e}'}))\n")
+
 
 class System:
     """Everything detection touches about the machine. Tests replace it with a fake."""
@@ -450,7 +467,8 @@ TOOLS: list[dict[str, Any]] = [
       verify="blender --version"),
 
     # ---- framing and sources
-    T("opencv", "OpenCV", "pro_media", kind="python", module="cv2", pip=["opencv-python-headless"],
+    # OpenCV 5 dropped the Haar face model the engine uses, so installs stay on 4.x.
+    T("opencv", "OpenCV", "pro_media", kind="python", module="cv2", pip=["opencv-python-headless<5"],
       dists=["opencv-python-headless", "opencv-python", "opencv-contrib-python", "opencv-contrib-python-headless"],
       used_by=["face-anchored punch-ins", "face detection"],
       unlocks="Face detection that keeps eyes on the third line in punch-ins and 9:16 crops.",
@@ -602,6 +620,35 @@ def _python_pkg(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[s
                              "Installed in the Vibe Edit Python environment, but the engine runs on "
                              f"{sx.python_exe}. Restart Vibe Edit or unset VIBE_EDIT_PYTHON so it uses the environment.")
     return found("missing")
+
+
+FACE_FIX = "vibe-edit setup opencv --confirm"
+
+
+def _opencv_build_for(have: list[str]) -> str:
+    """The OpenCV 4 build that keeps what the installed ones offer: extra (contrib) modules and windows."""
+    names = [_norm_dist(d) for d in have]
+    contrib = any("contrib" in n for n in names)
+    windows = any(not n.endswith("-headless") for n in names)
+    return f"opencv-{'contrib-' if contrib else ''}python{'' if windows else '-headless'}<5"
+
+
+def _detect_opencv(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    """Installed is not enough: the engine Python must load the face model and run it."""
+    res = _python_pkg(sx, tool, ctx)
+    if res["status"] != "ok":
+        return res
+    code, out = sx.run([sx.python_exe, "-c", FACE_PROBE], timeout=60)
+    try:
+        probe = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        probe = {"ok": False, "error": _first_line(out)[:160] or f"exit code {code}"}
+    if probe.get("ok"):
+        return res
+    return found("broken", res["path"], res["version"],
+                 f"Installed but face detection is unavailable ({probe.get('error') or 'unknown error'}), so 9:16 "
+                 f"crops and punch-ins use a fixed center crop. Fix: {FACE_FIX} (installs OpenCV 4, which has the "
+                 "face model).")
 
 
 NODE_RESOLVE_JS = r"""
@@ -1120,6 +1167,8 @@ def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[
         return _detect_imagemagick(sx, tool, ctx)
     if tid == "yt-dlp":
         return _detect_ytdlp(sx, tool, ctx)
+    if tid == "opencv":
+        return _detect_opencv(sx, tool, ctx)
     kind = tool.get("kind")
     if kind == "python":
         return _python_pkg(sx, tool, ctx)
@@ -1334,8 +1383,22 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
         if not tool.get("pip"):
             return _unavailable(plan, f"{tool['name']} has no pip package.")
         py, pre, note = _pip_target(sx)
+        pkgs = list(tool["pip"])
+        if tid == "opencv" and repair and py == sx.python_exe:
+            # Any OpenCV build owns the same cv2 folder, so remove the ones there before installing 4.x.
+            have = [d for d in tool["dists"] if sx.dists().get(_norm_dist(d))]
+            if have:
+                pre = pre + [_step(f"Remove the OpenCV build without face detection ({', '.join(have)})",
+                                   [py, "-m", "pip", "uninstall", "-y", *have])]
+                if _pinned_python(sx):
+                    # Another program may rely on the extra modules or windows, so keep the same kind of build.
+                    pkgs = [_opencv_build_for(have)]
+                    plan["notes"].append(
+                        f"{py} is the Python set in VIBE_EDIT_PYTHON, which Vibe Edit does not manage. This removes "
+                        f"{', '.join(have)} there and installs {pkgs[0]} in its place, so other programs that use "
+                        "this Python keep the same OpenCV features.")
         plan.update(method="pip", manager="pip", steps=pre + [
-            _step(f"Install {', '.join(tool['pip'])}", [py, "-m", "pip", "install", "--upgrade", *tool["pip"]])])
+            _step(f"Install {', '.join(pkgs)}", [py, "-m", "pip", "install", "--upgrade", *pkgs])])
         plan["notes"].append(note)
         return plan
 
@@ -1546,7 +1609,13 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
             cmd = None
         fix = {"id": tid, "message": why, "command": cmd, "url": row.get("docsUrl") if cmd is None else None}
         break
-    face_ok = (by_id.get(FACE_TOOL) or {}).get("status") == "ok"
+    face_row = by_id.get(FACE_TOOL) or {}
+    face_ok = face_row.get("status") == "ok"
+    face_msg = ("Face framing is center only: 9:16 crops and punch-ins use a fixed center crop until "
+                "OpenCV is installed.")
+    if face_row.get("status") == "broken":
+        face_msg = (f"Face framing is center only: OpenCV {face_row.get('version') or ''} is installed but face "
+                    "detection is unavailable, so 9:16 crops and punch-ins use a fixed center crop.").replace("  ", " ")
     if fix is None and not speech_ok:
         name = TOOL_BY_ID[speech_id]["name"]
         fix = {"id": speech_id, "command": f"vibe-edit setup {speech_id} --confirm",
@@ -1562,9 +1631,7 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
         "captionsReady": captions_ok,
         "faceFramingReady": face_ok,
         "faceFraming": None if face_ok else {
-            "id": FACE_TOOL, "command": f"vibe-edit setup {FACE_TOOL} --confirm",
-            "message": "Face framing is center only: 9:16 crops and punch-ins use a fixed center crop until "
-                       "OpenCV is installed."},
+            "id": FACE_TOOL, "command": f"vibe-edit setup {FACE_TOOL} --confirm", "message": face_msg},
         "nextFix": fix,
         "setupCommand": "vibe-edit setup",
         "ok": sum(1 for r in rows if r["status"] == "ok"),
@@ -1989,6 +2056,15 @@ def execute_plan(sx: System, plan: dict[str, Any], on_line: Callable[[str], None
     return {"ok": True, "completedSteps": len(steps), "log": logs}
 
 
+def _state_changes_plan(sx: System, tool: dict[str, Any], method: str) -> bool:
+    """True when the tool's current state changes what a confirmed install runs: OpenCV, whose repair also
+    removes the build in place, and any tool whose repair plan differs from a plain install."""
+    if tool["id"] == "opencv":
+        return True
+    plain, fix = plan_for(sx, tool, method), plan_for(sx, tool, method, repair=True)
+    return {**plain, "action": None} != {**fix, "action": None}
+
+
 def verify_tool(tool_id: str, sx: System | None = None) -> dict[str, Any]:
     fresh = sx.fresh() if sx else System()
     tool = TOOL_BY_ID[tool_id]
@@ -2021,7 +2097,10 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
     if tool is None:
         return {"ok": False, "toolId": tool_id, "dryRun": not confirm, "commands": [], "commandLines": [],
                 "message": f"Unknown tool {tool_id}. Run vibe-edit doctor to see the tool ids."}
-    current = verify_tool(tool_id, sx) if (confirm or rebuild) else None
+    # A dry run checks the tool only when its state changes the plan, so it shows the same steps the confirmed
+    # run will take without slow checks that cannot change them.
+    check = confirm or (not rebuild and _state_changes_plan(sx, tool, method))
+    current = verify_tool(tool_id, sx) if check else None
     repair = rebuild or bool(current and current["status"] in ("broken", "outdated", "inactive"))
     plan = plan_preview(plan_for(sx, tool, method, repair=repair))
     base = {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, **plan}
@@ -2031,12 +2110,15 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
             msg = f"Download from {plan['downloadUrl']}. " + msg
         return {**base, "ok": not confirm or bool(current and current["status"] == "ok"), "manual": True,
                 "message": msg, "tool": current}
+    if current and current["status"] == "ok" and method == "auto" and not rebuild:
+        done = f"{tool['name']} is already installed ({current.get('version')})."
+        if not confirm:
+            return {**base, "ok": True, "skipped": True, "tool": current, "steps": [], "commands": [],
+                    "commandLines": [], "message": f"{done} Nothing would run."}
+        return {**base, "ok": True, "dryRun": False, "skipped": True, "tool": current, "message": done}
     if not confirm:
         return {**base, "ok": True,
                 "message": "Dry run. Nothing was installed. Run again with confirm to execute these commands."}
-    if current and current["status"] == "ok" and method == "auto" and not rebuild:
-        return {**base, "ok": True, "dryRun": False, "skipped": True, "tool": current,
-                "message": f"{tool['name']} is already installed ({current.get('version')})."}
     raw_plan = plan_for(sx, tool, method, repair=repair)
     res = execute_plan(sx, raw_plan, runner=runner)
     _progress(95, f"Checking {tool['name']}")

@@ -16,7 +16,7 @@ import type { Mix, MixAspect, PlanEdit, ProjectState } from "@vibe-edit/shared";
 import { api, timecode, useStudio } from "./studio";
 import { Choices, Empty } from "./components";
 import { recordTime } from "./timeline";
-import { INSET_CORNERS, INSET_SIZES, captionTimingText, insetParam, insetState, qaFix, type InsetCorner } from "./finish";
+import { INSET_CORNERS, INSET_SIZES, captionTimingText, finalBlockedBy, insetParam, insetState, qaFix, type InsetCorner } from "./finish";
 import "./edits.css";
 
 interface MixSummary {
@@ -78,7 +78,7 @@ export function EditsView() {
 }
 
 function Edits({ p }: { p: ProjectState }) {
-  const { run, launch, endpoint, busy, job, captionTiming } = useStudio();
+  const { run, launch, endpoint, busy, job, captionTiming, setTab } = useStudio();
   const [mixId, setMixId] = useState("main");
   const [view, setView] = useState<PlanView>();
   const [selected, setSelected] = useState("");
@@ -189,6 +189,8 @@ function Edits({ p }: { p: ProjectState }) {
   const proposed = mix.plan.edits.length - kept - rejected;
   const renderingFinal = job?.kind === "render_plan" && (job.status === "running" || job.status === "queued");
   const finalReady = render?.mode === "final" && !renderingFinal;
+  // The server refuses a final while cut edits wait; say so here instead of after a click.
+  const finalBlocked = finalBlockedBy(p);
   const renderFinal = () => {
     setConfirmFinal(false);
     void run(() => launch(endpoint("plan/render"), { mixId, mode: "final" }));
@@ -242,7 +244,7 @@ function Edits({ p }: { p: ProjectState }) {
               <small>
                 {issues || check?.problems.length} edit{(issues || check?.problems.length) === 1 ? " has a problem" : "s have problems"}.
               </small>
-              <button className="primary" disabled={busy} onClick={renderFinal}>
+              <button className="primary" disabled={busy || !!finalBlocked} title={finalBlocked ?? undefined} onClick={renderFinal}>
                 Render anyway
               </button>
               <button onClick={() => setConfirmFinal(false)}>Cancel</button>
@@ -250,13 +252,14 @@ function Edits({ p }: { p: ProjectState }) {
           ) : (
             <button
               className="primary"
-              disabled={busy || !kept}
+              disabled={busy || !kept || !!finalBlocked}
               title={
-                !kept
+                finalBlocked ??
+                (!kept
                   ? "Keep at least one edit first"
                   : view.media === "master" && mixId === "main"
                     ? "Render at full size and save it as the final version"
-                    : "Render at full size"
+                    : "Render at full size")
               }
               onClick={() => (issues || check?.problems.length ? setConfirmFinal(true) : renderFinal())}
             >
@@ -265,6 +268,12 @@ function Edits({ p }: { p: ProjectState }) {
           )}
         </div>
       </div>
+      {finalBlocked && (
+        <p className="edits-note" role="status">
+          <strong>{finalBlocked}</strong>{" "}
+          <button onClick={() => setTab("review")}>Open Review</button>
+        </p>
+      )}
       {finalReady && render && (
         <div className={"final-ready" + (renderFix ? " needs-fix" : "")} role="status">
           <Check size={15} />

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
-import { applySpan, applySpanWithBounds, cutChange, rejectTakeInState, sameCut, spanEdgeWindow, wordEdgeWindows } from "../cut-span.js";
+import { applySpan, applySpanWithBounds, cutChange, rejectTakeInState, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle } from "../cut-span.js";
 
 const ranges: CutRange[] = [
   { id: "r1", srcStart: 0, srcEnd: 4, recStart: 0, duration: 4, kept: true, reason: "speech", text: "one two three four" },
@@ -209,4 +209,31 @@ test("single-frame cuts and keeps round-trip through six-decimal seconds", () =>
       }
     }
   }
+});
+
+test("a word cut's edges may look outside their gap but never past the middle of the words it covers", () => {
+  const ws: WordTiming[] = [{ word: "Well", start: 0.5, end: 1.0 }, { word: "it", start: 1.0, end: 1.1 }, { word: "works", start: 1.4, end: 1.8 }];
+  const [first, last] = wordEdgeWindows(ws, 1, 1, false, { lo: 0, hi: 3 });
+  assert.equal(first.maxT, 1.05);
+  assert.equal(last.minT, 1.05);
+  assert.equal(wordEdgesMiss(ws, 1, 1, [1.0, 1.233333], 30), null);
+  // An edge pair that skips the word, or crosses, is never saved.
+  assert.match(wordEdgesMiss(ws, 1, 1, [1.133333, 1.233333], 30) ?? "", /start edge at 1\.133 s is past the middle of "it"/);
+  assert.match(wordEdgesMiss(ws, 0, 1, [0.6, 1.0], 30) ?? "", /end edge at 1\.000 s is before the middle of "it"/);
+  assert.match(wordEdgesMiss(ws, 1, 1, [1.233333, 1.0], 30) ?? "", /cross/);
+});
+
+test("a word cut measured again keeps its start at or before the first middle and its end past the last", () => {
+  const ws: WordTiming[] = [{ word: "Then", start: 0.5, end: 0.85 }, { word: "it", start: 0.95, end: 1.05 }, { word: "ran", start: 1.05, end: 1.5 }];
+  const bounds = { lo: 0, hi: 3 };
+  const [first, last] = wordEdgeWindows(ws, 1, 1, false, bounds);
+  assert.equal(last.lo, 1);
+  const strict = wordEdgeWindowsPastMiddle(ws, 1, 1, bounds);
+  assert.ok(strict);
+  const [a, b] = strict;
+  assert.ok(a.hi < 1 && a.hi > 0.99 && a.lo === first.lo && a.maxT! < 1, JSON.stringify(a));
+  assert.ok(b.lo > 1 && b.lo < 1.01 && b.hi === last.hi && b.minT === b.lo, JSON.stringify(b));
+  for (const w of strict) assert.ok(w.lo <= w.t && w.t <= w.hi && w.lo <= w.center && w.center <= w.hi, JSON.stringify(w));
+  // No room past the middle: the cut ends where the cut list does.
+  assert.equal(wordEdgeWindowsPastMiddle(ws, 1, 1, { lo: 0, hi: 1 }), null);
 });

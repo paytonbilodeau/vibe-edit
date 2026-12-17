@@ -157,11 +157,13 @@ export const lockCut = requestObject({
 export const exportSource = z.enum(["active", "plan"]);
 
 export const exportBody = requestObject({
+  mixId: z.string().regex(/^[\w-]{1,64}$/).optional(),
   format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
   /** Audio channels for MP4 and WAV exports. Leave out to keep the version's own (mono for single-mic speech). */
   channels: z.enum(["mono", "stereo"]).optional(),
   preset: z.enum(["review", "phone"]).optional(),
 }).refine(a => !a.preset || a.format === "mp4", "Choose MP4 for a review or phone copy.")
+  .refine(a => !a.mixId || a.format === "mp4", "Choose MP4 to export a mix.")
   .refine(a => !a.preset || a.channels !== "stereo", "Review and phone copies use mono. Omit channels or choose mono.");
 
 export const cutSpan = requestObject({
@@ -201,7 +203,7 @@ export const selectTakeBody = requestObject({
 });
 
 export const transcriptIssueKind = z.enum(["low_confidence", "possible_ghost", "split_word", "end_punctuation",
-  "comma_before_capital", "word_with_space", "hidden_character", "empty_word"]);
+  "comma_before_capital", "word_with_space", "hidden_character", "empty_word", "silent_word", "cut_edge_word"]);
 
 export const transcriptEdit = requestObject({
   /** replace (default), delete, insert, merge or split. An empty replace deletes; a replace with spaces splits. */
@@ -390,6 +392,7 @@ export const extractClipsBody = requestObject({
 });
 
 export const renderHtmlGraphicBody = requestObject({
+  label: z.string().trim().min(1).max(120).optional(),
   htmlPath: z.string().min(1),
   width: z.number().int().min(128).max(3840).default(1920),
   height: z.number().int().min(128).max(3840).default(1080),

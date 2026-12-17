@@ -182,21 +182,25 @@ export async function checkTool(paths: Paths, toolId: string): Promise<SetupTool
 
 export const FACE_FRAMING_WARNING =
   "Face framing is center only: face detection (OpenCV) is not installed, so this mix and its punch-ins use a fixed center crop. Install it with: vibe-edit setup opencv --confirm";
+/** OpenCV is there but cannot run face detection (an OpenCV 5 build without the face model, for example). */
+export const FACE_DETECTION_BROKEN_WARNING =
+  "Face framing is center only: OpenCV is installed but face detection is unavailable, so this mix and its punch-ins use a fixed center crop. Fix it with: vibe-edit setup opencv --confirm";
 
-const faceCheck = new Map<string, { at: number; ok: boolean }>();
+const faceCheck = new Map<string, { at: number; warning: string | null }>();
 
-/** The warning for a mix that should follow the face when face detection is missing, or null. Checked once a minute at most. */
+/** The warning for a mix that should follow the face when face detection does not work, or null. Checked once a minute at most. */
 export async function faceFramingWarning(paths: Paths, check: typeof checkTool = checkTool, now = Date.now()): Promise<string | null> {
   const seen = faceCheck.get(paths.home);
-  if (seen && now - seen.at < 60_000) return seen.ok ? null : FACE_FRAMING_WARNING;
-  let ok: boolean;
+  if (seen && now - seen.at < 60_000) return seen.warning;
+  let warning: string | null;
   try {
-    ok = (await check(paths, "opencv")).status === "ok";
+    const status = (await check(paths, "opencv")).status;
+    warning = status === "ok" ? null : status === "missing" ? FACE_FRAMING_WARNING : FACE_DETECTION_BROKEN_WARNING;
   } catch {
     return null;
   }
-  faceCheck.set(paths.home, { at: now, ok });
-  return ok ? null : FACE_FRAMING_WARNING;
+  faceCheck.set(paths.home, { at: now, warning });
+  return warning;
 }
 
 export interface InstallResult {

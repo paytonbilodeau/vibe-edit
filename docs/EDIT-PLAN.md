@@ -21,11 +21,13 @@ The edit plan is one timeline of reviewable edits per mix. Agents and people add
 | `title` | Title card or lower third | `text`, `subtext`, `style`, `position`, `durationSec` |
 | `transition` | Transition at the cut join nearest `srcStart` | `type` (dissolve, dip_black, dip_white, push, slide, wipe, zoom, whip), `durationSec` |
 | `speed` | Speed change over a range | `speed`, `audio` (pitch or mute) |
-| `music` | Music bed with fades and ducking | `path`, `gainDb`, `fadeInSec`, `fadeOutSec`, `duck` (words, sidechain, none), `duckDb` |
-| `sfx` | Sound effect at a moment | `path`, `gainDb`, `durationSec` |
+| `music` | Music bed with fades and ducking | `path`, `luUnderVoice`, `gainDb`, `fadeInSec`, `fadeOutSec`, `duck` (words, sidechain, none), `duckDb` |
+| `sfx` | Sound effect at a moment | `path`, `luUnderVoice`, `gainDb`, `durationSec` |
 | `move` | Move or copy a source range | `mode`, `to` (start, end, before), `toSrc` |
 | `grade` | Preset, look, LUT or level, whole video or a range | `preset`, `look`, `lutPath`, `level` |
 | `audio_fx` | Gain or mute over a range | `gainDb`, `mute`, `rampSec` |
+
+For phone playback, start music 22 to 24 LU under the voice and effects 18 to 22 LU under. Omit `gainDb` and put `luUnderVoice` in the edit params. The default of 27 LU is quiet. Use `vibe_call { name: "vibe_list_sfx", arguments: {} }` to get local WAV paths.
 
 `vibe_edit_add` lists every param in its schema.
 
@@ -41,7 +43,8 @@ A project starts with the `main` mix. Create more mixes for other shapes: `9:16`
 - **Before and after** renders a short clip of one moment without and with one edit.
 - **Final render** of the main mix over a locked cut is saved as the final version.
 - **Exports** (`vibe_export_deliverable`) render the plan when the main mix has kept edits: MP4, SRT and VTT captions, and FCPXML or OTIO timelines. Clips and B-roll or graphic plates go on tracks; edits that the format cannot hold become markers with notes.
-- **Which MP4.** When both the plan and the active version changed since the plan was last rendered, an MP4 export stops and asks. Export again with `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. The Studio shows both choices, and the CLI takes `vibe-edit export <projectId> --source active|plan`.
+- **Export a Short.** Run `vibe_render_plan { projectId, mixId, mode: "final" }` without a range. Check the result, then run `vibe_export_deliverable { projectId, mixId, format: "mp4" }`. Keep the same `mixId` for `preset: "review"` or `preset: "phone"`. A later preview leaves the full final available. Render a new final if you change the cut or plan.
+- **Which MP4 without a mix ID.** When both the plan and the active version changed since the plan was last rendered, an MP4 export stops and asks. Export again with `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. The Studio shows both choices, and the CLI takes `vibe-edit export <projectId> --source active|plan`.
 
 ## HTTP routes
 

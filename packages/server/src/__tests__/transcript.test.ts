@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { CutRange, WordTiming } from "@vibe-edit/shared";
-import { applyTranscriptEdits, cleanWord, refreshRangeTexts } from "../transcript.js";
+import { applyTranscriptEdits, cleanWord, keptSpansNear, refreshRangeTexts, wordsForCheck } from "../transcript.js";
 
 const words = (texts: string[], step = 0.5): WordTiming[] =>
   texts.map((word, i) => ({ word, start: i * step, end: i * step + 0.4 }));
@@ -147,4 +147,51 @@ test("explicit insert times must fit the original gap", () => {
   }
   const edit = { op: "insert", index: 0, text: "the", startSec: 0.42, endSec: 0.44 } as const;
   assert.deepEqual(applyTranscriptEdits(original, [edit]).words[1], { word: "the", start: 0.42, end: 0.44 });
+});
+
+test("silent and cut-edge words from the check can be dismissed with a reason", async () => {
+  const { transcriptEdit } = await import("../schemas.js");
+  for (const kind of ["silent_word", "cut_edge_word"] as const) {
+    const edit = transcriptEdit.parse({ op: "dismiss", index: 1, kind, reason: "Heard it at the join." });
+    const out = applyTranscriptEdits(words(["one", "two"]), [edit]);
+    assert.equal(out.words[1].dismissedIssues?.[kind], "Heard it at the join.");
+  }
+});
+
+test("a dismissal of a word at a cut holds only while the cut next to the word stays the same", () => {
+  const r = (s: number, e: number, kept: boolean): CutRange => ({ id: `r${s}`, srcStart: s, srcEnd: e, recStart: 0, duration: e - s, kept });
+  const at11 = [r(0, 1.1, true), r(1.1, 3.6, false), r(3.6, 9, true)];
+  const ws: WordTiming[] = [{ word: "one", start: 0.5, end: 0.95 }, { word: "long", start: 1.0, end: 1.6 }, { word: "next", start: 3.6, end: 4.2 }];
+  const out = applyTranscriptEdits(ws, [
+    { op: "dismiss", index: 1, kind: "cut_edge_word", reason: "Sounds whole." },
+    { op: "dismiss", index: 1, kind: "low_confidence", reason: "Spelled right." },
+  ], at11);
+  assert.equal(out.words[1].dismissedCut?.cut_edge_word, keptSpansNear(at11, ws[1]));
+  assert.equal(out.words[1].dismissedCut?.low_confidence, undefined);
+  // The same cut, or a change far from the word: the dismissal holds.
+  assert.deepEqual(wordsForCheck(out.words, at11)[1].dismissedIssues, out.words[1].dismissedIssues);
+  const far = [r(0, 1.1, true), r(1.1, 3.6, false), r(3.6, 6, true), r(6, 7, false), r(7, 9, true)];
+  assert.equal(wordsForCheck(out.words, far)[1].dismissedIssues?.cut_edge_word, "Sounds whole.");
+  // Touching kept ranges play as one piece, so splitting a kept range there changes nothing.
+  const split = [r(0, 0.6, true), r(0.6, 1.1, true), r(1.1, 3.6, false), r(3.6, 9, true)];
+  assert.equal(wordsForCheck(out.words, split)[1].dismissedIssues?.cut_edge_word, "Sounds whole.");
+  // The edge moved through the word: checked again. The text dismissal stays.
+  const at13 = [r(0, 1.3, true), r(1.3, 3.6, false), r(3.6, 9, true)];
+  assert.deepEqual(wordsForCheck(out.words, at13)[1].dismissedIssues, { low_confidence: "Spelled right." });
+  // A mark with no recorded cut is checked again.
+  const bare = [{ ...ws[1], dismissedIssues: { silent_word: "Heard it." } }];
+  assert.deepEqual(wordsForCheck(bare, at11)[0].dismissedIssues, {});
+});
+
+test("one dismissal counts as one changed word, and repeating it changes nothing", () => {
+  const r = (s: number, e: number, kept: boolean): CutRange => ({ id: `r${s}`, srcStart: s, srcEnd: e, recStart: 0, duration: e - s, kept });
+  const cut = [r(0, 1.1, true), r(1.1, 3.6, false), r(3.6, 9, true)];
+  const ws: WordTiming[] = [{ word: "one", start: 0.5, end: 0.95 }, { word: "long", start: 1.0, end: 1.6 }];
+  const first = applyTranscriptEdits(ws, [{ op: "dismiss", index: 1, kind: "silent_word", reason: "Heard it." }], cut);
+  assert.equal(first.changed, 1);
+  const again = applyTranscriptEdits(first.words, [{ op: "dismiss", index: 1, kind: "silent_word", reason: "Heard it." }], cut);
+  assert.equal(again.changed, 0);
+  // The same reason on a new cut next to the word is one change.
+  const moved = [r(0, 1.3, true), r(1.3, 3.6, false), r(3.6, 9, true)];
+  assert.equal(applyTranscriptEdits(first.words, [{ op: "dismiss", index: 1, kind: "silent_word", reason: "Heard it." }], moved).changed, 1);
 });

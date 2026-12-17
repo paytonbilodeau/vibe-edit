@@ -109,7 +109,7 @@ Recipes for shorts, talking-head videos, tutorials, podcasts and more are in the
 ## MCP and CLI
 
 <!-- vibe-counts:start -->
-Vibe Edit includes 115 MCP tools and 32 portable skills. The default list shows 22 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
+Vibe Edit includes 117 MCP tools and 32 portable skills. The default list shows 22 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
 <!-- vibe-counts:end -->
 
 The default list holds the core editing tools. Your AI calls any other tool with `vibe_call { name, arguments }` and reads its inputs with `vibe_list_tools`. Inputs are checked strictly: a misspelled key returns the list of accepted keys.
@@ -123,6 +123,8 @@ vibe-edit tool vibe_status                        # call any tool from the termi
 vibe-edit tool vibe_review_cut '{"projectId":"<id>"}'
 vibe-edit cut-words <projectId> "the phrase to cut"
 vibe-edit export <projectId> --preset review      # fast mono review copy
+vibe-edit tool vibe_list_sfx                       # built-in WAV names, paths and lengths
+vibe-edit tool vibe_export_deliverable '{"projectId":"<id>","format":"mp4","mixId":"short"}'
 vibe-edit cut raw.mp4 --level balanced --out ./cut-out
 vibe-edit master ./cut-out/cut.mp4 --mic wireless --target -16 --out master.mp4
 vibe-edit qa master.mp4

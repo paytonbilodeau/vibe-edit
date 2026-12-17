@@ -74,6 +74,10 @@ describe("dialogue and story routes", () => {
       await send("POST", `/api/projects/${projectId}/cuts/review`, {}));
     assert.ok(review.items.some((i) => i.kind === "long_pause_kept"), JSON.stringify(review));
 
+    const full = await json<{ window: { endSec: number } }>(
+      await send("POST", `/api/projects/${projectId}/cuts/tighten`, { apply: false }));
+    assert.equal(full.window.endSec, created.project.sourceDurationSec);
+
     const preview = await json<{ pausesShortened: number; applied: boolean; cutRanges: CutRange[]; changed: Array<{ now: string }> }>(
       await send("POST", `/api/projects/${projectId}/cuts/tighten`, { startSec: 3, endSec: 6, apply: false }));
     assert.equal(preview.applied, false);
@@ -163,4 +167,68 @@ test("two sentence trims can each be restored by range id", async () => {
     assert.deepEqual(project.cutRanges.filter(r => !r.kept).map(r => r.text), cuts.filter(r => r !== cut).map(r => r.text));
     await json(await send("PATCH", route, { kept: false }));
   }
+});
+
+test("a join and a repeat checked by ear can be dismissed with a reason", async () => {
+  const { project: { id } } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Dismiss", sourceVideoPath: clip }));
+  const said = (text: string, at: number) => text.split(" ").map((word, i) => ({ word, start: at + i * 0.4, end: at + i * 0.4 + 0.35 }));
+  await ctx.store.update(id, (p) => {
+    p.words = [...said("open the door now", 0.5), ...said("open the door now", 3.6)];
+    // The tone runs from 0.5 to 2.5 s, so leaving the source at 1.5 s cuts into sound.
+    p.cutRanges = [range("a", 0, 1.5, true), range("b", 1.5, 3.4, false), range("c", 3.4, 9.5, true)];
+  });
+  type Review = { items: Array<{ atSec: number; kind: string }>; dismissed: Array<{ atSec: number; reason: string }> };
+  const before = await json<Review>(await send("POST", `/api/projects/${id}/cuts/review`, {}));
+  const join = before.items.find((i) => i.atSec === 1.5 && ["edge_in_sound", "tail_contact"].includes(i.kind));
+  assert.ok(join, JSON.stringify(before.items));
+  assert.equal((await send("POST", `/api/projects/${id}/review/dismiss`, { kind: "join", atSec: 1.5 })).status, 400);
+  const done = await json<{ message: string }>(await send("POST", `/api/projects/${id}/review/dismiss`,
+    { kind: "join", atSec: 1.5, reason: "Played it; the word ends clean." }));
+  assert.match(done.message, /Dismissed the join at 1\.500 s/);
+  const after = await json<Review>(await send("POST", `/api/projects/${id}/cuts/review`, {}));
+  assert.ok(!after.items.some((i) => i.atSec === 1.5 && i.kind === join.kind));
+  assert.deepEqual(after.dismissed.map((d) => d.reason), ["Played it; the word ends clean."]);
+
+  type Repeats = { passed: boolean; repeats: Array<{ secondSrcStart: number }>; dismissed: unknown[] };
+  const reps = await json<Repeats>(await send("POST", `/api/projects/${id}/check-repeats`, {}));
+  assert.equal(reps.repeats.length, 1);
+  await json(await send("POST", `/api/projects/${id}/review/dismiss`, { kind: "repeat", atSec: reps.repeats[0].secondSrcStart, reason: "Said twice on purpose." }));
+  const again = await json<Repeats>(await send("POST", `/api/projects/${id}/check-repeats`, {}));
+  assert.deepEqual([again.repeats.length, again.dismissed.length], [0, 1]);
+});
+
+test("a cut reply judges the edge that exists after the merge, not one inside an earlier cut", async () => {
+  const { project: { id } } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Merge", sourceVideoPath: clip }));
+  await ctx.store.update(id, (p) => {
+    // One tone runs from 0.5 to 2.5 s, so no frame between these words is quiet.
+    p.words = ["one", "two", "three", "four"].map((word, i) => ({ word, start: 0.5 + i * 0.5, end: 1.0 + i * 0.5 }));
+    p.cutRanges = [range("a", 0, 0.3, true), range("b", 0.3, 1.6, false), range("c", 1.6, 9.5, true)];
+  });
+  const body = await json<{ message: string; review: Array<{ kind: string; srcSec: number }> }>(
+    await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "three" }));
+  // The start edge lands inside the cut that already runs from 0.3 s, so the real join starts at 0.3 s, in quiet.
+  assert.deepEqual(body.review.filter((x) => x.kind === "edge_in_sound").map((x) => x.srcSec < 1.9), [false], JSON.stringify(body.review));
+  assert.doesNotMatch(body.message, /start edge at 1\.\d+ s is in sound/);
+});
+
+test("a dismissed cut-edge word is checked again when its cut moves, and stays dismissed when the cut is the same", async () => {
+  const { project: { id } } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Split", sourceVideoPath: clip }));
+  const at11 = [range("a", 0, 1.1, true), range("b", 1.1, 3.6, false), range("c", 3.6, 9.5, true)];
+  await ctx.store.update(id, (p) => {
+    // The tone runs straight through "long" (1.0-1.6 s), so a cut inside it splits the word.
+    p.words = [{ word: "One", start: 0.5, end: 0.95 }, { word: "long", start: 1.0, end: 1.6 }, { word: "word.", start: 1.65, end: 2.4 },
+      { word: "Next", start: 3.6, end: 4.3 }, { word: "line.", start: 4.9, end: 5.5 }];
+    p.cutRanges = at11;
+  });
+  type Check = { issues: Array<{ index: number; kind: string }> };
+  const splits = async () => (await json<Check>(await send("GET", `/api/projects/${id}/transcript/check`)))
+    .issues.filter((x) => x.index === 1 && x.kind === "cut_edge_word").length;
+  assert.equal(await splits(), 1);
+  await json(await send("PATCH", `/api/projects/${id}/transcript`, { edits: [{ op: "dismiss", index: 1, kind: "cut_edge_word", reason: "Sounds whole." }] }));
+  assert.equal(await splits(), 0);
+  // The edge moves to 1.3 s, still inside the voice: a new split nobody has heard.
+  await ctx.store.update(id, (p) => { p.cutRanges = [range("a", 0, 1.3, true), range("b", 1.3, 3.6, false), range("c", 3.6, 9.5, true)]; });
+  assert.equal(await splits(), 1);
+  await ctx.store.update(id, (p) => { p.cutRanges = at11; });
+  assert.equal(await splits(), 0);
 });

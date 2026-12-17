@@ -18,7 +18,7 @@ Use this when the user hands back notes: a vibe-note JSON file from [Vibe Feedba
 
 For each note, write down:
 
-- The time or range, and the spoken quote if there is one. Quotes win over times: the cut may have moved since the note was written.
+- The time or range and any spoken quote. Keep the reviewed file name in `media.name`. For a 9:16 mix, that name identifies the render. Use the marked time even when the quote describes words before a pause. After a recut, check where the words moved.
 - The kind of change: `cut`, `pacing`, `audio`, `color`, `motion`, `caption`, `style` or `other`.
 - Any drawing on the frame (box, circle, arrow, pin or freehand, in 0 to 1 coordinates). Look at that frame with `vibe_call` and `vibe_extract_frame { projectId, atSec }` before you change it.
 - Whether the note says it should always apply.
@@ -61,4 +61,4 @@ For a note the user says should always apply, `vibe_call` with `vibe_promote_rul
 
 ## Before you call it done
 
-Run `vibe-edit-final-review` on the new version, and send the user a review copy: `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }`.
+Run `vibe-edit-final-review` on the new version. For a mix, make the review copy with `vibe_export_deliverable { projectId, format: "mp4", mixId, preset: "review" }` after the full final render. Omit `mixId` for the main cut.

@@ -29,17 +29,18 @@ A check can flag something that is correct: a name the transcript check calls a 
 
 1. Confirm it is a false alarm: look at the frame, listen to the moment, or read the source words. A tool reading is not enough on its own.
 2. For a transcript item from `vibe_check_transcript`, dismiss it: `vibe_call` with `vibe_fix_transcript { projectId, replacements }`, one entry per item with `op: "dismiss"`, the `index` and `kind` copied from the check, and a `reason` that says what you verified (for example "Product name, said as one word"). A dismissed item stops counting against QA. Run `vibe_check_transcript` again to confirm it is gone.
-3. For a check with no dismiss option, report the line as checked with the flag and the time, and say what you saw or heard and why it is correct. Tell the user, so they can listen to the same moment.
-4. Dismiss one verified item at a time. Never dismiss a whole check because most of it was wrong.
+3. For a `vibe_review_cut` join or a `vibe_check_repeats` repeat that is correct after listening, dismiss it: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, where `atSec` is the join item's source time from `vibe_review_cut`, or `kind: "repeat"` with `atSec` set to the repeat's `secondSrcStart`. The `reason` says what you heard. Run the check again to see it under `dismissed`. `undo: true` reverses it.
+4. For a check with no dismiss option, report the line as checked with the flag and the time, and say what you saw or heard and why it is correct. Tell the user, so they can listen to the same moment.
+5. Dismiss one verified item at a time. Never dismiss a whole check because most of it was wrong.
 
 ## The twelve lines
 
 ### 1. Joins
-- `vibe_review_cut { projectId }`: zero `tail_contact` and `head_contact` items. Play every `connected_cut` item.
+- Run `vibe_review_cut { projectId }`. Resolve every open `tail_contact` and `head_contact` item. Play every `connected_cut` item.
 - `vibe_call` with `vibe_audit_joins { projectId }` for the level at each edge.
-- Join numbers: `vibe_get_project { projectId, include: ["cutRanges"] }` returns `joinMetrics`. On camera, the median (`medianSec`) sits near 0.05 s and `over010Count` is 0 unless a pause is a chosen beat.
+- Read `joinMetrics` in `vibe_get_project { projectId, include: ["cutRanges"] }`. On camera, aim for a median near 0.05 s. Listen to joins over 0.10 s. Keep full words even if a join needs more room.
 - After a re-cut, read the join numbers again from the new version. Numbers from an earlier version do not describe this cut. If `joinMetrics` is missing, run `vibe_call` with `vibe_audit_joins { projectId }` on the active cut and use its numbers, or report the line as not checked.
-- Fix by moving the cut (`vibe_cut_span` with `snap: "words"`, or `vibe_call` with `vibe_toggle_cut_range`), never by reading the transcript. QA fails while any cut starts or ends inside sound.
+- Move a rough edge with `vibe_cut_span` and `snap: "words"`. If there is no quiet frame, try keeping or dropping the next whole word. If the join sounds clean after listening, dismiss that join as described above (`vibe_dismiss_review_item` with `kind: "join"`, its `atSec` and a reason). Run `vibe_review_cut` again to confirm the dismissal. A new cut at that join ends the dismissal, so check it again after any cut there.
 - Person: listen across the joins with the least air (`vibe_call` with `vibe_extract_audio_clip { projectId, startSec, endSec }`).
 
 ### 2. Takes
@@ -67,7 +68,7 @@ A check can flag something that is correct: a name the transcript check calls a 
 - The close tells the viewer what to do next, or ends clean. It does not end on an ask to follow or comment unless the user wants that.
 
 ### 6. Captions
-- Before captions: `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, split words, missing periods and possible ghost words. Fix real ones with `vibe_fix_transcript`; dismiss a verified false alarm as described above.
+- Before captions: `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, split words, missing periods and possible ghost words. It covers every word the captions show: `silent_word` is a kept word with no voice under it, and `cut_edge_word` is a word a cut edge splits while the voice runs across it. Fix real ones with `vibe_fix_transcript`; dismiss a verified false alarm as described above.
 - Timing: the final `vibe_render_plan` checks caption words against the voice. It passes when the median offset is within 0.05 s and at most 5% of words are more than 0.10 s off. A failed check fails QA and names the fix.
 - 9:16: one line of 1 to 4 words at a time, no word alone on a line, captions on for the whole short.
 - Words match what was said. No caption sits over the face, the mouth, the throat, the mic, hands or a logo (frames from `vibe_extract_frame { projectId, mixId, atSec }`).
@@ -81,25 +82,26 @@ A check can flag something that is correct: a name the transcript check calls a 
 ### 8. Framing
 - On a reframed short, no sideways jump at a cut: `vibe_call` with `vibe_contact_sheet { projectId, mixId, mode: "scene" }`. When it says it fell back to even spacing, add frames on each side of the cuts with `vibe_extract_frame`.
 - Eye height holds through every push, hold and return: frames before and after each punch-in (`vibe_call` with `vibe_extract_frame` and `mixId`). `vibe_call` with `vibe_detect_faces` gives the eye line. A result with `method: "fallback"` means framing was a fixed center crop; say so in the report.
-- Punch-ins are big enough to see (about 1.12 to 1.2 on a vertical crop) and hold to a later cut instead of snapping back.
+- On a vertical crop, try 1.12 to 1.2. Hold each punch-in for about 3 s or more, to the next card or sentence.
 - Punch-ins sit on existing cuts or strong lines, never inside a word.
 
 ### 9. Motion and graphics
 - `vibe_call` with `vibe_plan_validate { projectId, mixId }`: no edit anchored to removed words, no overlap, nothing offscreen, no missing file.
+- Keep each card about a tenth of the frame height. In a tight shot, use clear space beside or below the head. Check a frame inside every punch-in a card overlaps. No card covers the head, cap, face, eyes or captions.
 - Each graphic settles before the next change. Full-frame wipes stay rare (about one a minute at most). Marks stay off the face. Arrows have two equal barbs.
 - Every number on screen was said in the video or comes from a source.
 - Person: watch every graphic once at full speed.
 
 ### 10. Audio
-- `vibe_run_qa { projectId }` reports `audioMetrics`: -16 LUFS integrated (QA allows 1 LU), true peak at or below -1 dBTP, measured on the encoded file. If the user set another `targetLufs`, QA uses that.
+- Read the final mix job's `qa.audioMetrics`, or use `vibe_run_qa { projectId }` for the active version. Check for -16 LUFS integrated (QA allows 1 LU) and true peak at or below -1 dBTP on the encoded file. If the user set another `targetLufs`, QA uses that.
 - `channels` is 1 for single-mic speech.
-- Music and effects sit about 27 to 30 LU under the voice: a `music` or `sfx` edit with no `gainDb` gets 27, and `luUnderVoice` in its params sets another level. Any music is a track the user has the rights to use.
+- For phone playback, start music 22 to 24 LU under the voice and effects 18 to 22 LU under. Use `luUnderVoice` in the edit params. The default of 27 LU is quiet. Listen for clear speech and check rights to the track.
 - If any cut changed after the lock, `vibe_lock_cut_and_master` ran again before the final render.
 - The voice was mastered by `vibe_lock_cut_and_master` from the cut, never on top of a master.
-- `vibe_call` with `vibe_analyze_loudness { projectId, versionId }` gives the loudest and quietest moments to listen to.
+- Listen to the loudest and quietest moments on the delivered mix. For a saved version, find them with `vibe_call` and `vibe_analyze_loudness { projectId, versionId }`.
 
 ### 11. Picture and file
-- `vibe_run_qa`: no flash frames, no blank picture, sound and picture within one frame (`lipSyncMaxDriftFrames`).
+- Check the final render’s QA for a mix or `vibe_run_qa` for the active version. Confirm there are no flash frames or blank frames, and sound and picture stay within one frame (`lipSyncMaxDriftFrames`).
 - Frame rate and size match the source unless the user asked for another format. Compare `vibe_get_project` with the version in `vibe_call` and `vibe_list_versions`.
 - The file plays from start to end. Listen to the first and last 4 seconds of the exported file.
 
@@ -110,4 +112,9 @@ A check can flag something that is correct: a name the transcript check calls a 
 
 ## Then export
 
-Only when every line is checked or fixed, or the user accepts what is not checked: `vibe_export_deliverable { projectId, format: "mp4" }`. If QA still flags something, say what it flagged; an export that finished is not an approval.
+Export when every line is checked or fixed, or the user accepts what remains unchecked.
+
+- **A Short or other mix.** Run `vibe_render_plan { projectId, mixId, mode: "final" }` for the whole mix if needed. Read that job's QA. Export with `vibe_export_deliverable { projectId, format: "mp4", mixId }`. Keep the same `mixId` for `preset: "review"` and `preset: "phone"`. Omitting it can deliver the wide master.
+- **The active version.** Use `vibe_export_deliverable { projectId, format: "mp4", source: "active" }`.
+
+Open the job's `result.outputPath`. Confirm the expected shape and sound. If `audioOnly` is true, the phone copy has no picture. Use the review preset for a video. Report any QA flags that remain.

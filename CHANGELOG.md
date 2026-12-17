@@ -2,6 +2,36 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.2.2] - 2026-12-17
+
+### Setup and doctor
+- **Face detection is checked for real.** The doctor runs a face detect instead of trusting the installed version. An OpenCV without the face model shows as needing repair, and setup puts OpenCV 4 back. When detection fails or a sampled frame cannot be read, the render notes say on how many frames and why, and say the crop was centered only when no face was found. Face framing looks again after OpenCV is repaired or upgraded instead of reusing an old miss. If the doctor flags it after updating, run `vibe-edit setup opencv --confirm`. Its preview lists the same steps and Python as the real run and says when OpenCV already works, and a Python you set with `VIBE_EDIT_PYTHON` keeps its contrib or window build.
+- Setup previews of other tools skip checks that cannot change their steps. Setup skips skills that already match and names backups as previous copies.
+
+### Cuts and review
+- **Dismiss what you checked by ear.** New `vibe_dismiss_review_item` dismisses a join from `vibe_review_cut` or a repeat from `vibe_check_repeats`, with a reason. A dismissal holds only for that exact join, or for the same words (compared as the repeat check compares them) at the same two places. QA, the lock and exports honor it, and check again after a dismiss or an undo. A join that leaves the cut loses its dismissal. `undo: true` reverses it.
+- The repeat check reports phrases of three or more words said again within about 10 seconds.
+- Tighten puts every edge on a frame. A pause whose cut would land in sound is left alone and listed as `trim_skipped`. A tighten with no end time covers the rest of the recording.
+- Word cuts follow the measured sound when the word labels are slightly off, never past the middle of a word being cut. The cut takes the middle of every word it names; a word that would still count as kept is listed as `word_still_kept` to play. A kept piece of 1 s or less left with no voice and no words is cut; one that still plays a word, even part of one, is listed as `silent_piece` to play.
+- Cut replies judge the edges that exist after a cut joins the one next to it. An edge at the start or end of the recording, with no footage beside it, is not judged as a join, and keeping a span back judges only edges that join other kept footage. Snapping to words never moves an edge to a louder frame than the time you gave.
+
+### Captions
+- **Caption size means pixels of a 1080p frame on every mix.** Size, outline and shadow scale with the frame, so a size that reads well on a 1080p Short reads the same on a 4K one. Burned captions read `fontSize` the same way. Default sizes are unchanged; a hand-set size on a 4K mix now renders twice as large as before.
+- Two caption lines never share a frame at a line change. Cues timed to start together show one after another in order, each from its own frame; when too few frames remain, those cues share one caption.
+- The transcript check covers every word the captions show. It flags kept words with no voice under them (`silent_word`) and words a cut edge splits while the voice runs across it (`cut_edge_word`). Touching kept ranges count as one piece, and words with no length are checked as the captions show them. A dismissed `silent_word` or `cut_edge_word` is checked again when the cut beside it changes. Final QA counts these, including in proposed captions the render includes, so a final can fail QA on words it used to miss.
+
+### Notes, exports and media
+- Feedback on a Short stays on the exact marked frame, including on longer mixes and after pauses that follow quoted words. After a recut, a note's start, end and marked frame each follow the cut, using the reviewed video's own timing or a unique quote; a mark that cannot be placed reliably stays on its original video and is flagged. Notes made on different renders keep their own times. Exported notes describe the video that was reviewed, even after a newer render of the mix.
+- **Finals match the cut.** A final render refuses to run while cut edits are pending; apply them with `vibe_apply_cut_feedback` or discard them with `vibe_reset_cuts`. Previews still render with pending edits, and the Studio's Render final waits and points to Render changes or Reset edits in Review.
+- `vibe_export_deliverable` exports a chosen mix, such as a vertical Short, with `mixId`: it copies that mix's latest confirmed full final. A preview rendered later no longer replaces it. A render from an older version whose length cannot be confirmed asks for one fresh full final and gives the exact call.
+- New `vibe_list_sfx` lists the built-in sound effects with their file paths and lengths.
+- Rendered graphics are named after their label or HTML file, and HTML graphics accept a label.
+- Contact sheet cells keep the video's shape, including very wide, very tall and non-square-pixel video. Scene sheets report `sceneChanges` and `fillFrames` and say how the fill frames were chosen.
+
+### Skills and docs
+- The Short recipe covers exporting the vertical mix, cards placed off the face, caption sizing, punch-ins and audio levels for phone speakers. The core, dialogue pass, tighten and final review recipes name the dismiss call and the new review kinds.
+- 117 MCP tools.
+
 ## [3.2.1] - 2026-12-17
 
 ### Cuts and the final check

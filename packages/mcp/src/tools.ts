@@ -250,7 +250,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_import_feedback",
-    description: "Place feedback on the active cut. Give a local JSON path to copy nearby frame images, or a document with embedded images.",
+    description: "Place feedback on the active cut. Keep the mix render's file name in media.name to preserve exact marks. After a recut, quotes help locate the same words. Give a local JSON path to copy nearby frame images, or a document with embedded images.",
     inputSchema: { projectId: id, path: z.string().min(1).optional(), document: z.record(z.string(), z.unknown()).optional() },
     annotations: write("Import feedback"),
     handler: async (api, a) => {
@@ -345,6 +345,13 @@ const CORE_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "vibe_list_sfx",
+    description: "List built-in sound effects. Creates missing WAVs in the library and returns each name, path and durationSec for use with vibe_edit_add.",
+    inputSchema: {},
+    annotations: write("List built-in sound effects", true),
+    handler: async (api) => api.request("GET", "/api/library/sfx"),
+  },
+  {
     name: "vibe_list_motion_library",
     description: "List motion-graphic templates (with curation), locked style packs and built-in sound effects.",
     inputSchema: { kind: z.enum(["templates", "styles", "sfx", "all"]).default("all"), category: z.string().optional() },
@@ -415,17 +422,18 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_deliverable",
-    description: "Export the active version as MP4 (with QA), or hand off to an NLE: FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. MP4 and WAV keep the input channels unless specified. MP4 presets make mono copies. QA covers the original before compression.",
+    description: "Export MP4 with QA. For a Short, pass mixId to copy its latest full final. Without mixId, use the active version or main plan. Other formats include FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. MP4 and WAV keep the input channels unless specified. MP4 presets make mono copies. QA covers the original before compression.",
     inputSchema: {
       projectId: id,
       format: exportBody.shape.format,
+      mixId: exportBody.shape.mixId.describe("MP4 only. Use the latest full final from vibe_render_plan for this mix, including review and phone copies. Omit source."),
       channels: exportBody.shape.channels.describe("Audio channels for mp4 and wav_stem. Omit to keep the original."),
       preset: exportBody.shape.preset.describe("MP4 only. Review copy: 1080p or 720p H.264 at the original frame rate. Phone copy: under 30 MB, 540p or audio only."),
       source: exportSource.optional().describe("MP4 only. When both the plan and the active version changed, \"active\" keeps the active version's effects and \"plan\" renders the plan from the master."),
     },
     annotations: write("Export deliverable"),
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`,
-      { format: a.format, ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
+      { format: a.format, ...(a.mixId ? { mixId: a.mixId } : {}), ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
   },
 
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
@@ -567,7 +575,7 @@ const CORE_TOOLS: ToolDef[] = [
         z.strictObject({
           op: z.enum(["replace", "delete", "insert", "merge", "split", "dismiss"]).optional()
             .describe("Replace (default), delete, insert, merge, split, or dismiss one verified issue by index and kind."),
-          kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript."),
+          kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript. A silent_word or cut_edge_word dismissal holds until the cut next to the word changes."),
           reason: z.string().trim().min(1).max(500).optional().describe("Why this word is correct."),
           index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
           find: z.string().min(1).optional(),
@@ -1037,7 +1045,7 @@ const CORE_TOOLS: ToolDef[] = [
       srtPath: z.string().optional(),
       style: z.enum(["clean", "bold_pop", "minimal", "highlight"]).default("clean"),
       safeZone: z.boolean().default(true),
-      fontSize: z.number().int().min(16).max(160).optional(),
+      fontSize: z.number().int().min(16).max(160).optional().describe("Pixels of a 1080p frame (1080 wide for vertical, 1080 tall for landscape), scaled to the video; about 54 on vertical by default"),
       primaryColor: z.string().default("#FFFFFF"),
       accentColor: z.string().default("#72DFA5"),
       versionId: z.string().optional(),
@@ -1072,10 +1080,11 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ HTML / Three.js & Blender 3D renderers
   {
     name: "vibe_render_html_graphic",
-    description: "Deterministically render an HTML/CSS/Canvas/Three.js graphic (calling window.vibeSeek(sec) per frame via Playwright/Chromium) into a ProRes 4444 alpha .mov or .mp4. Pass previewOnly: true (with optional checkTimes and overSec to composite over the project's footage) to audit layout, overflow, clipping, fonts and errors in seconds before committing to a full render.",
+    description: "Render an HTML/CSS/Canvas/Three.js graphic to a ProRes 4444 alpha .mov or .mp4. Install Playwright first with vibe-edit setup playwright --confirm. Chromium calls window.vibeSeek(sec) per frame. Use previewOnly with checkTimes to check layout, clipping and fonts. overSec uses the active or selected version. Check placement on a vertical mix with vibe_extract_frame after rendering the mix.",
     inputSchema: {
       projectId: id,
       htmlPath: z.string().min(1),
+      label: z.string().trim().min(1).max(120).optional().describe("Name for the rendered file. Defaults to the HTML file name."),
       width: z.number().int().min(128).max(3840).default(1920),
       height: z.number().int().min(128).max(3840).default(1080),
       fps: z.number().min(12).max(120).default(30),

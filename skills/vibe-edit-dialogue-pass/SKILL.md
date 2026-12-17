@@ -26,13 +26,13 @@ Use this for the cut itself: pauses, breaths, false starts, retakes, fillers and
 4. **Proposals.** `vibe_review_cut { projectId }` lists each proposal with its range. Keep the speaker's own clean asides even when they are not in a script; flag a doubtful one with its time instead of cutting it. Cut a filler the user wants gone with `vibe_cut_span { projectId, srcStart, srcEnd, kept: false, snap: "words" }`.
 5. **Exact words.** `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. Add `occurrence` or `nearSec` when the phrase is said more than once, or use `startWord` and `endWord` from the source transcript. `keep: true` puts words back.
 6. **A section that drags.** `vibe_call` with `vibe_tighten_range { projectId, startSec, endSec, apply: false }` previews the pauses it would cut in that source range and the seconds saved. Apply it, or pass `maxPauseSec` to shorten pauses to a length instead.
-7. **Joins.** Run `vibe_review_cut` again. Fix every `fix` item by moving the cut. Play every `check` item. `vibe_call` with `vibe_audit_joins { projectId }` shows the level at each edge; `vibe_get_project` gives `joinMetrics`. On camera, aim for a median join near 0.05 s and no join over 0.10 s unless the pause is chosen.
+7. **Joins.** Run `vibe_review_cut` again. Resolve every `fix` item. Move a clipped edge to a quiet frame. If none exists, follow the steps below. Play every `check` item. Use `vibe_call` with `vibe_audit_joins { projectId }` for the level at each edge and `vibe_get_project` for `joinMetrics`. On camera, aim for a median join near 0.05 s and no join over 0.10 s unless the pause is chosen.
 8. **Leftovers.** `vibe_call` with `vibe_check_repeats { projectId }` catches repeated phrases and stray short clips. Read the kept text for a 3-word phrase said twice within about 10 s. Merge or drop any piece of a few frames.
 9. **Render and listen.** `vibe_apply_cut_feedback { projectId }` renders pending edits as the next version. Listen at disputed joins with `vibe_call` and `vibe_extract_audio_clip { projectId, startSec, endSec }`. `vibe_call` with `vibe_reset_cuts` drops pending edits.
 
 ## Where cuts inside speech need care
 
-When there is no pause between two words, keep the extra word, or cut in the deepest dip and play the join. A cut that starts or ends inside sound fails QA until it moves.
+When there is no quiet frame, try keeping or dropping the next whole word. Listen across the join. If it sounds clean, dismiss only that join: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, using the item's `atSec` from `vibe_review_cut` and what you heard as the reason. Confirm the dismissal with `vibe_review_cut`. Check the join again if you change the cut there.
 
 ## Before you call it done
 

@@ -13,6 +13,7 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
 4. Return on the next topic line (`lineAfter`). If it opens with "So" or "Anyway", trim that word with a range nudge so the return feels intentional.
 5. Keep the read itself tight: `vibe_tighten_range` over the sponsor span, then `vibe_review_cut`.
 6. If the brand asks for a disclosure, keep the line that says it. Do not remove required wording.
+7. Render the cut changes with `vibe_apply_cut_feedback { projectId }`, or drop them with `vibe_call` and `vibe_reset_cuts`. A final render refuses to run while cut edits are pending. If the cut was locked, run `vibe_lock_cut_and_master` again.
 
 ## Before you call it done
 

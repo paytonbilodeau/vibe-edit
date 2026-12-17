@@ -210,6 +210,12 @@ const CASES = [
   }],
   ["vibe_list_skills", async () => `${(await call("vibe_list_skills")).skills.length} skills`],
   ["vibe_get_skill", async () => `${(await call("vibe_get_skill", { name: "vibe-edit-dialogue-pass" })).skill.content.length} chars`],
+  ["vibe_list_sfx", async () => {
+    const { sounds } = await call("vibe_list_sfx");
+    if (!sounds.length) throw new Error("No built-in sounds");
+    for (const sound of sounds) fileOk(sound.path);
+    return `${sounds.length} sounds`;
+  }],
   ["vibe_list_motion_library", async () => {
     const r = await call("vibe_list_motion_library", { kind: "all" });
     state.template = r.templates?.[0]?.id ?? r.templates?.[0]?.slug;
@@ -291,6 +297,14 @@ const CASES = [
     const r = await call("vibe_review_cut", { projectId: M() });
     if (!Array.isArray(r.items)) throw new Error(`no review items list: ${JSON.stringify(r).slice(0, 90)}`);
     return `${r.joins} joins, ${r.items.length} item(s)`;
+  }],
+  ["vibe_dismiss_review_item", async () => {
+    const review = await call("vibe_review_cut", { projectId: M() });
+    const join = (review.items ?? []).find((i) => ["edge_in_sound", "tail_contact", "head_contact", "connected_cut"].includes(i.kind));
+    if (!join) skip("no join item in the review to dismiss");
+    const r = await call("vibe_dismiss_review_item", { projectId: M(), kind: "join", atSec: join.atSec, reason: "Smoke check" });
+    await call("vibe_dismiss_review_item", { projectId: M(), kind: "join", atSec: join.atSec, undo: true });
+    return r.message;
   }],
   ["vibe_tighten_range", async () => {
     const r = await call("vibe_tighten_range", { projectId: M(), startSec: 0, endSec: 20, maxPauseSec: 0.15, apply: false });

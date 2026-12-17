@@ -11,6 +11,11 @@ export interface WordTiming {
   end: number;
   confidence?: number;
   dismissedIssues?: Record<string, string>;
+  /**
+   * For silent_word and cut_edge_word: the kept source spans next to the word when the issue was
+   * dismissed. The dismissal holds only while the cut keeps the same spans there.
+   */
+  dismissedCut?: Record<string, string>;
 }
 
 export interface TakeCandidate {
@@ -143,6 +148,8 @@ export interface FrameMark {
 export interface FeedbackNote {
   reviewedMedia?: import("./notesImport.js").NoteMedia;
   reviewedMixId?: string;
+  /** Earlier version of the reviewed file when import already moved the marks to a newer cut. */
+  reviewedVersionId?: string;
   sourceCut?: string;
   compare?: import("./notesImport.js").NoteMedia;
   markedAtSec?: number;
@@ -338,6 +345,24 @@ export interface ProjectState {
   watchFolder?: WatchFolderConfig | null;
   /** Output mixes, each with its own edit plan. A "main" mix exists once any plan tool runs. */
   mixes?: Mix[];
+  /** Review items a person checked and dismissed with a reason. */
+  reviewDismissals?: ReviewDismissal[];
+}
+
+/**
+ * A dismissed review item. A join entry names the join by the source times where the cut leaves
+ * and re-enters the recording, so it applies only while that exact join is in the cut: a new cut
+ * there clears it. A repeat entry names the phrase and the source starts of both sayings.
+ */
+export interface ReviewDismissal {
+  kind: "join" | "repeat";
+  srcOutSec?: number;
+  srcInSec?: number;
+  phrase?: string;
+  firstSrcStart?: number;
+  secondSrcStart?: number;
+  reason: string;
+  at: string;
 }
 
 export type AssetKind = "video" | "audio" | "image" | "lut" | "font" | "doc";
@@ -591,8 +616,17 @@ export interface Mix {
   /** Caption safe-zone profile for this mix. "all" fits every vertical app and is the vertical default. */
   platform?: "generic" | "youtube" | "all" | "shorts" | "tiktok" | "reels";
   plan: EditPlan;
-  /** Latest full render of this mix. */
+  /** Keep the full final available when a preview or range is rendered later. */
+  lastFinal?: Mix["lastRender"];
+  /** Latest render shown in the player. */
   lastRender?: {
+    versionId?: string;
+    partial?: boolean;
+    downloadName?: string;
+    sha256?: string;
+    revision?: string;
+    includeProposed?: boolean;
+    problems?: string[];
     url: string;
     path: string;
     mode: "preview" | "final";

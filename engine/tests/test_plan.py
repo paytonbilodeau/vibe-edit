@@ -263,7 +263,8 @@ class ComposeRenderTests(unittest.TestCase):
         words = [{"word": w, "start": 0.3 + i * 0.4, "end": 0.6 + i * 0.4} for i, w in enumerate(
             "these words should burn into the picture".split())]
         base = {"source": str(self.black), "words": words}
-        with_caps = self.render("caps", {**base, "edits": [edit("c", "captions", 0.0, size=24)]})
+        # 144 on the 180-tall test frame is 24 pixels (size is pixels of a 1080p frame).
+        with_caps = self.render("caps", {**base, "edits": [edit("c", "captions", 0.0, size=144)]})
         without = self.render("nocaps", {**base, "edits": []})
         self.assertGreater(with_caps["captionCues"], 0)
 
@@ -473,12 +474,27 @@ class ComposeRenderTests(unittest.TestCase):
     def test_preview_scales_an_explicit_caption_size(self) -> None:
         doc = {"source": str(self.black), "mix": {"width": 1920, "height": 1080}}
         full = compose.make_ctx(doc, None, self.cache, self.tmp)
-        half = compose.make_ctx(doc, None, self.cache, self.tmp)
-        half.px = 0.5
+        half = compose.make_ctx(doc, None, self.cache, self.tmp, preview_height=540)
         style = {"size": 80, "outline": 4}
         self.assertEqual(compose._caption_style(full, style)["size"], 80)
         self.assertEqual(compose._caption_style(half, style)["size"], 40)
         self.assertAlmostEqual(compose._caption_style(half, style)["outline"], 2.0)
+
+    def test_caption_size_is_pixels_of_a_1080p_frame_on_any_mix(self) -> None:
+        # 72 on a 4K vertical mix renders at twice the pixels, the same share of the frame as 72 at 1080 wide.
+        sizes = {}
+        for w, h in ((1080, 1920), (2160, 3840), (1920, 1080), (3840, 2160)):
+            ctx = compose.make_ctx({"source": str(self.black), "mix": {"width": w, "height": h}}, None, self.cache, self.tmp)
+            sizes[(w, h)] = (compose._caption_style(ctx, {"size": 72, "outline": 3})["size"],
+                             compose._caption_style(ctx, {})["size"])
+            self.assertAlmostEqual(compose._caption_style(ctx, {"size": 72, "outline": 3})["outline"], 3 * min(w, h) / 1080)
+        self.assertEqual(sizes[(1080, 1920)], (72, 54), "1080-wide: explicit and default sizes as before")
+        self.assertEqual(sizes[(2160, 3840)], (144, 108), "4K vertical: same look as 1080, default unchanged")
+        self.assertEqual(sizes[(1920, 1080)], (72, 59))
+        self.assertEqual(sizes[(3840, 2160)], (144, 118))
+        quarter = compose.make_ctx({"source": str(self.black), "mix": {"width": 2160, "height": 3840}}, None,
+                                   self.cache, self.tmp, preview_height=960)
+        self.assertEqual(compose._caption_style(quarter, {"size": 72})["size"], 36, "previews keep the proportion")
 
     def test_errors_are_plain(self) -> None:
         with self.assertRaises(EngineError):

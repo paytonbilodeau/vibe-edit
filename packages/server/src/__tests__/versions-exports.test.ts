@@ -8,7 +8,7 @@ import type { AudioMetrics, MotionBeat } from "@vibe-edit/shared";
 import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
 import { exportNotes, importFeedback } from "../feedback.js";
-import { exportDeliverable, renderMotion } from "../workflows.js";
+import { exportDeliverable, graphicFilename, renderMotion } from "../workflows.js";
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-version-test-"));
 const paths = resolvePaths({ home: tmp, userHome: path.join(tmp, "home") });
@@ -41,6 +41,11 @@ before(() => {
 });
 after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
+test("graphic files use a safe label or HTML name followed by the render time", () => {
+  assert.match(graphicFilename("cards/Trail map.html", undefined, true), /^graphic-Trail-map-\d{4}-.*Z\.mov$/);
+  assert.match(graphicFilename("index.html", "../Badge: 2", false), /^graphic-Badge-2-\d{4}-.*Z\.mp4$/);
+});
+
 async function project(filePath = a) {
   const { id } = await store.create({ name: "Example", sourceVideoPath: filePath });
   await store.addVersion(id, { filePath, stage: "first_cut", title: "First cut", cut });
@@ -49,6 +54,56 @@ async function project(filePath = a) {
 
 const deliver = (id: string, format: Parameters<typeof exportDeliverable>[3]) =>
   jobs.wait(jobs.start(id, "export_nle", async (j) => { await exportDeliverable(ctx, id, j, format); }).id);
+
+test("mix exports use the full portrait final even after another preview", async () => {
+  const id = await project();
+  const post = (route: string, body: object) => app.request(`/api/projects/${id}/${route}`, { method: "POST", body: JSON.stringify(body) });
+  const run = async (route: string, body: object) => {
+    const res = await post(route, body);
+    assert.equal(res.status, 202, await res.clone().text());
+    const { job } = await res.json() as { job: { id: string } };
+    return jobs.wait(job.id);
+  };
+  const mixId = "portrait";
+  assert.equal((await post("mixes", { name: "Portrait", aspect: "9:16", reframe: "center" })).status, 201);
+  assert.equal((await post("export", { format: "srt", mixId })).status, 400);
+  assert.equal((await post("export", { format: "mp4", mixId, source: "active" })).status, 400);
+  const copy = (preset?: string) => run("export", { format: "mp4", mixId, preset });
+  const render = (mode: string, range?: string) => run("plan/render", { mixId, mode, range });
+  const missing = async () => {
+    const job = await copy();
+    assert.equal(job.status, "failed");
+    assert.ok(job.error?.includes(`vibe_render_plan { projectId: "${id}", mixId: "portrait", mode: "final" }`), job.error);
+  };
+  await missing();
+  const partial = await render("final", "0-0.3");
+  assert.equal(partial.status, "succeeded", partial.error);
+  await missing();
+  const final = await render("final");
+  assert.equal(final.status, "succeeded", final.error);
+  const file = (final.result as { path: string }).path;
+  const preview = await render("preview");
+  assert.equal(preview.status, "succeeded", preview.error);
+  for (const preset of [undefined, "review", "phone"]) {
+    const job = await copy(preset);
+    assert.equal(job.status, "succeeded", job.error);
+    const result = job.result as { outputPath: string; mixId: string; qa: unknown };
+    assert.equal(result.mixId, mixId);
+    assert.ok(result.outputPath.endsWith("-" + path.basename(file)));
+    assert.ok(result.qa);
+    if (!preset) assert.deepEqual(readFileSync(result.outputPath), readFileSync(file));
+    const size = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+      "-of", "csv=p=0", result.outputPath], { encoding: "utf8" }).trim().split(",").map(Number);
+    assert.ok(size[1] > size[0], size.join("x"));
+  }
+  await store.update(id, p => { p.mixes!.find(m => m.id === mixId)!.reframe = "fit"; });
+  await missing();
+  await store.update(id, p => { p.mixes!.find(m => m.id === mixId)!.reframe = "center"; });
+  writeFileSync(file, readFileSync(a));
+  assert.match((await copy()).error ?? "", /checksum mismatch/i);
+  rmSync(file);
+  await missing();
+});
 
 test("restoring motion from branch A after locking B re-renders A's picture, sound and graphics", async () => {
   const id = await project();
@@ -270,13 +325,13 @@ test("matching media keeps the marked frame and a recut follows the quote", asyn
   await store.update(id, p => {
     p.words = [{ word: "hello", start: 0.25, end: 0.4 }, { word: "world", start: 0.4, end: 0.7 }];
   });
-  for (const durationSec of [1, 1.5]) {
+  for (const [durationSec, time] of [[1, 0.55], [1.5, 0.55], [1.5, 1.05]]) {
     const result = await importFeedback(store, id, {
       format: "vibe-note", version: 1, media: { name: "Master", durationSec },
-      notes: [{ text: "Move this", quote: "hello world", atSec: 0.55, markedAtSec: 0.57, endSec: 0.7 }],
+      notes: [{ text: "Move this", quote: "hello world", atSec: time, markedAtSec: time + 0.02, endSec: time + 0.15 }],
     });
     const n = result.project.notes.at(-1)!;
-    const same = durationSec === 1;
+    const same = time === 0.55;
     assert.deepEqual([result.byQuote, n.timestampSec, n.frame], same ? [0, 0.55, 17] : [1, 0.25, 8]);
     assert.ok(Math.abs(n.markedAtSec! - (same ? 0.57 : 0.27)) < 1e-9);
     assert.ok(Math.abs(n.endTimestampSec! - (same ? 0.7 : 0.4)) < 1e-9);
