@@ -39,6 +39,9 @@ All notable user-facing releases of Vibe Edit are documented here.
 ### Exports
 - **MP4 export asks which result to use.** An MP4 export keeps effects added after the edit plan, such as a grade or burned captions. When both the plan and the active version changed since the plan was last rendered, it stops and asks. Choose `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. The Studio shows both choices in plain words, and the CLI takes `vibe-edit export <projectId> --source active|plan`.
 - `preset: "review"` (or `vibe-edit export <projectId> --preset review`) makes a fast mono review copy. `preset: "phone"` keeps a copy under 30 MB.
+- MP4 export uses the saved active version when the main mix has no kept edits of its own, such as a vertical version made from its own mix.
+- MP4 exports notice a replaced overlay, graphic, audio or LUT file even when its name stays the same, and a file replaced during the render stops the export instead of shipping the old picture.
+- Render caches keep the four most recently used sets of inputs per project.
 - Exports return their file path. The FCPXML export is named by its format and still opens in DaVinci Resolve and Final Cut Pro.
 
 ### Studio
@@ -52,7 +55,7 @@ All notable user-facing releases of Vibe Edit are documented here.
 - **Ready means ready.** The doctor says ready only with a speech model and an FFmpeg that can draw captions. When something is missing it prints one `Fix:` line with the command.
 - Setup never installs into an active Python virtual environment, and misspelled setup options are refused.
 - The installers stop with the exact command to run when Git, Node.js, Python, FFmpeg or ffprobe is missing.
-- **Setup reports every failure.** Full setup lists each AI app it could not connect and each skill that failed, and its result is not ok when one fails. Cancel stops before the next file, skill or launcher change, lists what finished (the launcher too), and stops every installer setup started. On Windows it ends each installer's whole process tree.
+- **Setup reports every failure.** Full setup lists each AI app it could not connect and each skill folder it could not update, with the skill that stopped it, and its result is not ok when one fails. Cancel stops before the next file, skill or launcher change, lists what finished (the launcher too), and stops every installer setup started. On Windows it ends each installer's whole process tree.
 - The Windows installer stops on any failed Git, npm, Node.js or FFmpeg command. It checks that the new build runs and matches the downloaded version before it writes the `vibe-edit` command or changes PATH.
 - On macOS, a file in a protected folder fails within two seconds with the setting to turn on, instead of waiting on a timeout. The CLI waits for that check to finish before it exits.
 - `vibe-edit serve` opens the Studio that is already running instead of failing on a busy port. `vibe-edit` with only flags does the same, and `-y` works like `--yes`.
@@ -75,7 +78,7 @@ All notable user-facing releases of Vibe Edit are documented here.
 - **Release checks verify signatures.** Each updater signature is checked against its bundle, the configured key and the release version before upload.
 
 ### Notes import
-- Review notes use the shared vibe-note format. Drop a notes `.json` file on the Studio, or call `vibe_import_feedback { projectId, path }`. Notes are placed on the active cut by their quote first, then their time, and they keep their cut and marked frame.
+- Review notes use the shared vibe-note format. Drop a notes `.json` file on the Studio, or call `vibe_import_feedback { projectId, path }`. Notes on the same cut keep their time and marked frame. After a recut, a note follows its quoted words. Notes from a file that names no video keep any time inside the cut and follow their quoted words when the time falls past it.
 - `vibe_export_notes` returns the active version's notes in the same format, with drawings and marked frames.
 - Comparison notes and marked frames survive export and reimport. Exported notes use the version's own clock, and a comparison stays only when it names a different cut.
 
