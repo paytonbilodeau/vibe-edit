@@ -34,6 +34,8 @@ export interface TakeGroup {
   recommendedTake?: number;
   /** True while every take is still in the cut, waiting for a person to pick one. */
   proposed?: boolean;
+  /** True when a person said these are not takes of one line: every take stays in the cut. */
+  rejected?: boolean;
   /** The opening words of the line, for titles. */
   phrase?: string;
   takes: TakeCandidate[];
