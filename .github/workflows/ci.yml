@@ -94,9 +94,9 @@ jobs:
           npm run build --workspace=@vibe-edit/web
           # The bundled server is not needed to compile. Its resource folder only has to exist.
           mkdir -p apps/desktop/src-tauri/runtime
-      - name: Check the desktop crate, including Windows-only code
+      - name: Build and test the desktop crate, including Windows-only code
         working-directory: apps/desktop/src-tauri
-        run: cargo check --locked
+        run: cargo test --locked
 
   verify-linux:
     name: Build and test on Linux
