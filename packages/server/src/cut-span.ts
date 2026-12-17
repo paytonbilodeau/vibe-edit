@@ -507,6 +507,27 @@ export function wordEdgeWindows(words: WordTiming[], a: number, b: number, kept:
 }
 
 /**
+ * The edge windows of a word cut narrowed so that, on whole frames, the start edge falls at or
+ * before the first word's middle and the end edge after the last word's middle: a cut ending on a
+ * word's middle keeps that word, because the kept footage starts there. Null when a window has no
+ * room for that.
+ */
+export function wordEdgeWindowsPastMiddle(words: WordTiming[], a: number, b: number, bounds: { lo: number; hi: number }): [EdgeWindow, EdgeWindow] | null {
+  const [first, last] = wordEdgeWindows(words, a, b, false, bounds);
+  // Frame edges within FRAME_TOLERANCE_SEC of a limit count as on it, so stay twice that far away.
+  const before = mid(words[a]) - 2 * FRAME_TOLERANCE_SEC;
+  const after = mid(words[b]) + 2 * FRAME_TOLERANCE_SEC;
+  const hi = Math.min(first.hi, before);
+  const lo = Math.max(last.lo, after);
+  if (hi < first.lo || lo > last.hi) return null;
+  const clamp = (t: number, x: number, y: number) => Math.min(y, Math.max(x, t));
+  return [
+    { ...first, hi, t: clamp(first.t, first.lo, hi), center: clamp(first.center, first.lo, hi), maxT: before },
+    { ...last, lo, t: clamp(last.t, lo, last.hi), center: clamp(last.center, lo, last.hi), minT: after },
+  ];
+}
+
+/**
  * Both measured edges of a word cut, checked together: the span runs forward and reaches the
  * middle of the first and the last word it must cover. Returns why not, or null when it does.
  */

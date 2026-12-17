@@ -4,10 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
+import { keptRangeForWord, type CutRange, type ProjectState, type WordTiming } from "@vibe-edit/shared";
 import { createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
 import { masterGap } from "../wf-plan.js";
+import { wordsLeftByCut } from "../cut-edges.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none";
 
@@ -247,7 +248,7 @@ describe("word cuts that must cover their words, and edges with nothing kept bes
   };
   type Reply = {
     message: string; span: { srcStart: number; srcEnd: number };
-    review: Array<{ kind: string; srcSec: number; message: string }>; silentMerged?: unknown[]; project: ProjectState;
+    review: Array<{ kind: string; srcSec: number; severity?: string; message: string }>; silentMerged?: unknown[]; project: ProjectState;
   };
 
   before(() => {
@@ -308,4 +309,57 @@ describe("word cuts that must cover their words, and edges with nothing kept bes
     assert.equal(body.silentMerged, undefined);
     assert.ok(body.project.cutRanges.some((x) => x.kept && x.srcStart === 1 && x.srcEnd === 1.4), JSON.stringify(body.project.cutRanges));
   });
+
+  test("a word cut whose only quiet end frame sits on the word's middle takes a frame past it and flags the edge", async () => {
+    // Quiet from 0.85 s to 1.02 s, then "it" runs straight into "ran". The only quiet frame in the
+    // end window is 1.000 s, the middle of "it": a cut ending there removes only the pause.
+    const file = clip("mid", [[0.5, 0.85], [1.02, 1.5]]);
+    const words: WordTiming[] = [
+      { word: "Then", start: 0.5, end: 0.85 }, { word: "it", start: 0.95, end: 1.05 }, { word: "ran", start: 1.05, end: 1.5 },
+    ];
+    const id = await make(file, words, [r("a", 0, 3, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "it" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    const kept = body.project.cutRanges.filter((x) => x.kept);
+    assert.equal(keptRangeForWord(kept, words[1]), undefined, JSON.stringify(body.project.cutRanges));
+    assert.ok(body.span.srcEnd > 1.0, JSON.stringify(body.span));
+    assert.ok(body.review.some((x) => x.kind === "edge_in_sound"), JSON.stringify(body.review));
+    assert.doesNotMatch(body.message, /Both edges sit on the quietest frame/);
+  });
+
+  test("a word cut that leaves enough of the word's label to count as kept says the word may still be heard", async () => {
+    // "So" sounds on past its label into the label of "it"; the quiet the sound shows is 0.167 s into "it".
+    const file = clip("label", [[0.4, 0.95], [1.05, 1.2], [1.4, 1.8]]);
+    const words: WordTiming[] = [
+      { word: "So", start: 0.4, end: 0.8 }, { word: "it", start: 0.8, end: 1.2 }, { word: "ran", start: 1.4, end: 1.8 },
+    ];
+    const id = await make(file, words, [r("a", 0, 3, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "it" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    const kept = body.project.cutRanges.filter((x) => x.kept);
+    assert.ok(keptRangeForWord(kept, words[1]), `the label still counts as kept: ${JSON.stringify(kept)}`);
+    const item = body.review.find((x) => x.kind === "word_still_kept");
+    assert.ok(item, JSON.stringify(body.review));
+    assert.equal(item.severity, "fix");
+    assert.match(item.message, /"it" may still be heard/);
+    assert.match(body.message, /"it" may still be heard/);
+  });
+});
+
+test("a cut word counts as kept by its middle, or by the shared rule when 80 ms of it stays", () => {
+  const words: WordTiming[] = [{ word: "Then", start: 0.5, end: 0.85 }, { word: "it", start: 0.95, end: 1.05 }, { word: "ran", start: 1.05, end: 1.5 }];
+  // The kept footage starts on the middle of "it": the word is kept.
+  const onMiddle = [r("a", 0, 0.9, true), r("b", 0.9, 1, false), r("c", 1, 3, true)];
+  assert.deepEqual(wordsLeftByCut(onMiddle, words, 1, 1, "middle").map((w) => w.word), ["it"]);
+  assert.deepEqual(wordsLeftByCut(onMiddle, words, 1, 1, "heard").map((w) => w.word), ["it"]);
+  const past = [r("a", 0, 0.9, true), r("b", 0.9, 1.033333, false), r("c", 1.033333, 3, true)];
+  assert.deepEqual(wordsLeftByCut(past, words, 1, 1, "middle"), []);
+  assert.deepEqual(wordsLeftByCut(past, words, 1, 1, "heard"), []);
+  // The middle is cut but 0.167 s of the label stays before the cut.
+  const label: WordTiming[] = [{ word: "So", start: 0.4, end: 0.8 }, { word: "it", start: 0.8, end: 1.2 }];
+  const early = [r("a", 0, 0.966667, true), r("b", 0.966667, 1.3, false), r("c", 1.3, 3, true)];
+  assert.deepEqual(wordsLeftByCut(early, label, 1, 1, "middle"), []);
+  assert.deepEqual(wordsLeftByCut(early, label, 1, 1, "heard").map((w) => w.word), ["it"]);
 });

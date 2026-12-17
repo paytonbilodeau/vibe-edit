@@ -104,6 +104,8 @@ export function cutSummary(
     edges?: [number, number];
     /** False for an edge with no kept footage beside it: it makes no join, so it is not judged. */
     live?: [boolean, boolean];
+    /** Words the cut was asked to remove that still count as kept (see wordsLeftByCut). */
+    stillKept?: WordTiming[];
   } = {},
 ) {
   const fps = after.sourceFps;
@@ -112,6 +114,20 @@ export function cutSummary(
   const change = cutChange(before.cutRanges, after.cutRanges, fps);
   const what = extra.text ? `"${extra.text.length > 80 ? `${extra.text.slice(0, 77)}...` : extra.text}"` : "the span";
   const lines = [`${applied.kept ? "Kept" : "Cut"} ${what} from ${s.sec.toFixed(6)} to ${e.sec.toFixed(6)} s.`];
+  const runs = keptRuns(after.cutRanges);
+  const stillKept = (extra.stillKept ?? []).map((w) => {
+    const run = keptRangeForWord(runs, w);
+    const a = Math.max(w.start, run?.srcStart ?? w.start);
+    const b = Math.min(w.end, run?.srcEnd ?? w.end);
+    return {
+      srcSec: Number(a.toFixed(3)),
+      kind: "word_still_kept",
+      severity: "fix",
+      message: `"${w.word}" may still be heard: ${Math.round((b - a) * 1000)} ms of its label (${sec(a)} to ${sec(b)}) is still in the kept footage, ` +
+        "and captions show it there. Listen there, then cut it by time with vibe_cut_span, or fix its times with vibe_fix_transcript if its sound is gone.",
+    };
+  });
+  lines.push(...stillKept.map((x) => x.message));
   const at = extra.edges ?? [applied.srcStart, applied.srcEnd];
   const live = extra.live ?? [true, true];
   const edges = extra.placed ? edgeSentence(extra.placed, { srcStart: at[0], srcEnd: at[1] }, live) : "";
@@ -133,6 +149,7 @@ export function cutSummary(
         severity: "fix",
         message: `The join at ${sec(p.t)} falls in sound. Move it into the quiet between the words.`,
       })),
+    ...stillKept,
     ...sliversNear(after.cutRanges, applied.srcStart, applied.srcEnd),
     ...(extra.silent?.review ?? []),
   ];
@@ -206,6 +223,30 @@ export function piecesBesideCut(ranges: CutRange[], cut: Span): Span[] {
   return keptRuns(ranges).filter((r) => r.before && r.after && r.srcEnd - r.srcStart <= SILENT_PIECE_MAX_SEC + 1e-6
     && (Math.abs(r.srcEnd - cut.srcStart) <= 1e-3 || Math.abs(r.srcStart - cut.srcEnd) <= 1e-3))
     .map(({ srcStart, srcEnd }) => ({ srcStart, srcEnd }));
+}
+
+/**
+ * The words from a to b that still count as kept after a cut, on its real frame edges. "middle":
+ * the word's middle is in kept footage. "heard": the rule the captions use (keptRangeForWord), which
+ * also counts a word when at least MIN_WORD_OVERLAP_SEC of it stays.
+ */
+export function wordsLeftByCut(ranges: CutRange[], words: WordTiming[], a: number, b: number, rule: "middle" | "heard"): WordTiming[] {
+  const runs = keptRuns(ranges);
+  return words.slice(a, b + 1).filter((w) => {
+    if (!w.word.trim()) return false;
+    const m = (w.start + w.end) / 2;
+    return rule === "middle" ? runs.some((r) => r.srcStart <= m && m < r.srcEnd) : !!keptRangeForWord(runs, w);
+  });
+}
+
+/** wordsLeftByCut "middle" for a word cut not yet saved, applied on whole frames as the save will. */
+export function middlesLeftByCut(p: ProjectState, a: number, b: number, edges: [number, number]): WordTiming[] {
+  try {
+    const dry = applySpanWithBounds(p.cutRanges, { srcStart: edges[0], srcEnd: edges[1], kept: false }, p.words, { fps: p.sourceFps });
+    return wordsLeftByCut(dry.ranges, p.words, a, b, "middle");
+  } catch {
+    return [];
+  }
 }
 
 /**

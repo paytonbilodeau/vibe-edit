@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { z, ZodError } from "zod";
-import type { JobStatus, ProjectConfig } from "@vibe-edit/shared";
+import type { JobStatus, ProjectConfig, WordTiming } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
 import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
@@ -18,8 +18,11 @@ import { ensureSfx } from "./sfx.js";
 import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
-import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
-import { cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, placeQuietEdges, silentPiecesFor, type PlacedEdge } from "./cut-edges.js";
+import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
+import {
+  cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, middlesLeftByCut, placeQuietEdges, silentPiecesFor, wordsLeftByCut,
+  type PlacedEdge,
+} from "./cut-edges.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -419,7 +422,18 @@ export function createApp(ctx: AppContext): Hono {
       throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
     }
     const kept = q.keep ?? false;
-    const { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, cutBounds(before.cutRanges)));
+    const bounds = cutBounds(before.cutRanges);
+    let { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, bounds));
+    // On whole frames a cut must take the middle of every word it names. When the quietest pair
+    // leaves one in, measure again past those middles: an edge in sound that removes the word is
+    // listed as edge_in_sound, which beats a quiet edge that removes only the pause.
+    if (!kept && middlesLeftByCut(before, picked.startWord, picked.endWord, [placed[0].t, placed[1].t]).length) {
+      const strict = wordEdgeWindowsPastMiddle(before.words, picked.startWord, picked.endWord, bounds);
+      const again = strict ? await placeQuietEdges(wf, before, strict) : undefined;
+      if (again && !middlesLeftByCut(before, picked.startWord, picked.endWord, [again.edges[0].t, again.edges[1].t]).length) {
+        ({ edges: placed, note } = again);
+      }
+    }
     // Never save, or report as done, a span that misses the words asked for.
     const miss = wordEdgesMiss(before.words, picked.startWord, picked.endWord, [placed[0].t, placed[1].t], before.sourceFps);
     if (miss) {
@@ -430,6 +444,7 @@ export function createApp(ctx: AppContext): Hono {
     let applied: ReturnType<typeof applySpanWithBounds> | undefined;
     const silent = await silentPiecesFor(wf, before, { srcStart: placed[0].t, srcEnd: placed[1].t, kept });
     let silentMerged: Array<{ srcStart: number; srcEnd: number }> = [];
+    let stillKept: WordTiming[] = [];
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
@@ -449,6 +464,8 @@ export function createApp(ctx: AppContext): Hono {
       prior = proj.cutRanges;
       const cleaned = cutSilentPieces(applied.ranges, silent, proj.words, proj.sourceFps);
       silentMerged = cleaned.merged;
+      // A word that still counts as kept is reported, never passed off as cut.
+      if (!kept) stillKept = wordsLeftByCut(cleaned.ranges, proj.words, picked.startWord, picked.endWord, "heard");
       proj.cutRanges = cleaned.ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
@@ -468,6 +485,7 @@ export function createApp(ctx: AppContext): Hono {
     const real = await measureEdgesAfterMerge(wf, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, placed);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, {
       placed: real.placed, edges: real.edges, live: real.live, note, text: picked.text, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
+      stillKept,
     });
     return c.json({
       project: updated,
