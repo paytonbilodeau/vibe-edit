@@ -575,7 +575,7 @@ const CORE_TOOLS: ToolDef[] = [
         z.strictObject({
           op: z.enum(["replace", "delete", "insert", "merge", "split", "dismiss"]).optional()
             .describe("Replace (default), delete, insert, merge, split, or dismiss one verified issue by index and kind."),
-          kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript."),
+          kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript. A silent_word or cut_edge_word dismissal holds until the cut next to the word changes."),
           reason: z.string().trim().min(1).max(500).optional().describe("Why this word is correct."),
           index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
           find: z.string().min(1).optional(),

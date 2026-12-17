@@ -210,3 +210,25 @@ test("a cut reply judges the edge that exists after the merge, not one inside an
   assert.deepEqual(body.review.filter((x) => x.kind === "edge_in_sound").map((x) => x.srcSec < 1.9), [false], JSON.stringify(body.review));
   assert.doesNotMatch(body.message, /start edge at 1\.\d+ s is in sound/);
 });
+
+test("a dismissed cut-edge word is checked again when its cut moves, and stays dismissed when the cut is the same", async () => {
+  const { project: { id } } = await json<{ project: ProjectState }>(await send("POST", "/api/projects", { name: "Split", sourceVideoPath: clip }));
+  const at11 = [range("a", 0, 1.1, true), range("b", 1.1, 3.6, false), range("c", 3.6, 9.5, true)];
+  await ctx.store.update(id, (p) => {
+    // The tone runs straight through "long" (1.0-1.6 s), so a cut inside it splits the word.
+    p.words = [{ word: "One", start: 0.5, end: 0.95 }, { word: "long", start: 1.0, end: 1.6 }, { word: "word.", start: 1.65, end: 2.4 },
+      { word: "Next", start: 3.6, end: 4.3 }, { word: "line.", start: 4.9, end: 5.5 }];
+    p.cutRanges = at11;
+  });
+  type Check = { issues: Array<{ index: number; kind: string }> };
+  const splits = async () => (await json<Check>(await send("GET", `/api/projects/${id}/transcript/check`)))
+    .issues.filter((x) => x.index === 1 && x.kind === "cut_edge_word").length;
+  assert.equal(await splits(), 1);
+  await json(await send("PATCH", `/api/projects/${id}/transcript`, { edits: [{ op: "dismiss", index: 1, kind: "cut_edge_word", reason: "Sounds whole." }] }));
+  assert.equal(await splits(), 0);
+  // The edge moves to 1.3 s, still inside the voice: a new split nobody has heard.
+  await ctx.store.update(id, (p) => { p.cutRanges = [range("a", 0, 1.3, true), range("b", 1.3, 3.6, false), range("c", 3.6, 9.5, true)]; });
+  assert.equal(await splits(), 1);
+  await ctx.store.update(id, (p) => { p.cutRanges = at11; });
+  assert.equal(await splits(), 0);
+});

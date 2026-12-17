@@ -273,7 +273,8 @@ def _heard_sec(env: "Envelope", ws: float, we: float, kept: list[dict[str, Any]]
 
 def _kept_part(w: dict[str, Any], kept: list[dict[str, Any]]) -> tuple[float, float] | None:
     """The source span of a word that plays after the cut, by the caption rule (midpoint kept, or at
-    least MIN_WORD_OVERLAP_SEC of it kept). None when the captions drop the word."""
+    least MIN_WORD_OVERLAP_SEC of it kept). None when the captions drop the word. A word with no
+    length whose time is kept is shown (for a moment), so it is checked too."""
     from engine.motion_render import range_for_word
     if not kept:
         return float(w["start"]), float(w["end"])
@@ -281,7 +282,20 @@ def _kept_part(w: dict[str, Any], kept: list[dict[str, Any]]) -> tuple[float, fl
     if r is None:
         return None
     a, b = max(float(w["start"]), float(r["srcStart"])), min(float(w["end"]), float(r["srcEnd"]))
-    return (a, b) if b > a else None
+    return (a, b) if b >= a else None
+
+
+def _merged_kept(ranges: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Kept ranges in source order with touching ones joined: they play as one piece, so a word
+    across the boundary between them is whole."""
+    out: list[dict[str, Any]] = []
+    for r in sorted((r for r in ranges if r.get("kept")), key=lambda r: float(r["srcStart"])):
+        a, b = float(r["srcStart"]), float(r["srcEnd"])
+        if out and abs(a - out[-1]["srcEnd"]) <= 1e-4:
+            out[-1]["srcEnd"] = max(out[-1]["srcEnd"], b)
+        else:
+            out.append({**r, "srcStart": a, "srcEnd": b})
+    return out
 
 
 def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] | None = None, *,
@@ -295,8 +309,7 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
     flagged as splitting it."""
     issues: list[dict[str, Any]] = []
     joins = _join_after(words, ranges or []) if ranges else set()
-    kept_ranges = sorted(({**r, "srcStart": float(r["srcStart"]), "srcEnd": float(r["srcEnd"])}
-                          for r in (ranges or []) if r.get("kept")), key=lambda r: r["srcStart"])
+    kept_ranges = _merged_kept(ranges or [])
     parts = {i: _kept_part(w, kept_ranges) for i, w in enumerate(words)}
 
     def heard(i: int) -> bool:

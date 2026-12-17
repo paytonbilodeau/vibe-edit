@@ -224,7 +224,7 @@ export function createApp(ctx: AppContext): Hono {
     const edits = [...(b.replacements ?? []), ...(b.edits ?? [])];
     let result: ReturnType<typeof applyTranscriptEdits> | undefined;
     const updated = await store.update(id, (proj) => {
-      result = applyTranscriptEdits(proj.words, edits);
+      result = applyTranscriptEdits(proj.words, edits, proj.cutRanges);
       proj.words = result.words;
       if (proj.cutRanges.length) proj.cutRanges = refreshRangeTexts(proj.cutRanges, proj.words);
     });

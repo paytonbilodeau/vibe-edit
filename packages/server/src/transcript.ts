@@ -51,6 +51,43 @@ function stripPunct(text: string): string {
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
 
+/** Issue kinds about the cut around a word, not its text: their dismissal holds for that cut only. */
+export const CUT_SCOPED_ISSUES: ReadonlySet<string> = new Set(["silent_word", "cut_edge_word"]);
+/** Word labels can end before the voice does; the check looks this far past each side of a word. */
+const NEAR_WORD_SEC = 0.1;
+
+/**
+ * The kept source spans next to a word, as text: what a silent_word or cut_edge_word dismissal was
+ * checked against. Touching kept ranges count as one span, as they play.
+ */
+export function keptSpansNear(ranges: readonly CutRange[], w: WordTiming): string {
+  if (!ranges.length) return "uncut";
+  const a = w.start - NEAR_WORD_SEC;
+  const b = w.end + NEAR_WORD_SEC;
+  const spans: Array<[number, number]> = [];
+  for (const r of [...ranges].sort((x, y) => x.srcStart - y.srcStart)) {
+    if (!r.kept) continue;
+    const last = spans[spans.length - 1];
+    if (last && Math.abs(r.srcStart - last[1]) <= 1e-4) last[1] = Math.max(last[1], r.srcEnd);
+    else spans.push([r.srcStart, r.srcEnd]);
+  }
+  return spans.filter(([s, e]) => s < b && e > a).map(([s, e]) => `${Math.max(s, a).toFixed(3)}-${Math.min(e, b).toFixed(3)}`).join(",");
+}
+
+/**
+ * Words as the transcript check should read them: a silent_word or cut_edge_word dismissal whose
+ * kept spans changed since it was dismissed no longer applies. Text dismissals stay.
+ */
+export function wordsForCheck(words: readonly WordTiming[], ranges: readonly CutRange[]): WordTiming[] {
+  return words.map((w) => {
+    const kinds = Object.keys(w.dismissedIssues ?? {}).filter((k) => CUT_SCOPED_ISSUES.has(k));
+    const stale = kinds.filter((k) => w.dismissedCut?.[k] !== keptSpansNear(ranges, w));
+    if (!stale.length) return w;
+    const dismissedIssues = Object.fromEntries(Object.entries(w.dismissedIssues ?? {}).filter(([k]) => !stale.includes(k)));
+    return { ...w, dismissedIssues };
+  });
+}
+
 /** Split one timed word into several, sharing its time by letter count so highlights stay aligned. */
 function splitTimed(w: WordTiming, parts: string[]): WordTiming[] {
   const total = parts.reduce((n, p) => n + Math.max(1, p.length), 0);
@@ -69,7 +106,7 @@ function splitTimed(w: WordTiming, parts: string[]): WordTiming[] {
  * Apply edits in one pass. Edits are resolved against the original indexes, then applied from
  * the end of the transcript backwards so an earlier edit never shifts a later one.
  */
-export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[]): TranscriptEditResult {
+export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[], ranges: readonly CutRange[] = []): TranscriptEditResult {
   const words = input.map((w) => ({ ...w }));
   const applied: string[] = [];
   const skipped: string[] = [];
@@ -112,6 +149,12 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
         const word = words[at];
         if (word.dismissedIssues?.[kind] !== reason) changed++;
         word.dismissedIssues = { ...word.dismissedIssues, [kind]: reason };
+        if (CUT_SCOPED_ISSUES.has(kind)) {
+          // Checked by ear on this cut: a new cut next to the word checks it again.
+          const cut = keptSpansNear(ranges, word);
+          if (word.dismissedCut?.[kind] !== cut) changed++;
+          word.dismissedCut = { ...word.dismissedCut, [kind]: cut };
+        }
         return;
       }
       case "replace":

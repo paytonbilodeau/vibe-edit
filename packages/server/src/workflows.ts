@@ -29,6 +29,7 @@ import type { Paths } from "./paths.js";
 import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
 import { applyRepeatDismissals, liveJoinDismissals, sameJoin, type RepeatItem } from "./review-dismiss.js";
+import { wordsForCheck } from "./transcript.js";
 import { nextStep, assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
 
 export interface Ctx {
@@ -966,7 +967,8 @@ export async function checkTranscript(ctx: Ctx, id: string): Promise<TranscriptC
   const dir = await workDir(ctx, id, "transcript-check");
   const wf = path.join(dir, "words.json");
   const rf = path.join(dir, "ranges.json");
-  await fs.writeFile(wf, JSON.stringify({ words: p.words }));
+  // A dismissal of a word next to a cut holds only while the cut there is the one it was checked on.
+  await fs.writeFile(wf, JSON.stringify({ words: wordsForCheck(p.words, p.cutRanges) }));
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges }));
   try {
     // The source's sound lets the check flag kept words nobody hears; without it the check still runs.

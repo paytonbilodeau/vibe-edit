@@ -222,6 +222,32 @@ class TranscriptGhostTests(unittest.TestCase):
         words[2]["dismissedIssues"] = {"silent_word": "Heard it at the join."}
         self.assertNotIn(("silent_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
 
+    def test_a_word_across_touching_kept_ranges_is_whole(self) -> None:
+        # 0-1 and 1-2 touch, so they play as one piece: "across" (0.8-1.2) plays in full.
+        env = captions.Envelope(voice_levels([(0.0, 2.0), (2.4, 2.8)]))
+        words = [self.w("We", 0.1, 0.5), self.w("go", 0.5, 0.8), self.w("across", 0.8, 1.2), self.w("it", 1.3, 1.9),
+                 self.w("now.", 2.4, 2.8)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 1.0, "kept": True}, {"srcStart": 1.0, "srcEnd": 2.0, "kept": True},
+                  {"srcStart": 2.0, "srcEnd": 2.3, "kept": False}, {"srcStart": 2.3, "srcEnd": 3.0, "kept": True}]
+        report = captions.check_transcript(words, ranges, env=env)
+        self.assertEqual([x for x in report["issues"] if x["kind"] == "cut_edge_word"], [])
+        # A real cut at 1.0 still splits it.
+        ranges[1]["kept"] = False
+        self.assertIn(("cut_edge_word", 2), self.kinds(captions.check_transcript(words, ranges, env=env)))
+
+    def test_a_word_with_no_length_is_checked_like_the_caption_shows_it(self) -> None:
+        words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("uh", 1.0, 1.0, confidence=0.1),
+                 self.w("Start", 1.2, 1.6), self.w("now.", 1.6, 2.0)]
+        ranges = [{"srcStart": 0.0, "srcEnd": 2.0, "kept": True}]
+        self.assertIn(("possible_ghost", 2), self.kinds(captions.check_transcript(words, ranges)))
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (1.2, 2.0)]))
+        report = captions.check_transcript(words, ranges, env=env)
+        self.assertIn(("possible_ghost", 2), self.kinds(report))
+        # Cut away, it is not shown and not checked.
+        cut = [{"srcStart": 0.0, "srcEnd": 0.9, "kept": True}, {"srcStart": 0.9, "srcEnd": 1.1, "kept": False},
+               {"srcStart": 1.1, "srcEnd": 2.0, "kept": True}]
+        self.assertNotIn(("possible_ghost", 2), self.kinds(captions.check_transcript(words, cut)))
+
     def test_a_quiet_word_inside_uncut_speech_is_not_flagged(self) -> None:
         env = captions.Envelope(voice_levels([(0.0, 0.8), (2.0, 2.8)]))
         words = [self.w("Clear", 0.0, 0.4), self.w("plan.", 0.4, 0.8), self.w("of", 1.2, 1.3),
