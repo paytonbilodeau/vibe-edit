@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants as fsConstants, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -53,21 +53,38 @@ export const tempName = (file: string, kind: string) =>
   path.join(path.dirname(file), `.${path.basename(file)}.vibe-edit-${kind}-${process.pid}-${randomUUID().slice(0, 8)}`);
 
 /**
- * Give a finished file its final name without replacing anything there. Throws EEXIST when the name is taken. Uses a
- * hard link where the volume has them, otherwise a copy that fails when the name exists. A failed copy removes only
- * the file it created.
+ * Create `final` exclusively and write `data` into it. A failed write removes the name only while it is still the
+ * file this call created, so a file another program put there is never touched.
  */
-export async function publishNew(tmp: string, final: string): Promise<void> {
+async function createExclusive(final: string, data: string | Buffer, mode: number): Promise<void> {
+  const fh = await fs.open(final, "wx", mode);
+  let made: { dev: number; ino: number } | undefined;
+  try {
+    made = await fh.stat();
+    await fh.writeFile(data);
+    await fh.sync();
+  } catch (err) {
+    await fh.close().catch(() => undefined);
+    if (made) {
+      const now = await fs.stat(final).catch(() => null);
+      if (now?.dev === made.dev && now.ino === made.ino) await fs.rm(final, { force: true }).catch(() => undefined);
+    }
+    throw err;
+  }
+  await fh.close();
+}
+
+/**
+ * Give a finished file its final name without replacing anything there. Throws EEXIST when the name is taken. Uses a
+ * hard link to `tmp` where the volume has them, otherwise creates the name exclusively and writes `data` (the bytes
+ * of `tmp`) into it.
+ */
+export async function publishNew(tmp: string, final: string, data: string | Buffer, mode = 0o600): Promise<void> {
   try {
     await fs.link(tmp, final);
   } catch (err) {
     if (!NO_LINK.has(errCode(err))) throw err;
-    try {
-      await fs.copyFile(tmp, final, fsConstants.COPYFILE_EXCL);
-    } catch (e) {
-      if (errCode(e) !== "EEXIST") await fs.rm(final, { force: true }).catch(() => undefined);
-      throw e;
-    }
+    await createExclusive(final, data, mode);
   }
   await fs.rm(tmp, { force: true }).catch(() => undefined);
 }
@@ -150,7 +167,7 @@ async function moveAside(file: string, seen: string): Promise<void> {
   }
   if (now !== null && now !== seen) {
     // Not the file that was checked: give it back without replacing anything, or keep it beside the name.
-    await publishNew(aside, file).catch(() => undefined);
+    await publishNew(aside, file, now).catch(() => undefined);
     return;
   }
   await fs.rm(aside, { force: true }).catch(() => undefined);
@@ -212,7 +229,7 @@ export async function acquireLock(lock: string, opts: LockOptions): Promise<Held
     try {
       await writeNew(tmp, body, 0o600);
       try {
-        await publishNew(tmp, lock);
+        await publishNew(tmp, lock, body);
       } finally {
         await fs.rm(tmp, { force: true }).catch(() => undefined);
       }

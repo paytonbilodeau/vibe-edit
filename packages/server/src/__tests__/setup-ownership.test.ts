@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fsp, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync,
-  symlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, promises as fsp, readdirSync, readFileSync, readlinkSync, realpathSync,
+  rmSync, symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -67,7 +67,7 @@ type AnyFn = (...a: unknown[]) => Promise<unknown>;
 const real = {
   rename: fsp.rename as unknown as AnyFn,
   link: fsp.link as unknown as AnyFn,
-  copyFile: fsp.copyFile as unknown as AnyFn,
+  open: fsp.open as unknown as AnyFn,
   readFile: fsp.readFile as unknown as AnyFn,
 };
 
@@ -116,9 +116,9 @@ describe("new files on a volume without hard links", () => {
         createFirst(b);
         return real.rename(a, b);
       }) as unknown,
-      copyFile: (async (a: unknown, b: unknown, mode?: unknown) => {
-        createFirst(b);
-        return real.copyFile(a, b, mode);
+      open: (async (f: unknown, ...rest: unknown[]) => {
+        createFirst(f);
+        return real.open(f, ...rest);
       }) as unknown,
     }, async () => {
       const res = await connectClient("cursor", p, { skills: false, env: LINUX, launcher: false });
@@ -151,9 +151,9 @@ describe("new files on a volume without hard links", () => {
           createFirst(b);
           return real.rename(a, b);
         }) as unknown,
-        copyFile: (async (a: unknown, b: unknown, mode?: unknown) => {
-          createFirst(b);
-          return real.copyFile(a, b, mode);
+        open: (async (f: unknown, ...rest: unknown[]) => {
+          createFirst(f);
+          return real.open(f, ...rest);
         }) as unknown,
       }, async () => {
         await assert.rejects(acquireLock(lock, { busy: "busy", timeoutMs: 300 }), /busy/);
@@ -165,6 +165,58 @@ describe("new files on a volume without hard links", () => {
       other.kill();
     }
   });
+
+  for (const fault of ["unreadable", "removed"] as const) {
+    /** At the publish step the other program creates `dest`, and the temporary file can no longer be read. */
+    const createdAtPublish = (dest: string, theirs: string) => {
+      let created = false;
+      const link = async (a: unknown, b: unknown) => {
+        if (!created && String(b) === dest) {
+          created = true;
+          writeFileSync(dest, theirs);
+          if (fault === "unreadable") chmodSync(String(a), 0);
+          else rmSync(String(a));
+        }
+        throw errno("ENOTSUP");
+      };
+      return { link, created: () => created };
+    };
+
+    test(`a config another program creates while the temporary file is ${fault} is kept byte for byte`, { skip: !posix && "POSIX permissions" }, async () => {
+      const p = sandbox();
+      const file = path.join(p.userHome, ".cursor", "mcp.json");
+      mkdirSync(path.dirname(file), { recursive: true });
+      const theirs = `${JSON.stringify({ mcpServers: { theirs: { command: "/usr/bin/true", args: [] } } }, null, 2)}\n`;
+      const hook = createdAtPublish(file, theirs);
+      await patched({ link: hook.link as unknown }, async () => {
+        const res = await connectClient("cursor", p, { skills: false, env: LINUX, launcher: false });
+        assert.ok(hook.created(), "the other program created the file at the publish step");
+        assert.equal(res.ok, true, res.message);
+        assert.ok(res.backupPath, res.message);
+        assert.deepEqual(readFileSync(res.backupPath), Buffer.from(theirs), "its file was backed up byte for byte");
+      });
+      assert.deepEqual(servers(file), ["theirs", "vibe-edit"], "the other program's server is still there");
+    });
+
+    test(`a lock another process creates while the temporary lock is ${fault} is kept byte for byte`, { skip: !posix && "POSIX processes" }, async () => {
+      const p = sandbox();
+      const lock = path.join(p.userHome, "dir", "file.vibe-edit-lock");
+      mkdirSync(path.dirname(lock), { recursive: true });
+      const other = liveProcess();
+      const theirs = owner(other.pid!, "theirs");
+      const hook = createdAtPublish(lock, theirs);
+      try {
+        await patched({ link: hook.link as unknown }, async () => {
+          await assert.rejects(acquireLock(lock, { busy: "busy", timeoutMs: 300 }), /busy/);
+        });
+        assert.ok(hook.created());
+        assert.equal(readFileSync(lock, "utf8"), theirs, "the other process still owns its lock");
+        assert.deepEqual(hidden(lock), [], "no temporary lock file left");
+      } finally {
+        other.kill();
+      }
+    });
+  }
 });
 
 describe("putting another program's save back", () => {
@@ -243,6 +295,56 @@ describe("putting another program's save back", () => {
       for (const f of r.conflictPaths ?? []) assert.ok(r.message.includes(f), `the message names ${f}`);
     });
   });
+
+  for (const code of ["EMLINK", "ENOTSUP"] as const) {
+    const where = code === "EMLINK" ? "the live file cannot get a second name" : "the drive has no hard links";
+    test(`when ${where}, the live file is left alone and the replaced save is kept as a named copy`, async () => {
+      const p = sandbox();
+      const file = cursorFile(p, { other: { command: "/usr/bin/true", args: [] }, "vibe-edit": stale(p) });
+      const target = realpathSync(file);
+      const doc = JSON.parse(readFileSync(file, "utf8")) as { mcpServers: Record<string, unknown> };
+      doc.mcpServers.added = { command: "/usr/bin/false", args: [] };
+      const theirs = `${JSON.stringify(doc, null, 2)}\n`;
+      const newest = `${JSON.stringify({ mcpServers: { newest: { command: "/usr/bin/true", args: [] } } }, null, 2)}\n`;
+      let saved = false;
+      let swaps = 0;
+      let late = false;
+      await patched({
+        link: (async (a: unknown, b: unknown) => {
+          const name = path.basename(String(b));
+          // The other program saves in place right as Vibe Edit keeps the file it is about to replace.
+          if (!saved && name.includes("-displaced-")) {
+            saved = true;
+            writeFileSync(file, theirs);
+          }
+          if (code === "ENOTSUP" || name.includes("-current-")) throw errno(code);
+          return real.link(a, b);
+        }) as unknown,
+        rename: (async (a: unknown, b: unknown) => {
+          // It saves again, in place, if anything is renamed over the live file after the swap.
+          if (saved && String(b) === target && swaps++ > 0) {
+            late = true;
+            writeFileSync(file, newest);
+          }
+          return real.rename(a, b);
+        }) as unknown,
+      }, async () => {
+        const res = await repairClients(p, { env: LINUX });
+        assert.ok(saved, "the other program saved during the swap");
+        const r = res.repaired.cursor!;
+        assert.equal(r.ok, false, r.message);
+        const kept = [file, ...(r.conflictPaths ?? [])].map((f) => readFileSync(f, "utf8"));
+        if (late) assert.ok(kept.includes(newest), `the second save is kept: ${r.message}`);
+        assert.equal(late, false, "nothing was renamed over the live file");
+        assert.equal(r.changed, true);
+        assert.ok(readFileSync(file, "utf8").includes(launcherEntry(p).command), "the live file still holds Vibe Edit's version");
+        assert.ok((r.conflictPaths ?? []).map((f) => readFileSync(f, "utf8")).includes(theirs), "the replaced save is kept as a named copy");
+        for (const f of r.conflictPaths ?? []) assert.ok(r.message.includes(f), `the message names ${f}`);
+        assert.match(r.message, /Another program saved/);
+        assert.doesNotMatch(r.message, /was put back/);
+      });
+    });
+  }
 });
 
 describe("a replaced file that cannot be read back", () => {

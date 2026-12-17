@@ -494,7 +494,7 @@ async function backupBytes(file: string, bytes: Buffer, mode = 0o600): Promise<s
     for (let n = 0; ; n++) {
       const dest = `${file}.vibe-edit-backup-${when}${n ? `-${n}` : ""}`;
       try {
-        await publishNew(partial, dest);
+        await publishNew(partial, dest, bytes, mode);
         return dest;
       } catch (err) {
         if (errCode(err) !== "EEXIST" || n > 1000) throw err;
@@ -558,40 +558,35 @@ interface Swap {
 
 /**
  * Put `back` (another program's save that the swap displaced) in place of Vibe Edit's version, only while the file
- * still holds exactly `mine`. Where hard links work, the file gets a second name first, so a save written into it at
- * the last moment is kept under that name instead of being lost. A program that replaces the whole file in the
- * instant between the last check and the rename is not covered: Node has no atomic exchange to close it.
+ * still holds exactly `mine`. The file gets a second name first, so a save written into it at the last moment is kept
+ * under that name instead of being lost. When it cannot get one, the file is left alone. A program that replaces the
+ * whole file in the instant between the last check and the rename is not covered: Node has no atomic exchange to
+ * close it.
  */
-async function putBack(target: string, back: string, mine: Buffer, linked: boolean): Promise<{ restored: boolean; moved: boolean; latest?: string }> {
+async function putBack(target: string, back: string, mine: Buffer): Promise<{ restored: boolean; moved: boolean; latest?: string }> {
   const current = tempName(target, "current");
-  let named = false;
-  let keep = false;
-  if (linked) {
-    try {
-      await fs.link(target, current);
-      named = true;
-    } catch {
-      /* read the file itself below */
-    }
-  }
   try {
-    if (!(await fs.readFile(named ? current : target)).equals(mine)) return { restored: false, moved: false };
+    await fs.link(target, current);
+  } catch {
+    return { restored: false, moved: false };
+  }
+  let keep = false;
+  try {
+    if (!(await fs.readFile(current)).equals(mine)) return { restored: false, moved: false };
     await fs.rename(back, target);
-    if (named) {
-      let after: Buffer | null = null;
-      try {
-        after = await fs.readFile(current);
-      } catch {
-        /* kept below */
-      }
-      if (!after?.equals(mine)) {
-        keep = true;
-        return { restored: false, moved: true, latest: current };
-      }
+    let after: Buffer | null = null;
+    try {
+      after = await fs.readFile(current);
+    } catch {
+      /* kept below */
+    }
+    if (!after?.equals(mine)) {
+      keep = true;
+      return { restored: false, moved: true, latest: current };
     }
     return { restored: true, moved: true };
   } finally {
-    if (named && !keep) await fs.rm(current, { force: true }).catch(() => undefined);
+    if (!keep) await fs.rm(current, { force: true }).catch(() => undefined);
   }
 }
 
@@ -599,7 +594,8 @@ async function putBack(target: string, back: string, mine: Buffer, linked: boole
  * Replace `target` with `tmp` and prove that the file it displaced held `expected`, the bytes the change was planned
  * from. Right before the rename, the current file is hard-linked (or, where links are not available, copied) to a
  * hidden recovery name. After the rename that copy is compared with `expected`. If another program saved the file in
- * between, its version is put back unless the file changed yet again; then every version is kept and reported.
+ * between, its version is put back only where the live file can keep a second name and has not changed again;
+ * otherwise the live file is left alone and every version is kept and reported.
  */
 async function swapChecked(target: string, tmp: string, expected: Buffer, mine: Buffer): Promise<Swap> {
   const recovery = tempName(target, "displaced");
@@ -628,22 +624,20 @@ async function swapChecked(target: string, tmp: string, expected: Buffer, mine: 
     await fs.rm(recovery, { force: true }).catch(() => undefined);
     return {};
   }
-  // Another program saved at the last moment. Put its version back, unless the file changed yet again.
-  let back = recovery;
+  // Another program saved at the last moment. Put its version back, unless the file changed yet again. Without hard
+  // links, a save written into the live file during the put-back would be lost, so it stays where it is.
   let put: Awaited<ReturnType<typeof putBack>> = { restored: false, moved: false };
   try {
-    if (!linked) back = await writeTemp(target, displaced, (await fs.stat(target)).mode & 0o777);
-    put = await putBack(target, back, mine, linked);
+    if (linked) put = await putBack(target, recovery, mine);
   } catch {
     /* reported below with every path */
   }
-  if (back !== recovery) await fs.rm(back, { force: true }).catch(() => undefined);
   if (put.restored) {
     await fs.rm(recovery, { force: true }).catch(() => undefined);
     return { conflict: { restored: true } };
   }
   const kept: { path: string; what: string }[] = [];
-  if (!put.moved || !linked) kept.push({ path: recovery, what: "the save Vibe Edit replaced" });
+  if (!put.moved) kept.push({ path: recovery, what: "the save Vibe Edit replaced" });
   if (put.latest) kept.push({ path: put.latest, what: "a later save" });
   const now = await fs.readFile(target).catch(() => null);
   if (!now?.equals(mine)) {
@@ -785,7 +779,7 @@ async function writeEntry(t: ConfigTarget, cmd: Cmd, opts: WriteOptions): Promis
               if (before === null) {
                 // A new file appears only if nothing else has created one in the meantime.
                 try {
-                  await publishNew(tmp, target);
+                  await publishNew(tmp, target, mine, mode);
                 } catch (err) {
                   if (errCode(err) === "EEXIST") return "retry";
                   throw err;
