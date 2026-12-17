@@ -8,7 +8,7 @@ import { KILL_GRACE_MS } from "./engine.js";
 import { runServerStartHooks } from "./extensions.js";
 import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
-import { listWorkersIn, stopAllPasses } from "./runners.js";
+import { listWorkersIn, stopAllPasses, stopEngineGroups } from "./runners.js";
 
 /** How long shutdown waits for a cancelled job: the longest engine grace period plus time to report. */
 const JOB_STOP_MS = Math.max(2000, ...Object.values(KILL_GRACE_MS)) + 2000;
@@ -110,6 +110,8 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
     }));
     // Then end any AI pass still running, including one that outlived its job.
     await stopAllPasses();
+    // Engine processes started outside any job (a request's quick check) stop with the server too.
+    await stopEngineGroups();
     if (workersFile) listWorkersIn(undefined);
     await stopHooks();
     ctx.jobs.off("job", onJob);

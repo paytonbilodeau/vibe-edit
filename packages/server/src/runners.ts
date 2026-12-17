@@ -401,6 +401,36 @@ export async function stopAllPasses(timeoutMs = 3000): Promise<void> {
   })));
 }
 
+function groupRunning(pid: number) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Stop engine processes still listed when the server shuts down, such as a check a request started
+ * outside any job: ask each group to stop, wait up to `graceMs`, then end the groups still running.
+ */
+export async function stopEngineGroups(graceMs = 3000): Promise<void> {
+  const pids = [...engineGroups];
+  if (!pids.length) return;
+  if (!detached) {
+    await Promise.all(pids.map((pid) => taskkillTree(pid, true)));
+    return;
+  }
+  for (const pid of pids) {
+    try { process.kill(-pid, "SIGTERM"); } catch { /* already gone */ }
+  }
+  const deadline = Date.now() + graceMs;
+  while (Date.now() < deadline && pids.some(groupRunning)) await new Promise((r) => setTimeout(r, 50));
+  for (const pid of pids.filter(groupRunning)) {
+    try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
+  }
+}
+
 /** Bound both streaming and session-based passes, even if the runner prints nothing. */
 function watchPass(child: ChildProcess, opts: RunOptions) {
   const started = Date.now();
