@@ -1045,7 +1045,7 @@ const CORE_TOOLS: ToolDef[] = [
       srtPath: z.string().optional(),
       style: z.enum(["clean", "bold_pop", "minimal", "highlight"]).default("clean"),
       safeZone: z.boolean().default(true),
-      fontSize: z.number().int().min(16).max(160).optional(),
+      fontSize: z.number().int().min(16).max(160).optional().describe("Pixels of a 1080p frame (1080 wide for vertical, 1080 tall for landscape), scaled to the video; about 54 on vertical by default"),
       primaryColor: z.string().default("#FFFFFF"),
       accentColor: z.string().default("#72DFA5"),
       versionId: z.string().optional(),
