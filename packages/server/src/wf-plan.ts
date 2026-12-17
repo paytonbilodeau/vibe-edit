@@ -421,6 +421,30 @@ export async function stepHistory(ctx: Ctx, id: string, direction: "undo" | "red
 
 // ---------------------------------------------------------------------------- engine documents and validation
 
+/**
+ * Why a final cannot render yet: a locked master exists, but the cut changed after it was made, so
+ * the final would come from the source without the mastered sound and checked picture. Null when the
+ * final can render (the cut is locked to its master, or the project was never locked).
+ */
+export function masterGap(p: ProjectState): { error: string; nextStep: string } | null {
+  if (!p.versions.some((v) => v.stage === "locked_master")) return null;
+  if (p.cutLocked && !p.cutsPending) {
+    try {
+      lockedMaster(p);
+      return null;
+    } catch {
+      // Locked, but not to a master that still exists: lock again.
+    }
+  }
+  const nextStep = p.cutsPending
+    ? "Render the pending cut edits with vibe_apply_cut_feedback, then run vibe_lock_cut_and_master again, then render the final."
+    : "Run vibe_lock_cut_and_master again, then render the final.";
+  return {
+    error: `The cut changed after the lock, so this final would use the unmastered source sound. ${nextStep}`,
+    nextStep,
+  };
+}
+
 /** The plan document compose reads. Renders from the locked master when the cut is locked. */
 export function planDoc(p: ProjectState, mix: Mix, opts: { media?: "auto" | "source"; channels?: "mono" | "stereo" } = {}) {
   let master: VersionRecord | null = null;
@@ -741,6 +765,8 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   const layout = layoutPathFor(out);
   const range = rangeArg(opts.range);
   const final = opts.mode === "final";
+  const gap = final ? masterGap(p) : null;
+  if (gap) throw new Error(gap.error);
   if (final && media === "master" && await sha256File(doc.source) !== lockedMaster(p).sha256) {
     throw new Error("Master checksum mismatch. Restore or render the master again.");
   }
@@ -783,6 +809,10 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
       if (required.some((edit) => edit.id === skip.id)) problems.push(`Skipped ${skip.kind} ${skip.id}: ${skip.reason}`);
     }
     if (res.captionTiming?.passed === false) problems.push("Caption timing failed. Align the words with the voice and render again.");
+    const masterChannels = media === "master" ? lockedMaster(p).qa?.audioMetrics?.channels ?? 1 : null;
+    if (masterChannels !== null && opts.channels !== "stereo" && (qa.audioMetrics?.channels ?? 1) > masterChannels) {
+      problems.push("The final is stereo, but the locked master is mono. Render the final again from the master.");
+    }
     qa = withPlanProblems(qa, problems);
     job.log(qa.passed ? "QA passed" : `QA needs a fix: ${(qa.failures ?? []).join("; ") || "see the report"}`);
   }

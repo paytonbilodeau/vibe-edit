@@ -1185,11 +1185,45 @@ export async function checkLipSync(ctx: Ctx, id: string, versionId?: string): Pr
   return runEngine(ctx.paths, "inspect_media", ["lip-sync", targetVideoPath(p, versionId)]);
 }
 
-export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<QAReport> {
+/**
+ * QA on a version: the checks the lock runs (loudness with the microphone and denoiser it was mastered
+ * with, join edges in sound) plus caption and title safe zones when the render left a layout record.
+ * The reply lists what it checked and each check it skipped, with the reason.
+ */
+export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<QAReport & { checked: string[]; skipped: string[] }> {
   const p = await mustGet(ctx, id);
   const media = targetVideoPath(p, versionId);
-  const profile = p.audioMetrics?.profile;
-  return runEngine<QAReport>(ctx.paths, "qa_checks", [media, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"])]);
+  const which = versionId === "source" ? undefined : p.versions.find((v) => v.id === (versionId ?? p.activeVersionId));
+  const metrics = which?.qa?.audioMetrics ?? p.audioMetrics;
+  const profile = metrics?.profile ?? p.audioMetrics?.profile;
+  const checked = ["flash frames", "blank picture and silence", "audio and video drift"];
+  const skipped: string[] = [];
+  const args = [media];
+  if (profile) {
+    args.push("--mic", profile, "--denoiser", metrics?.denoiser ?? p.audioMetrics?.denoiser ?? "bypass", ...qaTarget(p));
+    checked.push("loudness and true peak");
+  } else {
+    args.push("--skip-loudness");
+    skipped.push("loudness: no microphone profile yet. vibe_lock_cut_and_master measures it.");
+  }
+  const layout = media.replace(/\.[^./\\]+$/, "") + ".layout.json";
+  if (existsSync(layout)) {
+    args.push("--layout", layout);
+    checked.push("caption and title safe zones");
+  } else {
+    skipped.push("caption and title safe zones: this file has no layout record. vibe_render_plan in final mode checks them.");
+  }
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", args);
+  if (versionId === "source" || !which) {
+    skipped.push("join edges: the source has no cuts.");
+  } else if (versionId && versionId !== p.activeVersionId) {
+    skipped.push("join edges: they are checked on the active version only.");
+  } else if (p.cutRanges.length) {
+    foldJoinContacts(qa, await joinContacts(ctx, p));
+    checked.push("join edges in sound");
+  }
+  if (skipped.length) qa.notes.push(`Not checked: ${skipped.join(" ")}`);
+  return { ...qa, checked, skipped };
 }
 
 export async function reframePunchIn(

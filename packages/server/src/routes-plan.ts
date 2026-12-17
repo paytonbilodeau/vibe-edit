@@ -75,6 +75,9 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     const p = await project(id);
     const b = S.renderPlanBody.parse(await body(c));
     P.findMix(P.mixesOf(p), b.mixId);
+    // A final after the cut changed since the lock would carry the unmastered sound: say so now.
+    const gap = b.mode === "final" ? P.masterGap(p) : null;
+    if (gap) return c.json(gap, 409);
     return c.json({ job: startJob(id, "render_plan", (j) => P.renderPlan(wf, id, j, b).then(() => undefined)) }, 202);
   });
 
