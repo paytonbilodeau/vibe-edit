@@ -200,9 +200,14 @@ export const selectTakeBody = requestObject({
   takeIndex: z.number().int().min(1),
 });
 
+export const transcriptIssueKind = z.enum(["low_confidence", "possible_ghost", "split_word", "end_punctuation",
+  "comma_before_capital", "word_with_space", "hidden_character", "empty_word"]);
+
 export const transcriptEdit = requestObject({
   /** replace (default), delete, insert, merge or split. An empty replace deletes; a replace with spaces splits. */
-  op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional(),
+  op: z.enum(["replace", "delete", "insert", "merge", "split", "dismiss"]).optional(),
+  kind: transcriptIssueKind.optional(),
+  reason: z.string().trim().min(1).max(500).optional(),
   index: z.number().int().min(0).optional(),
   find: z.string().min(1).optional(),
   replace: z.string().optional(),
@@ -291,6 +296,7 @@ export const inspectSheetBody = requestObject({
   focusSec: z.number().min(0).optional(),
   columns: z.number().int().min(1).max(6).default(3),
   versionId: z.string().optional(),
+  mixId: z.string().min(1).optional(),
   includeBase64: z.boolean().default(false),
 });
 
@@ -299,6 +305,7 @@ export const inspectFrameBody = requestObject({
   crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
   maxWidth: z.number().int().min(160).max(3840).default(1280),
   versionId: z.string().optional(),
+  mixId: z.string().min(1).optional(),
   includeBase64: z.boolean().default(false),
 });
 
@@ -307,6 +314,7 @@ export const inspectSoundPictureBody = requestObject({
   windowSec: z.number().min(0.4).max(10).default(2.0),
   count: z.number().int().min(2).max(12).default(6),
   versionId: z.string().optional(),
+  mixId: z.string().min(1).optional(),
 });
 
 export const punchInBody = requestObject({

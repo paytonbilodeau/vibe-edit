@@ -74,16 +74,19 @@ describe("dialogue and story routes", () => {
       await send("POST", `/api/projects/${projectId}/cuts/review`, {}));
     assert.ok(review.items.some((i) => i.kind === "long_pause_kept"), JSON.stringify(review));
 
-    const preview = await json<{ pausesShortened: number; applied: boolean; cutRanges: CutRange[] }>(
+    const preview = await json<{ pausesShortened: number; applied: boolean; cutRanges: CutRange[]; changed: Array<{ now: string }> }>(
       await send("POST", `/api/projects/${projectId}/cuts/tighten`, { startSec: 3, endSec: 6, apply: false }));
     assert.equal(preview.applied, false);
     assert.ok(preview.pausesShortened >= 1);
+    assert.ok(preview.changed.length >= 1 && preview.changed.every((x) => x.now === "cut"), "the preview lists what would change");
     const untouched = preview.cutRanges.filter((r) => r.kept && r.srcStart < 2.6);
     assert.equal(untouched[0].srcStart, 0.45, "ranges outside the window stay put");
 
-    const fit = await json<{ drops: Array<{ text: string }>; applied: boolean; project: ProjectState; predictedSec: number }>(
+    const fit = await json<{ drops: Array<{ text: string }>; applied: boolean; project: ProjectState; predictedSec: number; review: unknown[]; nextStep: string }>(
       await send("POST", `/api/projects/${projectId}/story/fit`, { targetSec: 6.5, keepFirst: 1, keepLast: 1, apply: true }));
     assert.equal(fit.applied, true);
+    assert.ok(Array.isArray(fit.review));
+    assert.match(fit.nextStep, /vibe_apply_cut_feedback/);
     assert.match(fit.drops[0].text, /Basically/);
     assert.equal(fit.project.cutsPending, true);
     assert.ok(fit.project.cutRanges.some((r) => r.reason === "trim"));

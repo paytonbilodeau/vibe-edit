@@ -5,6 +5,7 @@ import type { RouteModule } from "./extensions.js";
 import { safeJoinReal, serveFile } from "./media.js";
 import * as S from "./schemas-plan.js";
 import * as P from "./wf-plan.js";
+import { faceFramingWarning } from "./wf-setup.js";
 
 /** Edit plan: one timeline of reviewable edits per mix, rendered in one pass. */
 export const register: RouteModule = (app, { ctx, wf, project, body, startJob }) => {
@@ -74,6 +75,9 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     const p = await project(id);
     const b = S.renderPlanBody.parse(await body(c));
     P.findMix(P.mixesOf(p), b.mixId);
+    // A final after the cut changed since the lock would carry the unmastered sound: say so now.
+    const gap = b.mode === "final" ? P.masterGap(p) : null;
+    if (gap) return c.json(gap, 409);
     return c.json({ job: startJob(id, "render_plan", (j) => P.renderPlan(wf, id, j, b).then(() => undefined)) }, 202);
   });
 
@@ -102,9 +106,16 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     const id = c.req.param("id");
     await project(id);
     const b = S.mixCreateBody.parse(await body(c));
-    const { result: mix } = await P.mutatePlan(wf, id, (mixes, p) => P.createMix(p, mixes, b));
+    let crops = false;
+    const { result: mix } = await P.mutatePlan(wf, id, (mixes, p) => {
+      const from = P.findMix(mixes, b.fromMixId);
+      const made = P.createMix(p, mixes, b);
+      crops = made.reframe === "face" && P.aspectOf(made.width, made.height) !== P.aspectOf(from.width, from.height);
+      return made;
+    });
     await ctx.store.logDecision(id, `Mix ${mix.id} created (${mix.width}x${mix.height}, ${mix.plan.edits.length} edits)`);
-    return c.json({ mix }, 201);
+    const warning = crops ? await faceFramingWarning(ctx.paths) : null;
+    return c.json(warning ? { mix, warnings: [warning] } : { mix }, 201);
   });
 
   app.patch(`${base}/mixes/:mixId`, async (c) => {

@@ -20,6 +20,45 @@ function group(name: string): string {
   return "Picture";
 }
 
+/** Up to three tool names close to a mistyped one: a small edit distance or the same words in another order. */
+export function closestTools(name: string, names: readonly string[], max = 3): string[] {
+  const distance = (a: string, b: string) => {
+    const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = row[0];
+      row[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const tmp = row[j];
+        row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = tmp;
+      }
+    }
+    return row[b.length];
+  };
+  const bare = (n: string) => n.toLowerCase().replace(/^vibe_/, "");
+  const words = (n: string) => new Set(bare(n).split(/[_\s-]+/).filter(Boolean));
+  const want = bare(name);
+  const mine = words(name);
+  const limit = Math.max(2, Math.floor(want.length / 4));
+  return names
+    .map((n) => {
+      const theirs = words(n);
+      const shared = [...mine].filter((w) => theirs.has(w)).length;
+      const sameWords = shared === mine.size && shared === theirs.size;
+      return { n, d: sameWords ? 0 : distance(want, bare(n)), shared };
+    })
+    .filter((x) => x.n !== name && (x.d <= limit || (x.shared > 0 && x.shared >= Math.min(2, mine.size))))
+    .sort((a, b) => a.d - b.d || b.shared - a.shared || a.n.localeCompare(b.n))
+    .slice(0, max)
+    .map((x) => x.n);
+}
+
+/** The error for a tool name that does not exist, with the closest names. */
+export function unknownTool(name: unknown, names: readonly string[]): string {
+  const near = typeof name === "string" ? closestTools(name, names) : [];
+  return `Unknown tool ${String(name)}.${near.length ? ` Did you mean ${near.join(", ")}?` : ""} Use vibe_list_tools to see every name.`;
+}
+
 function describe(tool: ToolDef) {
   const inputSchema = z.toJSONSchema(z.strictObject(tool.inputSchema), { target: "draft-7", io: "input" });
   return { name: tool.name, title: tool.annotations.title, description: tool.description, annotations: tool.annotations,
@@ -59,7 +98,7 @@ export function catalog(tools: ToolDef[]): ToolDef[] {
   }];
   function lookup(name: unknown) {
     const tool = checked.find(t => t.name === name);
-    if (!tool) throw new Error(`Unknown tool ${name}. Use vibe_list_tools to choose a name.`);
+    if (!tool) throw new Error(unknownTool(name, checked.map(t => t.name)));
     return tool;
   }
   // Validate at the handler boundary so direct, CLI and nested calls use identical defaults.

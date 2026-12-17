@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, promises as fs } from "node:fs";
+import { existsSync, promises as fs, readdirSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ToolCategory } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
+import { Library } from "./library.js";
 import type { LauncherResult } from "./launcher.js";
 import type { Paths } from "./paths.js";
 import { managedPython } from "./python-env.js";
@@ -12,6 +14,7 @@ import {
   type ClientEnv, type ClientStatus, type ConnectManyResult, type LauncherStatus, type SkillsInstallResult,
 } from "./setup-clients.js";
 import { checkCancelled, SetupCancelled, skillNames, type SkillSet } from "./skills-install.js";
+import { ProjectStore } from "./store.js";
 import { pinMediaTools, readToolchain, toolchainPath } from "./toolchain.js";
 import * as W from "./workflows.js";
 
@@ -56,6 +59,9 @@ export interface SetupSummary {
   speechReady?: boolean;
   speechModel?: string;
   captionsReady?: boolean;
+  /** False when OpenCV is missing: 9:16 crops and punch-ins then use a fixed center crop. */
+  faceFramingReady?: boolean;
+  faceFraming?: { id: string; message: string; command: string } | null;
   nextFix?: { id: string; message: string; command?: string; url?: string } | null;
   setupCommand?: string;
   ok?: number;
@@ -80,6 +86,8 @@ export interface SetupReport {
   /** One command that fixes every broken AI client entry, when any needs it. */
   repair: string | null;
   toolchain?: Record<string, unknown>;
+  /** Set when this check saved the verified FFmpeg in toolchain.json. */
+  pinned?: { ok: boolean; ffmpeg?: string; ffprobe?: string; path?: string; message?: string } | null;
   setupPrompt: string;
   python: string;
   /** The engine Python did not start and the report ran on another one. */
@@ -135,6 +143,8 @@ export async function setupReport(paths: Paths): Promise<SetupReport> {
   };
   const run = async (p: Paths) => {
     const r = await runEngine<EngineReport>(p, "setup_tools", ["check"]);
+    // The check may have saved the verified FFmpeg; use it in this process too.
+    if (r.pinned?.ok) pinMediaTools(process.env);
     return { ...r, categories: r.groups, ...extra, python: p.python };
   };
   try {
@@ -168,6 +178,25 @@ export async function setupReport(paths: Paths): Promise<SetupReport> {
 
 export async function checkTool(paths: Paths, toolId: string): Promise<SetupToolRow> {
   return runEngine<SetupToolRow>(enginePaths(paths).paths, "setup_tools", ["check", "--tool", toolId]);
+}
+
+export const FACE_FRAMING_WARNING =
+  "Face framing is center only: face detection (OpenCV) is not installed, so this mix and its punch-ins use a fixed center crop. Install it with: vibe-edit setup opencv --confirm";
+
+const faceCheck = new Map<string, { at: number; ok: boolean }>();
+
+/** The warning for a mix that should follow the face when face detection is missing, or null. Checked once a minute at most. */
+export async function faceFramingWarning(paths: Paths, check: typeof checkTool = checkTool, now = Date.now()): Promise<string | null> {
+  const seen = faceCheck.get(paths.home);
+  if (seen && now - seen.at < 60_000) return seen.ok ? null : FACE_FRAMING_WARNING;
+  let ok: boolean;
+  try {
+    ok = (await check(paths, "opencv")).status === "ok";
+  } catch {
+    return null;
+  }
+  faceCheck.set(paths.home, { at: now, ok });
+  return ok ? null : FACE_FRAMING_WARNING;
 }
 
 export interface InstallResult {
@@ -283,6 +312,9 @@ export async function fullSetupPlan(paths: Paths, opts: FullSetupOptions = {}): 
 
 export interface SampleCheck {
   ok: boolean;
+  /** The sample project in the library, so vibe_list_projects and the Studio show it. */
+  projectId?: string;
+  versionId?: string;
   outputPath?: string;
   transcriber?: string;
   inputSec?: number;
@@ -291,23 +323,149 @@ export interface SampleCheck {
   message: string;
 }
 
-/** Dry run on the bundled sample: a real first cut into <home>/samples/setup-check. Proves FFmpeg, Python and speech. */
-export async function sampleCheck(paths: Paths, onLine?: (line: string, p?: { pct: number; label: string }) => void, signal?: AbortSignal): Promise<SampleCheck> {
+export const SAMPLE_PROJECT_NAME = "Setup check";
+
+/** Where the speech model the first cut downloads is cached, and roughly how big it is. */
+export interface SpeechModelCache {
+  repo: string;
+  dir: string;
+  approxMb: number;
+  complete: boolean;
+}
+
+/**
+ * The speech model the first cut will download, or null when no download is expected (sound-only runs).
+ * Mirrors the engine: MLX Whisper large-v3-turbo on Apple Silicon, faster-whisper small elsewhere, and the
+ * Hugging Face cache rules (HF_HUB_CACHE, HF_HOME, XDG_CACHE_HOME, then ~/.cache/huggingface).
+ */
+export function speechModelCache(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch, home: string = os.homedir()): SpeechModelCache | null {
+  if (["none", "acoustic", "off"].includes((env.VIBE_EDIT_TRANSCRIBER ?? "auto").toLowerCase())) return null;
+  const mlx = platform === "darwin" && arch === "arm64";
+  const named = env.VIBE_WHISPER_MODEL;
+  let repo: string;
+  let approxMb = 0;
+  if (named?.includes("/")) repo = named;
+  else if (mlx && !named) [repo, approxMb] = ["mlx-community/whisper-large-v3-turbo", 1600];
+  else if (named) repo = `Systran/faster-whisper-${named}`;
+  else [repo, approxMb] = ["Systran/faster-whisper-small", 480];
+  const hub = env.HF_HUB_CACHE
+    ?? path.join(env.HF_HOME ?? path.join(env.XDG_CACHE_HOME ?? path.join(home, ".cache"), "huggingface"), "hub");
+  const dir = path.join(hub, `models--${repo.replace(/\//g, "--")}`);
+  const blobs = path.join(dir, "blobs");
+  const partial = existsSync(blobs) && readdirSync(blobs).some((f) => f.endsWith(".incomplete"));
+  const snaps = path.join(dir, "snapshots");
+  const complete = !partial && existsSync(snaps) && readdirSync(snaps).some((d) => {
+    try {
+      return readdirSync(path.join(snaps, d)).length > 0;
+    } catch {
+      return false;
+    }
+  });
+  return { repo, dir, approxMb, complete };
+}
+
+/** Bytes downloaded so far into a model cache folder. */
+export function downloadedBytes(dir: string): number {
+  const blobs = path.join(dir, "blobs");
+  if (!existsSync(blobs)) return 0;
+  let total = 0;
+  for (const f of readdirSync(blobs)) {
+    try {
+      total += statSync(path.join(blobs, f)).size;
+    } catch {
+      /* a file finished and moved between list and stat */
+    }
+  }
+  return total;
+}
+
+/** Report download progress every intervalMs while the size grows. Returns the stop function. */
+export function watchDownload(model: SpeechModelCache, onProgress: (label: string, fraction: number | null) => void, intervalMs = 2000): () => void {
+  let last = -1;
+  const tick = () => {
+    const bytes = downloadedBytes(model.dir);
+    if (bytes === last || bytes === 0) return;
+    last = bytes;
+    const mb = Math.round(bytes / 1e6);
+    onProgress(
+      model.approxMb
+        ? `Downloading the speech model: ${mb} of about ${model.approxMb} MB`
+        : `Downloading the speech model: ${mb} MB so far`,
+      model.approxMb ? Math.min(1, mb / model.approxMb) : null,
+    );
+  };
+  const timer = setInterval(tick, intervalMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
+function sizeText(mb: number): string {
+  return mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`;
+}
+
+/**
+ * Dry run on the bundled sample: a real first cut, saved as the "Setup check" project with a version, so the
+ * library, the Studio and every AI app see it. Proves FFmpeg, Python and speech. Running setup again adds a new
+ * version to the same project instead of a second project.
+ */
+export async function sampleCheck(paths: Paths, onLine?: (line: string, p?: { pct: number; label: string }) => void, signal?: AbortSignal,
+  opts: { store?: ProjectStore } = {}): Promise<SampleCheck> {
   const src = path.join(paths.repoRoot, "assets", "field-notes.mp4");
   if (!existsSync(src)) return { ok: false, message: `The sample video is missing (${src}). Reinstall Vibe Edit.` };
-  const out = path.join(paths.home, "samples", "setup-check");
-  await fs.mkdir(out, { recursive: true });
+  const dir = path.join(paths.home, "samples", "setup-check");
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, "field-notes.mp4");
+  await fs.copyFile(src, file, fs.constants.COPYFILE_EXCL).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "EEXIST") throw e;
+  });
+  const ctx: W.Ctx = { paths, store: opts.store ?? new ProjectStore(paths), library: new Library(paths) };
+  let pct = 0;
+  let transcriber: string | undefined;
+  let stopWatch = () => undefined as void;
+  const model = speechModelCache();
+  if (model && !model.complete) {
+    const size = model.approxMb ? ` (about ${sizeText(model.approxMb)})` : "";
+    onLine?.(`Speech model: the first cut downloads it once${size}. On a slow connection this can take 10 minutes or more.`);
+    stopWatch = watchDownload(model, (label) => onLine?.(label, { pct, label }));
+  }
+  const job: JobContext = {
+    signal: signal ?? new AbortController().signal,
+    job: { id: "setup-sample", status: "running", logs: [] } as unknown as JobContext["job"],
+    log: (line) => {
+      const m = /^Transcriber: ([\w-]+)/.exec(line);
+      if (m) transcriber = m[1];
+      onLine?.(line);
+    },
+    progress: (p, label) => {
+      pct = p;
+      onLine?.(label ?? "", { pct: p, label: label ?? "" });
+    },
+  };
   try {
-    const res = await runEngine<{ outputPath: string; outputDurationSec: number; source?: { durationSec?: number }; transcriber?: string; cutRanges?: Array<{ kept: boolean }> }>(
-      paths, "cut_engine", ["cut", src, "--level", "balanced", "--out", out], onLine, {}, signal);
-    const cuts = res.cutRanges?.filter((r) => !r.kept).length ?? 0;
-    const speech = Boolean(res.transcriber && res.transcriber !== "acoustic");
+    // Reuse the Setup check project only while nothing in it is waiting: an unrendered edit or a locked
+    // cut belongs to the user, so a rerun makes a fresh Setup check project instead of overwriting it.
+    const existing = (await ctx.store.list()).find((p) => p.name === SAMPLE_PROJECT_NAME
+      && path.resolve(p.sourceVideoPath) === file && !p.cutsPending && !p.cutLocked);
+    const created = existing ?? (await ctx.store.create({
+      name: SAMPLE_PROJECT_NAME, sourceVideoPath: file, config: { cutLevel: "balanced", micProfile: "off", colorGrade: "off" },
+    }));
+    await W.firstCut(ctx, created.id, job);
+    const p = await ctx.store.get(created.id);
+    const version = p?.versions.find((v) => v.id === p.activeVersionId);
+    if (!p || !version) throw new Error("the first cut finished without a version");
+    const cuts = p.cutRanges.filter((r) => !r.kept).length;
+    const speech = Boolean(transcriber && transcriber !== "acoustic");
     return {
-      ok: true, outputPath: res.outputPath, transcriber: res.transcriber, inputSec: res.source?.durationSec, outputSec: res.outputDurationSec, cuts,
-      message: `Sample cut ready: ${res.outputPath} (${res.outputDurationSec.toFixed(1)} s, ${cuts} cut${cuts === 1 ? "" : "s"}, transcriber ${res.transcriber ?? "unknown"}).${speech ? "" : " No speech model ran, so this cut used sound only."}`,
+      ok: true, projectId: p.id, versionId: version.id, outputPath: version.videoPath, transcriber,
+      inputSec: p.sourceDurationSec, outputSec: version.durationSec, cuts,
+      message: `Sample project "${SAMPLE_PROJECT_NAME}" (${p.id}) has a first cut: ${version.id}, ${version.durationSec.toFixed(1)} s, ${cuts} cut${cuts === 1 ? "" : "s"}, transcriber ${transcriber ?? "unknown"}.${speech ? "" : " No speech model ran, so this cut used sound only."} Open it in the Studio or with vibe_get_project.`,
     };
   } catch (err) {
+    if (signal?.aborted) throw err;
     return { ok: false, message: `The sample cut failed: ${((err as Error).message.split("\n").pop() ?? "").slice(0, 300)}. Run vibe-edit doctor for the fix.` };
+  } finally {
+    stopWatch();
   }
 }
 

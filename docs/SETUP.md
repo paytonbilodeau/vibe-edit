@@ -17,8 +17,8 @@ Vibe Edit checks, installs and connects everything an AI needs to edit video on 
    vibe-edit setup            # shows the plan and asks before it changes anything
    vibe-edit setup --confirm  # the same without the question
    ```
-   It installs the free core set (an FFmpeg that can draw captions and titles, a managed Python 3.12 or 3.11, and the speech model for this computer), connects every AI app it finds, installs the core skills, and runs a first cut on the sample video. Installs show one progress number.
-3. **Dry run.** The last step of setup is that first cut on the sample. It proves FFmpeg, Python and speech work together.
+   It installs the free core set (an FFmpeg that can draw captions and titles, a managed Python 3.12 or 3.11, the speech model for this computer and OpenCV for face framing), connects every AI app it finds, installs the core skills, and runs a first cut on a sample project. Installs show one progress number.
+3. **Dry run.** The last step of setup makes a project named **Setup check** from the bundled sample and runs a real first cut on it. It proves FFmpeg, Python and speech work together, and the project shows up in the Studio and in `vibe_list_projects`. The first cut downloads the speech model once (about 1.6 GB on Apple Silicon, about 0.5 GB elsewhere); setup shows the megabytes as they arrive, and on a slow connection this can take 10 minutes or more. Run the sample again any time with `vibe-edit sample`.
 4. **First real job.** Ask your AI to edit one of your recordings.
 
 `vibe-edit setup-prompt` prints these steps as a prompt for any AI that has a terminal.
@@ -30,6 +30,8 @@ vibe-edit setup recommended       # dry run of the core set only
 vibe-edit setup-mcp               # connect every AI app found here, and print a generic MCP entry
 vibe-edit setup-mcp --repair      # fix AI app entries that stopped starting (for example after a Node update)
 vibe-edit install-skills          # core skills into every AI app found here; add `all` for every skill
+vibe-edit sample                  # make the Setup check project and run a real first cut on it
+vibe-edit <command> --help        # the usage and every option of one command (-h works too)
 ```
 
 ### Ready means ready
@@ -40,6 +42,8 @@ vibe-edit install-skills          # core skills into every AI app found here; ad
 - **FFmpeg can draw captions and titles.** It needs the `ass`, `subtitles` and `drawtext` filters. Plain Homebrew `ffmpeg` has none of them; `ffmpeg-full` does. When a capable FFmpeg is already on the computer, setup pins that one instead of installing another.
 
 When something is missing the doctor prints one line with the problem and one `Fix:` line with the command.
+
+The doctor also says when **face framing is center only**. Without OpenCV, 9:16 crops and punch-ins that follow the face use a fixed center crop instead. Editing still works, so this does not block **Ready to edit**; the line names the fix (`vibe-edit setup opencv --confirm`). Setup installs OpenCV with the core set.
 
 ## Install safety
 
@@ -76,11 +80,11 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 | `python-env` | A private Python for the engine, so speech and vision packages install without admin rights. | `python3 -m venv` (see below) |
 | `hw-encoders` | Faster H.264 and HEVC encodes. | detected, not installed |
 
-The recommended core set is `ffmpeg`, `node`, `python-env` and the speech model for this computer (`mlx-whisper` on Apple Silicon Macs, `faster-whisper` elsewhere). `setup recommended` installs whatever of those is missing; `setup` does that and the rest of the five-minute path.
+The recommended core set is `ffmpeg`, `node`, `python-env`, the speech model for this computer (`mlx-whisper` on Apple Silicon Macs, `faster-whisper` elsewhere) and `opencv` for face framing. `setup recommended` installs whatever of those is missing; `setup` does that and the rest of the five-minute path.
 
 ### One FFmpeg for everything
 
-After an FFmpeg install, or when setup finds a capable FFmpeg elsewhere on the computer, it records that binary and its ffprobe in `<app data>/toolchain.json` (the app data folder is listed under the managed Python environment below). The CLI, Studio, the MCP server and the desktop app read this file when they start, so the doctor, the app and every job use the same FFmpeg even when an app was opened from the Dock with a shorter PATH. `VIBE_FFMPEG` and `VIBE_FFPROBE` still win when you set them. To pin a build yourself:
+Whenever setup or the doctor verifies an FFmpeg that can draw captions and titles and none is saved yet, it records that binary and its ffprobe in `<app data>/toolchain.json` (the app data folder is listed under the managed Python environment below). The CLI, Studio, the MCP server and the desktop app read this file when they start, so the doctor, the app and every job use the same FFmpeg even when an app was opened from the Dock with a shorter PATH, or when the launcher puts Node's folder (which may hold a plainer FFmpeg) first on PATH. `VIBE_FFMPEG` and `VIBE_FFPROBE` still win when you set them. To pin a build yourself:
 
 ```bash
 python3 -m engine.setup_tools pin-ffmpeg /path/to/ffmpeg   # refuses a build without the caption filters
@@ -202,6 +206,8 @@ The Vibe Edit home is `~/Library/Application Support/Vibe Edit` on macOS, `%LOCA
 The launcher looks for Node.js 22.6 or newer each time it starts: `VIBE_EDIT_NODE` if set, then the stable Homebrew links (`/opt/homebrew/bin/node`, `/usr/local/bin/node`), then `node` on PATH, then Volta, asdf, mise, fnm and nvm, then `/usr/bin/node`. A version that is too old is skipped. An entry that named a versioned folder such as a Homebrew Cellar path broke as soon as Node was upgraded; the launcher does not. `vibe-edit launcher` writes or refreshes it, and the installer and setup do that for you.
 
 Any MCP client that is not listed below takes the same generic entry. `setup-mcp` prints it with the real path.
+
+**Two copies on one computer.** With the desktop app and a terminal install side by side, the launcher runs whichever copy last ran setup or repair. When it runs another working copy of the same version or newer, the doctor marks the AI apps `ok` and adds an `Info:` line that names the copy. An older copy is marked `!!`; `vibe-edit setup-mcp --repair` points the launcher at the copy you run it from. After any update, quit and reopen your AI apps so they load the new tools.
 
 ### Repair
 

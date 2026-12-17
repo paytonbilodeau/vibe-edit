@@ -18,11 +18,14 @@ A final render with captions fails QA while the transcript check still lists a p
 ## 2. Burn captions on a mix (recommended)
 
 1. For a short, create the vertical mix first: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. `all` is the safe zone for one file posted to every vertical app; `shorts`, `tiktok` and `reels` are single-app zones.
-2. Add a captions edit over the whole cut: `vibe_edit_add { projectId, mixId, edits }` with `kind: "captions"`, `srcStart: 0` and the end of the source as `srcEnd`. The defaults are right for most videos:
+2. Add a captions edit over the whole cut: `vibe_edit_add { projectId, mixId, edits }` with `kind: "captions"`, `srcStart: 0` and no `srcEnd`, so it runs to the last word. The defaults are right for most videos:
    - Vertical: one line of 1 to 4 words, about 18 characters at most, bold, centered in the safe zone.
    - Landscape: up to two lines at the bottom.
    - Every word starts on its spoken sound (`snapOnsets` is on). Leave `offsetSec` at 0.
    - No word is left alone on a line. Word-by-word highlight is off; leave it off unless the user asks for it.
+   - Placement on a talking head: look at a frame of the mix first. Keep captions off the face, mouth, throat, mic, hands and any logo. `position: "middle"` with `offsetY: 0.15` centers them at about 65% of the height, the clear band below the chin on most vertical crops; nudge `offsetY` to clear what is there. The engine keeps them inside the safe zone.
+   - Size on 9:16: `size` is in pixels of a 1080-wide frame (default 54); about 70 to 76 reads better on a phone.
+   - `firstCueAtZero: true` shows the first caption from frame 0 instead of waiting for the first word's sound.
 3. Keep the edit: `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }`.
 4. `vibe_render_plan { projectId, mixId, mode: "preview" }` to look, then `mode: "final"`.
 

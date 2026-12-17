@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
+import { createApp, createContext, type AppContext } from "../app.js";
+import { resolvePaths } from "../paths.js";
+import { masterGap } from "../wf-plan.js";
+
+process.env.VIBE_EDIT_TRANSCRIBER = "none";
+
+const r = (id: string, s: number, e: number, kept: boolean, extra: Partial<CutRange> = {}): CutRange => ({
+  id, srcStart: s, srcEnd: e, recStart: 0, duration: e - s, kept, reason: kept ? "speech" : "silence", ...extra,
+});
+
+// Three spoken "words" as tones. The second one's sound fades out until 3.25 s, well past its label
+// (2.95 s) and past the middle of the label gap (3.175 s): the cut must wait for the quiet.
+const WORDS: WordTiming[] = [
+  { word: "Hello", start: 0.5, end: 1.5 },
+  { word: "there", start: 2.0, end: 2.95 },
+  { word: "friend.", start: 3.4, end: 4.4 },
+];
+
+describe("cut edges measured in the sound", () => {
+  let tmp: string;
+  let ctx: AppContext;
+  let app: ReturnType<typeof createApp>;
+  let clip: string;
+  const send = (method: string, p: string, body?: unknown) =>
+    app.request(p, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const make = async (name: string, ranges: CutRange[], extra: Partial<ProjectState> = {}) => {
+    const { project } = await (await send("POST", "/api/projects", { name, sourceVideoPath: clip })).json() as { project: ProjectState };
+    await ctx.store.update(project.id, (p) => {
+      p.words = WORDS;
+      p.cutRanges = ranges;
+      Object.assign(p, extra);
+    });
+    return project.id;
+  };
+
+  before(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-cut-edges-"));
+    const paths = resolvePaths({ home: path.join(tmp, ".vibe-edit"), userHome: path.join(tmp, "home") });
+    mkdirSync(paths.userHome, { recursive: true });
+    ctx = createContext(paths, 0);
+    app = createApp(ctx);
+    clip = path.join(tmp, "talk.mp4");
+    const tone = "0.3*sin(2*PI*220*t)";
+    const expr = `${tone}*(between(t,0.5,1.5)+between(t,2.0,3.0)+between(t,3.4,4.4))+${tone}*between(t,3.0,3.25)*(1-(t-3.0)/0.25)`;
+    const res = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=5",
+      "-f", "lavfi", "-i", `aevalsrc='${expr}':s=48000:d=5`,
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest", clip.replace(/\.mp4$/, ".mov")]);
+    clip = clip.replace(/\.mp4$/, ".mov");
+    assert.equal(res.status, 0, res.stderr?.toString());
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  test("a word cut ends on the quiet frame after the word's sound, not at the label, and says so", async () => {
+    const id = await make("Edges", [r("a", 0, 5, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "there" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as {
+      span: { srcStart: number; srcEnd: number; startFrame: number; endFrame: number; text: string };
+      message: string; changed: Array<{ srcStart: number; srcEnd: number; now: string }>;
+      durationSec: { before: number; after: number }; review: unknown[]; nextStep: string;
+    };
+    // The fade is still audible at the label gap's middle (3.175 s); the first quiet frame is later.
+    assert.ok(body.span.srcEnd >= 3.2 && body.span.srcEnd < 3.4, `end ${body.span.srcEnd}`);
+    assert.ok(body.span.srcStart > 1.5 && body.span.srcStart < 2.0, `start ${body.span.srcStart}`);
+    assert.equal(body.span.endFrame, Math.round(body.span.srcEnd * 30));
+    assert.match(body.message, /^Cut "there" from /);
+    assert.match(body.message, /Both edges sit on the quietest frame between the words/);
+    assert.deepEqual(body.changed.map((c) => c.now), ["cut"]);
+    assert.equal(body.durationSec.before, 5);
+    assert.ok(body.durationSec.after < 5);
+    assert.deepEqual(body.review, []);
+    assert.match(body.nextStep, /vibe_apply_cut_feedback/);
+  });
+
+  test("a span edge in the fading sound moves to the quiet, and one already quiet stays", async () => {
+    const id = await make("Span", [r("a", 0, 5, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/span`, { srcStart: 1.8, srcEnd: 3.15, kept: false, snap: "words" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as { span: { srcStart: number; srcEnd: number } };
+    assert.equal(body.span.srcStart, 1.8);
+    assert.ok(body.span.srcEnd >= 3.2 && body.span.srcEnd < 3.4, `end ${body.span.srcEnd}`);
+  });
+
+  test("a cut after the lock says to lock again, and a one-frame span is cut", async () => {
+    const id = await make("Lock", [r("a", 0, 5, true)]);
+    await ctx.store.update(id, (p) => {
+      p.versions = [...p.versions, { id: "v9", stage: "locked_master", createdAt: new Date().toISOString() } as unknown as ProjectState["versions"][number]];
+    });
+    const res = await send("POST", `/api/projects/${id}/cuts/span`, { srcStart: 3.967, srcEnd: 4.0, kept: false });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as { span: { startFrame: number; endFrame: number }; nextStep: string };
+    assert.deepEqual([body.span.startFrame, body.span.endFrame], [119, 120]);
+    assert.match(body.nextStep, /vibe_lock_cut_and_master again/);
+  });
+
+  test("a final after the cut changed since the lock is refused with the step that fixes it", async () => {
+    const id = await make("Final", [r("a", 0, 5, true)]);
+    assert.equal(masterGap((await ctx.store.get(id))!), null, "never locked: the final renders from the source");
+    await ctx.store.update(id, (p) => {
+      p.versions = [...p.versions, { id: "v9", stage: "locked_master", createdAt: new Date().toISOString() } as unknown as ProjectState["versions"][number]];
+      p.cutsPending = true;
+    });
+    const res = await send("POST", `/api/projects/${id}/plan/render`, { mode: "final" });
+    assert.equal(res.status, 409);
+    const body = await res.json() as { error: string; nextStep: string };
+    assert.match(body.error, /unmastered source/);
+    assert.match(body.nextStep, /vibe_apply_cut_feedback.*vibe_lock_cut_and_master again/);
+    await ctx.store.update(id, (p) => {
+      p.cutsPending = false;
+    });
+    assert.match(masterGap((await ctx.store.get(id))!)!.nextStep, /^Run vibe_lock_cut_and_master again/);
+  });
+
+  test("QA on a version checks join edges like the lock and names each check it skipped", async () => {
+    // A cut that ends inside "there" (2.5 s) and joins to "friend.".
+    const id = await make("Qa", [r("a", 0, 2.5, true), r("b", 2.5, 3.4, false), r("c", 3.4, 5, true)]);
+    await ctx.store.update(id, (p) => {
+      p.versions = [...p.versions, { id: "v1", stage: "cut", videoPath: clip, createdAt: new Date().toISOString() } as unknown as ProjectState["versions"][number]];
+      p.activeVersionId = "v1";
+    });
+    const res = await send("POST", `/api/projects/${id}/qa`, {});
+    assert.equal(res.status, 200, await res.clone().text());
+    const { qa } = await res.json() as { qa: { passed: boolean; failures?: string[]; checked: string[]; skipped: string[] } };
+    assert.ok(qa.checked.includes("join edges in sound"), JSON.stringify(qa.checked));
+    assert.equal(qa.passed, false);
+    assert.match((qa.failures ?? []).join(" "), /inside sound/);
+    assert.ok(qa.skipped.some((x) => /^loudness/.test(x)), JSON.stringify(qa.skipped));
+    assert.ok(qa.skipped.some((x) => /safe zones/.test(x)), JSON.stringify(qa.skipped));
+    const source = await (await send("POST", `/api/projects/${id}/qa`, { versionId: "source" })).json() as { qa: { skipped: string[] } };
+    assert.ok(source.qa.skipped.some((x) => /^join edges/.test(x)));
+  });
+
+  test("rejecting a take group keeps every take in the cut", async () => {
+    const id = await make("Takes", [
+      r("a", 0, 1.75, true, { takeGroupId: "tg1", takeIndex: 1, proposed: true, proposal: "Two takes" }),
+      r("b", 1.75, 3.3, false, { takeGroupId: "tg1", takeIndex: 2, reason: "retake" }),
+      r("c", 3.3, 5, true),
+    ], {
+      takeGroups: [{ id: "tg1", selectedIndex: 1, selectedTake: 1, takes: [
+        { takeIndex: 1, start: 0.5, end: 1.5, score: 1, selected: true },
+        { takeIndex: 2, start: 2.0, end: 2.95, score: 0.5, selected: false },
+      ] }] as ProjectState["takeGroups"],
+    });
+    const res = await send("POST", `/api/projects/${id}/takes/tg1/reject`, {});
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as { restored: number; changed: Array<{ now: string }>; project?: unknown };
+    assert.equal(body.restored, 1);
+    assert.deepEqual(body.changed.map((c) => c.now), ["kept"]);
+    assert.equal(body.project, undefined);
+    const now = (await ctx.store.get(id))!;
+    assert.ok(now.cutRanges.every((x) => x.kept));
+    assert.equal(now.takeGroups?.[0].rejected, true);
+    assert.equal(now.cutsPending, true);
+    const again = await send("POST", `/api/projects/${id}/takes/tg1/reject`, {});
+    assert.equal(again.status, 400);
+    assert.equal((await send("POST", `/api/projects/${id}/takes/nope/reject`, {})).status, 404);
+  });
+});

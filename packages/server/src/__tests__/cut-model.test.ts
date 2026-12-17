@@ -192,8 +192,12 @@ describe("routes", () => {
     const { job } = await (await send("POST", `/api/projects/${id}/apply-cut-feedback`, {})).json() as { job: { id: string } };
     const done = await ctx.jobs.wait(job.id);
     assert.equal(done.status, "succeeded", done.error);
-    const kept = (await ctx.store.get(id))!.cutRanges.filter(x => x.kept);
+    const after = (await ctx.store.get(id))!;
+    const kept = after.cutRanges.filter(x => x.kept);
     assert.deepEqual(spans(kept).slice(1, -1), [[1, 1.033333, true], [2.033333, 2.066667, true]]);
+    // The re-cut measures its joins again instead of keeping the first cut's numbers.
+    const metrics = after.joinMetrics as { joins?: number; measuredAfter?: string } | undefined;
+    assert.deepEqual([metrics?.joins, metrics?.measuredAfter], [3, "recut"]);
   });
 
   test("keeping an unchanged word preserves the lock and decision log", async () => {
@@ -266,6 +270,12 @@ describe("routes", () => {
     const s = (await snapped.json()) as { project: ProjectState };
     const gap = s.project.cutRanges.find((x) => !x.kept && x.srcStart > 1)!;
     assert.ok(gap.srcStart > WORDS[2].end && gap.srcEnd < WORDS[5].start, JSON.stringify(gap));
+
+    // One frame inside one gap is a deliberate selection: it is cut where it was asked, never collapsed.
+    const frame = await send("POST", `/api/projects/${project.id}/cuts/span`, { srcStart: 3.233333, srcEnd: 3.266667, kept: false, snap: "words" });
+    assert.equal(frame.status, 200, await frame.clone().text());
+    const f = (await frame.json()) as { span: { srcStart: number; srcEnd: number } };
+    assert.deepEqual([f.span.srcStart, f.span.srcEnd], [3.233333, 3.266667]);
   });
 });
 

@@ -49,10 +49,7 @@ _ORDINALS = {"first", "firstly", "second", "secondly", "third", "thirdly", "four
 _NUMBER_WORDS = {"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
                  "twenty", "thirty", "fifty", "hundred", "thousand", "million", "billion", "percent", "half",
                  "double", "twice", "times"}
-_IMPERATIVES = {"use", "try", "open", "click", "go", "make", "start", "stop", "add", "set", "put", "pick", "write",
-                "run", "turn", "keep", "check", "take", "get", "build", "save", "avoid", "don't", "dont", "never",
-                "remember", "look", "find", "do", "call", "ask", "choose", "record", "film", "cut", "export",
-                "upload", "post", "drop", "move", "watch", "read", "learn", "test", "skip", "plan", "follow"}
+_IMPERATIVES = dialogue.IMPERATIVE_VERBS
 _TRANSITIONS = {"so", "and", "but", "now", "okay", "alright", "anyway", "also", "then"}
 _HOOK_WORDS = {"secret", "mistake", "mistakes", "wrong", "never", "nobody", "everyone", "stop", "only", "best",
                "worst", "fastest", "biggest", "first", "free", "instead", "actually", "truth", "problem",
@@ -163,6 +160,34 @@ def remove_spans(ranges: list[dict[str, Any]], spans: list[tuple[float, float]],
 
 # --------------------------------------------------------------------------- fit to length
 
+CLOSING_SHARE = 0.4   # a call to action in the last 40% of the sentences starts the closing
+
+
+def closing_call_to_action(sents: list[dict[str, Any]]) -> int:
+    """Index of the first sentence of the closing call to action, or len(sents) when there is none.
+
+    The closing runs from the first line in the last part of the talk that asks the viewer to act
+    ("Search it up.", "Check it out.", "Tell it to set everything up.") to the end, so the steps and
+    the sign-off are never dropped to make a target length.
+    """
+    n = len(sents)
+
+    def asks(i: int) -> bool:
+        toks = sents[i]["tokens"]
+        return dialogue.is_call_to_action(sents[i]["text"]) or dialogue.leading_verb(toks) in _IMPERATIVES
+
+    first = max(0, int(n * (1.0 - CLOSING_SHARE)))
+    for i in range(first, n):
+        if asks(i):
+            # A step said just before the window belongs to the same closing: walk back over the
+            # steps that run straight into it, but never into the first half of the talk.
+            floor = n // 2
+            while i - 1 >= floor and asks(i - 1):
+                i -= 1
+            return i
+    return n
+
+
 def sentence_value(sent: dict[str, Any], position: float) -> tuple[float, list[str]]:
     """Rough editorial value of a sentence, 0..100, with the reasons."""
     toks = sent["tokens"]
@@ -218,10 +243,11 @@ def fit_length(ranges: list[dict[str, Any]], words: list[dict[str, Any]], target
     blocks = list_blocks(sents)
     openers = {i for a, b in blocks for i in range(a, b + 1) if opens_list_item(sents[i])}
     units: list[tuple[int, int]] = list(blocks) + [(i, i) for i in range(n) if i not in openers]
+    closing_from = closing_call_to_action(sents)
     candidates = []
     overlap = False
     for a, b in units:
-        if a < keep_first or b >= n - keep_last:
+        if a < keep_first or b >= n - keep_last or b >= closing_from:
             continue
         nxt_start = sents[b + 1]["start"] if b + 1 < n else sents[b]["end"] + TAIL_PAD
         prev_end = sents[a - 1]["end"] if a else 0.0
@@ -253,8 +279,10 @@ def fit_length(ranges: list[dict[str, Any]], words: list[dict[str, Any]], target
     drops.sort(key=lambda c: c["start"])
     new_ranges = remove_spans(ranges, [(c["start"], c["end"]) for c in drops], "trim", words)
     predicted = sum(r["duration"] for r in new_ranges if r["kept"])
+    protected = [{"text": sents[k]["text"], "why": "call to action"} for k in range(closing_from, n - keep_last)
+                 if k >= keep_first]
     return {"currentSec": round(current, 3), "targetSec": target_sec, "predictedSec": round(predicted, 3),
-            "fits": predicted <= target_sec + 0.5, "drops": drops, "cutRanges": new_ranges,
+            "fits": predicted <= target_sec + 0.5, "drops": drops, "cutRanges": new_ranges, "protected": protected,
             "note": "Word times overlap. Review those boundaries manually." if overlap else
             "" if predicted <= target_sec + 0.5 else
             "Protected opening and closing lines leave the cut over target; lower keep-first or keep-last."}

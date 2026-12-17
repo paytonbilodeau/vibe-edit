@@ -2,6 +2,40 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.2.1] - 2026-12-17
+
+### Cuts and the final check
+- **A changed cut cannot ship without its master.** A final render refuses to run when the cut changed after the lock and says to run `vibe_lock_cut_and_master` again. QA fails a stereo final made from a mono master unless stereo was asked for.
+- **Joins are judged by their sound.** The join check measures the sound at each cut edge against the room tone and the speech. A word label that runs past a quiet cut is a note, not a failure. A cut inside sound still fails and is listed first. A re-cut measures its joins again.
+- **Word cuts land in the quiet.** `vibe_cut_words` puts each edge on the quietest frame between the words and says how quiet each edge is. `vibe_cut_span` does the same with `snap: "words"`; by default it keeps your times on whole frames, as the Studio and CLI do. A one-frame span is accepted, and span times the tools report can be passed back without moving a frame.
+- **Short replies.** In AI apps, cut, tighten and fit tools reply with what changed, the new length, problems near the cut and the next step. A tighten preview lists what would change. `vibe_get_project` still shows the whole project.
+- Kept pieces under 80 ms left between cuts go with the next cut unless a word sits in them, and `vibe_review_cut` lists any that remain.
+- **Takes.** New `vibe_reject_take` keeps every take of a group that is not one line said twice. Take proposals skip lines that only sound alike. In the closing they skip a call to action that is only loosely alike or starts with a different verb ("Use the template", "Download the template").
+- `vibe_fit_length` protects the closing call to action from its first step to the end, including steps said just before the last part of the talk.
+- `vibe_run_qa` runs the same checks as the lock and lists any it skipped.
+
+### Notes, captions and review
+- Review notes survive recuts with their ids, resolutions, marked frames, images and the mix they were made on. On the same cut a note keeps its time and marked frame when they fall at its quoted words. `vibe_export_notes` includes notes from earlier versions and says when their words were cut. Until a mix is rendered again after a cut change, the export names the active cut instead of the old render.
+- A missing frame image no longer stops a notes import: that note keeps the file name and the import says which image was not included. Exports keep frame image references.
+- **Caption placement.** `offsetY` moves captions up or down inside the safe zone, so a talking-head Short can keep them clear of the face, hands and mic. `firstCueAtZero` shows the opening caption from the first frame.
+- Caption timing checks cover every word and report measured onsets and transcript times separately.
+- The transcript check catches likely ghost words and split words such as "open -source", leaves product names in a list alone, clears a low-confidence flag after a manual fix, and lets you dismiss a warning you have checked.
+- `vibe_contact_sheet`, `vibe_extract_frame` and `vibe_sound_picture` read the latest render of a mix with `mixId`, so a 9:16 Short can be reviewed as it ships. Scene sampling says when it falls back to even spacing.
+
+### Setup and doctor
+- Setup installs face detection (OpenCV) with the core set. The doctor says when 9:16 framing is center only, and a face-following mix or render warns when face detection is missing.
+- Setup and the doctor save the verified caption-capable FFmpeg, so the app, the CLI and every AI app run the same one.
+- Setup makes a real "Setup check" sample project and shows the speech model download in MB. A Setup check project with an unrendered edit or a locked cut is left alone, and setup makes a new one. `vibe-edit sample` makes the sample project.
+- `vibe-edit setup-prompt` names only commands that exist.
+- Every command accepts `--help` and `-h`, and a mistyped command or tool name suggests the closest ones.
+- The doctor accepts a launcher that runs another Vibe Edit copy of the same or newer version, such as the desktop app, and names that copy.
+- The MCP server reports its build version and describes the current editing flow.
+
+### Skills and docs
+- Music and effect edits accept `luUnderVoice`, the level under the voice in LU (6 to 40), as the recipes set it.
+- The core skill routes to every recipe. The shorts, feedback and final review recipes cover locking again after a cut change, caption placement, visible punch-ins that hold, a hook card, a music bed you have the rights to, closing a take proposal and checked false alarms.
+- The update guide says to restart your AI apps after an update so they load the new copy. The README explains that the Studio opens in your browser at a local address and that there is no hosted website to upload to.
+
 ## [3.2.0] - 2026-12-16
 
 ### Changes in behavior

@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **114-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **115-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -25,6 +25,7 @@ Every major capability is exposed identically through:
 - `PATCH /api/projects/:id/cuts/:rangeId` -> `{ kept?, srcStart?, srcEnd? }` -> `{ project }`
 - `POST /api/projects/:id/cuts/batch` -> `{ edits: [{ rangeId, kept?, srcStart?, srcEnd? }] }` -> `{ project, editedCount }`
 - `POST /api/projects/:id/takes/:groupId/select` -> `{ takeIndex }` -> `{ project }` (non-destructive take swap)
+- `POST /api/projects/:id/takes/:groupId/reject` -> `{}` -> `{ groupId, rejected, restored, message, changed, durationSec, nextStep }` (not takes of one line: every take stays in the cut and the group is not proposed again)
 - `POST /api/projects/:id/reset-cuts` -> Discards unrendered range/take edits -> `{ project }`
 - `POST /api/projects/:id/audit-joins` -> Real source RMS audit across every cut join
 - `POST /api/projects/:id/check-repeats` -> `{ minSilence?, minClip? }` -> Flags remaining duplicate phrases, long pauses, or short kept slivers
@@ -58,7 +59,7 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/inspect/faces` -> `{ atSec?, versionId? }`
 - `POST /api/projects/:id/inspect/screen-activity` -> `{ startSec?, endSec?, threshold?, versionId? }`
 - `POST /api/projects/:id/inspect/lip-sync` -> `{ versionId? }`
-- `POST /api/projects/:id/qa` -> `{ versionId? }` -> `{ qa: QAReport }`
+- `POST /api/projects/:id/qa` -> `{ versionId? }` -> `{ qa: QAReport & { checked, skipped } }` (the lock's checks, plus safe zones when the render left a layout record; `skipped` names each check it could not run and why)
 
 ## 6. Video Ops, Captions, 3D Graphics & Exports
 - `POST /api/projects/:id/ops/punch-in` -> `{ aspect?, zoom?, startSec?, endSec?, anchorX?, anchorY?, autoFace?, versionId? }` -> `202 { job }`
@@ -108,8 +109,8 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
-## 9. MCP Tool Index (114 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 114 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (115 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 115 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ## 10. Sources and Deliverables
 Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).

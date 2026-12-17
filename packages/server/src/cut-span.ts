@@ -1,7 +1,17 @@
-import type { CutRange, WordTiming } from "@vibe-edit/shared";
+import type { CutRange, ProjectState, TakeGroup, WordTiming } from "@vibe-edit/shared";
 
 /** The shortest span when the frame rate is unknown: a little under one frame at 60 fps. */
 export const MIN_SPAN_SEC = 0.015;
+
+/** A kept piece shorter than this between two cuts plays as a flash. */
+export const SLIVER_SEC = 0.08;
+
+/**
+ * Times given back to the tools may be rounded to the millisecond (38.967 for frame 1169 at 30 fps).
+ * A time this close to a frame edge counts as that edge, so feeding a reported time back never moves
+ * a frame. 0.6 ms covers millisecond rounding at any frame rate up to 120 fps.
+ */
+const FRAME_TOLERANCE_SEC = 0.0006;
 
 /** True when two cuts keep and remove exactly the same source time. */
 export function sameCut(a: CutRange[], b: CutRange[]): boolean {
@@ -204,8 +214,8 @@ export function applySpanWithBounds(
   let start = Math.max(lo, Math.min(span.srcStart, span.srcEnd));
   let end = Math.min(hi, Math.max(span.srcStart, span.srcEnd));
   if (fps) {
-    // Recover frame indices from six-decimal seconds before rounding inward or outward.
-    const tolerance = fps * 0.0000005 + 1e-9;
+    // Recover frame indices from rounded seconds before rounding inward or outward.
+    const tolerance = fps * FRAME_TOLERANCE_SEC + 1e-9;
     const down = (time: number) => Math.floor(time * fps + tolerance);
     const up = (time: number) => Math.ceil(time * fps - tolerance);
     const first = span.kept ? down(start) : up(start);
@@ -265,6 +275,7 @@ export function applySpanWithBounds(
     });
   }
   const cleaned = out.filter((x) => x.srcEnd - x.srcStart > 1e-4);
+  const sliversMerged = span.kept ? [] : cutSlivers(cleaned, start, end, words);
   if (!cleaned.some((r) => r.kept)) throw new Error("Keep at least one range.");
   if (fps) {
     // Touching kept pieces play as one; a kept run shorter than a frame would vanish at render.
@@ -297,7 +308,245 @@ export function applySpanWithBounds(
     x.recStart = Number(rec.toFixed(6));
     if (x.kept) rec += x.duration;
   }
-  return { ranges: assignDecisions(cleaned), srcStart: Number(start.toFixed(6)), srcEnd: Number(end.toFixed(6)) };
+  return {
+    ranges: assignDecisions(cleaned),
+    srcStart: Number(start.toFixed(6)),
+    srcEnd: Number(end.toFixed(6)),
+    sliversMerged,
+  };
+}
+
+/**
+ * A cut that leaves a kept piece shorter than SLIVER_SEC between itself and another cut takes that
+ * piece too, unless the piece holds the middle of a word: a flash of picture with no word in it is
+ * never wanted. Returns the source spans it removed.
+ */
+function cutSlivers(list: CutRange[], start: number, end: number, words: WordTiming[]): Array<{ srcStart: number; srcEnd: number }> {
+  const merged: Array<{ srcStart: number; srcEnd: number }> = [];
+  let i = 0;
+  while (i < list.length) {
+    if (!list[i].kept) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < list.length && list[j + 1].kept && Math.abs(list[j + 1].srcStart - list[j].srcEnd) <= 1e-4) j++;
+    const a = list[i].srcStart;
+    const b = list[j].srcEnd;
+    const between = i > 0 && j < list.length - 1 && !list[i - 1].kept && !list[j + 1].kept;
+    const touches = Math.abs(a - end) <= 1e-4 || Math.abs(b - start) <= 1e-4;
+    const hasWord = words.some((w) => {
+      const m = (w.start + w.end) / 2;
+      return m > a && m < b;
+    });
+    if (between && touches && b - a < SLIVER_SEC - 1e-6 && !hasWord) {
+      for (let k = i; k <= j; k++) {
+        decideRange(list[k], false);
+        list[k].reason = "trim";
+        delete list[k].takeGroupId;
+        delete list[k].takeIndex;
+        delete list[k].takeCount;
+        delete list[k].takeScore;
+        delete list[k].takeReason;
+      }
+      merged.push({ srcStart: Number(a.toFixed(6)), srcEnd: Number(b.toFixed(6)) });
+    }
+    i = j + 1;
+  }
+  return merged;
+}
+
+/** A source time on its frame grid: the frame number and the time to six decimals. */
+export function frameTime(t: number, fps?: number): { sec: number; frame?: number } {
+  if (!fps || !Number.isFinite(fps) || fps <= 1) return { sec: Number(t.toFixed(6)) };
+  const frame = Math.round(t * fps);
+  return Math.abs(frame / fps - t) <= FRAME_TOLERANCE_SEC ? { sec: Number((frame / fps).toFixed(6)), frame } : { sec: Number(t.toFixed(6)) };
+}
+
+/** Kept seconds of a cut. */
+export function keptSeconds(ranges: CutRange[]): number {
+  return Number(ranges.reduce((s, r) => s + (r.kept ? r.srcEnd - r.srcStart : 0), 0).toFixed(3));
+}
+
+/**
+ * What a cut edit changed, without the whole project: the source spans that flipped between kept and
+ * cut (frame numbers too when the frame rate is known) and the output length before and after.
+ */
+export function cutChange(before: CutRange[], after: CutRange[], fps?: number) {
+  const edges = [...new Set([...before, ...after].flatMap((r) => [r.srcStart, r.srcEnd]))].sort((x, y) => x - y);
+  const keptAt = (rs: CutRange[], t: number) => rs.some((r) => r.kept && r.srcStart <= t && t < r.srcEnd);
+  const runs: Array<{ a: number; b: number; kept: boolean }> = [];
+  for (let k = 0; k + 1 < edges.length; k++) {
+    const a = edges[k];
+    const b = edges[k + 1];
+    if (b - a <= 1e-6) continue;
+    const m = (a + b) / 2;
+    const now = keptAt(after, m);
+    if (now === keptAt(before, m)) continue;
+    const last = runs[runs.length - 1];
+    if (last && last.kept === now && Math.abs(last.b - a) <= 1e-6) last.b = b;
+    else runs.push({ a, b, kept: now });
+  }
+  const changed = runs.map(({ a, b, kept }) => {
+    const s = frameTime(a, fps);
+    const e = frameTime(b, fps);
+    return {
+      srcStart: s.sec,
+      srcEnd: e.sec,
+      ...(s.frame !== undefined && e.frame !== undefined ? { startFrame: s.frame, endFrame: e.frame } : {}),
+      now: kept ? ("kept" as const) : ("cut" as const),
+    };
+  });
+  return { changed, durationSec: { before: keptSeconds(before), after: keptSeconds(after) } };
+}
+
+/** Kept pieces shorter than SLIVER_SEC near a source span, as review items. */
+export function sliversNear(ranges: CutRange[], start: number, end: number, reach = 1.5) {
+  const items: Array<{ srcSec: number; kind: "sliver"; severity: "fix"; message: string }> = [];
+  const list = [...ranges].sort((x, y) => x.srcStart - y.srcStart);
+  let i = 0;
+  while (i < list.length) {
+    if (!list[i].kept) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < list.length && list[j + 1].kept && Math.abs(list[j + 1].srcStart - list[j].srcEnd) <= 1e-4) j++;
+    const a = list[i].srcStart;
+    const b = list[j].srcEnd;
+    if (b - a < SLIVER_SEC - 1e-6 && b >= start - reach && a <= end + reach) {
+      items.push({
+        srcSec: Number(a.toFixed(3)),
+        kind: "sliver",
+        severity: "fix",
+        message: `Only ${(b - a).toFixed(3)} s kept here, which plays as a flash. Cut it (vibe_cut_span ${a.toFixed(6)} to ${b.toFixed(6)}) or keep the footage next to it.`,
+      });
+    }
+    i = j + 1;
+  }
+  return items;
+}
+
+/** One edge of a cut: where it may go, for the engine to put it on the quietest frame. */
+export interface EdgeWindow {
+  t: number;
+  lo: number;
+  hi: number;
+  center: number;
+  round: "up" | "down" | "nearest";
+  mode: "min" | "keep";
+}
+
+/**
+ * The window for a cut edge between two words: from just before the first word's labelled end to
+ * just after the next word's labelled start, never past either word's middle. Word labels are
+ * often short of the sound, so the quiet is measured in this window instead of trusted to the
+ * labels. A long pause looks only near its middle.
+ */
+export function gapWindow(
+  left: WordTiming | undefined,
+  right: WordTiming | undefined,
+  bounds: { lo: number; hi: number },
+  t?: number,
+): Omit<EdgeWindow, "round" | "mode"> {
+  const SLACK = 0.08;
+  const LONG = 0.6;
+  let lo: number;
+  let hi: number;
+  let center: number;
+  if (left && right) {
+    const g0 = Math.min(left.end, right.start);
+    const g1 = Math.max(left.end, right.start);
+    center = (left.end + right.start) / 2;
+    lo = Math.max(mid(left), g0 - SLACK);
+    hi = Math.min(mid(right), g1 + SLACK);
+    if (hi - lo > LONG) {
+      lo = Math.max(lo, center - LONG / 2);
+      hi = Math.min(hi, center + LONG / 2);
+    }
+  } else if (right) {
+    center = Math.max(bounds.lo, right.start - 0.1);
+    lo = Math.max(bounds.lo, right.start - 0.4);
+    hi = Math.min(mid(right), right.start + SLACK);
+  } else if (left) {
+    center = Math.min(bounds.hi, left.end + 0.1);
+    lo = Math.max(mid(left), left.end - SLACK);
+    hi = Math.min(bounds.hi, left.end + 0.4);
+  } else {
+    center = t ?? bounds.lo;
+    lo = center;
+    hi = center;
+  }
+  lo = Math.max(bounds.lo, lo);
+  hi = Math.min(bounds.hi, Math.max(hi, lo));
+  return { t: t ?? Math.min(hi, Math.max(lo, center)), lo, hi, center: Math.min(hi, Math.max(lo, center)) };
+}
+
+/** The two edge windows for cutting (or keeping) words a to b, as vibe_cut_words picks them. */
+export function wordEdgeWindows(words: WordTiming[], a: number, b: number, kept: boolean, bounds: { lo: number; hi: number }): [EdgeWindow, EdgeWindow] {
+  const first = gapWindow(words[a - 1], words[a], bounds);
+  const last = gapWindow(words[b], words[b + 1], bounds);
+  return [
+    { ...first, round: kept ? "down" : "up", mode: "min" },
+    { ...last, round: kept ? "up" : "down", mode: "min" },
+  ];
+}
+
+/**
+ * The window for a span edge given by time, as vibe_cut_span with snap "words" moves it. An edge
+ * inside a word moves to the quietest frame in the gap on its nearer side; an edge between words
+ * stays where it is when that is quiet, and otherwise moves to the quietest frame in that gap.
+ */
+export function spanEdgeWindow(words: WordTiming[], t: number, side: "start" | "end", kept: boolean, bounds: { lo: number; hi: number }): EdgeWindow {
+  const round = side === "start" ? (kept ? "down" : "up") : kept ? "up" : "down";
+  const i = words.findIndex((w) => w.start + 0.02 < t && t < w.end - 0.02);
+  if (i >= 0) {
+    const w = words[i];
+    const g = t - w.start < w.end - t ? gapWindow(words[i - 1], w, bounds) : gapWindow(w, words[i + 1], bounds);
+    return { ...g, round, mode: "min" };
+  }
+  let k = -1;
+  words.forEach((w, n) => {
+    if (mid(w) <= t) k = n;
+  });
+  const g = gapWindow(words[k], words[k + 1], bounds, t);
+  return { ...g, lo: Math.min(g.lo, t), hi: Math.max(g.hi, t), t, round, mode: "keep" };
+}
+
+/**
+ * Keep both takes of a proposed (or decided) take group: every take goes back in the cut, the
+ * proposal is retired and the group is marked rejected so it is not offered again.
+ */
+export function rejectTakeInState(p: ProjectState, groupId: string): { cutRanges: CutRange[]; takeGroups: TakeGroup[]; restored: number } {
+  const groups = (p.takeGroups ?? []).map((g) => ({ ...g, takes: g.takes.map((t) => ({ ...t })) }));
+  const group = groups.find((g) => g.id === groupId);
+  if (!group) throw new Error(`take group ${groupId} not found. List groups with vibe_get_project { include: ["takeGroups"] }.`);
+  if (group.rejected) throw new Error(`take group ${groupId} is already rejected: every take is in the cut.`);
+  let restored = 0;
+  const ranges = p.cutRanges.map((r) => ({ ...r }));
+  for (const r of ranges) {
+    if (r.takeGroupId !== groupId) continue;
+    if (!r.kept && (r.reason === "retake" || r.reason === "mistake")) {
+      restored++;
+      decideRange(r, true);
+      r.reason = "speech";
+    } else {
+      decideRange(r, r.kept);
+    }
+    delete r.reviewNote;
+  }
+  delete group.proposed;
+  delete group.selectedIndex;
+  delete group.selectedTake;
+  group.rejected = true;
+  for (const t of group.takes) t.selected = true;
+  let rec = 0;
+  for (const r of ranges) {
+    r.duration = Number((r.srcEnd - r.srcStart).toFixed(6));
+    r.recStart = Number(rec.toFixed(6));
+    if (r.kept) rec += r.duration;
+  }
+  return { cutRanges: assignDecisions(ranges), takeGroups: groups, restored };
 }
 
 /**

@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
-import { createNote, exportBody, exportSource } from "@vibe-edit/server/schemas";
-import { keptRangeForWord, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
+import path from "node:path";
+import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
+import { keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
 import { catalog } from "./catalog.js";
@@ -46,6 +47,34 @@ const colorLook = z
 const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
 const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 const enc = encodeURIComponent;
+
+/** Only a user-selected file gives relative frame images a local base directory. */
+async function readFeedback(file: string) {
+  const doc = JSON.parse(await fs.readFile(file, "utf8"));
+  const dir = await fs.realpath(path.dirname(file));
+  const images = new Set(parseNotesFile(doc).notes.map(n => n.frameImage));
+  for (const note of doc.notes) {
+    const ref = note?.frameImage;
+    if (!ref || !images.has(ref) || ref.startsWith("data:")) continue;
+    const inside = (p: string) => {
+      const rel = path.relative(dir, p);
+      return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
+    };
+    if (!inside(path.resolve(dir, ref))) throw new Error("Keep frame images inside the notes folder.");
+    // A missing image costs only that note its picture: the note keeps the file name and the import says so.
+    const image = await fs.realpath(path.join(dir, ref)).catch((e: NodeJS.ErrnoException) => {
+      if (e.code === "ENOENT" || e.code === "ENOTDIR") return null;
+      throw e;
+    });
+    if (!image) continue;
+    if (!inside(image)) throw new Error("Keep frame images inside the notes folder.");
+    const stat = await fs.stat(image);
+    if (!stat.isFile() || stat.size > 25 * 1024 * 1024) throw new Error("Choose a frame image under 25 MB.");
+    const type = path.extname(ref).slice(1).toLowerCase().replace(/^jpg$/, "jpeg");
+    note.frameImage = `data:image/${type};base64,${await fs.readFile(image, "base64")}`;
+  }
+  return doc;
+}
 
 const read = (title: string): ToolAnnotations => ({ title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
 const write = (title: string, idempotent = false, openWorld = false): ToolAnnotations => ({
@@ -221,19 +250,19 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_import_feedback",
-    description: "Place feedback on the active cut by quote, then time. Give a local JSON path or the notes document.",
+    description: "Place feedback on the active cut. Give a local JSON path to copy nearby frame images, or a document with embedded images.",
     inputSchema: { projectId: id, path: z.string().min(1).optional(), document: z.record(z.string(), z.unknown()).optional() },
     annotations: write("Import feedback"),
     handler: async (api, a) => {
       if (Boolean(a.path) === Boolean(a.document)) throw new Error("Give either path or document.");
-      const doc = a.path ? JSON.parse(await fs.readFile(String(a.path), "utf8")) : a.document;
+      const doc = a.path ? await readFeedback(String(a.path)) : a.document;
       const { project, ...report } = await api.request<Record<string, unknown>>("POST", `/api/projects/${enc(String(a.projectId))}/notes/import`, doc);
       return report;
     },
   },
   {
     name: "vibe_export_notes",
-    description: "Return active version notes as a vibe-note JSON document with time ranges, drawings and marked frames.",
+    description: "Export notes from all versions on the active cut. Includes resolutions, drawings, marked frames and quoteStatus when quoted words were removed or could not be found.",
     inputSchema: { projectId: id },
     annotations: read("Export notes"),
     handler: async (api, a) => api.request("GET", `/api/projects/${enc(String(a.projectId))}/notes/export`),
@@ -536,8 +565,10 @@ const CORE_TOOLS: ToolDef[] = [
       projectId: id,
       replacements: z.array(
         z.strictObject({
-          op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional()
-            .describe("replace (default); delete; insert text before/after index; merge count words; split a token with spaces"),
+          op: z.enum(["replace", "delete", "insert", "merge", "split", "dismiss"]).optional()
+            .describe("Replace (default), delete, insert, merge, split, or dismiss one verified issue by index and kind."),
+          kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript."),
+          reason: z.string().trim().min(1).max(500).optional().describe("Why this word is correct."),
           index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
           find: z.string().min(1).optional(),
           replace: z.string().optional().describe("New text. Empty deletes the word; text with spaces splits it into timed words."),
@@ -573,7 +604,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_check_transcript",
-    description: "List transcript problems that would show in captions, with word indexes and a one-line fix each: hidden characters, empty words, two words in one slot, a comma before a capital at a cut, a missing period where a sentence ends at a cut or pause, and words that were hard to hear. Run it before rendering captions.",
+    description: "Check captions for hidden characters, empty words, split words, punctuation and possible ghost words. Each issue has a word index, kind and suggested fix. Use vibe_fix_transcript to correct it or dismiss a verified false alarm.",
     inputSchema: { projectId: id },
     annotations: read("Check transcript"),
     handler: async (api, a) => {
@@ -584,7 +615,7 @@ const CORE_TOOLS: ToolDef[] = [
       return {
         ...res,
         next: res.count
-          ? "Apply the fixes with vibe_fix_transcript (all edits in one call), then check again."
+          ? "Use vibe_fix_transcript to correct words or dismiss a verified false alarm with op, index, kind and reason. Then check again."
           : "The transcript is ready for captions.",
       };
     },
@@ -803,6 +834,7 @@ const CORE_TOOLS: ToolDef[] = [
       focusSec: z.number().min(0).optional(),
       columns: z.number().int().min(1).max(6).default(3),
       versionId: z.string().optional(),
+      mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
       includeBase64: z.boolean().default(false),
     },
     annotations: read("Render contact sheet"),
@@ -820,6 +852,7 @@ const CORE_TOOLS: ToolDef[] = [
       crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
       maxWidth: z.number().int().min(160).max(3840).default(1280),
       versionId: z.string().optional(),
+      mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
       includeBase64: z.boolean().default(false),
     },
     annotations: read("Extract frame"),
@@ -837,6 +870,7 @@ const CORE_TOOLS: ToolDef[] = [
       windowSec: z.number().min(0.4).max(10).default(2.0),
       count: z.number().int().min(2).max(12).default(6),
       versionId: z.string().optional(),
+      mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
     },
     annotations: read("Inspect sound and picture"),
     handler: async (api, a) => {

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { probeMedia } from "./media.js";
+import { checkProjectTimes, checkTimes } from "./time-input.js";
 import { mediaTool } from "./toolchain.js";
 import { keptRangeForWord, MIN_WORD_OVERLAP_SEC, notesForVersion } from "@vibe-edit/shared";
 import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
@@ -1099,16 +1101,30 @@ export async function extractAudioClip(ctx: Ctx, id: string, opts: { startSec: n
   ]);
 }
 
+async function reviewVideoPath(p: ProjectState, opts: Parameters<typeof checkProjectTimes>[1] & { mixId?: string }) {
+  if (opts.mixId === undefined) {
+    checkProjectTimes(p, opts);
+    return targetVideoPath(p, opts.versionId);
+  }
+  if (opts.versionId !== undefined) throw new Error("Choose either mixId or versionId.");
+  const mix = p.mixes?.find(m => m.id === opts.mixId);
+  if (!mix) throw new Error("Mix not found. Choose a mix from vibe_mix_list.");
+  const file = mix.lastRender?.path;
+  if (!file || !existsSync(file)) throw new Error("No render found for this mix. Run vibe_render_plan first.");
+  checkTimes(opts, (await probeMedia(file)).durationSec);
+  return file;
+}
+
 export async function contactSheet(
   ctx: Ctx,
   id: string,
-  opts: { startSec: number; endSec?: number; count: number; mode: string; focusSec?: number; columns: number; versionId?: string; includeBase64: boolean },
+  opts: { startSec: number; endSec?: number; count: number; mode: string; focusSec?: number; columns: number; versionId?: string; mixId?: string; includeBase64: boolean },
 ): Promise<unknown> {
-  const p = await mustGet(ctx, id);
+  const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "sheet");
   const out = path.join(dir, "sheet.jpg");
   const args = [
-    "sheet", targetVideoPath(p, opts.versionId), "--out", out,
+    "sheet", media, "--out", out,
     "--start", String(opts.startSec), "--count", String(opts.count),
     "--mode", opts.mode, "--columns", String(opts.columns),
   ];
@@ -1121,12 +1137,12 @@ export async function contactSheet(
 export async function extractFrame(
   ctx: Ctx,
   id: string,
-  opts: { atSec: number; crop?: [number, number, number, number]; maxWidth: number; versionId?: string; includeBase64: boolean },
+  opts: { atSec: number; crop?: [number, number, number, number]; maxWidth: number; versionId?: string; mixId?: string; includeBase64: boolean },
 ): Promise<unknown> {
-  const p = await mustGet(ctx, id);
+  const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "frame");
   const out = path.join(dir, "frame.jpg");
-  const args = ["frame", targetVideoPath(p, opts.versionId), "--at", String(opts.atSec), "--out", out, "--max-width", String(opts.maxWidth)];
+  const args = ["frame", media, "--at", String(opts.atSec), "--out", out, "--max-width", String(opts.maxWidth)];
   if (opts.crop) args.push("--crop", opts.crop.join(","));
   if (opts.includeBase64) args.push("--base64");
   return runEngine(ctx.paths, "inspect_media", args);
@@ -1135,13 +1151,13 @@ export async function extractFrame(
 export async function soundPicture(
   ctx: Ctx,
   id: string,
-  opts: { atSec: number; windowSec: number; count: number; versionId?: string },
+  opts: { atSec: number; windowSec: number; count: number; versionId?: string; mixId?: string },
 ): Promise<unknown> {
-  const p = await mustGet(ctx, id);
+  const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "soundpic");
   const out = path.join(dir, "sound-picture.jpg");
   return runEngine(ctx.paths, "inspect_media", [
-    "sound-picture", targetVideoPath(p, opts.versionId), "--at", String(opts.atSec),
+    "sound-picture", media, "--at", String(opts.atSec),
     "--window", String(opts.windowSec), "--count", String(opts.count), "--out", out,
   ]);
 }
@@ -1169,11 +1185,45 @@ export async function checkLipSync(ctx: Ctx, id: string, versionId?: string): Pr
   return runEngine(ctx.paths, "inspect_media", ["lip-sync", targetVideoPath(p, versionId)]);
 }
 
-export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<QAReport> {
+/**
+ * QA on a version: the checks the lock runs (loudness with the microphone and denoiser it was mastered
+ * with, join edges in sound) plus caption and title safe zones when the render left a layout record.
+ * The reply lists what it checked and each check it skipped, with the reason.
+ */
+export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<QAReport & { checked: string[]; skipped: string[] }> {
   const p = await mustGet(ctx, id);
   const media = targetVideoPath(p, versionId);
-  const profile = p.audioMetrics?.profile;
-  return runEngine<QAReport>(ctx.paths, "qa_checks", [media, ...(profile ? ["--mic", profile, ...qaTarget(p)] : ["--skip-loudness"])]);
+  const which = versionId === "source" ? undefined : p.versions.find((v) => v.id === (versionId ?? p.activeVersionId));
+  const metrics = which?.qa?.audioMetrics ?? p.audioMetrics;
+  const profile = metrics?.profile ?? p.audioMetrics?.profile;
+  const checked = ["flash frames", "blank picture and silence", "audio and video drift"];
+  const skipped: string[] = [];
+  const args = [media];
+  if (profile) {
+    args.push("--mic", profile, "--denoiser", metrics?.denoiser ?? p.audioMetrics?.denoiser ?? "bypass", ...qaTarget(p));
+    checked.push("loudness and true peak");
+  } else {
+    args.push("--skip-loudness");
+    skipped.push("loudness: no microphone profile yet. vibe_lock_cut_and_master measures it.");
+  }
+  const layout = media.replace(/\.[^./\\]+$/, "") + ".layout.json";
+  if (existsSync(layout)) {
+    args.push("--layout", layout);
+    checked.push("caption and title safe zones");
+  } else {
+    skipped.push("caption and title safe zones: this file has no layout record. vibe_render_plan in final mode checks them.");
+  }
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", args);
+  if (versionId === "source" || !which) {
+    skipped.push("join edges: the source has no cuts.");
+  } else if (versionId && versionId !== p.activeVersionId) {
+    skipped.push("join edges: they are checked on the active version only.");
+  } else if (p.cutRanges.length) {
+    foldJoinContacts(qa, await joinContacts(ctx, p));
+    checked.push("join edges in sound");
+  }
+  if (skipped.length) qa.notes.push(`Not checked: ${skipped.join(" ")}`);
+  return { ...qa, checked, skipped };
 }
 
 export async function reframePunchIn(

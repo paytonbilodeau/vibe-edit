@@ -27,6 +27,7 @@ _PUNCT = string.punctuation + "“”‘’…—–"
 GHOST_WORD_SEC = 0.025          # a word shorter than this carries no acoustic evidence
 MIN_SEC_PER_SYLLABLE = 0.055    # fastest plausible speech
 SENTENCE_GAP_SEC = 0.45
+SLIVER_SEC = 0.08               # a kept piece shorter than this plays as a flash between two cuts
 _OPENERS = {"so", "and", "the", "a", "an", "i", "but", "now", "then", "okay", "ok", "alright", "well", "um", "uh",
             "like", "yeah", "you", "it", "this", "that", "to", "of", "in"}
 _STOP = {"a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "is", "it", "that", "this",
@@ -36,6 +37,46 @@ _STOP = {"a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "o
 
 def norm(word: str) -> str:
     return word.lower().strip(_PUNCT).replace("’", "'")
+
+
+# A line that asks the viewer to act: the call to action a video ends on.
+_CALL_TO_ACTION = [
+    r"\bcheck (?:it |this |that |them |him |her )?out\b", r"\bsearch (?:it|for|up|that|this)\b", r"\bsubscribe\b",
+    r"\bfollow (?:me|us|along|for)\b", r"\blink (?:is )?(?:in|below|down)\b", r"\bin the description\b",
+    r"\bcomment\b", r"\bdownload\b", r"\binstall\b", r"\bsign up\b", r"\bgive (?:your|it|the|them)\b",
+    r"\btell (?:it|your|them)\b", r"\bhead (?:over|to)\b", r"\bgo to\b", r"\bvisit\b", r"\bgrab\b",
+    r"\bjoin\b", r"\bclick\b", r"\bhit (?:the|that)\b", r"\bgithub\b", r"\.com\b", r"\btry it\b",
+    r"\bwalk you through\b", r"\bup and running\b",
+]
+
+
+# Verbs that open an instruction to the viewer ("Open the file.", "Search it up.").
+IMPERATIVE_VERBS = {"use", "try", "open", "click", "go", "make", "start", "stop", "add", "set", "put", "pick", "write",
+                    "run", "turn", "keep", "check", "take", "get", "build", "save", "avoid", "don't", "dont", "never",
+                    "remember", "look", "find", "do", "call", "ask", "choose", "record", "film", "cut", "export",
+                    "upload", "post", "drop", "move", "watch", "read", "learn", "test", "skip", "plan", "follow",
+                    "search", "tell", "give", "subscribe", "comment", "share", "download", "install", "visit", "grab",
+                    "join", "type", "paste", "copy", "head", "hit", "sign", "register", "create", "enter", "select",
+                    "press", "tap", "scroll", "log", "send", "reply", "connect", "launch", "load", "unzip", "update",
+                    "upgrade", "restart"}
+# Words that can come before the verb of a step ("Next, choose the plan.", "Then open it.").
+STEP_LEAD_INS = {"next", "then", "now", "so", "just", "and", "also", "first", "finally", "lastly", "after", "that",
+                 "okay", "ok", "alright", "simply"}
+
+
+def leading_verb(tokens: list[str]) -> str:
+    """The first word of a step after any lead-in words, lowercased and stripped of punctuation."""
+    for tok in tokens:
+        word = tok.lower().strip(".,!?;:\"'")
+        if word and word not in STEP_LEAD_INS:
+            return word
+    return ""
+
+
+def is_call_to_action(text: str) -> bool:
+    """True for a line that asks the viewer to do something: search it up, check it out, tell it to."""
+    low = text.lower().replace("’", "'")
+    return any(re.search(pat, low) for pat in _CALL_TO_ACTION)
 
 
 def ends_sentence(word: str) -> bool:
@@ -478,6 +519,12 @@ def review_cut(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None,
     for r in kept:
         dur = r["srcEnd"] - r["srcStart"]
         no_word = bool(words) and not _kept_words(words, r["srcStart"], r["srcEnd"])
+        if dur < SLIVER_SEC:
+            # A piece this short plays as a flash between two jump cuts.
+            items.append({"atSec": round(r["srcStart"], 3), "kind": "sliver", "severity": "fix",
+                          "message": f"Only {dur:.3f} s kept here, which plays as a flash. Cut it "
+                                     f"(vibe_cut_span {r['srcStart']:.6f} to {r['srcEnd']:.6f}) or keep the footage next to it."})
+            continue
         if r is not kept[0] and (dur < 0.35 or (dur < 0.5 and no_word)):
             items.append({"atSec": round(r["srcStart"], 3), "kind": "short_piece", "severity": "check",
                           "message": f"Only {dur:.2f} s kept between two cuts"

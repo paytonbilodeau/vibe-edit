@@ -87,6 +87,33 @@ class OnsetSnapTests(unittest.TestCase):
         self.assertTrue(good["passed"], good)
         self.assertLess(abs(good["medianOffsetSec"]), 0.02)
 
+    def test_timing_covers_running_speech_and_catches_a_shift_without_a_new_onset(self) -> None:
+        # Both words play inside a single burst. Only the first has an acoustic onset.
+        words = [{"start": 5.33, "end": 5.6, "transcriptStart": 5.33},
+                 {"start": 5.8, "end": 5.92, "transcriptStart": 5.65}]
+        report = captions.timing_report(self.env, words)
+        self.assertEqual(report["checkedWords"], 2)
+        self.assertEqual((report["onsetWords"], report["transcriptWords"]), (1, 1))
+        self.assertEqual(report["over010Share"], 0.5)
+        self.assertFalse(report["passed"])
+
+    def test_every_rendered_word_is_checked_in_continuous_speech(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        words = [{"word": str(i), "start": 1 + i * 0.25, "end": 1.22 + i * 0.25} for i in range(190)]
+        piece = SimpleNamespace(media0=0, media1=50, out0=0, frames=1500, speed=1)
+        tl = SimpleNamespace(pieces=[piece], sec=lambda n: n / 30, words=lambda ws, *_: ws)
+        ctx = SimpleNamespace(words=words, info={"hasAudio": True}, media=self.wav, cache=None)
+        levels = [-80] * 200 + [-24] * 9600 + [-80] * 200
+        with patch.object(captions, "envelope_for", return_value=captions.Envelope(levels)):
+            for delay in (0, 0.12):
+                out, report = compose.caption_words(ctx, tl, {"offsetSec": delay, "snapOnsets": True})
+                self.assertEqual(len(out), 190)
+                self.assertEqual(report["checkedWords"], 190)
+                self.assertEqual(report["onsetWords"] + report["transcriptWords"], 190)
+                self.assertGreater(report["transcriptWords"], 180)
+                self.assertEqual(report["passed"], delay == 0)
+
     def test_envelope_is_cached(self) -> None:
         self.assertTrue(list(self.tmp.glob("env-*.f32")))
         again = captions.envelope_for(self.wav, self.tmp)
@@ -126,6 +153,18 @@ class TranscriptCheckTests(unittest.TestCase):
     def test_clean_word_strips_hidden_and_control_characters(self) -> None:
         self.assertEqual(captions.clean_word("\u200bHi\u2060 \x07there\ufeff "), "Hi there")
 
+    def test_product_lists_and_names_across_cuts_are_not_sentences(self) -> None:
+        words = [self.w(t, i * 0.4) for i, t in enumerate("Try Atlas, Blue Box, Cedar, North Star, using A7 Kit.".split())]
+        ranges = [{"srcStart": a, "srcEnd": b, "kept": True} for a, b in [(0, 3.1), (3.2, 4)]]
+        self.assertEqual(captions.check_transcript(words, ranges)["issues"], [])
+
+    def test_possible_ghosts_and_hyphen_splits(self) -> None:
+        words = [self.w(t, i * 0.4) for i, t in enumerate("Or try anti -gravity and open -source.".split())]
+        words[0]["confidence"] = 0.27
+        check = captions.check_transcript(words)
+        self.assertEqual([(x["kind"], x["index"]) for x in check["issues"]],
+                         [("possible_ghost", 0), ("split_word", 2), ("split_word", 5)])
+
 
 class CueTests(unittest.TestCase):
     def words(self, text: str, step: float = 0.3) -> list[dict]:
@@ -144,6 +183,12 @@ class CueTests(unittest.TestCase):
         self.assertEqual([c["lines"] for c in cues], [["alpha"], ["beta"]])
         self.assertLessEqual(cues[0]["end"], 1.0 + 1e-9)
         self.assertGreaterEqual(cues[1]["start"], 1.0)
+
+    def test_lead_in_changes_only_the_first_cue(self) -> None:
+        words = [{"word": "first.", "start": 0.24, "end": 0.6}, {"word": "second", "start": 1.1, "end": 1.5}]
+        cues = compose.build_cues(words, first_cue_at_zero=True)
+        self.assertEqual([c["start"] for c in cues], [0, 1.1])
+        self.assertEqual(cues[0]["words"][0]["start"], 0.24)
 
     def test_no_widow_fix_across_a_join(self) -> None:
         words = self.words("one two three four five")
@@ -239,6 +284,40 @@ class BurnedCaptionRenderTests(unittest.TestCase):
         self.assertEqual(data["platform"], "all")
         self.assertTrue(data["boxes"])
         self.assertEqual(qa_checks.safe_zone_violations(data["boxes"], self.W, self.H, "all"), [])
+
+    def test_vertical_offset_and_opening_frame_match_layout_and_subtitles(self) -> None:
+        import json
+        params = {"position": "middle", "offsetY": 0.15, "highlightWords": True, "firstCueAtZero": True}
+        doc = {"source": str(self.src), "words": self.words, "mix": {"width": self.W, "height": self.H},
+               "edits": [{"id": "c", "kind": "captions", "status": "kept", "srcStart": 0, "params": params}]}
+        out = self.tmp / "lift.mp4"
+        layout = self.tmp / "lift.layout.json"
+        result = compose.render_plan(doc, out, cache=self.tmp / "cache", quiet=True, layout_out=layout)
+        points = _bright(_gray_frame(out, 0, self.W, self.H), self.W, self.H)
+        self.assertGreater(len(points), 20)
+        self.assertAlmostEqual(statistics.mean(y for _, y in points) / self.H, 0.65, delta=0.02)
+        boxes = json.loads(layout.read_text())["boxes"]
+        self.assertEqual(boxes[0]["startSec"], 0)
+        self.assertAlmostEqual(boxes[0]["y"] + boxes[0]["h"] / 2, 0.65, delta=0.002)
+        self.assertEqual(result["captionTiming"]["checkedWords"], len(self.words))
+        self.assertEqual(result["captionTiming"], self.res["captionTiming"])
+        srt = self.tmp / "lift.srt"
+        compose.caption_file(doc, srt, "srt")
+        self.assertIn("00:00:00,000 -->", srt.read_text())
+
+    def test_vertical_offset_clamps_full_caption_box_inside_safe_zone(self) -> None:
+        from types import SimpleNamespace
+        ctx = SimpleNamespace(width=self.W, height=self.H, px=1, platform="all", fps=30)
+        cues = compose.build_cues([{"word": "News", "start": 0, "end": 0.6}])
+        for offset in (-1, 1):
+            boxes = []
+            style = compose._caption_style(ctx, {"position": "middle", "offsetY": offset})
+            compose.write_ass(ctx, cues, style, self.tmp / "clamped.ass", boxes=boxes)
+            box = boxes[0]
+            edge = box["y"] if offset < 0 else box["y"] + box["h"]
+            self.assertAlmostEqual(edge, 0.135 if offset < 0 else 0.736, delta=0.003)
+            self.assertGreaterEqual(box["y"], 0.135)
+            self.assertLessEqual(box["y"] + box["h"], 0.7361)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "FFmpeg not installed")

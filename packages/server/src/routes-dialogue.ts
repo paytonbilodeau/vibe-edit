@@ -9,6 +9,8 @@ import type { CutRange, ProjectState } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import type { RouteDeps } from "./extensions.js";
 import { mustGet, workDir } from "./workflows.js";
+import { cutChange, rejectTakeInState, sameCut } from "./cut-span.js";
+import { changeReview } from "./cut-edges.js";
 
 /**
  * Dialogue and story tools on the current cut: pre-export review, tighten pauses in a range,
@@ -79,10 +81,12 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     if (b.maxPauseSec !== undefined) args.push("--max-pause", String(b.maxPauseSec));
     const res = await runEngine<{ cutRanges: CutRange[]; pausesShortened: number; removedSec: number }>(ctx.paths, "cut_engine", args);
     const apply = b.apply ?? true;
-    if (!apply || !res.pausesShortened) return c.json({ ...res, applied: false });
+    // The preview keeps the proposed ranges for the Studio and adds the same short diff an applied edit has.
+    if (!apply || !res.pausesShortened) return c.json({ ...res, applied: false, ...cutChange(p.cutRanges, res.cutRanges, p.sourceFps) });
     const project = await savePending(deps, id, res.cutRanges,
       `Tightened ${res.pausesShortened} pause(s) between ${b.startSec ?? 0}s and ${b.endSec ?? "end"}s (-${res.removedSec}s)`);
-    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, applied: true, project });
+    const change = cutChange(p.cutRanges, project.cutRanges, project.sourceFps);
+    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, applied: true, ...change, ...changeReview(project, change.changed), project });
   });
 
   app.post("/api/projects/:id/story/fit", async (c) => {
@@ -101,7 +105,8 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const project = await savePending(deps, id, res.cutRanges,
       `Fit to ${b.targetSec}s: dropped ${res.drops.length} sentence(s), ${res.currentSec}s -> ${res.predictedSec}s`);
     const { cutRanges: _saved, ...rest } = res;
-    return c.json({ ...rest, applied: true, project });
+    const change = cutChange(p.cutRanges, project.cutRanges, project.sourceFps);
+    return c.json({ ...rest, applied: true, ...change, ...changeReview(project, change.changed), project });
   });
 
   app.post("/api/projects/:id/story/hooks", async (c) => {
@@ -109,6 +114,51 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const p = await mustGet(deps.wf, c.req.param("id"));
     const rf = await rangesFile(deps, p, "hooks");
     return c.json(await runEngine(ctx.paths, "story", ["hooks", "--ranges", rf, "--count", String(b.count ?? 5)]));
+  });
+
+  // These are not takes of one line: every take stays in the cut and the group is not proposed again.
+  app.post("/api/projects/:id/takes/:groupId/reject", async (c) => {
+    requestObject({}).parse(await body(c));
+    const id = c.req.param("id");
+    const groupId = c.req.param("groupId");
+    const { store, jobs } = ctx;
+    const before = await mustGet(deps.wf, id);
+    let restored = 0;
+    let changed = false;
+    const updated = await store.update(id, async (proj) => {
+      if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
+        throw new HTTPException(409, { message: "Wait for the current job before changing takes." });
+      }
+      let next;
+      try {
+        next = rejectTakeInState(proj, groupId);
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        throw new HTTPException(/not found/.test(message) ? 404 : 400, { message });
+      }
+      restored = next.restored;
+      changed = !sameCut(next.cutRanges, proj.cutRanges);
+      if (changed && !proj.cutsPending) {
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      }
+      proj.cutRanges = next.cutRanges;
+      proj.takeGroups = next.takeGroups;
+      if (changed) {
+        proj.cutsPending = true;
+        proj.cutLocked = false;
+      }
+    });
+    await store.logDecision(id, `Take group ${groupId}: not takes of one line, every take kept`);
+    return c.json({
+      groupId,
+      rejected: true,
+      restored,
+      message: restored
+        ? `Put ${restored} removed take(s) back: every take in ${groupId} is in the cut now.`
+        : `Every take in ${groupId} stays in the cut and the group is no longer proposed.`,
+      ...cutChange(before.cutRanges, updated.cutRanges, updated.sourceFps),
+      nextStep: changed ? "Render with vibe_apply_cut_feedback when the edits are done." : "Nothing to render: the cut is the same.",
+    });
   });
 
   app.post("/api/projects/:id/story/sponsor", async (c) => {

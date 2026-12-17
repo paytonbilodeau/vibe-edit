@@ -63,6 +63,7 @@ function printDoctor(r: SW.SetupReport, verbose: boolean): void {
   }
   const tc = r.toolchain as { ffmpeg?: string; ffprobe?: string; file?: string } | undefined;
   if (tc?.ffmpeg) console.log(`\nFFmpeg for every job: ${tc.ffmpeg}${verbose && tc.file ? `   (${tc.file})` : ""}`);
+  if (r.pinned?.ffmpeg) console.log(`Saved it in ${r.pinned.path ?? "toolchain.json"}, so AI apps and the Studio use the same FFmpeg.`);
   const shown = r.clients.filter((c) => c.detected || c.configured);
   console.log("\nAI clients");
   if (!shown.length) console.log("  -- none found. Connect one with: vibe-edit setup-mcp   (prints a generic entry too)");
@@ -71,6 +72,7 @@ function printDoctor(r: SW.SetupReport, verbose: boolean): void {
     const note = c.current ? c.configPath : c.stale ? (c.problem ?? "needs repair") : `connect: vibe-edit setup-mcp --client ${c.id}`;
     console.log("  " + line([[state, 4], [c.name, 30], [note, 0]]));
   }
+  if (r.launcher.info) console.log(`  Info: ${r.launcher.info}`);
   if (r.repair) console.log(`  Repair: ${r.repair}`);
   const s = r.summary;
   const attention = Array.isArray(s.needsAttention) ? s.needsAttention : [];
@@ -80,6 +82,7 @@ function printDoctor(r: SW.SetupReport, verbose: boolean): void {
     console.log(`${s.state === "sound_only" ? "Sound only" : "Not ready"}: ${s.nextFix.message}`);
     console.log(`Fix: ${s.nextFix.command ?? s.nextFix.url ?? "vibe-edit setup"}`);
   } else console.log(`Not ready: ${(s.requiredMissing ?? []).join(", ")} missing.`);
+  if (s.faceFraming) console.log(`${s.faceFraming.message} Fix: ${s.faceFraming.command}`);
   if (!s.ready) console.log("Or set up everything at once: vibe-edit setup");
   console.log("Full report: vibe-edit doctor --json");
 }
@@ -137,7 +140,7 @@ function progressPrinter(): { progress: (pct: number, label: string) => void; lo
       last = label;
     },
     log: (l) => {
-      if (/^(RUN YOURSELF|Engine now uses|FFmpeg now)/.test(l)) {
+      if (/^(RUN YOURSELF|Engine now uses|FFmpeg now|Speech model:)/.test(l)) {
         if (tty && width) process.stderr.write("\n");
         width = 0;
         process.stderr.write(`  ${l}\n`);
@@ -189,7 +192,10 @@ function printPlan(plan: SW.FullSetupPlan): void {
     console.log(`  3. Install ${plan.skills.set === "core" ? "the core skills" : "every skill"} (${plan.skills.names.length}) in:`);
     for (const d of plan.skills.dirs) console.log(`       ${d}`);
   }
-  if (plan.sample) console.log("  4. Run a first cut on the sample video to prove the whole chain works");
+  if (plan.sample) {
+    console.log(`  4. Make a sample project named "${SW.SAMPLE_PROJECT_NAME}" and run a real first cut on it to prove the whole chain works.`);
+    console.log("       The first cut downloads the speech model once (about 0.5 to 1.6 GB). On a slow connection this can take 10 minutes or more.");
+  }
   console.log("Everything it installs is free. Nothing is installed into your own Python virtual environment.");
 }
 
@@ -294,6 +300,17 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
         if (res.downloadUrl) console.log(`Download: ${res.downloadUrl}`);
         if (res.needsUser && res.userCommand) console.log(`Run this yourself:\n  ${res.userCommand.split("\n").join("\n  ")}`);
       }
+      if (!res.ok) process.exitCode = 1;
+    },
+  },
+  sample: {
+    usage: `sample [--json]                              make the "${SW.SAMPLE_PROJECT_NAME}" sample project and run a real first cut on it`,
+    run: async (_rest, ctx) => {
+      const bar = progressPrinter();
+      const res = await SW.sampleCheck(ctx.paths, ctx.asJson ? undefined : (l, p) => (p ? bar.progress(p.pct, p.label) : bar.log(l)));
+      bar.done();
+      if (ctx.asJson) outJson(res);
+      else console.log(`${res.ok ? "ok" : "!!"}  ${res.message}`);
       if (!res.ok) process.exitCode = 1;
     },
   },

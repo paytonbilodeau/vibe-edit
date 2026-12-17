@@ -19,6 +19,25 @@ Core tools: `vibe_status`, `vibe_list_projects`, `vibe_create_project`, `vibe_ge
 
 If a tool fails or something is missing: `vibe_status`, then `vibe_call` with `vibe_setup_check`. For a report the user can share: `vibe_call` with `vibe_diagnostics`.
 
+## Recipes
+
+This skill is the loop every edit shares. A recipe adds the steps and checks for one kind of job. Load one with `vibe_call` and `vibe_get_skill { name: "vibe-edit-short" }`; `vibe_call` with `vibe_list_skills` lists every recipe. In apps that read skill folders, the six core skills are installed by setup, and `vibe-edit install-skills all` adds the rest.
+
+| Job | Recipe |
+| --- | --- |
+| A vertical 9:16 short | `vibe-edit-short` |
+| Notes from a reviewer | `vibe-edit-feedback` |
+| The check before export | `vibe-edit-final-review` |
+| The cut itself, join by join | `vibe-edit-dialogue-pass` |
+| Voice level and noise | `vibe-edit-audio-cleanup` |
+| Captions and subtitle files | `vibe-edit-captions` |
+| A long talking-head video | `vibe-edit-talking-head` |
+| A screen-recording tutorial | `vibe-edit-tutorial` |
+| Vertical clips from a long video | `vibe-edit-clips` |
+| Punch-ins, music under the voice, the opening hook | `vibe-edit-punch-in`, `vibe-edit-music-duck`, `vibe-edit-hook-fit` |
+
+Load the recipe before you start the job, follow it over the general steps below, and finish with `vibe-edit-final-review`.
+
 ## The edit loop
 
 ### 1. First look
@@ -41,7 +60,7 @@ If a tool fails or something is missing: `vibe_status`, then `vibe_call` with `v
 `vibe_run_first_cut { projectId, cutLevel }`. It transcribes, removes pauses and breaths at the chosen pace, and renders version `v1`.
 
 - **Spoken markers** ("cut cut" and "full stop restart" by default, or your own with `spokenMarkers`) remove the failed attempt and the marker and keep the redo. If the speaker talks about a marker phrase as content, check that the mention survived.
-- **False starts go; takes and fillers arrive as proposals.** An attempt that broke off before a complete take and a quick word stutter ("the the") are removed. A complete line said twice and an isolated "um" stay in the cut and show up in `vibe_review_cut` as `proposal` items. Approve or reject each one; nothing else is removed on a guess. For a take, `vibe_select_take` with the take to keep removes the others. For a filler, cut its range with `vibe_cut_span` or `vibe_call` with `vibe_toggle_cut_range { projectId, rangeId, kept: false }`. `removeFillers: true` removes every isolated filler when the user asks for that.
+- **False starts go; takes and fillers arrive as proposals.** An attempt that broke off before a complete take and a quick word stutter ("the the") are removed. A complete line said twice and an isolated "um" stay in the cut and show up in `vibe_review_cut` as `proposal` items. Approve or reject each one; nothing else is removed on a guess. For a take, `vibe_select_take` with the take to keep removes the others. When a group is not really one line said twice (two different lines that sound alike), `vibe_call` with `vibe_reject_take { projectId, groupId }` keeps every take and stops the proposal. For a filler, cut its range with `vibe_cut_span` or `vibe_call` with `vibe_toggle_cut_range { projectId, rangeId, kept: false }`. `removeFillers: true` removes every isolated filler when the user asks for that.
 - **Best take.** By default the latest clean, complete take wins. Never join the first half of an abandoned take to the end of a later one when a complete take exists.
 
 ### 4. Review the cut
@@ -58,7 +77,7 @@ Read these before you change anything:
 Each fix is a pending cut edit. Render pending edits with `vibe_apply_cut_feedback { projectId }`; it makes the next version. `vibe_call` with `vibe_reset_cuts` throws pending edits away.
 
 - **Exact words:** `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. The cut falls in the quiet between words. A phrase said more than once needs `occurrence` or `nearSec` (source seconds). `startWord` and `endWord` take word numbers from `vibe_get_transcript { projectId, scope: "all" }`. `keep: true` puts the words back.
-- **Any span:** `vibe_cut_span { projectId, srcStart, srcEnd, kept, snap }`. `kept: false` cuts, `kept: true` restores. `snap: "words"` moves an edge that lands inside a word to the quiet beside it.
+- **Any span:** `vibe_cut_span { projectId, srcStart, srcEnd, kept, snap }`. `kept: false` cuts, `kept: true` restores. `snap: "words"` moves an edge that lands inside a word to the quiet beside it; without it your times are kept on whole frames.
 - **Takes:** `vibe_select_take { projectId, groupId, takeIndex }` keeps a different take from a group in `takeGroups`.
 - **One section drags:** `vibe_call` with `vibe_tighten_range { projectId, startSec, endSec, apply: false }` to preview, then apply.
 - **Many ranges at once:** `vibe_call` with `vibe_batch_edit_cuts` or `vibe_toggle_cut_range`.
@@ -80,12 +99,16 @@ Rules for fixing:
 
 When the user approves the cut: `vibe_lock_cut_and_master { projectId, micProfile }`. Mic profiles: `no_mic` (phone or laptop), `wireless` (clip-on), `dynamic`, `shotgun`, `podcast`, `broadcast`, `off`. This processes the voice once: hum notch, denoise, mic EQ and dynamics, an exact gain to the loudness target, mono 48 kHz. It also applies the colour grade and runs QA. Never master audio that is already mastered.
 
+**Lock again after any cut change.** A word cut, a span, a take or a note applied with `vibe_apply_cut_feedback` after the lock makes a new version that is not locked. Run `vibe_lock_cut_and_master` again once the user approves it, before any final render or export.
+
 ### 8. Captions, zooms, music and graphics on a mix
 
 Build finishing work as reviewable edits on a mix, then render once.
 
-1. For a vertical version: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. It follows the face and sets the caption safe zone.
+1. For a vertical version: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. It follows the face when face detection is installed (check with `vibe_call` and `vibe_detect_faces`; `method: "fallback"` means a fixed center crop) and sets the caption safe zone. For a short, load the `vibe-edit-short` recipe.
 2. `vibe_edit_add { projectId, mixId, edits }` with `captions`, `zoom`, `music`, `sfx`, `title`, `overlay`, `graphic` and other kinds. Times are source seconds unless `timeBase: "output"`. New edits are proposed.
+   - A `captions` edit with no `srcEnd` runs to the end of the video. Its params place and size it: `position` with `offsetY` (a fraction of the height, positive moves down, kept inside the safe zone), `size`, and `firstCueAtZero: true` to show the first caption from frame 0.
+   - A `zoom` edit holds from `srcStart` to `srcEnd`; put both on cuts. `face: true` pivots on the eyes.
 3. `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }` for the edits the user approves. `vibe_plan_get` shows the plan; `vibe_call` with `vibe_plan_validate` finds anchors the cut removed, overlaps and offscreen placement.
 4. `vibe_render_plan { projectId, mixId, mode: "preview" }` while reviewing, then `mode: "final"`. The final render measures and corrects loudness on the encoded mix, checks caption timing against the voice and the transcript, and runs QA with the safe-zone check.
 

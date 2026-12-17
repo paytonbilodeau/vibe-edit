@@ -53,14 +53,16 @@ def _sample_times(start: float, end: float, count: int, events: list[float], foc
         if count == 1:
             return [round(start + dur / 2.0, 3)]
         return [round(start + (dur * i) / (count - 1), 3) for i in range(count)]
-    pts: set[float] = {round(start, 3), round(safe_end, 3)}
-    if focus is not None:
+    # Reserve the limited slots for actual changes before adding the endpoints.
+    pts = {round(ev, 3) for ev in events if start <= ev <= safe_end}
+    if len(pts) > count:
+        ordered = sorted(pts)
+        pts = {ordered[int((i + 0.5) * len(ordered) / count)] for i in range(count)}
+    if focus is not None and len(pts) < count:
         pts.add(round(max(start, min(safe_end, focus)), 3))
-    for ev in events:
-        if len(pts) >= count:
-            break
-        if start <= ev <= safe_end:
-            pts.add(round(ev, 3))
+    for t in (start, safe_end):
+        if len(pts) < count:
+            pts.add(round(t, 3))
     while len(pts) < count:
         ordered = sorted(pts)
         best_gap, best_mid = 0.0, None
@@ -93,7 +95,7 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
             "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}", "-i", str(src), "-an",
             "-vf", "scale=160:-2,select='gt(scene,0.22)',metadata=print:file=-", "-f", "null", "-",
         ])
-        events = [t0 + float(m) for m in _PTS_RE.findall(proc.stdout or "")]
+        events = [t0 + float(m) for m in _PTS_RE.findall(proc.stdout or "") if t0 + float(m) <= t1 - 0.06]
     elif mode == "activity":
         proc = ffmpeg([
             "-ss", f"{t0:.3f}", "-t", f"{t1 - t0:.3f}", "-i", str(src), "-an",
@@ -102,7 +104,8 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         ])
         events = [t0 + float(m) for m in _PTS_RE.findall(proc.stdout or "")]
 
-    times = _sample_times(t0, t1, count, events, focus=focus)
+    fallback = mode == "scene" and not events
+    times = _sample_times(t0, t1, count, events, focus=None if fallback else focus)
     cols = max(1, min(columns, len(times)))
     rows = math.ceil(len(times) / cols)
     has_drawtext = "drawtext" in filters() and bool(motion_render._font())
@@ -138,9 +141,11 @@ def contact_sheet(src: Path, out: Path, *, start: float = 0.0, end: float | None
         "timestamps": times,
         "columns": cols,
         "rows": rows,
-        "mode": mode,
+        "mode": "uniform" if fallback else mode,
         "labeled": has_drawtext,
     }
+    if fallback:
+        res["note"] = "No scene changes detected in this range. Frames are spaced evenly."
     if include_base64 and out.exists():
         res["jpegBase64"] = base64.b64encode(out.read_bytes()).decode("ascii")
     return res
@@ -299,6 +304,9 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     window = vertical_window(int(info.get("width") or 0), int(info.get("height") or 0), primary["centerX"])
     if window:
         res["crop916"] = window
+    if method == "opencv_haar" and not faces:
+        found = "Face detection ran and found no face in this frame. Try another atSec where the speaker faces the camera."
+        note = f"{note} {found}" if note else found
     if note:
         res["note"] = note
     return res

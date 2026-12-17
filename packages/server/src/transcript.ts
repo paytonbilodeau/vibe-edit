@@ -9,10 +9,12 @@
 
 import type { CutRange, WordTiming } from "@vibe-edit/shared";
 
-export type TranscriptOp = "replace" | "delete" | "insert" | "merge" | "split";
+export type TranscriptOp = "replace" | "delete" | "insert" | "merge" | "split" | "dismiss";
 
 export interface TranscriptEdit {
   op?: TranscriptOp;
+  kind?: string;
+  reason?: string;
   index?: number;
   find?: string;
   replace?: string;
@@ -59,9 +61,7 @@ function splitTimed(w: WordTiming, parts: string[]): WordTiming[] {
     const start = t;
     const end = i === parts.length - 1 ? w.end : t + share;
     t = end;
-    const out: WordTiming = { word: p, start: round(start), end: round(end) };
-    if (w.confidence !== undefined) out.confidence = w.confidence;
-    return out;
+    return { word: p, start: round(start), end: round(end) };
   });
 }
 
@@ -73,6 +73,7 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
   const words = input.map((w) => ({ ...w }));
   const applied: string[] = [];
   const skipped: string[] = [];
+  let changed = 0;
   type Step = { index: number; count?: number; run: () => number };
   const inserts = new Map<number, { text: string; before: boolean; start?: number; end?: number }[]>();
   const steps: Step[] = [];
@@ -103,6 +104,16 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
       return;
     }
     switch (op) {
+      case "dismiss": {
+        const kind = e.kind;
+        if (!kind) throw new Error("Give the issue kind from vibe_check_transcript.");
+        const reason = cleanWord(e.reason ?? "") || "Reviewed";
+        applied.push(`Dismissed ${kind} on word ${at}. ${reason}`);
+        const word = words[at];
+        if (word.dismissedIssues?.[kind] !== reason) changed++;
+        word.dismissedIssues = { ...word.dismissedIssues, [kind]: reason };
+        return;
+      }
       case "replace":
       case "split":
         if (e.replace === undefined) {
@@ -150,8 +161,6 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
             const group = words.slice(at, at + n);
             const text = cleanWord(e.replace ?? group.map((w) => cleanWord(w.word)).join(""));
             const merged: WordTiming = { word: text, start: group[0].start, end: group[group.length - 1].end };
-            const confs = group.map((w) => w.confidence).filter((c): c is number => typeof c === "number");
-            if (confs.length) merged.confidence = Math.min(...confs);
             words.splice(at, n, merged);
             return n;
           },
@@ -176,7 +185,7 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
       run: () => {
         const w = words[i];
         if (parts.length === 1) {
-          w.word = text;
+          words[i] = { word: text, start: w.start, end: w.end };
           return 1;
         }
         words.splice(i, 1, ...splitTimed(w, parts));
@@ -239,7 +248,6 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
     if (step.index < end) throw new Error(`Transcript edits overlap at word ${step.index}. Edit that span once.`);
     end = step.index + (step.count ?? 1);
   }
-  let changed = 0;
   for (const step of steps.reverse()) changed += step.run();
 
   // Clean every word on save, drop words left empty, keep times in order.

@@ -169,19 +169,33 @@ def snap_words(env: Envelope, words: list[dict[str, Any]],
 
 def timing_report(env: Envelope, words: Sequence[dict[str, Any]], *, median_limit: float = 0.05,
                   late_limit: float = 0.10, share_limit: float = 0.05) -> dict[str, Any]:
-    """How far caption word starts sit from the sound (media time). Only words with a measurable onset count."""
+    """Check every start against its acoustic onset or, in running speech, its original word time.
+
+    A render supplies measured onsets on the output clock, before any manual offset.
+    Keep the two sources separate in the report. Missing evidence is never a zero offset.
+    """
     offsets: list[float] = []
+    onsets = transcript = 0
     for i, w in enumerate(words):
         t, e = float(w["start"]), float(w["end"])
-        lo = float(words[i - 1]["end"]) - 0.03 if i else 0.0
-        onset = find_onset(env, t, max(e, t + 0.1), lo)
+        if "onset" in w:
+            onset = w["onset"]
+        else:
+            lo = float(words[i - 1]["end"]) - 0.03 if i else 0.0
+            onset = find_onset(env, float(w.get("transcriptStart", t)), e, lo)
         if onset is not None:
             offsets.append(t - onset)
+            onsets += 1
+        elif "transcriptStart" in w:
+            offsets.append(t - float(w["transcriptStart"]))
+            transcript += 1
+    coverage = {"checkedWords": len(words), "onsetWords": onsets, "transcriptWords": transcript,
+                "unmeasurableWords": len(words) - len(offsets)}
     if not offsets:
-        return {"checkedWords": 0, "medianOffsetSec": None, "over010Share": None, "passed": True}
+        return {**coverage, "medianOffsetSec": None, "over010Share": None, "passed": not words}
     median = statistics.median(offsets)
     share = sum(1 for o in offsets if abs(o) > late_limit) / len(offsets)
-    return {"checkedWords": len(offsets), "medianOffsetSec": round(median, 4), "over010Share": round(share, 4),
+    return {**coverage, "medianOffsetSec": round(median, 4), "over010Share": round(share, 4),
             "passed": abs(median) <= median_limit and share <= share_limit}
 
 
@@ -237,6 +251,8 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
 
     def add(i: int, kind: str, message: str, fix: str) -> None:
         w = words[i]
+        if kind in (w.get("dismissedIssues") or {}):
+            return
         issues.append({"index": i, "word": str(w.get("word", "")), "startSec": round(float(w.get("start", 0.0)), 3),
                        "kind": kind, "message": message, "fix": fix})
 
@@ -255,7 +271,10 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
             add(i, "word_with_space", f"\"{text}\" is two words in one slot, so the caption highlight drifts.",
                 f"Split it: {{\"index\": {i}, \"op\": \"split\", \"replace\": \"{text}\"}}.")
         conf = w.get("confidence", w.get("probability"))
-        if isinstance(conf, (int, float)) and conf < min_confidence:
+        if isinstance(conf, (int, float)) and conf < 0.3:
+            add(i, "possible_ghost", f'"{text}" may not have been spoken ({conf:.2f}).',
+                f"Listen at {float(w['start']):.2f} s. Delete the word only if it is absent.")
+        elif isinstance(conf, (int, float)) and conf < min_confidence:
             add(i, "low_confidence", f"\"{text}\" was hard to hear ({conf:.2f}).",
                 f"Listen at {float(w['start']):.2f} s and fix the spelling if needed.")
         nxt = order[pos + 1] if pos + 1 < len(order) else None
@@ -268,8 +287,14 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
         if not after:
             continue
         gap = float(words[nxt]["start"]) - float(w["end"])
-        new_sentence = _capital(after)
-        if text.endswith(",") and new_sentence:
+        if nxt == i + 1 and text[-1].isalpha() and re.match(r"^[-‐‑][^\W\d_]", after):
+            add(i, "split_word", f'"{text} {after}" looks like one hyphenated word.',
+                f'Check the spelling and merge if correct: {{"index": {i}, "op": "merge"}}.')
+        # A name or model number can start just after a cut. A comma alone often separates names.
+        new_sentence = _capital(after) and not any(c.isdigit() for c in after)
+        starter = after.lower().rstrip(".,!?") in {"and", "but", "so", "then", "now", "it", "this", "that",
+                                                    "we", "you", "he", "she", "they", "the", "what", "how", "why"}
+        if text.endswith(",") and new_sentence and starter:
             add(nxt, "comma_before_capital", f"\"{text} {after}\" has a comma before a capital.",
                 f"End the sentence ({{\"index\": {i}, \"replace\": \"{text[:-1]}.\"}}) or lowercase \"{after}\".")
         elif text[-1] not in END_PUNCT + ",;:" and new_sentence and (nxt in joins or gap >= pause):
@@ -308,7 +333,7 @@ def main() -> None:
         if args.cmd == "snap":
             env = envelope_for(Path(args.media))
             snapped = snap_words(env, words)
-            report = timing_report(env, snapped)
+            report = timing_report(env, [{**s, "transcriptStart": w["start"]} for s, w in zip(snapped, words)])
             result = {"words": snapped, "moved": sum(1 for w in snapped if w.get("snapped")), "timing": report}
             if args.out:
                 Path(args.out).write_text(json.dumps(result))

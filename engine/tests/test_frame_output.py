@@ -49,3 +49,15 @@ class FrameOutput(unittest.TestCase):
                 pixel = subprocess.check_output([FFMPEG, "-v", "error", "-i", str(self.out),
                                                  "-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
                 self.assertGreater(pixel[0], 240)
+
+    def test_scene_sampling_prefers_cuts_and_explains_uniform_fallback(self):
+        src = self.src.with_name("scene.mp4")
+        ffmpeg(["-f", "lavfi", "-i", "color=black:s=160x90:r=25:d=2",
+                "-vf", "drawbox=c=white:t=fill:enable='gte(t,0.8)'", str(src)])
+        shot = inspect_media.contact_sheet(src, self.out, start=0.2, count=1, mode="scene")
+        self.assertEqual(shot["mode"], "scene")
+        self.assertEqual(shot["timestamps"], [0.8])
+        flat = inspect_media.contact_sheet(src, self.out, start=1, count=3, mode="scene")
+        self.assertEqual(flat["mode"], "uniform")
+        self.assertIn("even", flat["note"])
+        self.assertEqual(flat["timestamps"], [1, 1.47, 1.94])

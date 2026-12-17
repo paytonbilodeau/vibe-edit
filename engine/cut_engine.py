@@ -20,6 +20,7 @@ Usage
   python3 -m engine.cut_engine render INPUT --ranges ranges.json --out DIR
   python3 -m engine.cut_engine audit INPUT --ranges ranges.json
   python3 -m engine.cut_engine check-repeats --ranges ranges.json
+  python3 -m engine.cut_engine quiet-edges INPUT --edges edges.json --fps 30
 """
 
 from __future__ import annotations
@@ -777,6 +778,42 @@ def _competing_takes(a_idx: list[int], b_idx: list[int], words: list[dict[str, A
     return False, "", sim
 
 
+TAKE_PROPOSE_SIMILARITY = 0.65  # a complete line said again is listed as a take only at or above this
+CLOSING_SHARE = 0.3             # the last 30% of the talk (at least 15 s) is its closing part
+
+
+def _contains_run(longer: list[str], shorter: list[str]) -> bool:
+    n = len(shorter)
+    return 0 < n < len(longer) and any(longer[i:i + n] == shorter for i in range(len(longer) - n + 1))
+
+
+def _worth_proposing(item: dict[str, Any], item_toks: list[str], win_toks: list[str], kind: str, sim: float,
+                     last_end: float, span_all: float) -> bool:
+    """Whether a take that stays in the cut is worth listing for review.
+
+    Not when the lines are only loosely alike, when one is too short to be a take of anything
+    ("you know."), when the weaker take says everything the better one says and more ("If you know,
+    you know."), or when removing it would drop the closing call to action.
+    """
+    a = [t for t in item_toks if t and t not in _FILLER_WORDS]
+    b = [t for t in win_toks if t and t not in _FILLER_WORDS]
+    # A false start breaks off early, so it may be short and only loosely alike: it is always listed.
+    if kind == "retake" and (sim < TAKE_PROPOSE_SIMILARITY or min(len(_content_tokens(a)), len(_content_tokens(b))) < 2):
+        return False
+    if _contains_run(a, b):
+        return False
+    closing = item["end"] >= last_end - max(15.0, CLOSING_SHARE * span_all)
+    va, vb = dialogue.leading_verb(a), dialogue.leading_verb(b)
+    if closing and (dialogue.is_call_to_action(item["text"]) or va in dialogue.IMPERATIVE_VERBS):
+        if sim < TAKE_APPLY_SIMILARITY:
+            return False
+        # Two closing steps that open with different verbs ("Use the template", "Download the template")
+        # are separate instructions, not two takes of one.
+        if va != vb and va in dialogue.IMPERATIVE_VERBS and vb in dialogue.IMPERATIVE_VERBS:
+            return False
+    return True
+
+
 def _repeat_count(toks: list[str], start: int, length: int, limit: int) -> int:
     """How many times toks[start:start+length] is said back to back from `start`."""
     phrase = toks[start:start + length]
@@ -890,12 +927,12 @@ def detect_retakes_and_mistakes(
             grouped.setdefault(find_root(i), []).append(i)
 
         tg_num = 0
+        last_end = words[-1]["end"]
+        span_all = max(1e-6, last_end - words[0]["start"])
         for members in sorted(grouped.values(), key=lambda m: min(m)):
             if len(members) < 2:
                 continue
             members.sort()
-            tg_num += 1
-            tg_id = f"tg{tg_num:03d}"
             utts = [split_utterances[m] for m in members]
             max_words = max(len([t for t in (toks[k] for k in u) if t not in _FILLER_WORDS]) for u in utts)
             scored = []
@@ -935,6 +972,16 @@ def detect_retakes_and_mistakes(
                 else:
                     apply = False
                 item.update({"applied": apply, "kind": kind, "similarity": round(sim, 3), "unique": sorted(unique)})
+                if not apply:
+                    item["skip"] = not _worth_proposing(item, item_toks, win_toks, kind, sim, last_end, span_all)
+            # A take not worth a proposal stays in the cut as plain speech, outside any group.
+            scored = [x for x in scored if not x.get("skip")]
+            if len(scored) < 2:
+                continue
+            for pos, x in enumerate(scored):
+                x["takeIndex"] = pos + 1
+            tg_num += 1
+            tg_id = f"tg{tg_num:03d}"
             proposed_group = not any(item["applied"] for item in scored if item is not winner)
             group_record: dict[str, Any] = {
                 "id": tg_id,
@@ -967,7 +1014,8 @@ def detect_retakes_and_mistakes(
                     new_words = f" It says new words: {', '.join(item['unique'][:5])}." if item["unique"] else ""
                     span.update({"proposed": True,
                                  "proposal": (f"Possible earlier take of \"{group_record['phrase']}\" (similarity "
-                                              f"{item['similarity']:.2f}).{new_words} Kept for you to check.")})
+                                              f"{item['similarity']:.2f}).{new_words} Kept for you to check: pick a take "
+                                              f"with vibe_select_take, or keep both with vibe_reject_take.")})
                 spans.append(span)
                 for k in item["indices"]:
                     claimed.add(k)
@@ -1462,27 +1510,40 @@ def _level_strip(full_db: list[float], win: float, t: float, span: float = 0.24,
     return " ".join(left) + " | " + " ".join(right)
 
 
-def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Audit every cut join against real source audio levels for clipped endings, tight air, or fragments."""
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix="vibe-audit-") as tmpd:
-        full_wav, hf_wav = extract_analysis(src, Path(tmpd))
-        raw, sr = sounddet.read_wav_int16(full_wav)
-        full_db = sounddet.window_db(raw, sr)
-        raw_h, _ = sounddet.read_wav_int16(hf_wav)
-        hf_db = sounddet.window_db(raw_h, sr)
-        win = sounddet.WINDOW_MS / 1000.0
-        levels = sounddet.analyze_levels(full_db, win)
-        bars = compute_level_bars(full_db, levels["soundLineDbfs"])
+def _analysis_levels(src: Path, workdir: Path) -> tuple[list[float], list[float], float, dict[str, Any]]:
+    """Window levels of the analysis audio (full band and high band), the window length and room tone."""
+    full_wav, hf_wav = extract_analysis(src, workdir)
+    raw, sr = sounddet.read_wav_int16(full_wav)
+    full_db = sounddet.window_db(raw, sr)
+    raw_h, _ = sounddet.read_wav_int16(hf_wav)
+    hf_db = sounddet.window_db(raw_h, sr)
+    for p in (full_wav, hf_wav):
+        p.unlink(missing_ok=True)
+    win = sounddet.WINDOW_MS / 1000.0
+    return full_db, hf_db, win, sounddet.analyze_levels(full_db, win)
 
-    kept = [r for r in ranges if r.get("kept")]
-    # Report floors: an edge is only "in sound" when it is loud next to the speech, never at room-tone levels.
+
+def join_edges(full_db: list[float], hf_db: list[float], win: float, levels: dict[str, Any],
+               ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Judge every join by the measured level at its two edges against the room tone and the speech.
+
+    An edge is in sound only when the source is loud there (the same articulation and fricative bars
+    the cut itself uses). A word label that runs past a quiet edge is only a note: transcript word
+    times often run long, and a quiet edge clips nothing a viewer can hear.
+    """
+    bars = compute_level_bars(full_db, levels["soundLineDbfs"])
     speech = bars["speechP85"]
+    room = levels["roomToneP99Dbfs"]
+    # Report floors: an edge is only "in sound" when it is loud next to the speech, never at room-tone levels.
     touch_db = max(bars["articulation"], speech - AUDIT_TOUCH_BELOW_SPEECH_DB, AUDIT_ABS_FLOOR_DBFS)
     fric_db = max(bars["fricativeFloor"], speech - AUDIT_FRICATIVE_BELOW_SPEECH_DB, AUDIT_ABS_FLOOR_DBFS)
     spoken = [w for w in (words or []) if _visible(str(w.get("word", ""))) and float(w["end"]) - float(w["start"]) >= 0.05]
+    kept = [r for r in ranges if r.get("kept")]
+
+    def label_at(t: float) -> dict[str, Any] | None:
+        return next((w for w in spoken if w["start"] + 0.02 < t < w["end"] - 0.02), None)
+
     joins = []
-    flagged = 0
     for a, b in zip(kept, kept[1:]):
         out_t = float(a["srcEnd"])
         in_t = float(b["srcStart"])
@@ -1490,29 +1551,30 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
         in_db = sounddet.level_between(full_db, win, in_t, in_t + 0.015, "max")
         continuous = abs(in_t - out_t) <= 0.005  # nothing removed: the sound runs on unchanged
         issues: list[str] = []
+        label_notes: list[str] = []
         score = 0.0
-        contact = False  # an edge inside sound or a word: export is blocked until the cut moves
+        contact = False  # an edge inside sound: export is blocked until the cut moves
         if not continuous:
             out_hf = _hf_ratio(full_db, hf_db, win, out_t - 0.015, out_t)
             in_hf = _hf_ratio(full_db, hf_db, win, in_t, in_t + 0.015)
             out_in = out_db > touch_db or (out_db > fric_db and out_hf > FRICATIVE_RATIO)
             in_in = in_db > touch_db or (in_db > fric_db and in_hf > FRICATIVE_RATIO)
-            for w in spoken:
-                if w["start"] + 0.02 < out_t < w["end"] - 0.02:
-                    issues.append(f"cuts off the end of \"{w['word']}\"")
-                    score += 3.0
-                    out_in = False
-                if w["start"] + 0.02 < in_t < w["end"] - 0.02:
-                    issues.append(f"cuts into the start of \"{w['word']}\"")
-                    score += 3.0
-                    in_in = False
-            contact = bool(issues) or out_in or in_in
+            out_word, in_word = label_at(out_t), label_at(in_t)
             if out_in:
-                issues.append(f"outgoing edge ends in sound ({out_db:.0f} dBFS, speech {speech:.0f})")
-                score += 1.0 + max(0.0, out_db - touch_db) / 10.0
+                what = f"cuts off the end of \"{out_word['word']}\"" if out_word else "outgoing edge ends in sound"
+                issues.append(f"{what} ({out_db:.0f} dBFS, speech {speech:.0f}, room tone {room:.0f})")
+                score += AUDIT_CONTACT_SCORE + max(0.0, out_db - touch_db) / 5.0
+            elif out_word:
+                label_notes.append(f"the label of \"{out_word['word']}\" runs past this cut, but the edge is quiet "
+                                   f"({out_db:.0f} dBFS, room tone {room:.0f})")
             if in_in:
-                issues.append(f"incoming edge starts in sound ({in_db:.0f} dBFS, speech {speech:.0f})")
-                score += 1.0 + max(0.0, in_db - touch_db) / 10.0
+                what = f"cuts into the start of \"{in_word['word']}\"" if in_word else "incoming edge starts in sound"
+                issues.append(f"{what} ({in_db:.0f} dBFS, speech {speech:.0f}, room tone {room:.0f})")
+                score += AUDIT_CONTACT_SCORE + max(0.0, in_db - touch_db) / 5.0
+            elif in_word:
+                label_notes.append(f"the label of \"{in_word['word']}\" starts before this cut, but the edge is quiet "
+                                   f"({in_db:.0f} dBFS, room tone {room:.0f})")
+            contact = out_in or in_in
             if out_in and in_in and min(out_db, in_db) > speech - 12.0:
                 issues.append("both edges are loud, so the join may click")
                 score += 1.0
@@ -1520,9 +1582,8 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
             after = _speech_level(full_db, win, in_t, in_t + AUDIT_LEVEL_SPAN_SEC, levels["soundLineDbfs"])
             if before is not None and after is not None and abs(after - before) > AUDIT_LEVEL_JUMP_DB:
                 issues.append(f"level jumps {after - before:+.0f} dB across the join")
-                score += abs(after - before) / AUDIT_LEVEL_JUMP_DB
-        if issues:
-            flagged += 1
+                # A level step is worth a listen but always ranks below an edge in sound.
+                score += min(AUDIT_JUMP_SCORE_MAX, abs(after - before) / AUDIT_LEVEL_JUMP_DB)
         joins.append({
             "outputSec": round(float(b.get("recStart", 0.0)), 3),
             "leftRangeId": a.get("id"),
@@ -1536,18 +1597,34 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
             "inStrip": _level_strip(full_db, win, in_t),
             "continuous": continuous,
             "issues": issues,
+            "labelNotes": label_notes,
             "edgeContact": contact,
             "score": round(score, 2),
             "clean": not issues,
         })
-    ranked = sorted((j for j in joins if j["issues"]), key=lambda j: -j["score"])[:AUDIT_RANKED]
+    thresholds = {**bars, "roomToneP99Dbfs": round(room, 2), "reportTouchDbfs": round(touch_db, 2),
+                  "reportFricativeDbfs": round(fric_db, 2)}
+    return {"joins": joins, "thresholds": thresholds}
+
+
+def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Audit every cut join against real source audio levels for clipped endings, tight air, or fragments."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="vibe-audit-") as tmpd:
+        full_db, hf_db, win, levels = _analysis_levels(src, Path(tmpd))
+    found = join_edges(full_db, hf_db, win, levels, ranges, words)
+    joins = found["joins"]
+    # Edges in sound first, then the rest by score.
+    ranked = sorted((j for j in joins if j["issues"]), key=lambda j: (not j["edgeContact"], -j["score"]))[:AUDIT_RANKED]
     return {
         "joinsTotal": len(joins),
-        "flaggedCount": flagged,
+        "flaggedCount": sum(1 for j in joins if j["issues"]),
         "edgeContactCount": sum(1 for j in joins if j["edgeContact"]),
-        "thresholds": {**bars, "reportTouchDbfs": round(touch_db, 2), "reportFricativeDbfs": round(fric_db, 2)},
+        "labelNoteCount": sum(1 for j in joins if j["labelNotes"]),
+        "thresholds": found["thresholds"],
         "joins": joins,
         "ranked": [{"outputSec": j["outputSec"], "rangeIds": [j["leftRangeId"], j["rightRangeId"]],
+                    "srcOutSec": j["srcOutSec"], "srcInSec": j["srcInSec"], "edgeContact": j["edgeContact"],
                     "score": j["score"], "issue": "; ".join(j["issues"])} for j in ranked],
     }
 
@@ -1555,6 +1632,8 @@ def audit_joins(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, A
 AUDIT_TOUCH_BELOW_SPEECH_DB = 30.0      # edges quieter than speech minus this are not "in sound"
 AUDIT_FRICATIVE_BELOW_SPEECH_DB = 38.0  # soft hiss of s/f/sh counts down to this
 AUDIT_ABS_FLOOR_DBFS = -60.0            # nothing below this is ever reported as sound
+AUDIT_CONTACT_SCORE = 4.0               # an edge in sound scores at least this
+AUDIT_JUMP_SCORE_MAX = 3.0              # a level step alone scores at most this
 AUDIT_LEVEL_SPAN_SEC = 0.35
 AUDIT_LEVEL_JUMP_DB = 6.0
 AUDIT_RANKED = 10
@@ -2146,28 +2225,59 @@ def render_ranges(src: Path, ranges_path: Path, out_dir: Path, fade_ms: float = 
     result = {"cutRanges": ranges, "removedSpans": removed_spans(ranges), "outputPath": str(output),
               "outputWavPath": str(out_dir / "cut_audio.wav"), "outputDurationSec": probe(output)["durationSec"],
               "droppedShortKeeps": dropped}
+    if info["hasAudio"]:
+        progress(92, "Measuring the joins")
+        result["joinMetrics"] = recut_join_metrics(src, ranges, words, out_dir)
     write_json(out_dir / "cut_result.json", result)
     progress(100, "Render ready")
     return result
 
 
+def recut_join_metrics(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None,
+                       workdir: Path) -> dict[str, Any]:
+    """Join metrics for an edited cut, measured the same way as the first cut, so they stay current."""
+    full_db, hf_db, win, levels = _analysis_levels(src, workdir)
+    contacts = sum(1 for j in join_edges(full_db, hf_db, win, levels, ranges, words)["joins"] if j["edgeContact"])
+    removed = [r for r in ranges if not r.get("kept")]
+    takes = {r.get("takeGroupId") or r.get("id") for r in removed if r.get("reason") in ("retake", "mistake")}
+    metrics = join_metrics(ranges, levels["sounds"], levels, contacts,
+                           sum(1 for r in removed if r.get("reason") == "breath"), len(takes),
+                           sum(1 for r in removed if r.get("reason") == "filler"))
+    metrics["measuredAfter"] = "recut"
+    return metrics
+
+
 def _analysis(src: Path) -> tuple[list[float], list[float], float, dict[str, Any], float]:
     import tempfile
     with tempfile.TemporaryDirectory(prefix="vibe-review-") as tmpd:
-        full_wav, hf_wav = extract_analysis(src, Path(tmpd))
-        raw, sr = sounddet.read_wav_int16(full_wav)
-        full_db = sounddet.window_db(raw, sr)
-        raw_h, _ = sounddet.read_wav_int16(hf_wav)
-        hf_db = sounddet.window_db(raw_h, sr)
-    win = sounddet.WINDOW_MS / 1000.0
-    levels = sounddet.analyze_levels(full_db, win)
+        full_db, hf_db, win, levels = _analysis_levels(src, Path(tmpd))
     return full_db, hf_db, win, levels, len(full_db) * win
 
 
 def review_ranges(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """Pre-export review of the current cut (including hand edits) against the source audio."""
-    full_db, _, win, levels, duration = _analysis(src)
-    return dialogue.review_cut(ranges, words, full_db, win, levels["roomToneP99Dbfs"], levels["soundLineDbfs"], duration)
+    """Pre-export review of the current cut (including hand edits) against the source audio.
+
+    Every join the final check would fail (an edge in sound) is a fix item here too, so the review
+    and the final check agree.
+    """
+    full_db, hf_db, win, levels, duration = _analysis(src)
+    res = dialogue.review_cut(ranges, words, full_db, win, levels["roomToneP99Dbfs"], levels["soundLineDbfs"], duration)
+    items = res["items"]
+    for j in join_edges(full_db, hf_db, win, levels, ranges, words)["joins"]:
+        if not j["edgeContact"]:
+            continue
+        if any(it["severity"] == "fix" and abs(it["atSec"] - t) <= 0.02 for it in items for t in (j["srcOutSec"], j["srcInSec"])):
+            continue
+        outgoing = j["issues"][0].startswith(("outgoing", "cuts off"))
+        items.append({"atSec": j["srcOutSec"] if outgoing else j["srcInSec"], "kind": "edge_in_sound", "severity": "fix",
+                      "message": f"Join at {j['outputSec']:.2f} s in the cut: {'; '.join(j['issues'])}. "
+                                 "Move the cut into the quiet between the words."})
+    items.sort(key=lambda x: x["atSec"])
+    counts: dict[str, int] = {}
+    for it in items:
+        counts[it["severity"]] = counts.get(it["severity"], 0) + 1
+    res["counts"] = counts
+    return res
 
 
 def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None,
@@ -2245,6 +2355,78 @@ def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
             "window": {"startSec": start, "endSec": end}, "maxPauseSec": keep_air, "pauseFloorSec": floor_sec}
 
 
+QUIET_EDGE_CONTEXT_SEC = 1.0   # audio read on each side of an edge window, for the local speech level
+QUIET_EDGE_BELOW_SPEECH_DB = 24.0  # an edge this far under the nearby speech is quiet
+QUIET_EDGE_ABOVE_FLOOR_DB = 6.5    # ... and never closer than this to the quietest sound nearby
+QUIET_EDGE_TIE_DB = 1.5           # frames this close to the quietest one count as equally quiet
+
+
+def _window_levels(src: Path, t0: float, t1: float) -> list[float]:
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="vibe-edge-") as tmpd:
+        wav = Path(tmpd) / "edge.wav"
+        ffmpeg(["-ss", f"{max(0.0, t0):.6f}", "-t", f"{max(0.05, t1 - t0):.6f}", "-i", str(src), "-vn",
+                "-map", "0:a:0", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(wav)])
+        raw, sr = sounddet.read_wav_int16(wav)
+    return sounddet.window_db(raw, sr)
+
+
+def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict[str, Any]]:
+    """Place each cut edge on the frame edge with the least sound in its window.
+
+    Each edge is {t, lo, hi, center?, round?: up|down|nearest, mode?: min|keep}. With mode "keep" the
+    given time (moved to its frame edge in the `round` direction) stays when it is already quiet;
+    otherwise, and with mode "min", the quietest frame edge between lo and hi wins, the one nearest
+    `center` among equals. Quiet means at least 24 dB under the nearby speech: the cut clips nothing.
+    """
+    dur = float(probe(src).get("durationSec") or 0.0)
+    win = sounddet.WINDOW_MS / 1000.0
+    out = []
+    for e in edges:
+        t_in = float(e["t"])
+        lo = max(0.0, float(e.get("lo", t_in)))
+        hi = float(e.get("hi", t_in))
+        if dur:
+            hi = min(hi, dur)
+        lo, hi = min(lo, t_in, hi), max(hi, t_in, lo)
+        center = float(e.get("center", t_in))
+        a = max(0.0, lo - QUIET_EDGE_CONTEXT_SEC)
+        dbs = _window_levels(src, a, hi + QUIET_EDGE_CONTEXT_SEC)
+
+        def level(t: float) -> float:
+            return sounddet.level_between(dbs, win, t - a - 0.010, t - a + 0.010, "max")
+
+        speech = sounddet.percentile(dbs, 85)
+        floor = sounddet.percentile(dbs, 5)
+        bar = max(floor + QUIET_EDGE_ABOVE_FLOOR_DB, speech - QUIET_EDGE_BELOW_SPEECH_DB)
+        how = e.get("round", "nearest")
+        if fps and fps > 1:
+            tol = fps * 0.0006
+            k = (math.ceil(t_in * fps - tol) if how == "up" else math.floor(t_in * fps + tol) if how == "down"
+                 else round(t_in * fps))
+            start_t = k / fps
+            cands = [k2 / fps for k2 in range(math.ceil(lo * fps - tol), math.floor(hi * fps + tol) + 1)]
+        else:
+            start_t = t_in
+            n = max(1, int(round((hi - lo) / win)))
+            cands = [lo + i * (hi - lo) / n for i in range(n + 1)]
+        if e.get("mode") == "keep" and level(start_t) <= bar:
+            best = start_t
+        elif cands:
+            # Frames within a dB or two of the quietest are equally quiet: take the one nearest the
+            # middle of the gap, and between two equally near, the one the cut would round to.
+            lv = {t: level(t) for t in cands}
+            low = min(lv.values())
+            near = [t for t in cands if lv[t] <= low + QUIET_EDGE_TIE_DB]
+            best = min(near, key=lambda t: (round(abs(t - center), 6), -t if how == "up" else t))
+        else:
+            best = start_t
+        lvl = level(best)
+        out.append({"t": round(best, 6), "levelDbfs": round(lvl, 1), "barDbfs": round(bar, 1),
+                    "speechDbfs": round(speech, 1), "quiet": lvl <= bar, "moved": abs(best - t_in) > 1e-6})
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2285,6 +2467,11 @@ def main() -> None:
     rv.add_argument("input")
     rv.add_argument("--ranges", required=True)
 
+    qe = sub.add_parser("quiet-edges")
+    qe.add_argument("input")
+    qe.add_argument("--edges", required=True, help="JSON file: [{t, lo, hi, center, round, mode}] in source seconds")
+    qe.add_argument("--fps", type=float, default=0.0)
+
     tg = sub.add_parser("tighten")
     tg.add_argument("input")
     tg.add_argument("--ranges", required=True)
@@ -2315,6 +2502,8 @@ def main() -> None:
                            keep_repeats=args.keep_repeats))
         elif args.cmd == "render":
             emit(render_ranges(Path(args.input), Path(args.ranges), Path(args.out), fade_ms=args.fade_ms))
+        elif args.cmd == "quiet-edges":
+            emit({"edges": quiet_edges(Path(args.input), json.loads(Path(args.edges).read_text()), args.fps)})
         elif args.cmd == "audit":
             data = json.loads(Path(args.ranges).read_text())
             ranges = data["cutRanges"] if isinstance(data, dict) else data

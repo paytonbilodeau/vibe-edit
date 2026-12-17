@@ -11,6 +11,8 @@ The app checks at launch and every six hours. Turn off **Check and download on l
 
 The app verifies the signature and version before showing **Update ready**. Select it to read the release notes. Choose **Restart** to install. If work is running, **Wait** keeps the download ready until you choose **Restart** again. **Restart anyway** can interrupt that work.
 
+After any update, of the desktop app or of a terminal install, quit and reopen your AI apps (Claude, Codex, Cursor and the others). They keep running the previous Vibe Edit tools from memory until they restart. If the tools still do not load, run `vibe-edit setup-mcp --repair`, then restart the app again.
+
 To return to tagged versions, select **Releases**. If the latest release has a lower version, wait for a higher one or download the [installer](https://github.com/paytonbilodeau/vibe-edit/releases/latest).
 
 ## On Mac

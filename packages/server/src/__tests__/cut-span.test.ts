@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CutRange, WordTiming } from "@vibe-edit/shared";
-import { applySpan, applySpanWithBounds, sameCut } from "../cut-span.js";
+import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
+import { applySpan, applySpanWithBounds, cutChange, rejectTakeInState, sameCut, spanEdgeWindow, wordEdgeWindows } from "../cut-span.js";
 
 const ranges: CutRange[] = [
   { id: "r1", srcStart: 0, srcEnd: 4, recStart: 0, duration: 4, kept: true, reason: "speech", text: "one two three four" },
@@ -85,18 +85,110 @@ test("a span edge that would leave a sliver of a range under a frame takes the s
   ];
   const out = applySpan(off, { srcStart: 0.46, srcEnd: 2, kept: false }, [], { fps: 30 });
   assert.deepEqual(spanOf(out), [[0, 0.45, false], [0.45, 2, false], [2, 4, true]]);
-  const legacy = applySpan(off, { srcStart: 0.46, srcEnd: 2, kept: false });
-  assert.deepEqual(spanOf(legacy)[1], [0.45, 0.46, true]);
+  // Without the frame rate the 10 ms piece left between two cuts still goes: it would play as a flash.
+  const legacy = applySpanWithBounds(off, { srcStart: 0.46, srcEnd: 2, kept: false });
+  assert.deepEqual(spanOf(legacy.ranges)[1], [0.45, 0.46, false]);
+  assert.deepEqual(legacy.sliversMerged, [{ srcStart: 0.45, srcEnd: 0.46 }]);
 });
 
-test("a kept piece left under a frame between two cuts is refused", () => {
+test("a kept piece left under a frame between two cuts is cut with the span", () => {
   const off: CutRange[] = [
     { id: "a", srcStart: 0, srcEnd: 1, recStart: 0, duration: 1, kept: true, reason: "speech" },
     { id: "b", srcStart: 1, srcEnd: 1.02, recStart: 1, duration: 0.02, kept: true, reason: "speech" },
     { id: "c", srcStart: 1.02, srcEnd: 2, recStart: 1.02, duration: 0.98, kept: false, reason: "silence" },
     { id: "d", srcStart: 2, srcEnd: 3, recStart: 1.02, duration: 1, kept: true, reason: "speech" },
   ];
-  assert.throws(() => applySpan(off, { srcStart: 0, srcEnd: 1, kept: false }, [], { fps: 30 }), /kept piece shorter than one frame/);
+  const out = applySpanWithBounds(off, { srcStart: 0, srcEnd: 1, kept: false }, [], { fps: 30 });
+  assert.deepEqual(out.ranges.map((r) => [r.srcStart, r.srcEnd, r.kept]), [[0, 1, false], [1, 1.02, false], [1.02, 2, false], [2, 3, true]]);
+  assert.deepEqual(out.sliversMerged, [{ srcStart: 1, srcEnd: 1.02 }]);
+});
+
+test("a kept piece under 80 ms left between two word cuts goes too, unless a word is in it", () => {
+  const cut: CutRange[] = [
+    { id: "a", srcStart: 0, srcEnd: 1, recStart: 0, duration: 1, kept: false, reason: "trim" },
+    { id: "b", srcStart: 1, srcEnd: 4, recStart: 0, duration: 3, kept: true, reason: "speech" },
+  ];
+  const ws: WordTiming[] = [{ word: "so", start: 1.2, end: 1.5 }, { word: "then", start: 2.2, end: 2.6 }];
+  const out = applySpanWithBounds(cut, { srcStart: 1.0667, srcEnd: 2, kept: false }, ws, { fps: 30 });
+  assert.deepEqual(out.sliversMerged, [{ srcStart: 1, srcEnd: 1.066667 }]);
+  assert.ok(out.ranges.every((r) => r.srcEnd <= 2 + 1e-6 ? !r.kept : r.kept));
+  // A short word is never taken: a 60 ms kept piece holding the middle of "a" stays.
+  const withWord: WordTiming[] = [{ word: "a", start: 1.0, end: 1.06 }, ...ws];
+  const kept = applySpanWithBounds(cut, { srcStart: 1.0667, srcEnd: 2, kept: false }, withWord, { fps: 30 });
+  assert.deepEqual(kept.sliversMerged, []);
+  assert.equal(kept.ranges.find((r) => r.srcStart === 1)?.kept, true);
+});
+
+test("a one-frame cut given in millisecond times is accepted and lands on that frame", () => {
+  const long: CutRange[] = [{ id: "r", srcStart: 0, srcEnd: 90, recStart: 0, duration: 90, kept: true, reason: "speech" }];
+  const out = applySpanWithBounds(long, { srcStart: 38.967, srcEnd: 39.0, kept: false }, [], { fps: 30 });
+  assert.deepEqual([out.srcStart, out.srcEnd], [38.966667, 39]);
+  for (const fps of [24, 25, 30, 30000 / 1001, 50, 60]) {
+    for (const i of [1, 7, 100, 1169, 1500]) {
+      const a = Number((i / fps).toFixed(3));
+      const b = Number(((i + 1) / fps).toFixed(3));
+      for (const kept of [false, true]) {
+        const base = kept ? [{ ...long[0], kept: false }, { ...long[0], id: "k", srcStart: 90, srcEnd: 91, kept: true }] : long;
+        const got = applySpanWithBounds(base, { srcStart: a, srcEnd: b, kept }, [], { fps });
+        assert.deepEqual([Math.round(got.srcStart * fps), Math.round(got.srcEnd * fps)], [i, i + 1], `${fps} fps frame ${i} kept ${kept}`);
+      }
+    }
+  }
+});
+
+test("a cut reports only the spans that changed, with frames, and the new length", () => {
+  const out = applySpan(ranges, { srcStart: 1, srcEnd: 2, kept: false }, words, { fps: 30 });
+  assert.deepEqual(cutChange(ranges, out, 30), {
+    changed: [{ srcStart: 1, srcEnd: 2, startFrame: 30, endFrame: 60, now: "cut" }],
+    durationSec: { before: 7, after: 6 },
+  });
+  assert.deepEqual(cutChange(ranges, ranges, 30).changed, []);
+});
+
+test("cut edges are looked for in the gap between words, never past a word's middle", () => {
+  const ws: WordTiming[] = [
+    { word: "of", start: 95.2, end: 95.4 },
+    { word: "course,", start: 96.3, end: 96.833 },
+    { word: "the", start: 97.1, end: 97.3 },
+  ];
+  const [, end] = wordEdgeWindows(ws, 1, 1, false, { lo: 0, hi: 120 });
+  assert.equal(end.mode, "min");
+  assert.ok(end.lo >= (96.3 + 96.833) / 2 && end.lo <= 96.833 - 0.05, `lo ${end.lo}`);
+  assert.ok(end.hi <= (97.1 + 97.3) / 2 && end.hi >= 97.1, `hi ${end.hi}`);
+  // An edge given inside a word moves to the gap on its nearer side; one in a gap stays if quiet.
+  const inside = spanEdgeWindow(ws, 96.8, "end", false, { lo: 0, hi: 120 });
+  assert.equal(inside.mode, "min");
+  assert.ok(inside.lo > 96.5 && inside.hi < 97.25);
+  const between = spanEdgeWindow(ws, 96.95, "end", false, { lo: 0, hi: 120 });
+  assert.equal(between.mode, "keep");
+  assert.equal(between.t, 96.95);
+});
+
+test("rejecting a take group keeps every take and stops the proposal", () => {
+  const base = {
+    cutRanges: [
+      { id: "a", srcStart: 0, srcEnd: 2, recStart: 0, duration: 2, kept: true, reason: "speech", takeGroupId: "tg1", takeIndex: 1, proposed: true, proposal: "keep one" },
+      { id: "b", srcStart: 2, srcEnd: 4, recStart: 2, duration: 2, kept: true, reason: "speech", takeGroupId: "tg1", takeIndex: 2, proposed: true, proposal: "keep one" },
+    ],
+    takeGroups: [{ id: "tg1", proposed: true, takes: [
+      { takeIndex: 1, start: 0, end: 2, score: 1, selected: true },
+      { takeIndex: 2, start: 2, end: 4, score: 2, selected: true },
+    ] }],
+  } as unknown as ProjectState;
+  const out = rejectTakeInState(base, "tg1");
+  assert.equal(out.restored, 0);
+  assert.ok(sameCut(out.cutRanges, base.cutRanges));
+  assert.ok(out.cutRanges.every((r) => !r.proposed && !r.proposal));
+  assert.equal(out.takeGroups[0].rejected, true);
+  assert.equal(out.takeGroups[0].proposed, undefined);
+  assert.throws(() => rejectTakeInState({ ...base, takeGroups: out.takeGroups } as ProjectState, "tg1"), /already rejected/);
+  assert.throws(() => rejectTakeInState(base, "tg9"), /not found/);
+  // A take the first cut removed goes back.
+  const decided = { ...base, cutRanges: [base.cutRanges[0], { ...base.cutRanges[1], kept: false, reason: "retake", proposed: undefined }] } as ProjectState;
+  const back = rejectTakeInState(decided, "tg1");
+  assert.equal(back.restored, 1);
+  assert.ok(back.cutRanges.every((r) => r.kept));
+  assert.deepEqual(back.cutRanges.map((r) => r.recStart), [0, 2]);
 });
 
 test("the same cut in different pieces counts as unchanged", () => {

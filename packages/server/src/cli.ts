@@ -7,52 +7,12 @@ import { validateFlags } from "./cli-flags.js";
 import { runEngine } from "./engine.js";
 import { resolvePaths } from "./paths.js";
 import { EXTENSION_COMMANDS, extensionHelp } from "./cli-ext.js";
+import { BUILTIN_USAGE, closestNames, commandHelp, knownCommands } from "./cli-help.js";
 import { createCliApi } from "./connect.js";
 import { statSync } from "node:fs";
 
 const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + MCP tools)
-
-Usage
-  vibe-edit [serve] [--port 4173] [--host 127.0.0.1] [--no-open]   start Studio and open the browser
-  vibe-edit mcp                                                      MCP server on stdio (for Claude, Codex, Antigravity, Cursor, Grok...)
-  vibe-edit export <projectId> [--preset review|phone] [--source active|plan]
-                                                                     save MP4, mono review copy or phone copy under 30 MB
-  vibe-edit tools [--json]                                           list every MCP tool callable via CLI
-  vibe-edit tool <name> ['{"projectId":"..."}']                      call any MCP tool directly from the CLI
-
-Setup, Creative Stack & AI Wiring
-  Start with \`vibe-edit doctor\`. Setup commands (doctor, setup, scaffold, render-starter, connect,
-  clients, setup-prompt, skills, install-skills) are listed under More commands. Installs are dry runs
-  unless you add --confirm.
-
-Direct Engine Commands (all support --json)
-  vibe-edit cut <file> [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--keep-repeats] [--fade-ms 5]
-  vibe-edit audit <file> --ranges <cut_result.json>
-  vibe-edit check-repeats --ranges <cut_result.json>
-  vibe-edit master <file> [--mic no_mic|wireless|dynamic|shotgun|podcast|broadcast|off] [--target -16] [--declick] [--dereverb] [--out file]
-  vibe-edit grade <file> [--level off|light|normal|heavy|custom] [--preset <name>] [--look '<json>'] [--from-log <curve>] [--lut file.cube] [--out file]
-  vibe-edit color-analyze <file> [--at sec] [--area l,t,r,b] [--no-scopes] [--no-skin]
-  vibe-edit color-match <file> --ref <refFile> [--at sec] [--ref-at sec] [--out-lut file.cube]
-  vibe-edit create-lut --out <file.cube> [--name "..."] [--preset <name>] [--look '<json>'] [--from-log <curve>]
-  vibe-edit sync <refFile> <secondaryFile>
-  vibe-edit duck <speechFile> <musicFile> --out <file> [--depth -18] [--music-gain -14] [--words file.json]
-  vibe-edit beats <audioFile> [--min-bpm 70] [--max-bpm 175]
-  vibe-edit loudness <file>
-  vibe-edit contact-sheet <file> --out <sheet.jpg> [--mode uniform|scene|activity] [--count 9] [--columns 3]
-  vibe-edit frame <file> --at <sec> --out <frame.jpg> [--crop l,t,r,b]
-  vibe-edit punch-in <file> --out <file> [--aspect 9:16] [--zoom 1.05|1.12] [--start s] [--end s]
-  vibe-edit pip <main> <overlay> --out <file> [--layout corner_br|split_lr|...] [--scale 0.28]
-  vibe-edit transition <clipA> <clipB> --out <file> [--kind dissolve|dip|slide|push|wipe|whip|blur|zoom] [--duration 0.45]
-  vibe-edit speed-ramp <file> --start <sec> --end <sec> [--speed 4] --out <file>
-  vibe-edit split-edit <clipA> <clipB> --mode <j_cut|l_cut> [--offset 0.6] --out <file>
-  vibe-edit multicam <cam1> <cam2> [cam3...] --out <file> [--switch-min 3]
-  vibe-edit captions <file> --srt <subs.srt> --out <file> [--style clean|bold_pop|minimal|highlight]
-  vibe-edit clips <file> --out-dir <dir> [--count 3] [--aspect 9:16] [--cut cut_result.json] [--burn-subs]
-  vibe-edit render-html <graphic.html> --out <out.mov> [--width 1920] [--height 1080] [--fps 30] [--duration 3] [--opaque]
-  vibe-edit render-blender [--blend file.blend] [--script scene.py] --out <out.mov> [--start-frame 1] [--end-frame 90] [--fps 30] [--alpha]
-  vibe-edit qa <file> [--mic shotgun]
-  vibe-edit --version
-`;
+` + BUILTIN_USAGE;
 
 function flag(args: string[], name: string, fallback?: string): string | undefined {
   const i = args.indexOf(`--${name}`);
@@ -74,6 +34,11 @@ function positionals(args: string[], valueFlags: string[]): string[] {
   return out;
 }
 
+function unknownCommand(cmd: string): string {
+  const near = closestNames(cmd, knownCommands());
+  return `Unknown command: ${cmd}.${near.length ? ` Did you mean ${near.join(" or ")}?` : ""} Run vibe-edit --help for the list.`;
+}
+
 const progressLine = (line: string, p?: { pct: number; label: string }) =>
   process.stderr.write(p ? `  ${String(p.pct).padStart(3)}%  ${p.label}\n` : `  ${line}\n`);
 
@@ -85,6 +50,23 @@ async function main(argv: string[]): Promise<void> {
   // Flags alone (`vibe-edit --port 4300`) mean serve: one command, which also attaches to a running Studio.
   if (argv[0]?.startsWith("--") && !["--version", "--help"].includes(argv[0])) argv = ["serve", ...argv];
   const [cmd = "serve", ...rest] = argv;
+  // `vibe-edit <command> --help` (or -h) and `vibe-edit help <command>` print that command's usage and flags.
+  const asksHelp = rest.includes("--help") || rest.includes("-h");
+  const helpArg = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : undefined;
+  // `help -h` and `help --help` are the general help, like plain `help`.
+  if (cmd === "help" && !helpArg && asksHelp) {
+    console.log(HELP + extensionHelp());
+    return;
+  }
+  const helpFor = helpArg ?? (asksHelp ? cmd : null);
+  if (helpFor) {
+    const text = commandHelp(helpFor);
+    if (text) {
+      console.log(text);
+      return;
+    }
+    if (cmd === "help") throw new Error(unknownCommand(helpFor));
+  }
   await validateFlags(cmd, rest);
   const asJson = rest.includes("--json");
   const paths = resolvePaths();
@@ -133,7 +115,10 @@ async function main(argv: string[]): Promise<void> {
         TOOLS: Array<{ name: string; handler: (api: unknown, args: Record<string, unknown>) => Promise<unknown> }>;
       };
       const tool = mod.TOOLS.find((t) => t.name === toolName);
-      if (!tool) throw new Error(`unknown tool ${toolName}; run \`vibe-edit tools\` to see all available tools`);
+      if (!tool) {
+        const near = closestNames(toolName, mod.TOOLS.map((t) => t.name));
+        throw new Error(`Unknown tool ${toolName}.${near.length ? ` Did you mean ${near.join(", ")}?` : ""} Run \`vibe-edit tools\` to see every tool.`);
+      }
       const rawArg = rest[1] && !rest[1].startsWith("--") ? rest[1] : "{}";
       const parsed = JSON.parse(rawArg) as Record<string, unknown>;
       const api = await createCliApi(paths);
@@ -451,7 +436,7 @@ async function main(argv: string[]): Promise<void> {
         await ext.run(rest, { paths, logger, asJson, api: () => createCliApi(paths) });
         return;
       }
-      console.error(`Unknown command: ${cmd}\n\n${HELP}`);
+      console.error(`${unknownCommand(cmd)}\n\n${HELP}${extensionHelp()}`);
       process.exitCode = 2;
     }
   }

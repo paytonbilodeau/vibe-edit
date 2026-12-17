@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, promises as fs, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { ensureLauncher, launcherEntry, launcherPath, launcherTarget, type LauncherResult } from "./launcher.js";
+import {
+  compareVersions, ensureLauncher, launcherEntry, launcherPath, launcherTarget, vibeEditCopy, type LauncherResult,
+} from "./launcher.js";
 import type { Paths } from "./paths.js";
 import { getPath, hasInlineTomlEntry, readJsonc, readTomlEntry, upsertJsonc, upsertTomlTable } from "./setup-config-edit.js";
 import { linkUnsupported, publishNew, serialize, tempName, withLock, writeNew } from "./setup-files.js";
@@ -300,12 +302,31 @@ export interface LauncherStatus {
   /** The CLI the launcher runs, when it is ours. */
   target: string | null;
   current: boolean;
+  /**
+   * The launcher runs another working Vibe Edit copy (the desktop app and a terminal install on one computer).
+   * `usable` is true when that copy is the same version as this one or newer.
+   */
+  otherCopy?: { root: string; version: string; usable: boolean };
+  /** Plain words for the doctor when the launcher runs another usable copy. */
+  info?: string;
 }
 
 export async function launcherStatus(paths: Pick<Paths, "home" | "cliPath">, platform: NodeJS.Platform = process.platform): Promise<LauncherStatus> {
   const file = launcherPath(paths, platform);
   const target = await launcherTarget(file);
-  return { path: file, exists: existsSync(file), target, current: target === paths.cliPath };
+  const status: LauncherStatus = { path: file, exists: existsSync(file), target, current: target === paths.cliPath };
+  if (target && !status.current) {
+    const other = vibeEditCopy(target);
+    if (other) {
+      const mine = vibeEditCopy(paths.cliPath)?.version;
+      const usable = !mine || compareVersions(other.version, mine) >= 0;
+      status.otherCopy = { ...other, usable };
+      if (usable) {
+        status.info = `AI apps run the Vibe Edit copy at ${other.root} (${other.version}). That is fine. To use this copy instead, run: vibe-edit setup-mcp --repair`;
+      }
+    }
+  }
+  return status;
 }
 
 export interface ClientStatus {
@@ -399,7 +420,11 @@ function entryProblem(entry: unknown, want: Cmd, launcher: LauncherStatus, paths
   if (command === want.command && JSON.stringify(args) === JSON.stringify(want.args)) {
     if (off) return "The vibe-edit entry is switched off.";
     if (!launcher.exists) return `The launcher ${launcher.path} is missing.`;
-    if (!launcher.current) return "The launcher runs another copy of Vibe Edit.";
+    if (!launcher.current && !launcher.otherCopy?.usable) {
+      return launcher.otherCopy
+        ? `The launcher runs an older Vibe Edit copy (${launcher.otherCopy.version}) at ${launcher.otherCopy.root}.`
+        : "The launcher runs another copy of Vibe Edit.";
+    }
     return undefined;
   }
   if (path.isAbsolute(command) && !existsSync(command)) return `It runs ${command}, which no longer exists.`;
@@ -1256,12 +1281,12 @@ export function setupPrompt(paths: Paths): string {
   return [
     "Set up Vibe Edit on this computer so you can edit video with it. Tell me each step in plain words and stop if something needs my approval.",
     "",
-    `1. Install. Run \`${cli} setup\`. It is a dry run that lists what it would install (a full FFmpeg, a managed Python, the speech model), which AI apps it would connect and the core skills. Show me the list. After I agree, run \`${cli} setup --confirm\`. Everything it installs is free. If a step says needsUser, give me the exact command to run myself; do not retry with sudo.`,
+    `1. Install. Run \`${cli} setup\`. It is a dry run that lists what it would install (a full FFmpeg, a managed Python, the speech model and face detection), which AI apps it would connect and the core skills. Show me the list. After I agree, run \`${cli} setup --confirm\`. Everything it installs is free. If a step says needsUser, give me the exact command to run myself; do not retry with sudo.`,
     `2. Connect this AI. Setup writes the MCP entry and installs the core skills for every AI app it finds. If this app was not found, run \`${cli} setup-mcp --client <id>\` with one of: ${CLIENT_IDS.join(", ")}. Any other MCP client takes the generic entry that \`${cli} setup-mcp\` prints.`,
-    `3. Dry run. Setup ends with a first cut on the sample project. If it was skipped, run \`${cli} sample\` and then \`${cli} cut <project-id>\`, and tell me what the cut removed.`,
-    `4. First real job. Ask me for one of my recordings (a full path). Create a project with \`${cli} new <file>\` and run the first cut. If macOS says it cannot read the file, tell me the one setting to turn on.`,
+    `3. Sample. Setup ends with a real first cut on a sample project named "Setup check". List projects with \`${cli} tool vibe_list_projects\`. If setup skipped the sample, run \`${cli} sample\`. Tell me what the cut removed.`,
+    `4. First real job. Ask me for one of my recordings (a full path). Create a project with \`${cli} tool vibe_create_project '{"name":"My video","sourceVideoPath":"<full path>"}'\`, then run \`${cli} tool vibe_run_first_cut '{"projectId":"<project id>"}'\` with the id it printed. If macOS says it cannot read the file, tell me the one setting to turn on.`,
     "",
-    `Check anytime with \`${cli} doctor\`. It names the one fix when something is missing. If the vibe-edit tools stop loading after a Node update, run \`${cli} setup-mcp --repair\`.`,
+    `Check anytime with \`${cli} doctor\`. It names the one fix when something is missing. Any command takes --help. If the vibe-edit tools stop loading after a Node or Vibe Edit update, run \`${cli} setup-mcp --repair\` and restart the AI app.`,
     "Rules: no paid APIs and no API keys. Never paste passwords. Never edit other MCP servers in my config files.",
   ].join("\n");
 }

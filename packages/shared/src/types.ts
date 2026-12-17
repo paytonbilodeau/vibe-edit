@@ -10,6 +10,7 @@ export interface WordTiming {
   start: number;
   end: number;
   confidence?: number;
+  dismissedIssues?: Record<string, string>;
 }
 
 export interface TakeCandidate {
@@ -33,6 +34,8 @@ export interface TakeGroup {
   recommendedTake?: number;
   /** True while every take is still in the cut, waiting for a person to pick one. */
   proposed?: boolean;
+  /** True when a person said these are not takes of one line: every take stays in the cut. */
+  rejected?: boolean;
   /** The opening words of the line, for titles. */
   phrase?: string;
   takes: TakeCandidate[];
@@ -138,6 +141,8 @@ export interface FrameMark {
 }
 
 export interface FeedbackNote {
+  reviewedMedia?: import("./notesImport.js").NoteMedia;
+  reviewedMixId?: string;
   sourceCut?: string;
   compare?: import("./notesImport.js").NoteMedia;
   markedAtSec?: number;
@@ -241,6 +246,9 @@ export interface QAReport {
 
 export interface CaptionTiming {
   checkedWords: number;
+  onsetWords?: number;
+  transcriptWords?: number;
+  unmeasurableWords?: number;
   medianOffsetSec: number | null;
   over010Share: number | null;
   passed: boolean;

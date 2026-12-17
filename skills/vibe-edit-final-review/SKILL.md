@@ -19,17 +19,31 @@ Report every line, in order, with one of three results:
 
 Tools measure; they do not watch or listen. End the report with the parts a person still has to watch or hear, with times. Never report a line as checked because the transcript reads well.
 
+## Review the file you will deliver
+
+For a mix (a 9:16 short, or any version with captions and graphics), look at the mix render, not the cut it came from. `vibe_extract_frame`, `vibe_contact_sheet` and `vibe_sound_picture` take `mixId` and then read the latest render of that mix; leave out `versionId` when you pass it. Render the mix again after any change before you check it.
+
+## When a check is a false alarm
+
+A check can flag something that is correct: a name the transcript check calls a split word, a comma in a list it calls a missing period, a join it calls inside sound that is room tone when you listen. Never change correct content to quiet a check, and never leave a flag unexplained.
+
+1. Confirm it is a false alarm: look at the frame, listen to the moment, or read the source words. A tool reading is not enough on its own.
+2. For a transcript item from `vibe_check_transcript`, dismiss it: `vibe_call` with `vibe_fix_transcript { projectId, replacements }`, one entry per item with `op: "dismiss"`, the `index` and `kind` copied from the check, and a `reason` that says what you verified (for example "Product name, said as one word"). A dismissed item stops counting against QA. Run `vibe_check_transcript` again to confirm it is gone.
+3. For a check with no dismiss option, report the line as checked with the flag and the time, and say what you saw or heard and why it is correct. Tell the user, so they can listen to the same moment.
+4. Dismiss one verified item at a time. Never dismiss a whole check because most of it was wrong.
+
 ## The twelve lines
 
 ### 1. Joins
 - `vibe_review_cut { projectId }`: zero `tail_contact` and `head_contact` items. Play every `connected_cut` item.
 - `vibe_call` with `vibe_audit_joins { projectId }` for the level at each edge.
 - Join numbers: `vibe_get_project { projectId, include: ["cutRanges"] }` returns `joinMetrics`. On camera, the median (`medianSec`) sits near 0.05 s and `over010Count` is 0 unless a pause is a chosen beat.
+- After a re-cut, read the join numbers again from the new version. Numbers from an earlier version do not describe this cut. If `joinMetrics` is missing, run `vibe_call` with `vibe_audit_joins { projectId }` on the active cut and use its numbers, or report the line as not checked.
 - Fix by moving the cut (`vibe_cut_span` with `snap: "words"`, or `vibe_call` with `vibe_toggle_cut_range`), never by reading the transcript. QA fails while any cut starts or ends inside sound.
 - Person: listen across the joins with the least air (`vibe_call` with `vibe_extract_audio_clip { projectId, startSec, endSec }`).
 
 ### 2. Takes
-- `vibe_review_cut`: no open `proposal`, `repeat_across_join` or `dangling_line` item the user has not decided.
+- `vibe_review_cut`: no open `proposal`, `repeat_across_join` or `dangling_line` item the user has not decided. Keep one take with `vibe_select_take`; a group that is not one line said twice is closed with `vibe_call` and `vibe_reject_take { projectId, groupId }`.
 - `vibe_call` with `vibe_check_repeats { projectId }`: no repeated phrase and no stray short clip left.
 - Read the kept text once (`vibe_get_transcript { projectId }`). Look for any 3-word phrase said twice within about 10 s, and any piece under 0.5 s with no word in it.
 - Person: listen for a half-said word that no transcript shows.
@@ -42,7 +56,8 @@ Tools measure; they do not watch or listen. End the report with the parts a pers
 
 ### 4. Opening
 - The first frame carries the first word of the hook with its full start. No blank frame and no leading "So" or "And" fragment.
-- `vibe_call` with `vibe_extract_frame { projectId, atSec: 0 }`, and the first words from `vibe_get_transcript { projectId, startSec: 0, endSec: 4 }`.
+- `vibe_call` with `vibe_extract_frame { projectId, atSec: 0 }` (add `mixId` for a mix), and the first words from `vibe_get_transcript { projectId, startSec: 0, endSec: 4 }`.
+- On a short, the first caption and any hook card are on screen from frame 0.
 - QA reports a blank first frame in `blankFirstFrames`.
 - The hook line the user chose is still there.
 
@@ -52,20 +67,21 @@ Tools measure; they do not watch or listen. End the report with the parts a pers
 - The close tells the viewer what to do next, or ends clean. It does not end on an ask to follow or comment unless the user wants that.
 
 ### 6. Captions
-- Before captions: `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, split words and missing periods. Fix them with `vibe_fix_transcript`.
+- Before captions: `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, split words, missing periods and possible ghost words. Fix real ones with `vibe_fix_transcript`; dismiss a verified false alarm as described above.
 - Timing: the final `vibe_render_plan` checks caption words against the voice. It passes when the median offset is within 0.05 s and at most 5% of words are more than 0.10 s off. A failed check fails QA and names the fix.
 - 9:16: one line of 1 to 4 words at a time, no word alone on a line, captions on for the whole short.
-- Words match what was said. No caption sits over the face.
+- Words match what was said. No caption sits over the face, the mouth, the throat, the mic, hands or a logo (frames from `vibe_extract_frame { projectId, mixId, atSec }`).
 - Person: watch a few captions at full speed.
 
 ### 7. Safe zones
 - On a 9:16 render from `vibe_render_plan { mode: "final" }`, QA measures every caption and title box against the all-apps safe zone. `safeZonesChecked: true` and an empty `safeZoneViolations` pass. `vibe_run_qa` on its own has no text layout, so it reports safe zones as not checked.
-- When `safeZonesChecked` is false (for example a one-shot `vibe_burn_captions` render, or a graphic with no measured box), look at frames of the actual render with `vibe_call` and `vibe_extract_frame`, and report the line as not checked if you could not see every text layer.
+- When `safeZonesChecked` is false, or a graphic plate carries text (a one-shot `vibe_burn_captions` render, a hook card, a beat graphic), look at frames of the actual render with `vibe_call` and `vibe_extract_frame { projectId, mixId, atSec }`, and report the line as not checked if you could not see every text layer.
 - Text stays centered. Picture may run under the platform controls; text may not.
 
 ### 8. Framing
-- On a reframed short, no sideways jump at a cut: `vibe_call` with `vibe_contact_sheet { projectId, mode: "scene" }`.
-- Eye height holds through every push, hold and return: frames before and after each punch-in (`vibe_call` with `vibe_extract_frame`). `vibe_call` with `vibe_detect_faces` gives the eye line.
+- On a reframed short, no sideways jump at a cut: `vibe_call` with `vibe_contact_sheet { projectId, mixId, mode: "scene" }`. When it says it fell back to even spacing, add frames on each side of the cuts with `vibe_extract_frame`.
+- Eye height holds through every push, hold and return: frames before and after each punch-in (`vibe_call` with `vibe_extract_frame` and `mixId`). `vibe_call` with `vibe_detect_faces` gives the eye line. A result with `method: "fallback"` means framing was a fixed center crop; say so in the report.
+- Punch-ins are big enough to see (about 1.12 to 1.2 on a vertical crop) and hold to a later cut instead of snapping back.
 - Punch-ins sit on existing cuts or strong lines, never inside a word.
 
 ### 9. Motion and graphics
@@ -77,8 +93,9 @@ Tools measure; they do not watch or listen. End the report with the parts a pers
 ### 10. Audio
 - `vibe_run_qa { projectId }` reports `audioMetrics`: -16 LUFS integrated (QA allows 1 LU), true peak at or below -1 dBTP, measured on the encoded file. If the user set another `targetLufs`, QA uses that.
 - `channels` is 1 for single-mic speech.
-- Music and effects sit about 27 LU under the voice: a `music` or `sfx` edit with no `gainDb` gets that level.
-- The voice was mastered once, by `vibe_lock_cut_and_master`, and never again.
+- Music and effects sit about 27 to 30 LU under the voice: a `music` or `sfx` edit with no `gainDb` gets 27, and `luUnderVoice` in its params sets another level. Any music is a track the user has the rights to use.
+- If any cut changed after the lock, `vibe_lock_cut_and_master` ran again before the final render.
+- The voice was mastered by `vibe_lock_cut_and_master` from the cut, never on top of a master.
 - `vibe_call` with `vibe_analyze_loudness { projectId, versionId }` gives the loudest and quietest moments to listen to.
 
 ### 11. Picture and file

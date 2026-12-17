@@ -102,6 +102,10 @@ export const captionsParams = requestObject({
   maxWords: z.number().int().min(1).max(20),
   /** Move the caption lane left (-) or right (+) as a share of the width; 0 keeps it centered. */
   offsetX: z.number().min(-0.3).max(0.3),
+  /** Shift from the chosen position by a fraction of the height. Positive moves down within the safe zone. */
+  offsetY: z.number().min(-1).max(1),
+  /** Show only the opening cue early. Word timings and later cues stay in place. */
+  firstCueAtZero: z.boolean(),
   /** Space kept clear on each side as a share of the width; the safe zone sets it when left out. */
   sideMargin: z.number().min(0).max(0.4),
   /** Start each word on its measured sound instead of the transcript time. On by default. */
@@ -137,9 +141,13 @@ export const speedParams = requestObject({
   audio: z.enum(["pitch", "mute"]),
 }).partial();
 
+/** Level of a music or effect layer under the voice, in LU; used when gainDb is left out (engine default 27). */
+const luUnderVoice = z.number().min(6).max(40);
+
 export const musicParams = requestObject({
   path: filePath,
   gainDb,
+  luUnderVoice,
   fadeInSec: z.number().min(0).max(30),
   fadeOutSec: z.number().min(0).max(30),
   duck: z.enum(["words", "sidechain", "none"]),
@@ -155,6 +163,7 @@ export const musicParams = requestObject({
 export const sfxParams = requestObject({
   path: filePath,
   gainDb,
+  luUnderVoice,
   durationSec: z.number().min(0.02).max(600),
 }).partial().required({ path: true });
 
