@@ -50,4 +50,7 @@ test("review tools use the latest mix render and its own clock", async t => {
   await assert.rejects(call("vibe_extract_frame", { mixId: "unknown", atSec: 0 }), /mix/i);
   await ctx.store.update(projectId, p => { delete p.mixes![0].lastRender; });
   await assert.rejects(call("vibe_extract_frame", { mixId: "short", atSec: 0 }), /render/i);
+  const params = { position: "middle", offsetY: 0.15, firstCueAtZero: true };
+  await call("vibe_edit_add", { mixId: "short", edits: [{ kind: "captions", srcStart: 0, params }] });
+  assert.deepEqual((await ctx.store.get(projectId))!.mixes![0].plan.edits[0].params, params);
 });

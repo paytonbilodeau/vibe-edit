@@ -169,19 +169,33 @@ def snap_words(env: Envelope, words: list[dict[str, Any]],
 
 def timing_report(env: Envelope, words: Sequence[dict[str, Any]], *, median_limit: float = 0.05,
                   late_limit: float = 0.10, share_limit: float = 0.05) -> dict[str, Any]:
-    """How far caption word starts sit from the sound (media time). Only words with a measurable onset count."""
+    """Check every start against its acoustic onset or, in running speech, its original word time.
+
+    A render supplies measured onsets on the output clock, before any manual offset.
+    Keep the two sources separate in the report. Missing evidence is never a zero offset.
+    """
     offsets: list[float] = []
+    onsets = transcript = 0
     for i, w in enumerate(words):
         t, e = float(w["start"]), float(w["end"])
-        lo = float(words[i - 1]["end"]) - 0.03 if i else 0.0
-        onset = find_onset(env, t, max(e, t + 0.1), lo)
+        if "onset" in w:
+            onset = w["onset"]
+        else:
+            lo = float(words[i - 1]["end"]) - 0.03 if i else 0.0
+            onset = find_onset(env, float(w.get("transcriptStart", t)), e, lo)
         if onset is not None:
             offsets.append(t - onset)
+            onsets += 1
+        elif "transcriptStart" in w:
+            offsets.append(t - float(w["transcriptStart"]))
+            transcript += 1
+    coverage = {"checkedWords": len(words), "onsetWords": onsets, "transcriptWords": transcript,
+                "unmeasurableWords": len(words) - len(offsets)}
     if not offsets:
-        return {"checkedWords": 0, "medianOffsetSec": None, "over010Share": None, "passed": True}
+        return {**coverage, "medianOffsetSec": None, "over010Share": None, "passed": not words}
     median = statistics.median(offsets)
     share = sum(1 for o in offsets if abs(o) > late_limit) / len(offsets)
-    return {"checkedWords": len(offsets), "medianOffsetSec": round(median, 4), "over010Share": round(share, 4),
+    return {**coverage, "medianOffsetSec": round(median, 4), "over010Share": round(share, 4),
             "passed": abs(median) <= median_limit and share <= share_limit}
 
 
@@ -319,7 +333,7 @@ def main() -> None:
         if args.cmd == "snap":
             env = envelope_for(Path(args.media))
             snapped = snap_words(env, words)
-            report = timing_report(env, snapped)
+            report = timing_report(env, [{**s, "transcriptStart": w["start"]} for s, w in zip(snapped, words)])
             result = {"words": snapped, "moved": sum(1 for w in snapped if w.get("snapped")), "timing": report}
             if args.out:
                 Path(args.out).write_text(json.dumps(result))

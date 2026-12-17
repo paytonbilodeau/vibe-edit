@@ -1312,6 +1312,8 @@ def _caption_style(ctx: Ctx, params: dict[str, Any]) -> dict[str, Any]:
         # Fractions of the frame width: a shift of the caption center, and a side margin that
         # replaces the safe zone's own (both keep lines inside the frame).
         "offsetX": max(-0.3, min(0.3, _num(style.get("offsetX"), 0.0))),
+        "offsetY": max(-1.0, min(1.0, _num(style.get("offsetY"), 0.0))),
+        "firstCueAtZero": bool(style.get("firstCueAtZero", False)),
         "sideMargin": None if style.get("sideMargin") is None else max(0.0, min(0.4, _num(style.get("sideMargin"), 0.0))),
         # Word starts move onto the spoken onset; offsetSec then shifts every word by hand.
         "snapOnsets": bool(style.get("snapOnsets", True)),
@@ -1350,7 +1352,8 @@ def offset_words(words: list[dict[str, Any]], offset: float) -> list[dict[str, A
 
 def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int = 2,
                max_sec: float = 3.0, pause: float = 0.6, *, max_words: int | None = None,
-               joins: list[float] | None = None, hold: float = 0.25) -> list[dict[str, Any]]:
+               joins: list[float] | None = None, hold: float = 0.25,
+               first_cue_at_zero: bool = False) -> list[dict[str, Any]]:
     """Group output words into caption cues of at most max_lines lines of max_chars.
 
     A cue never holds more than max_words words, never leaves one word alone on a line it
@@ -1395,6 +1398,8 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
         cur.append(w)
     flush(True)
     _no_widows(cues, max_chars, limit)
+    if cues and first_cue_at_zero:
+        cues[0]["start"] = 0.0
     for i, c in enumerate(cues):
         nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
         cut = next((j for j in marks if j >= c["end"] - 1e-6), math.inf)
@@ -1490,9 +1495,7 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
     def fmt(word: str) -> str:
         return _ass_text(word.upper() if style["uppercase"] else word)
 
-    def box(cue: dict[str, Any], a: float, b: float) -> None:
-        if boxes is None:
-            return
+    def position(cue: dict[str, Any], a: float, b: float) -> str:
         size = style["size"]
         n = max(1, len(cue["lines"]))
         widest = max(len(line) for line in cue["lines"]) if cue["lines"] else 0
@@ -1500,9 +1503,15 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
         h = n * size * 1.2 + 2 * style["outline"]
         cx = ml + (W - ml - mr) / 2.0
         y = {8: margin_v, 5: (H - h) / 2.0}.get(align, H - margin_v - h)
-        boxes.append({"id": f"caption {len(boxes) + 1}", "kind": "caption", "startSec": round(a, 3),
-                      "endSec": round(b, 3), "x": round((cx - w / 2) / W, 4), "y": round(y / H, 4),
-                      "w": round(w / W, 4), "h": round(h / H, 4)})
+        tag = ""
+        if style["offsetY"]:
+            y = max(math.ceil(H * top), min(H - math.ceil(H * bottom) - h, y + H * style["offsetY"]))
+            tag = f"{{\\an5\\pos({cx:.2f},{y + h / 2:.2f})}}"
+        if boxes is not None:
+            boxes.append({"id": f"caption {len(boxes) + 1}", "kind": "caption", "startSec": round(a, 3),
+                          "endSec": round(b, 3), "x": round((cx - w / 2) / W, 4), "y": round(y / H, 4),
+                          "w": round(w / W, 4), "h": round(h / H, 4)})
+        return tag
 
     for cue in cues:
         a, b = cue["start"] - shift, min(cue["end"], limit) - shift
@@ -1511,12 +1520,15 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
         a, b = _frame_time(a, fps), _frame_time(b, fps)
         if b <= a:
             continue
-        box(cue, a, b)
-        if not style["wordHighlight"]:
-            text = "\\N".join(fmt(line) for line in cue["lines"])
-            events.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(b)},Cap,,0,0,0,,{soft}{text}")
-            continue
+        prefix = position(cue, a, b) + soft
         words = cue["words"]
+        if not style["wordHighlight"] or cue["start"] < words[0]["start"]:
+            text = "\\N".join(fmt(line) for line in cue["lines"])
+            until = min(b, _frame_time(words[0]["start"] - shift, fps)) if style["wordHighlight"] else b
+            if until > a:
+                events.append(f"Dialogue: 0,{_ass_time(a)},{_ass_time(until)},Cap,,0,0,0,,{prefix}{text}")
+            if not style["wordHighlight"]:
+                continue
         per_line: list[list[int]] = []
         idx = 0
         for li, line in enumerate(cue["lines"]):
@@ -1525,7 +1537,7 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
             per_line.append(list(range(idx, idx + count)))
             idx += count
         for k, w in enumerate(words):
-            ws = (w["start"] if k else cue["start"]) - shift
+            ws = w["start"] - shift
             we = (words[k + 1]["start"] if k + 1 < len(words) else min(cue["end"], limit)) - shift
             if we <= 0 or ws >= limit - shift:
                 continue
@@ -1540,7 +1552,7 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
                     parts.append(f"{{\\1c{col(style['highlight'])}&}}{token}{{\\1c{col(style['color'])}&}}" if j == k else token)
                 rendered.append(" ".join(parts))
             line_text = "\\N".join(rendered)
-            events.append(f"Dialogue: 0,{_ass_time(ws)},{_ass_time(we)},Cap,,0,0,0,,{soft}{line_text}")
+            events.append(f"Dialogue: 0,{_ass_time(ws)},{_ass_time(we)},Cap,,0,0,0,,{prefix}{line_text}")
     out.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
     return len(events)
 
@@ -1588,28 +1600,29 @@ def caption_words(ctx: Ctx, tl: Timeline, style: dict[str, Any], s: float = 0.0,
             continue
         media_words.append({**w, "start": to_media(p, w["start"]), "end": to_media(p, w["end"])})
     heard: list[dict[str, Any]] = []
-    owners: list[Piece | None] = []
+    checked: list[dict[str, Any]] = []
     prev: tuple[Piece, float] | None = None
     for w, p, m in zip(words, pieces, media_words):
         if p is None or m is None:
             heard.append(w)
-            owners.append(None)
+            checked.append({"transcriptStart": w["start"], "onset": None})
             continue
         if (w.get("clipped") and env.reliable and not env.any_sound(m["start"], m["end"])
                 and (m["end"] - m["start"]) < 0.25):
             continue
         prev_end = prev[1] if prev and prev[0] is p else p.media0
         lo, hi = max(p.media0, prev_end - 0.03), p.media1
-        onset = captions.find_onset(env, m["start"], m["end"], lo, hi) if style["snapOnsets"] else None
-        start = m["start"] if onset is None else min(onset, m["end"] - captions.MIN_WORD_SEC)
+        onset = captions.find_onset(env, m["start"], m["end"], lo, hi)
+        start = m["start"] if onset is None or not style["snapOnsets"] else min(onset, m["end"] - captions.MIN_WORD_SEC)
         prev = (p, m["end"])
         heard.append({**w, "start": to_out(p, start)})
-        owners.append(p)
+        checked.append({"transcriptStart": w["start"], "onset": to_out(p, onset) if onset is not None else None})
     for i in range(1, len(heard)):
         if heard[i]["start"] < heard[i - 1]["start"] + 0.02:
             heard[i]["start"] = min(heard[i]["end"] - 0.01, heard[i - 1]["start"] + 0.02)
     final = offset_words(heard, style["offsetSec"])
-    checked = [{"start": to_media(p, w["start"]), "end": to_media(p, w["end"])} for w, p in zip(final, owners) if p]
+    for check, word in zip(checked, final):
+        check.update(start=word["start"], end=word["end"])
     timing = captions.timing_report(env, checked) if checked else None
     return final, timing
 
@@ -2052,7 +2065,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 raise EngineError("No timed words to caption. Transcribe the recording first.")
             _, _, fits = caption_lane(ctx, style)
             cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
-                              joins=_hard_joins(tl), hold=style["holdSec"])
+                              joins=_hard_joins(tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"])
             ass = ctx.tmp / "captions.ass"
             cue_count = write_ass(ctx, cues, style, ass, shift=shift, limit=end_frame / fps, boxes=layout_boxes)
             if cue_count:
@@ -2414,7 +2427,7 @@ def caption_file(doc: dict[str, Any], out: Path, fmt: str, *, source: Path | Non
             raise EngineError("No timed words to caption. Transcribe the recording first.")
         _, _, fits = caption_lane(ctx, style)
         cues = build_cues(words, min(style["maxChars"], fits), style["maxLines"], max_words=style["maxWords"],
-                          joins=_hard_joins(plan.tl), hold=style["holdSec"])
+                          joins=_hard_joins(plan.tl), hold=style["holdSec"], first_cue_at_zero=style["firstCueAtZero"])
     fps = plan.tl.fps
     lines = ["WEBVTT\n"] if fmt == "vtt" else []
     prev = 0
