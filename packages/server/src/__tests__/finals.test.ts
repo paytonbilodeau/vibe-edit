@@ -68,6 +68,46 @@ test("even levels refuses pending cuts", async () => {
   assert.deepEqual(await store.get(id), pending);
 });
 
+test("resetting pending cuts cannot leave a shorter final on the same version", async () => {
+  const id = await project(false);
+  const version = (await store.get(id))!.activeVersionId;
+  await post(id, "mixes", { name: "Portrait", aspect: "9:16", reframe: "center" }, 201);
+  await post(id, "cuts/span", { srcStart: 1.2, srcEnd: 1.6, kept: false, snap: "none" }, 200);
+  const mixId = "portrait";
+  await finish(id, "plan/render", { mixId, mode: "preview" });
+  const blocked = await post(id, "plan/render", { mixId, mode: "final" }, 409);
+  assert.match(JSON.stringify(blocked), /vibe_apply_cut_feedback.*vibe_reset_cuts/);
+  await post(id, "reset-cuts", {}, 200);
+  assert.equal((await store.get(id))!.activeVersionId, version);
+  const copy = await run(id, "export", { format: "mp4", mixId });
+  assert.match(copy.error ?? "", /vibe_render_plan/);
+  await finish(id, "plan/render", { mixId, mode: "final" });
+  await finish(id, "export", { format: "mp4", mixId });
+});
+
+test("a range saved by an older version never counts as a full final", async () => {
+  const id = await project(false);
+  const mixId = "main";
+  await finish(id, "plan/render", { mixId, mode: "final", range: "0.2-0.8" });
+  const { url, path, renderedAt, mode, edits } = (await store.get(id))!.mixes![0].lastRender!;
+  const legacy = { url, path, renderedAt, mode, edits };
+  await store.update(id, p => { p.mixes![0].lastRender = legacy; });
+  const copy = (preset?: string) => run(id, "export", { format: "mp4", mixId, preset });
+  const first = await copy();
+  await finish(id, "plan/render", { mixId, mode: "preview" });
+  assert.equal((await store.get(id))!.mixes![0].lastFinal, undefined);
+  const command = `vibe_render_plan { projectId: "${id}", mixId: "main", mode: "final" }`;
+  assert.ok(first.error?.includes(command), first.error);
+  await finish(id, "plan/render", { mixId, mode: "final" });
+  const full = (await store.get(id))!.mixes![0].lastRender!;
+  await finish(id, "plan/render", { mixId, mode: "preview" });
+  for (const [preset, missing] of [["review", "partial"], ["phone", "revision"], ["phone", "sha256"]]) {
+    await store.update(id, p => { p.mixes![0].lastFinal = { ...full, [missing]: undefined }; });
+    const result = await copy(preset);
+    assert.ok(result.error?.includes(command), result.error);
+  }
+});
+
 for (const route of ["ops/punch-in", "ops/captions", "audio/even-levels"]) {
   test(`${route} saves final QA on the job and version`, async () => {
     const id = await project();
@@ -173,6 +213,20 @@ test("a required caption check flags the saved final", async () => {
   const result = await finish(id, "plan/render", { mode: "final" });
   assert.match(result.needsFix!.join(" "), /transcript.*caption/);
   assert.deepEqual((await store.get(id))!.versions.at(-1)!.needsFix, result.needsFix);
+});
+
+test("proposed captions trigger transcript checks only when included in the final", async () => {
+  const id = await project(false);
+  await store.update(id, p => { p.words[0].word = "two words"; });
+  await post(id, "plan/edits", { kind: "captions", srcStart: 0, status: "proposed", params: {} }, 201);
+  const without = await finish(id, "plan/render", { mode: "final" });
+  assert.doesNotMatch(without.needsFix?.join(" ") ?? "", /transcript/i);
+  const final = await finish(id, "plan/render", { mode: "final", includeProposed: true });
+  const copy = await finish(id, "export", { format: "mp4", mixId: "main" });
+  for (const result of [final, copy]) {
+    assert.match(result.needsFix?.join(" ") ?? "", /transcript.*caption/);
+    assert.equal(result.qa.passed, false);
+  }
 });
 
 test("silent and short plan finals return JSON with a measurement reason", async () => {

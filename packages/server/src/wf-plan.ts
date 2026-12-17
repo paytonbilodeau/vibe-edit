@@ -424,13 +424,13 @@ export async function stepHistory(ctx: Ctx, id: string, direction: "undo" | "red
 
 // ---------------------------------------------------------------------------- engine documents and validation
 
-/**
- * Why a final cannot render yet: a locked master exists, but the cut changed after it was made, so
- * the final would come from the source without the mastered sound and checked picture. Null when the
- * final can render (the cut is locked to its master, or the project was never locked).
- */
+/** A final needs an applied cut and, if the project was ever locked, its current master. */
 export function masterGap(p: ProjectState): { error: string; nextStep: string } | null {
-  if (!p.versions.some((v) => v.stage === "locked_master")) return null;
+  if (!p.versions.some((v) => v.stage === "locked_master")) {
+    if (!p.cutsPending) return null;
+    const nextStep = "Apply the pending cut edits with vibe_apply_cut_feedback or discard them with vibe_reset_cuts.";
+    return { error: `The cut has pending changes. ${nextStep}`, nextStep };
+  }
   if (p.cutLocked && !p.cutsPending) {
     try {
       lockedMaster(p);
@@ -705,12 +705,13 @@ async function planRevision(ctx: Ctx, p: ProjectState, mix: Mix, opts?: RenderPl
     }
   }
   const mediaKey = await mediaDigest(files);
+  const hasCaptions = edits.some(e => e.kind === "captions");
   const revision = createHash("sha256").update(JSON.stringify({
     mixId: mix.id, width: mix.width, height: mix.height, reframe: mix.reframe, platform: mix.platform,
-    mediaKey, edits, words: edits.some(e => e.kind === "captions") ? p.words : undefined,
+    mediaKey, edits, words: hasCaptions ? p.words : undefined,
     target: p.config.targetLufs ?? -16, preview: opts?.mode === "preview" ? opts.previewHeight : undefined,
   })).digest("hex");
-  return { revision, mediaKey };
+  return { revision, mediaKey, hasCaptions };
 }
 
 function renderInputs(p: ProjectState, mix: Mix, channels?: RenderPlanOptions["channels"]) {
@@ -764,7 +765,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
                            work: string, out: string, wav: string | null) {
   const { signal } = job;
   const { doc, media, digest } = renderInputs(p, mix, opts.channels);
-  const { revision, mediaKey } = await planRevision(ctx, p, mix, opts);
+  const { revision, mediaKey, hasCaptions } = await planRevision(ctx, p, mix, opts);
   const layout = layoutPathFor(out);
   const range = rangeArg(opts.range);
   const final = opts.mode === "final";
@@ -781,7 +782,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   if (final) args.push("--target-lufs", String(doc.audio.targetLufs));
   const problems: string[] = [];
   const required = mix.plan.edits.filter((edit) => edit.status === "kept");
-  if (final && required.some((edit) => edit.kind === "captions")) {
+  if (final && hasCaptions) {
     const check = await checkTranscript(ctx, p.id).catch(() => null);
     if (!check) problems.push("The caption transcript check could not run. Check the transcript and render again.");
     else if (check.count) problems.push(`Check the transcript for ${check.count} caption problem(s) before delivery.`);
@@ -877,7 +878,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
       }
       const m = findMix(ensureMixes(current), mix.id);
       if (final && !range) delete m.lastFinal;
-      else if (m.lastRender?.mode === "final" && !m.lastRender.partial) m.lastFinal = m.lastRender;
+      else if (isFullFinal(m.lastRender)) m.lastFinal = m.lastRender;
       m.lastRender = {
         url, path: filePath, mode: opts.mode, renderedAt: new Date().toISOString(), edits: res.rendered.length,
         versionId: version?.id ?? p.activeVersionId ?? undefined, partial: !!range,
@@ -992,18 +993,20 @@ export async function previewEdit(
 
 const PLAN_EXPORTS = new Set(["mp4", "fcpxml", "otio", "srt", "vtt"]);
 
+// Older records do not distinguish a full final from a range saved in final mode.
+function isFullFinal(render: Mix["lastRender"]): render is Mix["lastRender"] & { revision: string; sha256: string } {
+  return render?.mode === "final" && render.partial === false && !!render.revision && !!render.sha256;
+}
+
 function fullFinal(mix: Mix) {
-  const latest = mix.lastRender;
-  return latest?.mode === "final" && !latest.partial ? latest : mix.lastFinal;
+  return [mix.lastRender, mix.lastFinal].find(isFullFinal);
 }
 
 async function mixExport(ctx: Ctx, p: ProjectState, mixId: string) {
   const mix = findMix(mixesOf(p), mixId);
   const render = fullFinal(mix);
   const again = new Error(`No current full final for this mix. Run vibe_render_plan { projectId: "${p.id}", mixId: "${mixId}", mode: "final" }.`);
-  const active = p.versions.find(v => v.id === p.activeVersionId);
-  if (!render || render.mode !== "final" || render.partial ||
-      (render.versionId ? render.versionId !== p.activeVersionId : active && Date.parse(render.renderedAt) < Date.parse(active.createdAt))) throw again;
+  if (!render || render.versionId !== (p.activeVersionId ?? undefined)) throw again;
   const root = ctx.store.dir(p.id);
   const rel = path.relative(root, render.path);
   const file = await safeJoinReal(root, rel);
@@ -1011,14 +1014,14 @@ async function mixExport(ctx: Ctx, p: ProjectState, mixId: string) {
   const assertCurrent = async (current: ProjectState) => {
     const live = findMix(mixesOf(current), mixId);
     if (fullFinal(live)?.path !== render.path) throw again;
-    if (render.revision && (await planRevision(ctx, current, live, {
+    if ((await planRevision(ctx, current, live, {
       mode: "final", previewHeight: 540, includeProposed: render.includeProposed,
     })).revision !== render.revision) throw again;
   };
   await assertCurrent(p);
   const layout = layoutPathFor(file);
   return {
-    video: { videoPath: file, sha256: render.sha256 ?? await sha256File(file) },
+    video: { videoPath: file, sha256: render.sha256 },
     layout: existsSync(layout) ? layout : undefined, problems: render.problems, assertCurrent,
   };
 }
