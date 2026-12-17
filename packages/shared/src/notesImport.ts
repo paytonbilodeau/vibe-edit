@@ -193,26 +193,26 @@ export function placeNote(
 ): Placement {
   const span = note.endSec !== undefined ? note.endSec - note.atSec : undefined;
   if (!opts.sameTimeline && note.quote && opts.words.length) {
-    const hits = quoteSpans(opts.words, note.quote).filter(hit => opts.isKept(hit.start))
-      .map(hit => ({ source: hit.start, start: opts.toOutput(hit.start), end: opts.toOutput(hit.end) })).filter(hit => hit.start <= opts.durationSec);
+    const hits = quoteSpans(opts.words, note.quote).filter(hit => opts.isKept(hit.start) && opts.toOutput(hit.start) <= opts.durationSec);
+    const containsMark = (hit: { start: number; end: number }, clock: Pick<typeof opts, "words" | "toOutput">) =>
+      note.atSec >= clock.toOutput(hit.start) - 0.08 && (note.atSec <= clock.toOutput(hit.end) + 0.08 ||
+        (note.category === "cut" && !clock.words.some(w => w.start >= hit.end && clock.toOutput(w.start) < note.atSec)));
     const old = opts.previous;
     if (old) {
       // Follow the same occurrence through the cut, including a pause marked after its last word.
-      const original = quoteSpans(old.words, note.quote).filter(hit =>
-        note.atSec >= old.toOutput(hit.start) - 0.08 && (note.atSec <= old.toOutput(hit.end) + 0.08 ||
-          (note.category === "cut" && !old.words.some(w => w.start >= hit.end && old.toOutput(w.start) < note.atSec))));
-      const hit = hits.find(h => original.some(o => o.start === h.source));
+      const original = quoteSpans(old.words, note.quote).filter(hit => containsMark(hit, old));
+      const hit = hits.find(h => original.some(o => o.start === h.start));
       if (hit) {
-        const shift = hit.start - old.toOutput(hit.source);
+        const shift = opts.toOutput(hit.start) - old.toOutput(hit.start);
         const move = (s: number) => Math.min(opts.durationSec, Math.max(0, s + shift));
         return { atSec: move(note.atSec), endSec: note.endSec === undefined ? undefined : move(note.endSec),
           how: Math.abs(shift) < 0.05 ? "time" : "quote" };
       }
     }
     // A mark can lead speech by a couple of frames or fall anywhere inside the phrase.
-    const inside = opts.keepWithinQuote && hits.some(hit => note.atSec >= hit.start - 0.08 && note.atSec <= hit.end + 0.08);
+    const inside = opts.keepWithinQuote && note.atSec <= opts.durationSec && hits.some(hit => containsMark(hit, opts));
     if (hits.length && !inside) {
-      const best = hits.map(hit => hit.start).sort((a, b) => Math.abs(a - note.atSec) - Math.abs(b - note.atSec))[0];
+      const best = hits.map(hit => opts.toOutput(hit.start)).sort((a, b) => Math.abs(a - note.atSec) - Math.abs(b - note.atSec))[0];
       return {
         atSec: best,
         endSec: span !== undefined ? Math.min(opts.durationSec, best + span) : undefined,

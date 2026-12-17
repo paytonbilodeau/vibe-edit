@@ -64,7 +64,6 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
     const sameMix = !!match && onCut(match.render, v);
     const prior = p.versions.find(x => x.id !== v.id && (x.id === match?.render.versionId || name === media(p, x).name));
     const previous = prior && timeline(p, prior);
-    const durationSec = sameMix && duration ? duration : v.durationSec;
     const differentName = !!name && !matches(name);
     const differentLength = !sameMix && duration !== undefined && Math.abs(duration - v.durationSec) > 0.05;
     const hasIdentity = !!name || duration !== undefined;
@@ -79,12 +78,13 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
         otherCut.push({ ...n, sourceCut: n.sourceCut ?? parsed.mediaName });
         continue;
       }
-      const at = placeNote(n, {
-        ...clock, durationSec, previous, isKept: () => true, sameTimeline: sameMix || (!hasIdentity && n.atSec < v.durationSec),
+      // A mix can end later than its master, and the notes need not include a duration.
+      const at = sameMix ? { atSec: n.atSec, endSec: n.endSec, how: "time" } : placeNote(n, {
+        ...clock, previous, isKept: () => true, sameTimeline: !hasIdentity && n.atSec < v.durationSec,
         keepWithinQuote: true,
       });
-      const markedAtSec = n.markedAtSec === undefined ? undefined :
-        Math.max(0, Math.min(durationSec, n.markedAtSec + (at.atSec - n.atSec)));
+      const markedAtSec = sameMix || n.markedAtSec === undefined ? n.markedAtSec :
+        Math.max(0, Math.min(v.durationSec, n.markedAtSec + (at.atSec - n.atSec)));
       const fps = reviewedMedia?.fps || v.fps;
       const note: FeedbackNote = {
         id: ids.has(n.id) ? `n-${randomUUID()}` : n.id, versionId: v.id, tab: p.cutLocked ? "motion" : "review",

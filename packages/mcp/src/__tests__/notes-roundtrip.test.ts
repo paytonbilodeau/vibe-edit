@@ -67,6 +67,25 @@ test("a mix's own file keeps exact frames and pauses despite a different master 
     notes.map(n => [n.atSec, n.endSec, n.markedAtSec, n.frame, "short"]));
 });
 
+test("a mix mark beyond the master survives when the notes omit the mix duration", async () => {
+  const projectId = await project();
+  const end = (await ctx.store.get(projectId))!.versions[0].durationSec;
+  const note = { ...sample, atSec: end + 0.1, markedAtSec: end + 0.2, endSec: end + 0.3, frame: Math.floor((end + 0.2) * 30) };
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [note] } });
+  const [stored] = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual([stored.timestampSec, stored.markedAtSec, stored.endTimestampSec, stored.frame],
+    [note.atSec, note.markedAtSec, note.endSec, note.frame]);
+});
+
+test("a cut note on a pause stays there until another word intervenes", async () => {
+  const projectId = await project();
+  await ctx.store.update(projectId, p => { p.words.push({ word: "Now", start: 4, end: 4.5 }); });
+  const pause = { text: "Shorten this gap", category: "cut", quote: sample.quote, atSec: 3.7 };
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1,
+    media: { ...media, name: "another.mp4" }, notes: [pause, { ...pause, atSec: 4.8 }] } });
+  assert.deepEqual((await ctx.store.get(projectId))!.notes.map(n => n.timestampSec), [3.7, 2.5]);
+});
+
 test("export measures the named render after a recut, including its frame rate", async () => {
   const projectId = await project();
   await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [
