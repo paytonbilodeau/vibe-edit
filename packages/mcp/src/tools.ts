@@ -250,7 +250,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_import_feedback",
-    description: "Place feedback on the active cut. Give a local JSON path to copy nearby frame images, or a document with embedded images.",
+    description: "Place feedback on the active cut. Keep the mix render's file name in media.name to preserve exact marks. After a recut, quotes help locate the same words. Give a local JSON path to copy nearby frame images, or a document with embedded images.",
     inputSchema: { projectId: id, path: z.string().min(1).optional(), document: z.record(z.string(), z.unknown()).optional() },
     annotations: write("Import feedback"),
     handler: async (api, a) => {

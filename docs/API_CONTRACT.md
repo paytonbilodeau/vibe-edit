@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **115-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **116-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -70,9 +70,9 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/ops/multicam` -> `{ cameraPaths, switchMinSec?, masterIndex?, autoSync? }` -> `202 { job }`
 - `POST /api/projects/:id/ops/captions` -> `{ srtPath?, style?, safeZone?, fontSize?, primaryColor?, accentColor?, versionId? }` -> `202 { job }`
 - `POST /api/projects/:id/ops/clips` -> `{ count?, minSec?, maxSec?, aspect?, burnSubs?, versionId? }` -> `202 { job }`
-- `POST /api/projects/:id/render-html` -> `{ htmlPath, width?, height?, fps?, durationSec?, alpha? }` -> `202 { job }`
+- `POST /api/projects/:id/render-html` -> `{ htmlPath, label?, width?, height?, fps?, durationSec?, alpha? }` -> `202 { job }`
 - `POST /api/projects/:id/render-blender` -> `{ blendPath?, scriptPath?, startFrame?, endFrame?, fps?, alpha? }` -> `202 { job }`
-- `POST /api/projects/:id/export` -> `{ format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem" }` -> `202 { job }`
+- `POST /api/projects/:id/export` -> `{ format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem", mixId?, source?, preset?, channels? }` -> `202 { job }`. For MP4, pass `mixId` to copy the latest full final of that mix. Omit `source` when selecting a mix. Both `review` and `phone` presets use the selected file.
 - `GET /api/projects/:id/exports` and `GET /api/projects/:id/exports/*` -> Safe listing and attachment downloads
 
 ## 7. Notes, Versions, Motion Library & Style Kits
@@ -81,7 +81,7 @@ Every major capability is exposed identically through:
 - `GET / PATCH /api/library/templates`
 - `GET / POST /api/library/styles` & `GET /api/library/styles/:id/export-skill`
 - `GET /api/library/kits/:styleId` & `POST /api/library/kits/import`
-- `GET / PATCH /api/library/sfx`
+- `GET /api/library/sfx` or `vibe_list_sfx` creates missing built-in WAVs and returns `sounds` with names, local paths and `durationSec`. Use `PATCH /api/library/sfx/:id` to set approval.
 - `POST /api/projects/:id/plan-beats`, `PATCH /api/projects/:id/beats/:beatId`, `POST /api/projects/:id/render-motion`, `POST /api/projects/:id/apply-motion-feedback`
 
 ## 8. Creative Stack Setup, Skills, Agents & Jobs
@@ -109,8 +109,8 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
-## 9. MCP Tool Index (115 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 115 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (116 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 116 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ## 10. Sources and Deliverables
 Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).

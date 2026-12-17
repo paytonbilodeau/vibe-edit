@@ -27,7 +27,7 @@ Use this to make jump cuts feel chosen and to lift a key line. Tools that are no
 
 ## Check
 
-Look at the frames just before and after every punch-in (`vibe_call` with `vibe_extract_frame { projectId, atSec }`): the eyes sit at the same height, nothing jumps sideways, the top of the head is not cut off, and there is no flash frame.
+Use `vibe_call` with `vibe_extract_frame { projectId, mixId, atSec }` just before, inside and after each punch-in. Check that the eyes stay level, the whole head fits and there is no sideways jump or flash. Check every overlapping card during the hold. Keep it clear of the head, cap, face and eyes. Omit `mixId` for a one-shot render on the active version.
 
 ## Before you call it done
 

@@ -132,3 +132,19 @@ test("skills and docs state one loudness target", () => {
   }
   assert.deepEqual(off, [], `Use -16 LUFS and -1 dBTP:\n${off.join("\n")}`);
 });
+
+test("the Short and final review export the selected mix and check overlapping cards", () => {
+  const short = skillText("vibe-edit-short");
+  assert.ok(short.indexOf("setup playwright --confirm") >= 0);
+  assert.ok(short.indexOf("setup playwright --confirm") < short.indexOf("vibe_render_html_graphic"));
+  for (const recipe of [short, skillText("vibe-edit-final-review")]) {
+    assert.match(recipe, /vibe_export_deliverable \{[^}]*mixId/);
+    assert.match(recipe, /inside every punch-in/);
+    assert.match(recipe, /22 to 24 LU/);
+    assert.match(recipe, /18 to 22 LU/);
+  }
+  for (const name of ["vibe-edit", "vibe-edit-short", "vibe-edit-music-duck"]) {
+    assert.match(skillText(name), /vibe_list_sfx/);
+  }
+  for (const tool of ["vibe_mix_create", "vibe_edit_add"]) assert.match(byName.get(tool)!.description, /luUnderVoice/);
+});
