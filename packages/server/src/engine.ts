@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
+import { CLOSING_MESSAGE } from "./jobs.js";
 import type { Paths } from "./paths.js";
-import { taskkillTree, trackWorkerGroup } from "./runners.js";
+import { enginesAdmitted, taskkillTree, trackWorkerGroup } from "./runners.js";
 
 export interface EngineProgress {
   pct: number;
@@ -32,13 +33,20 @@ export function groupAlive(pgid: number): boolean {
   }
 }
 
-/** How often a cancelled engine's group is checked after its leader exits, and how long it may take to empty. */
+/**
+ * A line an engine prints on stderr when it starts or ends a process in a separate process group (an installer
+ * in its own session): `WORKER {"worker": <group id>, "state": "start" | "end"}`.
+ */
+const WORKER_LINE = /^WORKER (\{.*\})$/;
+
+/** How often an exited engine's groups are checked for survivors, and how long they may take to empty after the forced stop. */
 const SURVIVOR_POLL_MS = 50;
 const SURVIVOR_LIMIT_MS = 2000;
 
 /**
  * Run `python3 -m engine.<module> ...args` from the repo root.
- * stderr lines stream to onLine (PROGRESS lines are parsed); stdout's last line is the JSON result.
+ * stderr lines stream to onLine (PROGRESS lines are parsed, WORKER lines list the groups the engine started);
+ * stdout's last line is the JSON result.
  */
 export function runEngine<T = unknown>(
   paths: Paths,
@@ -53,6 +61,10 @@ export function runEngine<T = unknown>(
       reject(new Error(`engine.${module} cancelled`));
       return;
     }
+    if (!enginesAdmitted()) {
+      reject(new Error(CLOSING_MESSAGE));
+      return;
+    }
     const detached = process.platform !== "win32";
     const child = spawn(paths.python, ["-m", `engine.${module}`, ...args], {
       cwd: paths.repoRoot,
@@ -61,6 +73,9 @@ export function runEngine<T = unknown>(
     });
     // On POSIX the engine leads its own process group; on Windows taskkill /T ends its tree from its pid.
     const untrack = child.pid ? trackWorkerGroup(child.pid) : () => undefined;
+    // Groups the engine reported starting outside its own (installers in their own session), each listed with
+    // the worker groups until the engine reports it ended or, after the engine exits, until it is empty.
+    const installers = new Map<number, () => void>();
     let stdout = "";
     let errTail: string[] = [];
     let buf = "";
@@ -95,12 +110,45 @@ export function runEngine<T = unknown>(
         // Already exited.
       }
     };
+    const signalInstallers = (sig: NodeJS.Signals) => {
+      if (!detached) return;
+      for (const pgid of installers.keys()) {
+        if (!groupAlive(pgid)) continue;
+        try {
+          process.kill(-pgid, sig);
+        } catch {
+          // Already gone.
+        }
+      }
+    };
+    // Ask first (the engine stops its own installers when asked), then force everything still running.
+    const escalate = () => {
+      killAt = Date.now() + grace;
+      killTimer = setTimeout(() => {
+        signalTree("SIGKILL");
+        signalInstallers("SIGKILL");
+      }, grace);
+      killTimer.unref();
+    };
     const onAbort = () => {
       cancelled = true;
       signalTree("SIGTERM");
-      killAt = Date.now() + grace;
-      killTimer = setTimeout(() => signalTree("SIGKILL"), grace);
-      killTimer.unref();
+      escalate();
+    };
+    const noteWorker = (json: string) => {
+      let evt: { worker?: unknown; state?: unknown };
+      try {
+        evt = JSON.parse(json) as typeof evt;
+      } catch {
+        return;
+      }
+      const pgid = evt.worker;
+      if (typeof pgid !== "number" || !Number.isInteger(pgid) || pgid <= 1 || pgid === child.pid) return;
+      if (evt.state === "start" && !installers.has(pgid)) installers.set(pgid, trackWorkerGroup(pgid));
+      if (evt.state === "end") {
+        installers.get(pgid)?.();
+        installers.delete(pgid);
+      }
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
@@ -110,6 +158,11 @@ export function runEngine<T = unknown>(
       buf = lines.pop() ?? "";
       for (const line of lines) {
         if (!line.trim()) continue;
+        const worker = WORKER_LINE.exec(line);
+        if (worker) {
+          noteWorker(worker[1]);
+          continue;
+        }
         errTail = [...errTail.slice(-30), line];
         const m = /^PROGRESS (\d+) (.*)$/.exec(line);
         onLine?.(line, m ? { pct: Number(m[1]), label: m[2] } : undefined);
@@ -126,6 +179,8 @@ export function runEngine<T = unknown>(
       signal?.removeEventListener("abort", onAbort);
       const settle = () => {
         untrack();
+        for (const done of installers.values()) done();
+        installers.clear();
         if (killTimer) clearTimeout(killTimer);
         if (cancelled) {
           reject(new Error(`engine.${module} cancelled`));
@@ -142,13 +197,20 @@ export function runEngine<T = unknown>(
           reject(new Error(`engine.${module} returned ${last ? "invalid JSON" : "no JSON result"}. Check the engine output and retry.`));
         }
       };
-      // A cancelled engine can exit before a process it started in its group. Keep the group listed and
-      // stopped (forced once the grace period ends) until it is empty, then report the cancel.
+      // An engine can exit (cancelled, failed or finished) before a process it started: a helper in its
+      // group or an installer it reported. Keep those groups listed and stopped (forced once the grace period
+      // ends) until they are empty, then report the result.
       const pid = child.pid;
-      if (!cancelled || !detached || !pid || !groupAlive(pid)) return settle();
+      const survivors = () => groupAlive(pid!) || [...installers.keys()].some(groupAlive);
+      if (!detached || !pid || !survivors()) return settle();
+      if (!cancelled) {
+        signalTree("SIGTERM");
+        signalInstallers("SIGTERM");
+        escalate();
+      }
       const giveUp = Math.max(killAt, Date.now()) + SURVIVOR_LIMIT_MS;
       const poll = setInterval(() => {
-        if (groupAlive(pid) && Date.now() < giveUp) return;
+        if (survivors() && Date.now() < giveUp) return;
         clearInterval(poll);
         settle();
       }, SURVIVOR_POLL_MS);

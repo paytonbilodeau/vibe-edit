@@ -351,6 +351,20 @@ const passes = new Map<ChildProcess, (err: Error) => void>();
 const engineGroups = new Set<number>();
 let workersFile: string | undefined;
 let workersToken: string | undefined;
+let enginesOpen = true;
+
+/**
+ * Shutdown closes engine admission before its last sweep, so a request still in progress cannot start an
+ * engine after it. A server that starts opens it again.
+ */
+export function admitEngines(open: boolean) {
+  enginesOpen = open;
+}
+
+/** False once shutdown has begun: no engine may start after that. */
+export function enginesAdmitted(): boolean {
+  return enginesOpen;
+}
 
 /**
  * List the worker groups still running in `file` (the server sets it from VIBE_EDIT_WORKERS_FILE),

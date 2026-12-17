@@ -1681,6 +1681,12 @@ def _run_taskkill(cmd: list[str]) -> int | None:  # pragma: no cover - windows o
         return None
 
 
+def _report_worker(proc: subprocess.Popen, state: str) -> None:
+    """Tell the server a step's process group started or ended. The server lists it with its worker groups, so
+    the app can still stop the step if this engine stops responding."""
+    log("WORKER " + json.dumps({"worker": proc.pid, "state": state}))
+
+
 def _end_group(proc: subprocess.Popen, force: bool) -> None:
     try:
         if os.name == "posix":
@@ -1783,6 +1789,7 @@ class StepRunner:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         cwd=cwd, env=env, **kwargs)
                 _ACTIVE.add(proc)
+                _report_worker(proc, "start")
         except FileNotFoundError:
             return {"code": 127, "tail": [f"{cmd[0]} not found"], "prompt": False, "timedOut": False}
         except OSError as exc:
@@ -1792,6 +1799,7 @@ class StepRunner:
         finally:
             with _Registry():
                 _ACTIVE.discard(proc)
+            _report_worker(proc, "end")
 
     def _follow(self, proc: subprocess.Popen) -> dict[str, Any]:
         tail: list[str] = []

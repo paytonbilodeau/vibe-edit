@@ -173,6 +173,25 @@ class CancelInstallTest(unittest.TestCase):
             self.assertEqual(res.returncode, 128 + signal.SIGTERM, res.stderr)
             self.assertNotIn("finished without the cancel", res.stdout)
 
+    def test_each_step_group_is_reported_while_it_runs(self) -> None:
+        """The server lists these groups, so the app can stop an installer even if this engine cannot."""
+        import io
+        import json
+        from contextlib import redirect_stderr
+        from engine import setup_tools as st
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "step.pid"
+            step = "import os, sys; open(sys.argv[1], 'w').write(str(os.getpid()))"
+            seen: list[str] = []
+            err = io.StringIO()
+            with redirect_stderr(err):
+                res = st.StepRunner(st.System(), seen.append).run([sys.executable, "-c", step, str(pidfile)])
+            self.assertEqual(res["code"], 0)
+            pid = int(pidfile.read_text())
+            events = [json.loads(line[len("WORKER "):]) for line in err.getvalue().splitlines() if line.startswith("WORKER ")]
+            self.assertEqual(events, [{"worker": pid, "state": "start"}, {"worker": pid, "state": "end"}])
+            self.assertEqual(seen, [], "the report is not part of the step output")
+
 
 class TaskkillTest(unittest.TestCase):
     """Windows stops a step with taskkill /T. Its exit status decides whether to force it and whether to warn."""

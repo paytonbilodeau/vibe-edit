@@ -8,7 +8,7 @@ import { KILL_GRACE_MS } from "./engine.js";
 import { runServerStartHooks } from "./extensions.js";
 import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
-import { listWorkersIn, stopAllPasses, stopEngineGroups } from "./runners.js";
+import { admitEngines, listWorkersIn, stopAllPasses, stopEngineGroups } from "./runners.js";
 
 /** How long shutdown waits for a cancelled job: the longest engine grace period plus time to report. */
 const JOB_STOP_MS = Math.max(2000, ...Object.values(KILL_GRACE_MS)) + 2000;
@@ -41,6 +41,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   const ctx = createContext(paths, opts.port ?? 4173);
   const app = createApp(ctx);
   if (workersFile) listWorkersIn(workersFile, workersToken);
+  admitEngines(true);
   const server = await new Promise<Server>((resolve, reject) => {
     const s = serve({ fetch: app.fetch, port: opts.port ?? 4173, hostname: host }, () => resolve(s as Server)) as Server;
     s.once("error", reject);
@@ -96,8 +97,10 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   let closing: Promise<void> | undefined;
   const close = () => (closing ??= (async () => {
     // Stop admitting jobs before taking the list to cancel, so nothing starts in between. A late
-    // request gets a 503. Stop listening too; requests already in progress may finish.
+    // request gets a 503. Stop listening too; requests already in progress may finish, but none of
+    // them can start an engine after the last sweep below.
     ctx.jobs.close();
+    admitEngines(false);
     const drained = new Promise<void>((resolve) => server.close(() => resolve()));
     server.closeIdleConnections?.();
     clearInterval(watcher);
