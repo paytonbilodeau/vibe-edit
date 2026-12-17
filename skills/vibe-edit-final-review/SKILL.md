@@ -43,7 +43,7 @@ A check can flag something that is correct: a name the transcript check calls a 
 - Person: listen across the joins with the least air (`vibe_call` with `vibe_extract_audio_clip { projectId, startSec, endSec }`).
 
 ### 2. Takes
-- `vibe_review_cut`: no open `proposal`, `repeat_across_join` or `dangling_line` item the user has not decided.
+- `vibe_review_cut`: no open `proposal`, `repeat_across_join` or `dangling_line` item the user has not decided. Keep one take with `vibe_select_take`; a group that is not one line said twice is closed with `vibe_call` and `vibe_reject_take { projectId, groupId }`.
 - `vibe_call` with `vibe_check_repeats { projectId }`: no repeated phrase and no stray short clip left.
 - Read the kept text once (`vibe_get_transcript { projectId }`). Look for any 3-word phrase said twice within about 10 s, and any piece under 0.5 s with no word in it.
 - Person: listen for a half-said word that no transcript shows.
