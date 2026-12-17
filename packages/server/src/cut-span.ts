@@ -435,7 +435,12 @@ export interface EdgeWindow {
   center: number;
   round: "up" | "down" | "nearest";
   mode: "min" | "keep";
+  /** When no frame between lo and hi is quiet, the edge may look this far outside (labels off). */
+  reach?: number;
 }
+
+/** How far outside the label gap a word-cut edge may look for the quiet the sound shows. */
+export const LABEL_REACH_SEC = 0.15;
 
 /**
  * The window for a cut edge between two words: from just before the first word's labelled end to
@@ -487,8 +492,8 @@ export function wordEdgeWindows(words: WordTiming[], a: number, b: number, kept:
   const first = gapWindow(words[a - 1], words[a], bounds);
   const last = gapWindow(words[b], words[b + 1], bounds);
   return [
-    { ...first, round: kept ? "down" : "up", mode: "min" },
-    { ...last, round: kept ? "up" : "down", mode: "min" },
+    { ...first, round: kept ? "down" : "up", mode: "min", reach: LABEL_REACH_SEC },
+    { ...last, round: kept ? "up" : "down", mode: "min", reach: LABEL_REACH_SEC },
   ];
 }
 

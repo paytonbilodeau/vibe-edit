@@ -164,3 +164,61 @@ describe("cut edges measured in the sound", () => {
     assert.equal((await send("POST", `/api/projects/${id}/takes/nope/reject`, {})).status, 404);
   });
 });
+
+describe("kept pieces with no voice between cuts", () => {
+  let tmp: string;
+  let ctx: AppContext;
+  let app: ReturnType<typeof createApp>;
+  let clip: string;
+  const send = (method: string, p: string, body?: unknown) =>
+    app.request(p, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  // Tones for three words over a faint room, with an earlier cut at 1.55-1.6 s.
+  const ranges = [r("a", 0, 1.55, true), r("b", 1.55, 1.6, false), r("c", 1.6, 5, true)];
+  const make = async (words: WordTiming[]) => {
+    const { project } = await (await send("POST", "/api/projects", { name: "Voice", sourceVideoPath: clip })).json() as { project: ProjectState };
+    await ctx.store.update(project.id, (p) => { p.words = words; p.cutRanges = ranges; });
+    return project.id;
+  };
+  type Reply = { message: string; review: Array<{ kind: string; severity: string; message: string }>; silentMerged?: Array<{ srcStart: number }>; project: ProjectState };
+
+  before(() => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-silent-piece-"));
+    const paths = resolvePaths({ home: path.join(tmp, ".vibe-edit"), userHome: path.join(tmp, "home") });
+    mkdirSync(paths.userHome, { recursive: true });
+    ctx = createContext(paths, 0);
+    app = createApp(ctx);
+    clip = path.join(tmp, "talk.mov");
+    const expr = "0.3*sin(2*PI*220*t)*(between(t,0.5,1.5)+between(t,2.0,3.0)+between(t,3.4,4.4))+0.0005*(random(0)-0.5)";
+    const res = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=5",
+      "-f", "lavfi", "-i", `aevalsrc='${expr}':s=48000:d=5`,
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest", clip]);
+    assert.equal(res.status, 0, res.stderr?.toString());
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  test("a piece with no voice and no words left between two cuts is cut with the edit", async () => {
+    const id = await make(WORDS);
+    const res = await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "there" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    assert.equal(body.silentMerged?.length, 1, body.message);
+    assert.match(body.message, /Also cut 1 kept piece\(s\) with no voice and no words/);
+    const kept = body.project.cutRanges.filter((x) => x.kept).map((x) => [x.srcStart, x.srcEnd]);
+    assert.ok(!kept.some(([a, b]) => a >= 1.6 - 1e-6 && b <= 2.0), JSON.stringify(kept));
+  });
+
+  test("a piece with no voice that still holds a word label is a fix item, not a silent cut", async () => {
+    const words: WordTiming[] = [WORDS[0], { word: "And", start: 1.6, end: 1.95 }, { word: "there", start: 1.95, end: 2.95 }, WORDS[2]];
+    const id = await make(words);
+    const res = await send("POST", `/api/projects/${id}/cuts/words`, { phrase: "there" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    const item = body.review.find((x) => x.kind === "silent_piece");
+    assert.ok(item, JSON.stringify(body.review));
+    assert.equal(item.severity, "fix");
+    assert.match(item.message, /holds "And" but no voice/);
+    assert.equal(body.silentMerged, undefined);
+    assert.ok(body.project.cutRanges.some((x) => x.kept && x.srcStart === 1.6));
+  });
+});

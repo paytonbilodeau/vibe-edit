@@ -19,7 +19,7 @@ import { ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
-import { cutBounds, cutSummary, placeQuietEdges, type PlacedEdge } from "./cut-edges.js";
+import { cutBounds, cutSilentPieces, cutSummary, placeQuietEdges, silentPiecesFor, type PlacedEdge } from "./cut-edges.js";
 import * as W from "./workflows.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
@@ -363,6 +363,9 @@ export function createApp(ctx: AppContext): Hono {
     }
     let prior = before.cutRanges;
     let applied: ReturnType<typeof applySpanWithBounds> | undefined;
+    // A kept piece the cut leaves between two cuts with no voice in it is cut too, or flagged.
+    const silent = await silentPiecesFor(wf, before, { ...edges, kept: span.kept });
+    let silentMerged: Array<{ srcStart: number; srcEnd: number }> = [];
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
@@ -381,7 +384,9 @@ export function createApp(ctx: AppContext): Hono {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
       prior = proj.cutRanges;
-      proj.cutRanges = applied.ranges;
+      const cleaned = cutSilentPieces(applied.ranges, silent, proj.words, proj.sourceFps);
+      silentMerged = cleaned.merged;
+      proj.cutRanges = cleaned.ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
@@ -393,7 +398,7 @@ export function createApp(ctx: AppContext): Hono {
     }
     await store.logDecision(id, `Span ${applied!.srcStart.toFixed(3)}-${applied!.srcEnd.toFixed(3)}s ${span.kept ? "kept" : "cut"}`);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept: span.kept }, {
-      placed, note, sliversMerged: applied!.sliversMerged,
+      placed, note, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
     });
     return c.json({ project: updated, ...summary });
   });
@@ -416,6 +421,8 @@ export function createApp(ctx: AppContext): Hono {
     const { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, cutBounds(before.cutRanges)));
     let prior = before.cutRanges;
     let applied: ReturnType<typeof applySpanWithBounds> | undefined;
+    const silent = await silentPiecesFor(wf, before, { srcStart: placed[0].t, srcEnd: placed[1].t, kept });
+    let silentMerged: Array<{ srcStart: number; srcEnd: number }> = [];
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
@@ -433,7 +440,9 @@ export function createApp(ctx: AppContext): Hono {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
       }
       prior = proj.cutRanges;
-      proj.cutRanges = applied.ranges;
+      const cleaned = cutSilentPieces(applied.ranges, silent, proj.words, proj.sourceFps);
+      silentMerged = cleaned.merged;
+      proj.cutRanges = cleaned.ranges;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
@@ -450,7 +459,7 @@ export function createApp(ctx: AppContext): Hono {
     }
     await store.logDecision(id, `Words ${picked.startWord}-${picked.endWord} "${picked.text.slice(0, 60)}" ${kept ? "kept" : "cut"}`);
     const summary = cutSummary({ ...before, cutRanges: prior }, updated, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd, kept }, {
-      placed, note, text: picked.text, sliversMerged: applied!.sliversMerged,
+      placed, note, text: picked.text, sliversMerged: applied!.sliversMerged, silent: { merged: silentMerged, review: silent.review },
     });
     return c.json({
       project: updated,

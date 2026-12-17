@@ -1,8 +1,9 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { CutRange, ProjectState } from "@vibe-edit/shared";
+import { existsSync } from "node:fs";
+import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
-import { cutChange, frameTime, SLIVER_SEC, sliversNear, type EdgeWindow } from "./cut-span.js";
+import { applySpanWithBounds, cutChange, frameTime, SLIVER_SEC, sliversNear, type EdgeWindow } from "./cut-span.js";
 import { workDir, type Ctx } from "./workflows.js";
 
 /** A cut edge after measuring: the frame it sits on and how loud the sound is there. */
@@ -14,6 +15,8 @@ export interface PlacedEdge {
   levelDbfs?: number;
   barDbfs?: number;
   speechDbfs?: number;
+  /** The word labels were off, so the edge moved just outside them to the quiet the sound shows. */
+  bySound?: boolean;
 }
 
 /**
@@ -65,6 +68,11 @@ export function edgeSentence(placed: PlacedEdge[], applied: { srcStart: number; 
       loud.push(`the ${names[k]} edge at ${sec(e.t)} is in sound (${Math.round(e.speechDbfs - e.levelDbfs)} dB under the speech near it)`);
     }
   });
+  placed.forEach((e, k) => {
+    if (e.bySound && Math.abs(e.t - at[k]) <= 0.001) {
+      parts.push(`The word labels were off at the ${names[k]} edge, so it went to the quiet the sound shows at ${sec(e.t)}.`);
+    }
+  });
   const quiet = placed.filter((e, k) => e.quiet && Math.abs(e.t - at[k]) <= 0.001);
   if (!loud.length && quiet.length === placed.length) {
     const under = quiet.map((e) => Math.round((e.speechDbfs ?? 0) - (e.levelDbfs ?? 0)));
@@ -83,7 +91,10 @@ export function cutSummary(
   before: ProjectState,
   after: ProjectState,
   applied: { srcStart: number; srcEnd: number; kept: boolean },
-  extra: { placed?: PlacedEdge[]; note?: string; text?: string; sliversMerged?: Array<{ srcStart: number; srcEnd: number }> } = {},
+  extra: {
+    placed?: PlacedEdge[]; note?: string; text?: string; sliversMerged?: Array<{ srcStart: number; srcEnd: number }>;
+    silent?: SilentPieces;
+  } = {},
 ) {
   const fps = after.sourceFps;
   const s = frameTime(applied.srcStart, fps);
@@ -97,6 +108,9 @@ export function cutSummary(
   if (extra.sliversMerged?.length) {
     lines.push(`Also cut ${extra.sliversMerged.length} kept piece(s) under ${Math.round(SLIVER_SEC * 1000)} ms left between cuts: ${extra.sliversMerged.map((x) => `${x.srcStart.toFixed(3)}-${x.srcEnd.toFixed(3)} s`).join(", ")}.`);
   }
+  if (extra.silent?.merged.length) {
+    lines.push(`Also cut ${extra.silent.merged.length} kept piece(s) with no voice and no words left between cuts: ${extra.silent.merged.map((x) => `${x.srcStart.toFixed(3)}-${x.srcEnd.toFixed(3)} s`).join(", ")}.`);
+  }
   const review = [
     ...(extra.placed ?? [])
       .map((p, k) => ({ p, at: k ? applied.srcEnd : applied.srcStart }))
@@ -108,6 +122,7 @@ export function cutSummary(
         message: `The join at ${sec(p.t)} falls in sound. Move it into the quiet between the words.`,
       })),
     ...sliversNear(after.cutRanges, applied.srcStart, applied.srcEnd),
+    ...(extra.silent?.review ?? []),
   ];
   const nextStep = pendingNextStep(after);
   return {
@@ -120,6 +135,7 @@ export function cutSummary(
     message: lines.join(" "),
     ...change,
     ...(extra.sliversMerged?.length ? { sliversMerged: extra.sliversMerged } : {}),
+    ...(extra.silent?.merged.length ? { silentMerged: extra.silent.merged } : {}),
     review,
     nextStep,
   };
@@ -145,4 +161,112 @@ export function changeReview(after: ProjectState, changed: Array<{ srcStart: num
 export function cutBounds(ranges: CutRange[]): { lo: number; hi: number } {
   const list = [...ranges].sort((a, b) => a.srcStart - b.srcStart);
   return { lo: list[0]?.srcStart ?? 0, hi: list[list.length - 1]?.srcEnd ?? 0 };
+}
+
+/** Kept pieces this long or shorter, left between two cuts, are checked for voice. */
+const SILENT_PIECE_MAX_SEC = 1.0;
+
+type Span = { srcStart: number; srcEnd: number };
+export interface SilentPieces {
+  /** Pieces with no voice and no word label: cut with the edit. */
+  merged: Span[];
+  /** Pieces with no voice that still hold word labels: a person should decide. */
+  review: Array<{ srcSec: number; kind: "silent_piece"; severity: "fix"; message: string }>;
+}
+export const NO_SILENT_PIECES: SilentPieces = { merged: [], review: [] };
+
+/** Kept runs (touching kept ranges joined), each marked when a removed range lies before or after it. */
+function keptRuns(ranges: CutRange[]): Array<Span & { before: boolean; after: boolean }> {
+  const list = [...ranges].sort((a, b) => a.srcStart - b.srcStart);
+  const runs: Array<Span & { before: boolean; after: boolean }> = [];
+  for (let i = 0; i < list.length; i++) {
+    if (!list[i].kept) continue;
+    let j = i;
+    while (j + 1 < list.length && list[j + 1].kept && Math.abs(list[j + 1].srcStart - list[j].srcEnd) <= 1e-4) j++;
+    runs.push({ srcStart: list[i].srcStart, srcEnd: list[j].srcEnd, before: i > 0, after: j < list.length - 1 });
+    i = j;
+  }
+  return runs;
+}
+
+/** The kept runs next to a cut span that sit between two cuts and are short enough to check. */
+export function piecesBesideCut(ranges: CutRange[], cut: Span): Span[] {
+  return keptRuns(ranges).filter((r) => r.before && r.after && r.srcEnd - r.srcStart <= SILENT_PIECE_MAX_SEC + 1e-6
+    && (Math.abs(r.srcEnd - cut.srcStart) <= 1e-3 || Math.abs(r.srcStart - cut.srcEnd) <= 1e-3))
+    .map(({ srcStart, srcEnd }) => ({ srcStart, srcEnd }));
+}
+
+const wordsIn = (words: WordTiming[], s: Span) =>
+  words.filter((w) => s.srcStart <= (w.start + w.end) / 2 && (w.start + w.end) / 2 < s.srcEnd && w.word.trim());
+
+/**
+ * After a cut, measure the voice in the kept pieces it leaves between two cuts. A piece with no
+ * voice and no words is merged into the cut; one with no voice that still holds word labels (the
+ * labels were off and the words' sound went with the cut) becomes a fix item. Says nothing when
+ * the sound cannot be read.
+ */
+export async function silentPieces(ctx: Ctx, p: ProjectState, after: CutRange[], cut: Span): Promise<SilentPieces> {
+  const pieces = piecesBesideCut(after, cut);
+  if (!pieces.length || !p.sourceVideoPath || !existsSync(p.sourceVideoPath)) return NO_SILENT_PIECES;
+  let dir: string | undefined;
+  try {
+    dir = await workDir(ctx, p.id, "voice");
+    const file = path.join(dir, "spans.json");
+    await fs.writeFile(file, JSON.stringify(pieces));
+    const res = await runEngine<{ reliable: boolean; minVoicedSec: number; spans: Array<Span & { voicedSec: number; nextVoiceSec: number | null }> }>(
+      ctx.paths, "captions", ["voiced", p.sourceVideoPath, "--spans", file, "--cache", path.join(ctx.store.dir(p.id), "work", "sound-levels")]);
+    if (!res?.reliable || !Array.isArray(res.spans)) return NO_SILENT_PIECES;
+    const out: SilentPieces = { merged: [], review: [] };
+    for (const s of res.spans) {
+      if (s.voicedSec >= Math.min(res.minVoicedSec, (s.srcEnd - s.srcStart) / 2)) continue;
+      const labels = wordsIn(p.words ?? [], s);
+      if (!labels.length) {
+        out.merged.push({ srcStart: s.srcStart, srcEnd: s.srcEnd });
+        continue;
+      }
+      const text = labels.map((w) => w.word).join(" ");
+      const where = s.nextVoiceSec !== null && s.nextVoiceSec <= cut.srcEnd && s.srcEnd <= cut.srcStart + 1e-3
+        ? ` The voice starts at ${sec(s.nextVoiceSec)}, inside the cut, so the labels were off.` : "";
+      out.review.push({
+        srcSec: Number(s.srcStart.toFixed(3)),
+        kind: "silent_piece",
+        severity: "fix",
+        message: `The kept piece from ${sec(s.srcStart)} to ${sec(s.srcEnd)} holds "${text}" but no voice.${where} ` +
+          `Cut it (vibe_cut_span ${s.srcStart.toFixed(6)} to ${s.srcEnd.toFixed(6)}) or keep the words back.`,
+      });
+    }
+    return out;
+  } catch {
+    return NO_SILENT_PIECES;
+  } finally {
+    if (dir) await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Cut the silent pieces that are still kept exactly as measured. */
+export function cutSilentPieces(ranges: CutRange[], silent: SilentPieces, words: WordTiming[], fps?: number): { ranges: CutRange[]; merged: Span[] } {
+  let out = ranges;
+  const merged: Span[] = [];
+  for (const m of silent.merged) {
+    const still = keptRuns(out).some((r) => Math.abs(r.srcStart - m.srcStart) <= 1e-4 && Math.abs(r.srcEnd - m.srcEnd) <= 1e-4);
+    if (!still) continue;
+    try {
+      out = applySpanWithBounds(out, { ...m, kept: false }, words, { fps }).ranges;
+      merged.push(m);
+    } catch {
+      /* A piece under one frame stays; the sliver check reports it. */
+    }
+  }
+  return { ranges: out, merged };
+}
+
+/** silentPieces for a planned word or span cut, measured before it is saved. */
+export async function silentPiecesFor(ctx: Ctx, p: ProjectState, span: Span & { kept: boolean }): Promise<SilentPieces> {
+  if (span.kept) return NO_SILENT_PIECES;
+  try {
+    const dry = applySpanWithBounds(p.cutRanges, span, p.words, { fps: p.sourceFps });
+    return await silentPieces(ctx, p, dry.ranges, { srcStart: dry.srcStart, srcEnd: dry.srcEnd });
+  } catch {
+    return NO_SILENT_PIECES;
+  }
 }

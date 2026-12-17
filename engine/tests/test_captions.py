@@ -251,6 +251,17 @@ class TranscriptGhostTests(unittest.TestCase):
         self.assertIn("0.60 s", next(x["message"] for x in report["issues"] if x["kind"] == "cut_edge_word"))
 
 
+class VoicedSpanTests(unittest.TestCase):
+    def test_a_kept_piece_with_no_voice_reads_zero_and_names_the_next_voice(self) -> None:
+        env = captions.Envelope(voice_levels([(0.0, 0.8), (1.21, 1.5), (2.0, 2.8)]))
+        out = captions.voiced_spans(env, [{"srcStart": 0.93, "srcEnd": 1.2}, {"srcStart": 2.0, "srcEnd": 2.3}])
+        self.assertTrue(out["reliable"])
+        first, second = out["spans"]
+        self.assertEqual(first["voicedSec"], 0.0)
+        self.assertAlmostEqual(first["nextVoiceSec"], 1.21, places=2)
+        self.assertGreater(second["voicedSec"], 0.25)
+
+
 class CueTests(unittest.TestCase):
     def words(self, text: str, step: float = 0.3) -> list[dict]:
         return [{"word": t, "start": i * step, "end": i * step + step * 0.8} for i, t in enumerate(text.split())]

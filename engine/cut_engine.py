@@ -2374,6 +2374,7 @@ QUIET_EDGE_CONTEXT_SEC = 1.0   # audio read on each side of an edge window, for 
 QUIET_EDGE_BELOW_SPEECH_DB = 24.0  # an edge this far under the nearby speech is quiet
 QUIET_EDGE_ABOVE_FLOOR_DB = 6.5    # ... and never closer than this to the quietest sound nearby
 QUIET_EDGE_TIE_DB = 1.5           # frames this close to the quietest one count as equally quiet
+LABEL_OFF_MAX_SOUND_SEC = 0.1     # an edge may move past this much sound when the word labels are off
 
 
 def _window_levels(src: Path, t0: float, t1: float) -> list[float]:
@@ -2431,24 +2432,44 @@ def _place_quiet_edge(dbs: list[float], a: float, e: dict[str, Any], fps: float,
     else:
         best = start_t
     lvl = level(best)
+    by_sound = False
+    reach = float(e.get("reach") or 0.0)
+    if lvl > bar and reach > 0 and fps and fps > 1:
+        # The labels are off: no frame between them is quiet. A quiet frame just outside, past no more
+        # than a label's worth of sound (never a whole word), is where the words really meet.
+        def loud_between(x: float, y: float) -> float:
+            i0, i1 = int((min(x, y) - a) / win), int(math.ceil((max(x, y) - a) / win))
+            return sum(1 for v in dbs[max(0, i0):max(0, i1)] if v > bar) * win
+        tol = fps * 0.0006
+        outside = [k2 / fps for k2 in range(math.ceil((lo - reach) * fps - tol), math.floor((hi + reach) * fps + tol) + 1)
+                   if not lo - 1e-9 <= k2 / fps <= hi + 1e-9 and 0 <= k2 / fps <= (dur or math.inf)]
+        ok = [t for t in outside if level(t) <= bar and loud_between(t, lo if t < lo else hi) <= LABEL_OFF_MAX_SOUND_SEC]
+        if ok:
+            best = min(ok, key=lambda t: (round(abs(t - center), 6), t))
+            lvl, by_sound = level(best), True
     return {"t": round(best, 6), "levelDbfs": round(lvl, 1), "barDbfs": round(bar, 1),
-            "speechDbfs": round(speech, 1), "quiet": lvl <= bar, "moved": abs(best - t_in) > 1e-6}
+            "speechDbfs": round(speech, 1), "quiet": lvl <= bar, "moved": abs(best - t_in) > 1e-6,
+            **({"bySound": True} if by_sound else {})}
 
 
 def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict[str, Any]]:
     """Place each cut edge on the frame edge with the least sound in its window.
 
-    Each edge is {t, lo, hi, center?, round?: up|down|nearest, mode?: min|keep}. With mode "keep" the
-    given time (moved to its frame edge in the `round` direction) stays when it is already quiet;
-    otherwise, and with mode "min", the quietest frame edge between lo and hi wins, the one nearest
-    `center` among equals. Quiet means at least 24 dB under the nearby speech: the cut clips nothing.
+    Each edge is {t, lo, hi, center?, round?: up|down|nearest, mode?: min|keep, reach?}. With mode
+    "keep" the given time (moved to its frame edge in the `round` direction) stays when it is already
+    quiet; otherwise, and with mode "min", the quietest frame edge between lo and hi wins, the one
+    nearest `center` among equals. Quiet means at least 24 dB under the nearby speech: the cut clips
+    nothing. With `reach`, an edge that finds no quiet frame between lo and hi (the word labels are
+    off) may move up to `reach` seconds outside, to a quiet frame past at most 0.1 s of sound, and is
+    marked bySound.
     """
     dur = float(probe(src).get("durationSec") or 0.0)
     out = []
     for e in edges:
         _, lo, hi = _edge_window(e, dur)
-        a = max(0.0, lo - QUIET_EDGE_CONTEXT_SEC)
-        out.append(_place_quiet_edge(_window_levels(src, a, hi + QUIET_EDGE_CONTEXT_SEC), a, e, fps, dur))
+        reach = float(e.get("reach") or 0.0)
+        a = max(0.0, lo - reach - QUIET_EDGE_CONTEXT_SEC)
+        out.append(_place_quiet_edge(_window_levels(src, a, hi + reach + QUIET_EDGE_CONTEXT_SEC), a, e, fps, dur))
     return out
 
 

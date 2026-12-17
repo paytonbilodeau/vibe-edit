@@ -26,6 +26,7 @@ Every flag carries the word index and a one-line fix.
 Usage:
   python3 -m engine.captions snap MEDIA --words words.json [--out snapped.json]
   python3 -m engine.captions check --words words.json [--ranges cut.json] [--media SOURCE] [--cache DIR]
+  python3 -m engine.captions voiced MEDIA --spans spans.json [--cache DIR]
 """
 
 from __future__ import annotations
@@ -374,6 +375,17 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
     return {"count": len(issues), "kinds": kinds, "issues": issues[:limit], "truncated": len(issues) > limit}
 
 
+def voiced_spans(env: Envelope, spans: list[dict[str, Any]], look_ahead: float = 0.5) -> dict[str, Any]:
+    """Seconds of voice in each span, and where the voice next starts after it (within look_ahead)."""
+    out = []
+    for sp in spans:
+        a, b = float(sp["srcStart"]), float(sp["srcEnd"])
+        nxt = next((k * env.win for k in range(env.idx(b), env.idx(b + look_ahead) + 1) if env.loud(k)), None)
+        out.append({"srcStart": a, "srcEnd": b, "voicedSec": round(env.voiced_sec(a, b), 3),
+                    "nextVoiceSec": None if nxt is None else round(nxt, 3)})
+    return {"reliable": env.reliable, "minVoicedSec": MIN_VOICED_SEC, "spans": out}
+
+
 # --------------------------------------------------------------------------- CLI
 
 def _load_words(path: str) -> list[dict[str, Any]]:
@@ -396,8 +408,16 @@ def main() -> None:
     c.add_argument("--ranges")
     c.add_argument("--media", help="source media; kept words with no voice under them are flagged")
     c.add_argument("--cache", help="folder for the cached sound levels")
+    v = sub.add_parser("voiced", help="seconds of voice in each source span")
+    v.add_argument("media")
+    v.add_argument("--spans", required=True, help='JSON list of {"srcStart", "srcEnd"}')
+    v.add_argument("--cache")
     args = ap.parse_args()
     try:
+        if args.cmd == "voiced":
+            spans = json.loads(Path(args.spans).read_text())
+            emit(voiced_spans(envelope_for(Path(args.media), Path(args.cache) if args.cache else None), spans))
+            return
         words = _load_words(args.words)
         if args.cmd == "snap":
             env = envelope_for(Path(args.media))

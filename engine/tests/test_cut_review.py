@@ -212,5 +212,35 @@ class MeasuredEdgesTest(unittest.TestCase):
         self.assertIn("roomToneP99Dbfs", metrics)
 
 
+
+def _db(spans: list[tuple[float, float]], total: float = 3.0) -> list[float]:
+    """5 ms levels: -20 dBFS voice in the spans over a -80 dBFS room."""
+    return [-20.0 if any(a <= k * 0.005 < b for a, b in spans) else -80.0 for k in range(int(round(total / 0.005)))]
+
+
+class LabelsOffEdgeTest(unittest.TestCase):
+    """An edge whose label window holds no quiet frame looks just outside it, past no more than 0.1 s of sound."""
+
+    def place(self, db: list[float], reach: float) -> dict:
+        edge = {"t": 1.1, "lo": 1.02, "hi": 1.18, "center": 1.1, "round": "down", "mode": "min", "reach": reach}
+        return cut_engine._place_quiet_edge(db, 0.0, edge, 30.0, 3.0)
+
+    def test_labels_early_by_a_little_move_the_edge_to_the_measured_quiet(self):
+        db = _db([(0.0, 1.25), (1.35, 2.0)])
+        self.assertFalse(self.place(db, 0.0)["quiet"])
+        edge = self.place(db, 0.15)
+        self.assertTrue(edge["quiet"] and edge.get("bySound"), edge)
+        self.assertGreater(edge["t"], 1.25)
+        self.assertLess(edge["t"], 1.35)
+        self.assertAlmostEqual(edge["t"] * 30, round(edge["t"] * 30), places=4)
+
+    def test_never_moves_past_a_whole_word_of_sound(self):
+        # The nearest quiet is past 0.14 s of voice: that is a word, not a label offset.
+        edge = self.place(_db([(0.0, 1.32), (1.4, 2.0)]), 0.25)
+        self.assertFalse(edge["quiet"])
+        self.assertNotIn("bySound", edge)
+        self.assertTrue(1.02 <= edge["t"] <= 1.18)
+
+
 if __name__ == "__main__":
     unittest.main()
