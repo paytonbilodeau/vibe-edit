@@ -1306,27 +1306,38 @@ def _title_chain(ctx: Ctx, params: dict[str, Any], frames: int, label: str,
     return ",".join(parts)
 
 
+CAPTION_REF_PX = 1080.0  # caption sizes are given for a frame whose short side is this many pixels
+
+
+def caption_px_scale(width: int, height: int) -> float:
+    """Output pixels per caption-size pixel: the frame's short side over 1080."""
+    short = min(int(width or 0), int(height or 0))
+    return short / CAPTION_REF_PX if short > 0 else 1.0
+
+
 def _caption_style(ctx: Ctx, params: dict[str, Any]) -> dict[str, Any]:
     """Caption look and layout. Portrait defaults: one centered line of 1 to 4 words, about 18
     characters, 5% of the frame width tall, white with a subtle stroke and a soft shadow."""
     style = dict(params.get("style") or {}) if isinstance(params.get("style"), dict) else {}
     style.update({k: v for k, v in params.items() if k != "style"})
     portrait = ctx.height > ctx.width
-    size = int(_num(style.get("size"), 0) * ctx.px) or int(ctx.width * 0.05 if portrait else ctx.height * 0.055)
+    # Explicit size, outline and shadow are pixels of a 1080p frame: 1080 wide for vertical, 1080 tall for
+    # landscape. One number gives the same look on a 1080 or 4K mix and in previews.
+    ref = caption_px_scale(ctx.width, ctx.height)
+    size = int(_num(style.get("size"), 0) * ref) or int(ctx.width * 0.05 if portrait else ctx.height * 0.055)
     platform = str(style.get("platform") or style.get("safeZone") or ctx.platform)
     if platform not in SAFE_ZONES:
         platform = ctx.platform
     return {
         "font": str(style.get("font") or "Arial"),
-        # Explicit sizes are in plan pixels: scale them so previews match the final framing.
         "size": size,
         "bold": str(style.get("weight") or ("bold" if portrait else "regular")) == "bold",
         "color": _hex(style.get("color"), "#FFFFFF"),
         "highlight": _hex(style.get("highlightColor"), "#72DFA5"),
         "outlineColor": _hex(style.get("outlineColor"), "#000000"),
-        "outline": max(0.0, _num(style.get("outline"), 0.0) * ctx.px if style.get("outline") is not None
+        "outline": max(0.0, _num(style.get("outline"), 0.0) * ref if style.get("outline") is not None
                        else round(size * 0.045, 1)),
-        "shadow": max(0.0, _num(style.get("shadow"), 0.0) * ctx.px if style.get("shadow") is not None
+        "shadow": max(0.0, _num(style.get("shadow"), 0.0) * ref if style.get("shadow") is not None
                       else round(size * 0.04, 1)),
         "blur": max(0.0, _num(style.get("blur"), round(size * 0.025, 1))),
         "box": bool(style.get("box", False)),

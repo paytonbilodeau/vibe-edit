@@ -341,6 +341,19 @@ class StandaloneBurnTests(unittest.TestCase):
         self.assertEqual(ml, round(1080 * 0.198))
         self.assertEqual(mv, round(1920 * 0.264))
 
+    def test_burn_font_size_is_pixels_of_a_1080p_frame(self) -> None:
+        from engine import video_ops
+
+        def size(w: int, h: int, fs: int | None) -> int:
+            ass = self.tmp / f"s{w}{fs}.ass"
+            video_ops._srt_to_ass(self.srt, ass, w, h, font_size=fs)
+            return int(next(ln for ln in ass.read_text().splitlines() if ln.startswith("Style:")).split(",")[2])
+
+        self.assertEqual(size(1080, 1920, 72), 72)
+        self.assertEqual(size(2160, 3840, 72), 144)
+        self.assertEqual(size(3840, 2160, 60), 120)
+        self.assertEqual(size(2160, 3840, None), 108, "the default size is unchanged")
+
     def test_missing_libass_says_so_in_one_sentence(self) -> None:
         from unittest import mock
         from engine import video_ops

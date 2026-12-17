@@ -556,7 +556,9 @@ def _srt_to_ass(srt_path: Path, ass_path: Path, width: int, height: int, *,
     portrait = height > width
     # Portrait: about 54 px on a 1080-wide frame, centered in the all-apps safe zone (bottom 26.4%,
     # 19.8% each side), so the text stays centered and clear of every app's controls.
-    fs = font_size or (int(round(width * 0.05)) if portrait else int(round(height * 0.052)))
+    # An explicit font_size is pixels of a 1080p frame (the short side counts as 1080), as plan captions use.
+    fs = int(round(font_size * min(width, height) / 1080)) if font_size else \
+        (int(round(width * 0.05)) if portrait else int(round(height * 0.052)))
     margin_v = int(round(height * (0.264 if safe_zone and portrait else 0.09)))
     margin_l = margin_r = int(round(width * (0.198 if safe_zone and portrait else 0.06)))
     bold = -1 if style in ("bold_pop", "highlight") or (portrait and style == "clean") else 0
