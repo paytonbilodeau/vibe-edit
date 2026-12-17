@@ -374,3 +374,34 @@ describe("one owner per lock", () => {
     assert.deepEqual(readdirSync(path.dirname(lock)), [], "no guard, lock or moved file left");
   });
 });
+
+describe("skill backups keep links", () => {
+  test("a relative link stays relative in the backup, and a link changed right before the swap is kept", { skip: !posix && "POSIX symlinks" }, async () => {
+    const p = sandbox();
+    const dir = path.join(p.userHome, ".claude", "skills");
+    await installSkillSet(p, dir, { set: "core" });
+    const skill = path.join(dir, "vibe-edit-captions");
+    writeFileSync(path.join(skill, "a.md"), "first");
+    writeFileSync(path.join(skill, "b.md"), "second");
+    symlinkSync("a.md", path.join(skill, "notes.md"));
+    await patched({
+      rename: (async (a: unknown, b: unknown) => {
+        // The user points the link somewhere else right before the edited copy is moved aside.
+        if (String(a) === skill && path.basename(String(b)).includes("-old-")) {
+          rmSync(path.join(skill, "notes.md"));
+          symlinkSync("b.md", path.join(skill, "notes.md"));
+        }
+        return real.rename(a, b);
+      }) as unknown,
+    }, async () => {
+      const res = await installSkillSet(p, dir, { set: "core" });
+      assert.deepEqual(res.updated, ["vibe-edit-captions"]);
+      const backup = res.backups[0];
+      const link = path.join(backup, "notes.md");
+      assert.ok(lstatSync(link).isSymbolicLink(), "the backup holds a link, not a copy");
+      assert.equal(readlinkSync(link), "b.md", "the backup keeps the newer link target as written");
+      assert.equal(readFileSync(link, "utf8"), "second", "the link still reads inside the backup");
+      assert.match(res.warnings?.join(" ") ?? "", /changed while it was being saved/);
+    });
+  });
+});

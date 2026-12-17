@@ -62,24 +62,38 @@ export async function skillNames(paths: Pick<Paths, "skillsDir">, set: SkillSet)
   return CORE_SKILLS.filter((s) => bundled.includes(s));
 }
 
-async function listTree(dir: string, base = dir): Promise<string[]> {
-  const out: string[] = [];
+type TreeEntry = { rel: string; kind: "file" | "dir" | "link" | "other" };
+
+async function listTree(dir: string, base = dir): Promise<TreeEntry[]> {
+  const out: TreeEntry[] = [];
   for (const e of await fs.readdir(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
-    if (e.isDirectory()) out.push(...(await listTree(p, base)));
-    else if (e.isFile()) out.push(path.relative(base, p));
+    const rel = path.relative(base, p);
+    if (e.isSymbolicLink()) out.push({ rel, kind: "link" });
+    else if (e.isDirectory()) out.push({ rel, kind: "dir" }, ...(await listTree(p, base)));
+    else if (e.isFile()) out.push({ rel, kind: "file" });
+    else out.push({ rel, kind: "other" });
   }
-  return out.sort();
+  return out.sort((x, y) => (x.rel < y.rel ? -1 : x.rel > y.rel ? 1 : 0));
 }
 
-/** True when both folders hold the same files with the same bytes. */
+/**
+ * True when both folders hold the same entries: the same folders, files with the same bytes and links to the same
+ * target as written. A pipe, socket or device cannot be checked, so a folder holding one is never called the same.
+ */
 export async function sameTree(a: string, b: string): Promise<boolean> {
   try {
     const [fa, fb] = await Promise.all([listTree(a), listTree(b)]);
-    if (fa.length !== fb.length || fa.some((f, i) => f !== fb[i])) return false;
-    for (const f of fa) {
-      const [x, y] = await Promise.all([fs.readFile(path.join(a, f)), fs.readFile(path.join(b, f))]);
-      if (!x.equals(y)) return false;
+    if (fa.length !== fb.length || fa.some((f, i) => f.rel !== fb[i].rel || f.kind !== fb[i].kind)) return false;
+    for (const { rel, kind } of fa) {
+      if (kind === "other") return false;
+      if (kind === "link") {
+        const [x, y] = await Promise.all([fs.readlink(path.join(a, rel)), fs.readlink(path.join(b, rel))]);
+        if (x !== y) return false;
+      } else if (kind === "file") {
+        const [x, y] = await Promise.all([fs.readFile(path.join(a, rel)), fs.readFile(path.join(b, rel))]);
+        if (!x.equals(y)) return false;
+      }
     }
     return true;
   } catch {
@@ -119,7 +133,7 @@ const sibling = (dir: string, skill: string, kind: "new" | "old") =>
 async function stageCopy(src: string, dir: string, skill: string): Promise<string> {
   const tmp = sibling(dir, skill, "new");
   try {
-    await fs.cp(src, tmp, { recursive: true });
+    await fs.cp(src, tmp, { recursive: true, verbatimSymlinks: true });
     if (!(await sameTree(src, tmp))) throw new Error("the copy did not match the bundled skill");
     return tmp;
   } catch (err) {
@@ -150,8 +164,9 @@ async function reserveBackup(home: string, when: string, label: string, skill: s
 async function saveBackup(from: string, home: string, when: string, label: string, skill: string): Promise<string> {
   const backup = await reserveBackup(home, when, label, skill);
   try {
-    // The reserved folder is empty and only this upgrade writes to it; the check below proves the copy.
-    await fs.cp(from, backup, { recursive: true, force: false });
+    // The reserved folder is empty and only this upgrade writes to it; the check below proves the copy. Links are
+    // copied as written, so a relative link still points inside the backup.
+    await fs.cp(from, backup, { recursive: true, force: false, verbatimSymlinks: true });
     if (!(await sameTree(from, backup))) throw new Error("the backup did not match the installed copy");
     return backup;
   } catch (err) {
