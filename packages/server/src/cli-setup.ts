@@ -153,6 +153,20 @@ function progressPrinter(): { progress: (pct: number, label: string) => void; lo
   };
 }
 
+/** What `setup <tool>` prints. A dry run lists the commands and every plan note, such as which Python changes. */
+export function installLines(res: SW.InstallResult, toolId: string, method: string, rebuild: boolean): string[] {
+  const out: string[] = [];
+  if (res.dryRun && res.commandLines?.length) {
+    out.push("Dry run. These commands would run:", ...res.commandLines.map((c) => `  ${c}`));
+    const notes = Array.isArray(res.notes) ? res.notes.filter((n): n is string => typeof n === "string" && !!n) : [];
+    out.push(...notes.map((n) => `Note: ${n}`));
+    out.push(`Run them with: vibe-edit setup ${toolId} --confirm${method !== "auto" ? ` --method ${method}` : ""}${rebuild ? " --rebuild" : ""}`);
+  } else out.push(res.message);
+  if (res.downloadUrl) out.push(`Download: ${res.downloadUrl}`);
+  if (res.needsUser && res.userCommand) out.push(`Run this yourself:\n  ${res.userCommand.split("\n").join("\n  ")}`);
+  return out;
+}
+
 async function confirmed(rest: string[]): Promise<boolean> {
   if (rest.includes("--dry-run")) return false;
   if (rest.includes("--confirm") || rest.includes("--yes")) return true;
@@ -289,17 +303,8 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
       const engineArgs = ["install", toolId, "--method", method, ...(confirm ? ["--confirm"] : []), ...(rest.includes("--rebuild") ? ["--rebuild"] : [])];
       const res = await runEngine<SW.InstallResult>(SW.enginePaths(ctx.paths).paths, "setup_tools", engineArgs, ctx.logger);
       if (confirm && res.ok) SW.adoptInstalled(ctx.paths, toolId);
-      if (ctx.asJson) {
-        outJson(res);
-      } else {
-        if (res.dryRun && res.commandLines?.length) {
-          console.log("Dry run. These commands would run:");
-          for (const c of res.commandLines) console.log(`  ${c}`);
-          console.log(`Run them with: vibe-edit setup ${toolId} --confirm${method !== "auto" ? ` --method ${method}` : ""}${rest.includes("--rebuild") ? " --rebuild" : ""}`);
-        } else console.log(res.message);
-        if (res.downloadUrl) console.log(`Download: ${res.downloadUrl}`);
-        if (res.needsUser && res.userCommand) console.log(`Run this yourself:\n  ${res.userCommand.split("\n").join("\n  ")}`);
-      }
+      if (ctx.asJson) outJson(res);
+      else for (const l of installLines(res, toolId, method, rest.includes("--rebuild"))) console.log(l);
       if (!res.ok) process.exitCode = 1;
     },
   },

@@ -625,6 +625,14 @@ def _python_pkg(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[s
 FACE_FIX = "vibe-edit setup opencv --confirm"
 
 
+def _opencv_build_for(have: list[str]) -> str:
+    """The OpenCV 4 build that keeps what the installed ones offer: extra (contrib) modules and windows."""
+    names = [_norm_dist(d) for d in have]
+    contrib = any("contrib" in n for n in names)
+    windows = any(not n.endswith("-headless") for n in names)
+    return f"opencv-{'contrib-' if contrib else ''}python{'' if windows else '-headless'}<5"
+
+
 def _detect_opencv(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     """Installed is not enough: the engine Python must load the face model and run it."""
     res = _python_pkg(sx, tool, ctx)
@@ -1375,14 +1383,22 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
         if not tool.get("pip"):
             return _unavailable(plan, f"{tool['name']} has no pip package.")
         py, pre, note = _pip_target(sx)
+        pkgs = list(tool["pip"])
         if tid == "opencv" and repair and py == sx.python_exe:
             # Any OpenCV build owns the same cv2 folder, so remove the ones there before installing 4.x.
             have = [d for d in tool["dists"] if sx.dists().get(_norm_dist(d))]
             if have:
                 pre = pre + [_step(f"Remove the OpenCV build without face detection ({', '.join(have)})",
                                    [py, "-m", "pip", "uninstall", "-y", *have])]
+                if _pinned_python(sx):
+                    # Another program may rely on the extra modules or windows, so keep the same kind of build.
+                    pkgs = [_opencv_build_for(have)]
+                    plan["notes"].append(
+                        f"{py} is the Python set in VIBE_EDIT_PYTHON, which Vibe Edit does not manage. This removes "
+                        f"{', '.join(have)} there and installs {pkgs[0]} in its place, so other programs that use "
+                        "this Python keep the same OpenCV features.")
         plan.update(method="pip", manager="pip", steps=pre + [
-            _step(f"Install {', '.join(tool['pip'])}", [py, "-m", "pip", "install", "--upgrade", *tool["pip"]])])
+            _step(f"Install {', '.join(pkgs)}", [py, "-m", "pip", "install", "--upgrade", *pkgs])])
         plan["notes"].append(note)
         return plan
 
@@ -2072,7 +2088,8 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
     if tool is None:
         return {"ok": False, "toolId": tool_id, "dryRun": not confirm, "commands": [], "commandLines": [],
                 "message": f"Unknown tool {tool_id}. Run vibe-edit doctor to see the tool ids."}
-    current = verify_tool(tool_id, sx) if (confirm or rebuild) else None
+    # The dry run checks the tool too, so it shows the same repair steps the confirmed run will take.
+    current = verify_tool(tool_id, sx)
     repair = rebuild or bool(current and current["status"] in ("broken", "outdated", "inactive"))
     plan = plan_preview(plan_for(sx, tool, method, repair=repair))
     base = {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, **plan}
