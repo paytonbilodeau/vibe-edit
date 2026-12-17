@@ -102,6 +102,10 @@ export const captionsParams = requestObject({
   maxWords: z.number().int().min(1).max(20),
   /** Move the caption lane left (-) or right (+) as a share of the width; 0 keeps it centered. */
   offsetX: z.number().min(-0.3).max(0.3),
+  /** Shift from the chosen position by a fraction of the height. Positive moves down within the safe zone. */
+  offsetY: z.number().min(-1).max(1),
+  /** Show only the opening cue early. Word timings and later cues stay in place. */
+  firstCueAtZero: z.boolean(),
   /** Space kept clear on each side as a share of the width; the safe zone sets it when left out. */
   sideMargin: z.number().min(0).max(0.4),
   /** Start each word on its measured sound instead of the transcript time. On by default. */
