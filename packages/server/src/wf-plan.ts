@@ -677,6 +677,25 @@ function renderInputs(p: ProjectState, mix: Mix, channels?: RenderPlanOptions["c
   return { doc, media, digest };
 }
 
+const KEEP_CACHES = 4;
+
+/** One cache folder per set of plan inputs. Only the few most recently used stay on disk. */
+export async function renderCache(root: string, key: string) {
+  const dir = path.join(root, key);
+  await fs.mkdir(dir, { recursive: true });
+  const now = new Date();
+  await fs.utimes(dir, now, now);
+  const entries = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  const others = await Promise.all(entries
+    .filter(e => e.isDirectory() && e.name !== key && /^[0-9a-f]{16}$/.test(e.name))
+    .map(async e => ({ name: e.name, at: (await fs.stat(path.join(root, e.name)).catch(() => null))?.mtimeMs ?? 0 })));
+  others.sort((a, b) => b.at - a.at);
+  for (const old of others.slice(KEEP_CACHES - 1)) {
+    await fs.rm(path.join(root, old.name), { recursive: true, force: true }).catch(() => undefined);
+  }
+  return dir;
+}
+
 async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext, opts: RenderPlanOptions,
                            work: string, out: string, wav: string | null) {
   const { signal } = job;
@@ -689,7 +708,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
     throw new Error("Master checksum mismatch. Restore or render the master again.");
   }
   // The engine caches HTML graphics and audio measurements by path and modification time.
-  const cache = path.join(rendersDir(ctx, p.id), "cache", mediaKey.slice(0, 16));
+  const cache = await renderCache(path.join(rendersDir(ctx, p.id), "cache"), mediaKey.slice(0, 16));
   const args = ["render", await writeDoc(work, doc), "--out", out, "--cache", cache, "--layout", layout];
   if (wav) args.push("--wav", wav);
   if (range) args.push("--range", range);
