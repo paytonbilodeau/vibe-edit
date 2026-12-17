@@ -40,8 +40,9 @@ All notable user-facing releases of Vibe Edit are documented here.
 - **MP4 export asks which result to use.** An MP4 export keeps effects added after the edit plan, such as a grade or burned captions. When both the plan and the active version changed since the plan was last rendered, it stops and asks. Choose `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. The Studio shows both choices in plain words, and the CLI takes `vibe-edit export <projectId> --source active|plan`.
 - `preset: "review"` (or `vibe-edit export <projectId> --preset review`) makes a fast mono review copy. `preset: "phone"` keeps a copy under 30 MB.
 - MP4 export uses the saved active version when the main mix has no kept edits of its own, such as a vertical version made from its own mix.
-- MP4 exports notice a replaced overlay, graphic, audio or LUT file even when its name stays the same, and a file replaced during the render stops the export instead of shipping the old picture.
-- Render caches keep the four most recently used sets of inputs per project.
+- MP4 exports notice a replaced overlay, graphic, audio or LUT file even when its name, size and modification time stay the same, and a file replaced during the render stops the export instead of shipping the old picture.
+- An overlay that cannot be read only blocks the exports that use it. The saved video, audio stems and captions still export.
+- Render caches keep the four most recently used sets of inputs per project and never remove one a running render is using.
 - Exports return their file path. The FCPXML export is named by its format and still opens in DaVinci Resolve and Final Cut Pro.
 
 ### Studio
@@ -72,9 +73,9 @@ All notable user-facing releases of Vibe Edit are documented here.
 
 ### Desktop updates
 - The desktop app checks for signed updates at launch and every six hours, verifies each download, and asks before a restart would interrupt running work. Choose **Releases** (default) or **Every update** in Settings. See [docs/UPDATES.md](docs/UPDATES.md).
-- **Clean shutdown.** Quitting or updating the desktop app shuts its server down cleanly and stops every AI worker and engine process it started, including checks that ran outside a job. A cancelled job waits until every process its engine started has stopped. While the server shuts down it refuses new jobs with a clear message and lets requests in progress finish. A server that has not stopped after 10 seconds is ended, and the workers it listed are asked to stop and forced after six more seconds. Settings the app gives its server stay out of the environment of AI apps and other child processes.
+- **Clean shutdown.** Quitting or updating the desktop app shuts its server down cleanly and stops every AI worker and engine process it started, including checks that ran outside a job. A cancelled job waits until every process its engine started has stopped. While the server shuts down it refuses new jobs and new engine work with a clear message and lets requests in progress finish. Helpers an engine leaves running when it exits, fails or is stopped are stopped too, and setup reports each installer it starts so quitting stops it even if setup stops responding. A server that has not stopped after 10 seconds is ended, and the workers it listed are asked to stop and forced after six more seconds. Settings the app gives its server stay out of the environment of AI apps and other child processes.
 - **Each window stops only its own work.** Closing one Vibe Edit window no longer stops work in another window that uses a different library.
-- **Restart for an update checks every running job** on the server, from any client, and asks again for work that starts while you confirm. If running work could not be checked, it says so and asks first.
+- **Restart for an update checks every running job** on the server, from any client, and asks again for work that starts while you confirm. If running work could not be checked, it says so and asks first, and **Restart anyway** installs the update.
 - Cancelling setup just as an installer starts no longer hangs. On Windows, a stop that taskkill refuses is forced, and a failure is logged with the next step.
 - **The Every update feed never moves backward** unless a rollback is run on purpose. New packages are checked before the feed changes, and the feed and its source tag move together, so the feed is never missing. Downloads of the previous build stay available.
 - **Rollback takes a commit.** Run the Every update workflow with rollback on and the full SHA of an earlier `main` commit. That build ships with a fresh update number.
