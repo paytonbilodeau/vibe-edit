@@ -8,7 +8,7 @@ import { keptRangeForWord, type CutRange, type ProjectState, type WordTiming } f
 import { createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
 import { masterGap } from "../wf-plan.js";
-import { wordsLeftByCut } from "../cut-edges.js";
+import { edgesBorderKept, wordsLeftByCut } from "../cut-edges.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none";
 
@@ -346,6 +346,19 @@ describe("word cuts that must cover their words, and edges with nothing kept bes
     assert.match(item.message, /"it" may still be heard/);
     assert.match(body.message, /"it" may still be heard/);
   });
+
+  test("keeping a cut span back judges no edge at the ends of the recording", async () => {
+    // Loud at both ends of a 3 s recording, quiet in the middle; 1-2 s is cut and then kept again.
+    const file = clip("restore", [[0, 0.8], [2.2, 3.0]]);
+    const words: WordTiming[] = [{ word: "Loud", start: 0.1, end: 0.8 }, { word: "again.", start: 2.2, end: 2.9 }];
+    const id = await make(file, words, [r("a", 0, 1, true), r("b", 1, 2, false), r("c", 2, 3, true)]);
+    const res = await send("POST", `/api/projects/${id}/cuts/span`, { srcStart: 0.9, srcEnd: 2.1, kept: true, snap: "words" });
+    assert.equal(res.status, 200, await res.clone().text());
+    const body = await res.json() as Reply;
+    assert.ok(body.project.cutRanges.every((x) => x.kept), JSON.stringify(body.project.cutRanges));
+    assert.deepEqual(body.review.filter((x) => x.kind === "edge_in_sound"), [], JSON.stringify(body.review));
+    assert.doesNotMatch(body.message, /0\.000 s|3\.000 s/);
+  });
 });
 
 test("a cut word counts as kept by its middle, or by the shared rule when 80 ms of it stays", () => {
@@ -362,4 +375,15 @@ test("a cut word counts as kept by its middle, or by the shared rule when 80 ms 
   const early = [r("a", 0, 0.966667, true), r("b", 0.966667, 1.3, false), r("c", 1.3, 3, true)];
   assert.deepEqual(wordsLeftByCut(early, label, 1, 1, "middle"), []);
   assert.deepEqual(wordsLeftByCut(early, label, 1, 1, "heard").map((w) => w.word), ["it"]);
+});
+
+test("a keep's edges are joins only where kept footage plays before or after it", () => {
+  // Kept back between two kept ranges: one piece from the first frame to the last.
+  assert.deepEqual(edgesBorderKept([r("a", 0, 1, true), r("b", 1, 2, true), r("c", 2, 3, true)], [0, 3], true), [false, false]);
+  // A cut before the kept run, with footage before it; nothing after it.
+  assert.deepEqual(edgesBorderKept([r("a", 0, 0.5, true), r("b", 0.5, 1, false), r("c", 1, 3, true)], [1, 3], true), [true, false]);
+  // A cut from the first frame: the kept run's start is where playback begins, not a join.
+  assert.deepEqual(edgesBorderKept([r("a", 0, 1, false), r("b", 1, 2, true), r("c", 2, 2.5, false), r("d", 2.5, 3, true)], [1, 2], true), [false, true]);
+  // Cuts are unchanged: each edge needs kept footage right beside it.
+  assert.deepEqual(edgesBorderKept([r("a", 0, 1, false), r("b", 1, 3, true)], [0, 1], false), [false, true]);
 });

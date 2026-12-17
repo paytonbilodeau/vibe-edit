@@ -356,10 +356,14 @@ export function edgesAfterMerge(ranges: CutRange[], applied: Span & { kept: bool
 /**
  * Which edges of a cut have kept footage beside them. A cut that reaches the start or the end of
  * the recording, or of the cut, has kept footage on one side only: its other edge makes no join.
+ * A keep joins the kept run around it, so its edges are that run's ends: each is a join only when
+ * kept footage plays before (or after) it with a cut in between.
  */
 export function edgesBorderKept(ranges: CutRange[], edges: [number, number], kept: boolean): [boolean, boolean] {
-  if (kept) return [true, true];
   const keptRanges = ranges.filter((r) => r.kept);
+  if (kept) {
+    return [keptRanges.some((r) => r.srcEnd < edges[0] - 1e-4), keptRanges.some((r) => r.srcStart > edges[1] + 1e-4)];
+  }
   return [
     keptRanges.some((r) => Math.abs(r.srcEnd - edges[0]) <= 1e-4),
     keptRanges.some((r) => Math.abs(r.srcStart - edges[1]) <= 1e-4),
