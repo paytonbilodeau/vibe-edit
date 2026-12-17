@@ -256,6 +256,36 @@ def sound_picture(src: Path, at_sec: float, out: Path, *, window_sec: float = 2.
     }
 
 
+FACE_FIX = "vibe-edit setup opencv --confirm"
+_FACE_MODEL: dict[str, Any] = {}
+
+
+def face_detector() -> tuple[Any, str | None]:
+    """The OpenCV face classifier, or None and the reason face detection is unavailable (checked once)."""
+    if "clf" in _FACE_MODEL:
+        return _FACE_MODEL["clf"], _FACE_MODEL["why"]
+    clf, why = None, None
+    try:
+        import cv2  # type: ignore
+    except ImportError:
+        why = "OpenCV is not installed"
+    except Exception as exc:  # a broken install can fail with any error on import
+        why = f"OpenCV did not load ({type(exc).__name__}: {exc})"
+    else:
+        version = getattr(cv2, "__version__", "")
+        try:
+            if not hasattr(cv2, "CascadeClassifier"):
+                raise RuntimeError("this build has no CascadeClassifier")
+            model = cv2.CascadeClassifier(str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"))
+            if model.empty():
+                raise RuntimeError("the bundled face model did not load")
+            clf = model
+        except Exception as exc:
+            why = f"OpenCV {version} is installed but face detection is unavailable ({exc})"
+    _FACE_MODEL.update(clf=clf, why=why)
+    return clf, why
+
+
 def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     """Detect face boxes and speaker eye-line anchor in normalized 0..1 coordinates."""
     info = probe(src)
@@ -265,19 +295,22 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     faces: list[dict[str, float]] = []
     method = "fallback"
     note = None
+    clf, why = face_detector()
     with tempfile.TemporaryDirectory(prefix="vibe-face-") as tmpd:
         frame_path = Path(tmpd) / "frame.jpg"
         shot = extract_frame(src, ts, frame_path, max_width=640)
         note = shot.get("note")
         ts = float(shot["timestampSec"])
         try:
+            if clf is None:
+                raise _NoDetector()
             import cv2  # type: ignore
             img = cv2.imread(str(frame_path))
-            if img is not None:
+            if img is None:
+                why = "The frame could not be read for face detection"
+            else:
                 ih, iw = img.shape[:2]
                 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-                clf = cv2.CascadeClassifier(str(cascade_path))
                 rects = clf.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
                 method = "opencv_haar"
                 for (x, y, w, h) in rects:
@@ -290,8 +323,12 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
                         "eyeLineY": round((y + h * 0.38) / ih, 4),
                     })
                 faces.sort(key=lambda f: f["w"] * f["h"], reverse=True)
-        except Exception:
+        except _NoDetector:
             pass
+        except Exception as exc:
+            # Keep the center fallback, but say why detection did not run.
+            method, faces = "fallback", []
+            why = f"Face detection failed on this frame ({type(exc).__name__}: {exc})"
 
     primary = faces[0] if faces else {"x": 0.35, "y": 0.16, "w": 0.30, "h": 0.38, "centerX": 0.5, "eyeLineY": 0.32}
     res: dict[str, Any] = {
@@ -307,9 +344,17 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     if method == "opencv_haar" and not faces:
         found = "Face detection ran and found no face in this frame. Try another atSec where the speaker faces the camera."
         note = f"{note} {found}" if note else found
+    if method == "fallback" and why:
+        res["detectorProblem"] = why
+        fallback = f"{why}, so the anchor is a fixed center. Fix: {FACE_FIX}."
+        note = f"{note} {fallback}" if note else fallback
     if note:
         res["note"] = note
     return res
+
+
+class _NoDetector(Exception):
+    """Face detection is unavailable; the reason comes from face_detector()."""
 
 
 def vertical_window(width: int, height: int, center_x: float) -> dict[str, float] | None:

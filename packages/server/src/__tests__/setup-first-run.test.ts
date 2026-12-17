@@ -236,6 +236,10 @@ test("a face-following mix warns when face detection is missing, checked once a 
     assert.equal(calls, 2);
     const other = resolvePaths({ home: path.join(home, "other") });
     assert.equal(await SW.faceFramingWarning(other, async () => { throw new Error("no engine"); }, 1_000), null, "a failed check never blocks");
+    const broken = resolvePaths({ home: path.join(home, "broken") });
+    const warning = await SW.faceFramingWarning(broken, row("broken"), 1_000);
+    assert.equal(warning, SW.FACE_DETECTION_BROKEN_WARNING, "an OpenCV that cannot find faces is not called missing");
+    assert.match(warning!, /installed but face detection is unavailable.*vibe-edit setup opencv --confirm/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

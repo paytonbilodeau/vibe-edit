@@ -61,6 +61,8 @@ class FakeSystem(st.System):
         self._dists = {st._norm_dist(k): v for k, v in (dists or {}).items()}
         self.bins = bins or {}
         self.outputs = outputs or {}
+        # The face detection probe answers like a working OpenCV 4 unless a test says otherwise.
+        self.outputs.setdefault((self.python_exe, "-c", st.FACE_PROBE), (0, '{"ok": true, "version": "4.10.0"}'))
         self.files = set(files or [])
         self.dirs = dirs or {}
         self.plists = plists or {}
@@ -828,7 +830,71 @@ class PinAndFaceFramingTest(unittest.TestCase):
         ids = [t["toolId"] for t in res["tools"]]
         self.assertEqual(ids, ["ffmpeg", "node", "python-env", "mlx-whisper", "opencv"])
         self.assertEqual(len([ln for ln in res["commandLines"] if " -m venv " in ln]), 1, res["commandLines"])
-        self.assertTrue(res["commandLines"][-1].endswith("-m pip install --upgrade opencv-python-headless"))
+        self.assertTrue(res["commandLines"][-1].endswith("-m pip install --upgrade 'opencv-python-headless<5'"))
+
+    def opencv5(self) -> CapturingSystem:
+        sx = mac_with(dists={"mlx-whisper": "0.4.3", "opencv-python-headless": "5.1.0.95"})
+        sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        # The engine runs in the managed environment, as it does after setup.
+        sx.python_prefix = st.python_env_dir(sx)
+        sx.python_exe = st.env_python(sx, sx.python_prefix)
+        sx.outputs[(sx.python_exe, "-c", st.FACE_PROBE)] = (
+            0, '{"ok": false, "error": "RuntimeError: OpenCV 5.1.0 has no CascadeClassifier"}')
+        return sx
+
+    def test_opencv_without_face_detection_is_broken_not_ok(self) -> None:
+        sx = self.opencv5()
+        report = st.check_report(sx)
+        row = {r["id"]: r for r in report["tools"]}["opencv"]
+        self.assertEqual(row["status"], "broken")
+        self.assertEqual(row["version"], "5.1.0.95")
+        self.assertIn("face detection is unavailable", row["detail"])
+        self.assertIn("no CascadeClassifier", row["detail"])
+        self.assertIn("vibe-edit setup opencv --confirm", row["detail"])
+        s = report["summary"]
+        self.assertFalse(s["faceFramingReady"])
+        self.assertIn("is installed but face detection is unavailable", s["faceFraming"]["message"])
+        self.assertIn("opencv", s["needsAttention"])
+        self.assertIn("opencv", report["recommended"]["missing"], "setup --confirm repairs it")
+
+    def test_probe_that_cannot_run_counts_as_broken(self) -> None:
+        sx = self.opencv5()
+        sx.outputs[(sx.python_exe, "-c", st.FACE_PROBE)] = (139, "Segmentation fault")
+        row = rows(sx)["opencv"]
+        self.assertEqual(row["status"], "broken")
+        self.assertIn("Segmentation fault", row["detail"])
+
+    def test_setup_opencv_confirm_replaces_an_incompatible_build(self) -> None:
+        sx = self.opencv5()
+        ran: list[list[str]] = []
+
+        class Installer:
+            def run(self, cmd, cwd=None, extra_env=None):
+                ran.append(cmd)
+                if "install" in cmd:
+                    sx._dists["opencv-python-headless"] = "4.12.0.88"
+                    sx.outputs[(sx.python_exe, "-c", st.FACE_PROBE)] = (0, '{"ok": true, "version": "4.12.0"}')
+                return {"code": 0, "tail": ["ok"], "prompt": False, "timedOut": False}
+
+        res = st.install("opencv", confirm=True, sx=sx, runner=Installer())
+        self.assertNotIn("already installed", res["message"])
+        py = sx.python_exe
+        self.assertEqual(ran, [[py, "-m", "pip", "uninstall", "-y", "opencv-python-headless"],
+                               [py, "-m", "pip", "install", "--upgrade", "opencv-python-headless<5"]])
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["tool"]["status"], "ok")
+        self.assertEqual(res["tool"]["version"], "4.12.0.88")
+
+    def test_working_opencv_stays_already_installed(self) -> None:
+        sx = mac_with(dists={"mlx-whisper": "0.4.3", "opencv-python-headless": "4.10.0.84"})
+
+        class Never:
+            def run(self, cmd, cwd=None, extra_env=None):
+                raise AssertionError("nothing should run")
+
+        res = st.install("opencv", confirm=True, sx=sx, runner=Never())
+        self.assertTrue(res["skipped"])
+        self.assertIn("already installed", res["message"])
 
 
 class ManagedEnvTest(unittest.TestCase):

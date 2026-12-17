@@ -944,12 +944,15 @@ class Plan:
 
 def face_fallback_note(reframe: str, crops: bool, edits: list[dict[str, Any]],
                        has_detector: bool | None = None) -> str | None:
-    """A plan note when the plan asks for face framing but no face detector is installed."""
+    """A plan note when the plan asks for face framing but face detection does not work here."""
+    why = None
     if has_detector is None:
-        import importlib.util
-        has_detector = importlib.util.find_spec("cv2") is not None
+        clf, why = inspect_media.face_detector()
+        has_detector = clf is not None
     if has_detector:
         return None
+    cause = ("OpenCV is installed but face detection is unavailable" if why and "installed but" in why
+             else "face detection (OpenCV) is not installed")
     zooms = 0
     for e in edits:
         params = e.get("params") or {}
@@ -961,8 +964,8 @@ def face_fallback_note(reframe: str, crops: bool, edits: list[dict[str, Any]],
     if not parts:
         return None
     verb = "uses" if len(parts) == 1 and zooms <= 1 else "use"
-    return (f"Face framing is center only: face detection (OpenCV) is not installed, so {' and '.join(parts)} "
-            f"{verb} a fixed center instead of the face. Install it with: vibe-edit setup opencv --confirm")
+    return (f"Face framing is center only: {cause}, so {' and '.join(parts)} "
+            f"{verb} a fixed center instead of the face. Fix it with: vibe-edit setup opencv --confirm")
 
 
 def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
