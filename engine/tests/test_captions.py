@@ -215,6 +215,55 @@ class CueTests(unittest.TestCase):
             if len(cue["lines"]) > 1:
                 self.assertGreater(cue["counts"][-1], 1, cue["lines"])
 
+    def test_a_cue_ends_where_the_next_starts_when_words_overlap(self) -> None:
+        # Onset snapping can start the next word before the last one's transcribed end.
+        words = [{"word": "Morning", "start": 0.0, "end": 0.4}, {"word": "light.", "start": 0.4, "end": 1.0},
+                 {"word": "Blue", "start": 0.93, "end": 1.3}, {"word": "sky", "start": 1.3, "end": 1.6}]
+        cues = compose.build_cues(words, max_chars=18, max_lines=1, max_words=4)
+        self.assertEqual([c["lines"] for c in cues], [["Morning light."], ["Blue sky"]])
+        self.assertEqual(cues[0]["end"], cues[1]["start"])
+
+    @staticmethod
+    def _events(path: Path) -> list[tuple[int, int, str]]:
+        def cs(t: str) -> int:
+            h, m, rest = t.split(":")
+            sec, frac = rest.split(".")
+            return ((int(h) * 60 + int(m)) * 60 + int(sec)) * 100 + int(frac)
+
+        out = []
+        for line in path.read_text().splitlines():
+            if line.startswith("Dialogue:"):
+                parts = line.split(",", 9)
+                out.append((cs(parts[1]), cs(parts[2]), parts[9]))
+        return out
+
+    def test_no_frame_shows_two_caption_lines(self) -> None:
+        from types import SimpleNamespace
+        rng = random.Random(11)
+        tmp = Path(tempfile.mkdtemp(prefix="vibe-cue-overlap-"))
+        try:
+            for fps in (30, 29.97, 25, 60):
+                ctx = SimpleNamespace(width=1080, height=1920, px=1, platform="all", fps=fps)
+                t, words = 0.0, []
+                for i in range(240):
+                    dur = rng.uniform(0.12, 0.45)
+                    # Some words start a little before the previous one ends, as snapped onsets do.
+                    start = max(0.0, t - (rng.uniform(0.0, 0.09) if rng.random() < 0.35 else -rng.uniform(0, 0.3)))
+                    text = rng.choice(["one", "two", "three.", "four", "five?", "six", "seven,"])
+                    words.append({"word": text, "start": round(start, 3), "end": round(start + dur, 3)})
+                    t = start + dur
+                for highlight in (False, True):
+                    style = compose._caption_style(ctx, {"highlightWords": highlight})
+                    cues = compose.build_cues(words, style["maxChars"], style["maxLines"], max_words=style["maxWords"])
+                    ass = tmp / f"o{fps}{highlight}.ass"
+                    compose.write_ass(ctx, cues, style, ass)
+                    events = sorted(self._events(ass))
+                    self.assertGreater(len(events), 20)
+                    for (a0, a1, ta), (b0, b1, tb) in zip(events, events[1:]):
+                        self.assertLessEqual(a1, b0, f"{fps} fps: {ta!r} ends at {a1} after {tb!r} starts at {b0}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

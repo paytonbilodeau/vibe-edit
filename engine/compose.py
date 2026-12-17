@@ -1444,6 +1444,10 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
         nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
         cut = next((j for j in marks if j >= c["end"] - 1e-6), math.inf)
         c["end"] = max(c["end"], min(nxt, c["end"] + hold, cut))
+        # A next cue whose first word starts before this one's last word ends takes over at its start,
+        # so two caption lines never share a frame.
+        if c["start"] < nxt < c["end"]:
+            c["end"] = nxt
     return cues
 
 
@@ -1553,8 +1557,11 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
                           "w": round(w / W, 4), "h": round(h / H, 4)})
         return tag
 
-    for cue in cues:
-        a, b = cue["start"] - shift, min(cue["end"], limit) - shift
+    for ci, cue in enumerate(cues):
+        end = min(cue["end"], limit)
+        if ci + 1 < len(cues) and cue["start"] < cues[ci + 1]["start"] < end:
+            end = cues[ci + 1]["start"]  # end exactly where the next cue starts, after the same rounding
+        a, b = cue["start"] - shift, end - shift
         if b <= 0 or a >= limit - shift:
             continue
         a, b = _frame_time(a, fps), _frame_time(b, fps)
@@ -1578,7 +1585,7 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
             idx += count
         for k, w in enumerate(words):
             ws = w["start"] - shift
-            we = (words[k + 1]["start"] if k + 1 < len(words) else min(cue["end"], limit)) - shift
+            we = (words[k + 1]["start"] if k + 1 < len(words) else end) - shift
             if we <= 0 or ws >= limit - shift:
                 continue
             ws, we = _frame_time(ws, fps), _frame_time(we, fps)
