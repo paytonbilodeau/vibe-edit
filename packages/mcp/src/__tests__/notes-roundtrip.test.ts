@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
@@ -38,9 +39,9 @@ async function project() {
   return id;
 }
 
-test("keep times inside or at the quote and move only the misplaced note", async () => {
+test("keep times inside or at the quote and move only the misplaced note on another video", async () => {
   const projectId = await project();
-  const document = { format: "vibe-note", version: 1, media, notes: [sample,
+  const document = { format: "vibe-note", version: 1, media: { ...media, name: "elsewhere.mp4" }, notes: [sample,
     { ...sample, id: "edge", atSec: 2.44 }, { ...sample, id: "late", atSec: 5, markedAtSec: 5.2 }] };
   const result = await add.handler(api, { projectId, document }) as { byQuote: number };
   const [inside, edge, moved] = (await ctx.store.get(projectId))!.notes;
@@ -48,6 +49,58 @@ test("keep times inside or at the quote and move only the misplaced note", async
   assert.equal(edge.timestampSec, 2.44);
   assert.equal(moved.timestampSec, 2.5);
   assert.equal(result.byQuote, 1);
+});
+
+test("a mix's own file keeps exact frames and pauses despite a different master duration", async () => {
+  const projectId = await project();
+  const name = "Talk-" + media.name;
+  const notes = [
+    { ...sample, atSec: 2.503333, markedAtSec: 2.533333, frame: 76 },
+    { ...sample, id: "pause", category: "cut", atSec: 3.7, endSec: 4.1, markedAtSec: 3.9, frame: 117 },
+  ];
+  const report = await add.handler(api, { projectId, document: { format: "vibe-note", version: 1,
+    media: { ...media, name, durationSec: 9.433333 }, notes } }) as { byQuote: number; warnings: string[] };
+  assert.deepEqual(report.warnings, []);
+  assert.equal(report.byQuote, 0);
+  const stored = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual(stored.map(n => [n.timestampSec, n.endTimestampSec, n.markedAtSec, n.frame, n.reviewedMixId]),
+    notes.map(n => [n.atSec, n.endSec, n.markedAtSec, n.frame, "short"]));
+});
+
+test("export measures the named render after a recut, including its frame rate", async () => {
+  const projectId = await project();
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media, notes: [
+    sample, { id: "pause", category: "cut", text: "Trim the pause", atSec: 3.7, endSec: 4, quote: sample.quote }] } });
+  const video = path.join(ctx.store.dir(projectId), "renders", "portrait-new.mp4");
+  mkdirSync(path.dirname(video), { recursive: true });
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=180x320:r=25:d=8.4", "-c:v", "libx264", video]);
+  await ctx.store.update(projectId, p => {
+    const v = p.versions[0];
+    p.versions.push({ ...v, id: "v2", sha256: "recut", durationSec: 8.5,
+      cutMap: { removedSpans: [{ atOriginalSec: 0, removedSec: 1, outputSec: 0 }] } });
+    p.activeVersionId = "v2";
+    p.mixes![0].lastRender = { path: video, url: "", renderedAt: new Date().toISOString(), mode: "final", edits: 0 };
+  });
+  const out = await dump.handler(api, { projectId }) as { media: typeof media & { durationSec: number }; notes: typeof sample[] };
+  assert.deepEqual([out.media.name, out.media.durationSec, out.media.width, out.media.height, out.media.fps],
+    ["portrait-new.mp4", 8.4, 180, 320, 25]);
+  assert.deepEqual(out.notes.map(n => [n.atSec, n.endSec, n.frame]), [[1.8, 2.5, 55], [2.7, 3, 67]]);
+});
+
+test("import from a known earlier cut carries the offset into the quote and the pause after it", async () => {
+  const projectId = await project();
+  await ctx.store.update(projectId, p => {
+    const v = p.versions[0];
+    p.versions.push({ ...v, id: "v2", sha256: "recut", durationSec: v.durationSec - 1,
+      cutMap: { removedSpans: [{ atOriginalSec: 0, removedSec: 1, outputSec: 0 }] } });
+    p.activeVersionId = "v2";
+  });
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1,
+    media: { name: "Talk-v1.mp4", durationSec: 9.5, fps: 30 }, notes: [sample,
+      { id: "pause", text: "Shorten this pause", category: "cut", quote: sample.quote, atSec: 3.7, endSec: 4 }] } });
+  const [phrase, pause] = (await ctx.store.get(projectId))!.notes;
+  assert.ok(Math.abs(phrase.timestampSec - 1.8) < 1e-9);
+  assert.deepEqual([phrase.frame, pause.timestampSec, pause.endTimestampSec], [66, 2.7, 3]);
 });
 
 test("round trip preserves ids, reviewed mix, app version and an independent frame copy", async () => {
@@ -95,8 +148,10 @@ test("before the mix is rendered again, export names the active cut, not the old
   const stale = await dump.handler(api, { projectId }) as { media: { name: string } };
   assert.equal(stale.media.name, "Talk-v2.mp4");
   await ctx.store.update(projectId, p => { p.mixes![0].lastRender!.renderedAt = new Date(Date.now() + 120_000).toISOString(); });
-  const fresh = await dump.handler(api, { projectId }) as { media: { name: string } };
+  const fresh = await dump.handler(api, { projectId }) as { media: { name: string; durationSec?: number; fps?: number } };
   assert.equal(fresh.media.name, media.name);
+  assert.equal(fresh.media.fps, media.fps);
+  assert.equal(fresh.media.durationSec, undefined);
 });
 
 test("notes from an earlier cut imported later do not name the old video", async () => {

@@ -188,12 +188,27 @@ export interface Placement {
 export function placeNote(
   note: ParsedNote,
   opts: { words: WordTiming[]; durationSec: number; sameTimeline?: boolean; keepWithinQuote?: boolean;
+    previous?: { words: WordTiming[]; toOutput: (srcSec: number) => number };
     toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
 ): Placement {
   const span = note.endSec !== undefined ? note.endSec - note.atSec : undefined;
   if (!opts.sameTimeline && note.quote && opts.words.length) {
     const hits = quoteSpans(opts.words, note.quote).filter(hit => opts.isKept(hit.start))
-      .map(hit => ({ start: opts.toOutput(hit.start), end: opts.toOutput(hit.end) })).filter(hit => hit.start <= opts.durationSec);
+      .map(hit => ({ source: hit.start, start: opts.toOutput(hit.start), end: opts.toOutput(hit.end) })).filter(hit => hit.start <= opts.durationSec);
+    const old = opts.previous;
+    if (old) {
+      // Follow the same occurrence through the cut, including a pause marked after its last word.
+      const original = quoteSpans(old.words, note.quote).filter(hit =>
+        note.atSec >= old.toOutput(hit.start) - 0.08 && (note.atSec <= old.toOutput(hit.end) + 0.08 ||
+          (note.category === "cut" && !old.words.some(w => w.start >= hit.end && old.toOutput(w.start) < note.atSec))));
+      const hit = hits.find(h => original.some(o => o.start === h.source));
+      if (hit) {
+        const shift = hit.start - old.toOutput(hit.source);
+        const move = (s: number) => Math.min(opts.durationSec, Math.max(0, s + shift));
+        return { atSec: move(note.atSec), endSec: note.endSec === undefined ? undefined : move(note.endSec),
+          how: Math.abs(shift) < 0.05 ? "time" : "quote" };
+      }
+    }
     // A mark can lead speech by a couple of frames or fall anywhere inside the phrase.
     const inside = opts.keepWithinQuote && hits.some(hit => note.atSec >= hit.start - 0.08 && note.atSec <= hit.end + 0.08);
     if (hits.length && !inside) {

@@ -325,13 +325,13 @@ test("matching media keeps the marked frame and a recut follows the quote", asyn
   await store.update(id, p => {
     p.words = [{ word: "hello", start: 0.25, end: 0.4 }, { word: "world", start: 0.4, end: 0.7 }];
   });
-  for (const durationSec of [1, 1.5]) {
+  for (const [durationSec, time] of [[1, 0.55], [1.5, 0.55], [1.5, 1.05]]) {
     const result = await importFeedback(store, id, {
       format: "vibe-note", version: 1, media: { name: "Master", durationSec },
-      notes: [{ text: "Move this", quote: "hello world", atSec: 0.55, markedAtSec: 0.57, endSec: 0.7 }],
+      notes: [{ text: "Move this", quote: "hello world", atSec: time, markedAtSec: time + 0.02, endSec: time + 0.15 }],
     });
     const n = result.project.notes.at(-1)!;
-    const same = durationSec === 1;
+    const same = time === 0.55;
     assert.deepEqual([result.byQuote, n.timestampSec, n.frame], same ? [0, 0.55, 17] : [1, 0.25, 8]);
     assert.ok(Math.abs(n.markedAtSec! - (same ? 0.57 : 0.27)) < 1e-9);
     assert.ok(Math.abs(n.endTimestampSec! - (same ? 0.7 : 0.4)) < 1e-9);
