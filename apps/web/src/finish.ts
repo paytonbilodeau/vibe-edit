@@ -54,6 +54,18 @@ export function levelRows(l: LevelsReport, perSide = 3): { summary: string; even
   };
 }
 
+// ---------------------------------------------------------------------------- final renders
+
+/**
+ * Why Render final is off, or null. A final renders the cut as saved, so cut edits waiting in
+ * Review are rendered or reset there first. Previews still render.
+ */
+export function finalBlockedBy(p: { cutsPending?: boolean }): string | null {
+  return p.cutsPending
+    ? "Cut edits are waiting. Use Render changes or Reset edits in Review first. Previews still work."
+    : null;
+}
+
 // ---------------------------------------------------------------------------- QA reasons
 
 /** The first QA reason in plain words, and the one thing to do about it. */

@@ -8,6 +8,7 @@ import {
   captionTimingText,
   cropWindowPct,
   exportRequest,
+  finalBlockedBy,
   hexGrid,
   insetParam,
   insetState,
@@ -137,4 +138,14 @@ test("speaker inset reads its corner and size, and keeps other settings", () => 
     position: "corner_tl",
     scale: 0.22,
   });
+});
+
+test("render final: waits for cut edits to be rendered or reset in Review", () => {
+  assert.equal(finalBlockedBy({ cutsPending: false }), null);
+  assert.equal(finalBlockedBy({}), null);
+  const why = finalBlockedBy({ cutsPending: true });
+  assert.ok(why);
+  assert.match(why, /Render changes/);
+  assert.match(why, /Reset edits/);
+  assert.match(why, /Review/);
 });
