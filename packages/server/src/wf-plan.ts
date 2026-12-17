@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { EXPORT_SOURCE_CONFLICT, type Mix, type MixAspect, type PlanEdit, type PlanEditKind, type ProjectState, type QAReport, type VersionRecord } from "@vibe-edit/shared";
 import type { z } from "zod";
 import { runEngine } from "./engine.js";
+import { accessMessage, assertReadable, protectedFolder } from "./folder-access.js";
 import type { JobContext } from "./jobs.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
 import { assertEditCurrent, lockedMaster, nextStep, sha256File, type StoredVersion } from "./store.js";
@@ -649,20 +650,32 @@ async function inputIdentity(file: string, buffer: Buffer) {
   }
 }
 
+async function mediaDigest(files: Iterable<string>) {
+  const inputs = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(SAMPLE_BYTES);
+  for (const file of files) {
+    try {
+      inputs.update(JSON.stringify([file, await inputIdentity(file, buffer)]));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "EPERM") throw new Error(accessMessage(file, protectedFolder(file), false));
+      throw error;
+    }
+  }
+  return inputs.digest("hex");
+}
+
 /** The picture and sound a plan describes, independent of the playhead and review metadata. */
 async function planRevision(ctx: Ctx, p: ProjectState, mix: Mix, opts?: RenderPlanOptions) {
   const edits = mix.plan.edits.filter(e => e.status === "kept" || (opts?.includeProposed && e.status === "proposed"))
     .map(({ id, kind, srcStart, srcEnd, params }) => ({ id, kind, srcStart, srcEnd, params }));
   const files = new Set([planDoc(p, mix).doc.source]);
   for (const { params } of edits) {
-    for (const file of [params.path, params.htmlPath, params.lutPath]) {
+    for (const file of [params.path ?? params.htmlPath, params.lutPath]) {
       if (typeof file === "string" && file) files.add(path.resolve(ctx.paths.repoRoot, file));
     }
   }
-  const inputs = createHash("sha256");
-  const buffer = Buffer.allocUnsafe(SAMPLE_BYTES);
-  for (const file of files) inputs.update(JSON.stringify([file, await inputIdentity(file, buffer)]));
-  const mediaKey = inputs.digest("hex");
+  const mediaKey = await mediaDigest(files);
   const revision = createHash("sha256").update(JSON.stringify({
     mixId: mix.id, width: mix.width, height: mix.height, reframe: mix.reframe, platform: mix.platform,
     mediaKey, edits, words: edits.some(e => e.kind === "captions") ? p.words : undefined,
@@ -907,19 +920,31 @@ const PLAN_EXPORTS = new Set(["mp4", "fcpxml", "otio", "srt", "vtt"]);
 
 EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels, source) => {
   const mix = findMix(mixesOf(p));
-  const { revision } = await planRevision(ctx, p, mix);
+  const active: StoredVersion | undefined = p.versions.find(v => v.id === p.activeVersionId);
+  const saved = active?.renderedPlan;
+  // Only automatic reuse of a saved Main render needs to compare the plan's media here.
+  // A new plan render checks its own inputs. A saved MP4 is checksummed during staging.
+  const comparePlan = format === "mp4" && !source && saved?.mixId === mix.id;
+  const exportRevision = async (state: ProjectState) => {
+    if (format === "wav_stem") {
+      const version = state.versions.find(v => v.id === state.activeVersionId);
+      return mediaDigest([version?.videoPath ?? state.sourceVideoPath]);
+    }
+    const main = findMix(mixesOf(state));
+    return comparePlan ? (await planRevision(ctx, state, main)).revision : renderInputs(state, main).digest;
+  };
+  const revision = await exportRevision(p);
   const assertCurrent = async (current: ProjectState) => {
-    if ((await planRevision(ctx, current, findMix(mixesOf(current)))).revision !== revision) {
+    if (await exportRevision(current) !== revision) {
       throw new Error("The plan changed during export. Export the current cut again.");
     }
   };
   const kept = mix.plan.edits.some(e => e.status === "kept");
   if (format === "mp4") {
-    const active: StoredVersion | undefined = p.versions.find(v => v.id === p.activeVersionId);
-    const saved = active?.renderedPlan;
     // Removing the last kept edit still changes a saved main render. A separate mix has no such edit to undo.
-    const useActive = saved?.revision === revision || (!kept && saved?.mixId !== mix.id);
+    const useActive = (comparePlan && saved.revision === revision) || (!kept && saved?.mixId !== mix.id);
     if (source === "active" || (!source && useActive)) {
+      if (active) await assertReadable(active.videoPath);
       const layout = active && saved && !saved.laterEffects ? layoutPathFor(active.videoPath) : undefined;
       return { assertCurrent, problems: saved?.problems, layout: layout && existsSync(layout) ? layout : undefined };
     }
@@ -949,12 +974,14 @@ EXPORT_HOOKS.push(async (ctx, p, format, output, job, channels, source) => {
     }
     if (format === "srt" || format === "vtt") {
       const { doc } = planDoc(p, mix);
+      await assertReadable(doc.source);
       const res = await runEngine<{ cues: number }>(ctx.paths, "compose", ["captions", await writeDoc(work, doc), "--format", format, "--out", output],
         log, {}, job.signal);
       if (!res.cues) throw new Error("No timed words in this cut. Keep a spoken range or rerun the first cut with transcription.");
       return { label: `Exported ${format.toUpperCase()} on the plan timeline`, assertCurrent };
     }
     const { doc } = planDoc(p, mix, { media: "source" });
+    await assertReadable(doc.source);
     const res = await runEngine<{ markers: number; verification?: { ok: boolean; clips: number }; clips: number }>(ctx.paths, "compose",
       ["export", await writeDoc(work, doc), "--format", format, "--out", output, "--source", p.sourceVideoPath], log, {}, job.signal);
     if (format === "fcpxml" && (!res.verification?.ok || !res.verification.clips)) throw new Error("FCPXML timeline check failed.");

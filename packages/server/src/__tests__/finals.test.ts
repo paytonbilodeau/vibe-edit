@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, promises as fs, readdirSync, readFileSync, rmSync, statSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
@@ -269,6 +269,39 @@ for (const stage of ["Saving version", "Rendering Main (final)", "Staging MP4"])
     assert.deepEqual(downloads(), before);
   });
 }
+
+test("an unreadable overlay only blocks exports that need it", async t => {
+  const { id, png } = await overlayProject();
+  const saved = await finish(id, "plan/render", { mode: "final" });
+  const active = (await store.get(id))!.versions.at(-1)!.videoPath;
+  const open = fs.open;
+  const reads: string[] = [];
+  let denied = png;
+  t.mock.method(fs, "open", async (file: string, flags: string | number, mode?: number) => {
+    if (file === active || file === png) reads.push(file);
+    if (file === denied) throw Object.assign(new Error("denied"), { code: file === png ? "EACCES" : "EPERM" });
+    return open(file, flags, mode);
+  });
+  const copy = await finish(id, "export", { format: "mp4", source: "active" });
+  assert.ok(readFileSync(copy.outputPath).equals(readFileSync(saved.exportPath)));
+  await finish(id, "export", { format: "wav_stem" });
+  assert.ok(!reads.includes(png));
+  reads.length = 0;
+  for (const format of ["srt", "vtt"]) {
+    const captions = await finish(id, "export", { format });
+    assert.match(readFileSync(captions.outputPath, "utf8"), /hello/i);
+  }
+  assert.deepEqual(reads, []);
+  const plan = await run(id, "export", { format: "mp4", source: "plan" });
+  assert.ok(plan.error?.includes(png), plan.error);
+  assert.match(plan.error ?? "", /permission/i);
+  denied = active;
+  for (const input of [{ format: "wav_stem" }, { format: "mp4", source: "active" }]) {
+    const done = await run(id, "export", input);
+    assert.ok(done.error?.includes(active), done.error);
+    assert.match(done.error ?? "", /permission/i);
+  }
+});
 
 test("MP4 defaults to the saved portrait mix until the main mix has kept edits", async () => {
   const id = await project();
