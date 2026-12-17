@@ -23,6 +23,7 @@ export interface ParsedNote {
 
 export interface ParsedNotes {
   notes: ParsedNote[];
+  media?: NoteMedia;
   mediaName?: string;
   compare?: NoteMedia;
   durationSec?: number;
@@ -40,7 +41,7 @@ export interface NoteMedia {
   height?: number;
 }
 
-function readCompare(raw: unknown): NoteMedia | undefined {
+function readMedia(raw: unknown): NoteMedia | undefined {
   if (!raw || typeof raw !== "object") return;
   const v = raw as Record<string, unknown>;
   return {
@@ -107,7 +108,8 @@ export function parseNotesFile(doc: unknown): ParsedNotes {
   const media = (d.media && typeof d.media === "object" ? d.media : {}) as Record<string, unknown>;
   if (media.kind === "image") throw new Error("Choose notes for a video.");
   const out: ParsedNotes = {
-    compare: readCompare(d.compare),
+    media: readMedia(d.media),
+    compare: readMedia(d.compare),
     notes: [],
     mediaName: typeof media.name === "string" ? media.name : typeof d.videoName === "string" ? d.videoName : undefined,
     durationSec: num(media.durationSec) ?? num(d.durationSec),
@@ -158,12 +160,18 @@ const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").tri
 
 /** Source time of each place the quote is spoken, matched word by word. */
 export function findQuote(words: WordTiming[], quote: string): number[] {
-  const want = norm(quote).split(" ").filter(Boolean).slice(0, 8);
-  if (want.length < 2) return [];
-  const tokens = words.map((w) => norm(w.word));
-  const hits: number[] = [];
+  return quoteSpans(words, quote).map(hit => hit.start);
+}
+
+/** Match the whole quote, including contractions and hyphenated words. */
+export function quoteSpans(words: WordTiming[], quote: string): { start: number; end: number }[] {
+  const want = norm(quote).split(" ").filter(Boolean);
+  if (!want.length) return [];
+  const tokens = words.flatMap(w => norm(w.word).split(" ").filter(Boolean).map(text => ({ text, w })));
+  const hits = [];
   for (let i = 0; i + want.length <= tokens.length; i++) {
-    if (want.every((part, j) => tokens[i + j] === part)) hits.push(words[i].start);
+    if (want.every((part, j) => tokens[i + j].text === part))
+      hits.push({ start: tokens[i].w.start, end: tokens[i + want.length - 1].w.end });
   }
   return hits;
 }
@@ -179,13 +187,17 @@ export interface Placement {
  */
 export function placeNote(
   note: ParsedNote,
-  opts: { words: WordTiming[]; durationSec: number; sameTimeline?: boolean; toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
+  opts: { words: WordTiming[]; durationSec: number; sameTimeline?: boolean; keepWithinQuote?: boolean;
+    toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
 ): Placement {
   const span = note.endSec !== undefined ? note.endSec - note.atSec : undefined;
   if (!opts.sameTimeline && note.quote && opts.words.length) {
-    const hits = findQuote(opts.words, note.quote).filter(opts.isKept).filter(s => opts.toOutput(s) <= opts.durationSec);
-    if (hits.length) {
-      const best = hits.map(opts.toOutput).sort((a, b) => Math.abs(a - note.atSec) - Math.abs(b - note.atSec))[0];
+    const hits = quoteSpans(opts.words, note.quote).filter(hit => opts.isKept(hit.start))
+      .map(hit => ({ start: opts.toOutput(hit.start), end: opts.toOutput(hit.end) })).filter(hit => hit.start <= opts.durationSec);
+    // A mark can lead speech by a couple of frames or fall anywhere inside the phrase.
+    const inside = opts.keepWithinQuote && hits.some(hit => note.atSec >= hit.start - 0.08 && note.atSec <= hit.end + 0.08);
+    if (hits.length && !inside) {
+      const best = hits.map(hit => hit.start).sort((a, b) => Math.abs(a - note.atSec) - Math.abs(b - note.atSec))[0];
       return {
         atSec: best,
         endSec: span !== undefined ? Math.min(opts.durationSec, best + span) : undefined,
