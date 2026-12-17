@@ -126,6 +126,18 @@ class TranscriptCheckTests(unittest.TestCase):
     def test_clean_word_strips_hidden_and_control_characters(self) -> None:
         self.assertEqual(captions.clean_word("\u200bHi\u2060 \x07there\ufeff "), "Hi there")
 
+    def test_product_lists_and_names_across_cuts_are_not_sentences(self) -> None:
+        words = [self.w(t, i * 0.4) for i, t in enumerate("Try Atlas, Blue Box, Cedar, North Star, using A7 Kit.".split())]
+        ranges = [{"srcStart": a, "srcEnd": b, "kept": True} for a, b in [(0, 3.1), (3.2, 4)]]
+        self.assertEqual(captions.check_transcript(words, ranges)["issues"], [])
+
+    def test_possible_ghosts_and_hyphen_splits(self) -> None:
+        words = [self.w(t, i * 0.4) for i, t in enumerate("Or try anti -gravity and open -source.".split())]
+        words[0]["confidence"] = 0.27
+        check = captions.check_transcript(words)
+        self.assertEqual([(x["kind"], x["index"]) for x in check["issues"]],
+                         [("possible_ghost", 0), ("split_word", 2), ("split_word", 5)])
+
 
 class CueTests(unittest.TestCase):
     def words(self, text: str, step: float = 0.3) -> list[dict]:

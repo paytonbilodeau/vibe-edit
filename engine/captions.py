@@ -237,6 +237,8 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
 
     def add(i: int, kind: str, message: str, fix: str) -> None:
         w = words[i]
+        if kind in (w.get("dismissedIssues") or {}):
+            return
         issues.append({"index": i, "word": str(w.get("word", "")), "startSec": round(float(w.get("start", 0.0)), 3),
                        "kind": kind, "message": message, "fix": fix})
 
@@ -255,7 +257,10 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
             add(i, "word_with_space", f"\"{text}\" is two words in one slot, so the caption highlight drifts.",
                 f"Split it: {{\"index\": {i}, \"op\": \"split\", \"replace\": \"{text}\"}}.")
         conf = w.get("confidence", w.get("probability"))
-        if isinstance(conf, (int, float)) and conf < min_confidence:
+        if isinstance(conf, (int, float)) and conf < 0.3:
+            add(i, "possible_ghost", f'"{text}" may not have been spoken ({conf:.2f}).',
+                f"Listen at {float(w['start']):.2f} s. Delete the word only if it is absent.")
+        elif isinstance(conf, (int, float)) and conf < min_confidence:
             add(i, "low_confidence", f"\"{text}\" was hard to hear ({conf:.2f}).",
                 f"Listen at {float(w['start']):.2f} s and fix the spelling if needed.")
         nxt = order[pos + 1] if pos + 1 < len(order) else None
@@ -268,8 +273,14 @@ def check_transcript(words: list[dict[str, Any]], ranges: list[dict[str, Any]] |
         if not after:
             continue
         gap = float(words[nxt]["start"]) - float(w["end"])
-        new_sentence = _capital(after)
-        if text.endswith(",") and new_sentence:
+        if nxt == i + 1 and text[-1].isalpha() and re.match(r"^[-‐‑][^\W\d_]", after):
+            add(i, "split_word", f'"{text} {after}" looks like one hyphenated word.',
+                f'Check the spelling and merge if correct: {{"index": {i}, "op": "merge"}}.')
+        # A name or model number can start just after a cut. A comma alone often separates names.
+        new_sentence = _capital(after) and not any(c.isdigit() for c in after)
+        starter = after.lower().rstrip(".,!?") in {"and", "but", "so", "then", "now", "it", "this", "that",
+                                                    "we", "you", "he", "she", "they", "the", "what", "how", "why"}
+        if text.endswith(",") and new_sentence and starter:
             add(nxt, "comma_before_capital", f"\"{text} {after}\" has a comma before a capital.",
                 f"End the sentence ({{\"index\": {i}, \"replace\": \"{text[:-1]}.\"}}) or lowercase \"{after}\".")
         elif text[-1] not in END_PUNCT + ",;:" and new_sentence and (nxt in joins or gap >= pause):

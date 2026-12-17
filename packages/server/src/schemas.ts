@@ -200,9 +200,14 @@ export const selectTakeBody = requestObject({
   takeIndex: z.number().int().min(1),
 });
 
+export const transcriptIssueKind = z.enum(["low_confidence", "possible_ghost", "split_word", "end_punctuation",
+  "comma_before_capital", "word_with_space", "hidden_character", "empty_word"]);
+
 export const transcriptEdit = requestObject({
   /** replace (default), delete, insert, merge or split. An empty replace deletes; a replace with spaces splits. */
-  op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional(),
+  op: z.enum(["replace", "delete", "insert", "merge", "split", "dismiss"]).optional(),
+  kind: transcriptIssueKind.optional(),
+  reason: z.string().trim().min(1).max(500).optional(),
   index: z.number().int().min(0).optional(),
   find: z.string().min(1).optional(),
   replace: z.string().optional(),

@@ -9,6 +9,15 @@ const words = (texts: string[], step = 0.5): WordTiming[] =>
 const text = (ws: WordTiming[]) => ws.map((w) => w.word).join(" ");
 
 describe("transcript edits", () => {
+  test("a manual correction clears recognition confidence only on corrected words", () => {
+    const input = words(["one", "two", "three", "four", "five"]).map(w => ({ ...w, confidence: 0.2 }));
+    const out = applyTranscriptEdits(input, [
+      { index: 0, replace: "One" }, { index: 1, op: "merge" }, { index: 3, op: "split", replace: "for a" },
+    ]);
+    assert.deepEqual(out.words.map(w => w.confidence), [undefined, undefined, undefined, undefined, 0.2]);
+    assert.equal(input[0].confidence, 0.2);
+  });
+
   test("an empty replace deletes the word and leaves no double space", () => {
     const r = applyTranscriptEdits(words(["so", "um", "this", "works"]), [{ index: 1, replace: "" }]);
     assert.equal(text(r.words), "so this works");

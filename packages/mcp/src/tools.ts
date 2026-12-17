@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { createNote, exportBody, exportSource } from "@vibe-edit/server/schemas";
+import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
 import { keptRangeForWord, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
@@ -536,8 +536,10 @@ const CORE_TOOLS: ToolDef[] = [
       projectId: id,
       replacements: z.array(
         z.strictObject({
-          op: z.enum(["replace", "delete", "insert", "merge", "split"]).optional()
-            .describe("replace (default); delete; insert text before/after index; merge count words; split a token with spaces"),
+          op: z.enum(["replace", "delete", "insert", "merge", "split", "dismiss"]).optional()
+            .describe("Replace (default), delete, insert, merge, split, or dismiss one verified issue by index and kind."),
+          kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript."),
+          reason: z.string().trim().min(1).max(500).optional().describe("Why this word is correct."),
           index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
           find: z.string().min(1).optional(),
           replace: z.string().optional().describe("New text. Empty deletes the word; text with spaces splits it into timed words."),
@@ -573,7 +575,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_check_transcript",
-    description: "List transcript problems that would show in captions, with word indexes and a one-line fix each: hidden characters, empty words, two words in one slot, a comma before a capital at a cut, a missing period where a sentence ends at a cut or pause, and words that were hard to hear. Run it before rendering captions.",
+    description: "Check captions for hidden characters, empty words, split words, punctuation and possible ghost words. Each issue has a word index, kind and suggested fix. Use vibe_fix_transcript to correct it or dismiss a verified false alarm.",
     inputSchema: { projectId: id },
     annotations: read("Check transcript"),
     handler: async (api, a) => {
@@ -584,7 +586,7 @@ const CORE_TOOLS: ToolDef[] = [
       return {
         ...res,
         next: res.count
-          ? "Apply the fixes with vibe_fix_transcript (all edits in one call), then check again."
+          ? "Use vibe_fix_transcript to correct words or dismiss a verified false alarm with op, index, kind and reason. Then check again."
           : "The transcript is ready for captions.",
       };
     },
