@@ -3,8 +3,8 @@ import { createPortal, flushSync } from "react-dom";
 import { Settings } from "lucide-react";
 import type { JobStatus } from "@vibe-edit/shared";
 import { Sheet } from "./components";
-import { unconfirmed } from "./jobIndex";
-import { api, jobActive, useStudio } from "./studio";
+import { checkRunningWork, restartWarning, type RestartWarning } from "./jobIndex";
+import { api, useStudio } from "./studio";
 
 type Preferences = { channel: "releases" | "edge"; automatic: boolean };
 type Build = { version: string; enabled: boolean; edge: boolean; preferences: Preferences };
@@ -23,12 +23,12 @@ export function MacFirstRun() {
 }
 
 export function DesktopUpdates({ setSheet }: { setSheet: (name: string) => void }) {
-  const { running, busy, setError } = useStudio();
+  const { busy, setError } = useStudio();
   const [build, setBuild] = useState<Build>();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [open, setOpen] = useState(false);
-  /** Ids of the running work shown in the warning. Restart anyway interrupts only these. */
-  const [warning, setWarning] = useState<string[] | null>(null);
+  /** The running work shown in the warning. Restart anyway interrupts only these jobs. */
+  const [warning, setWarning] = useState<RestartWarning | null>(null);
   const [status, setStatus] = useState("");
   const [working, setWorking] = useState(false);
   const checking = useRef(false);
@@ -109,39 +109,33 @@ export function DesktopUpdates({ setSheet }: { setSheet: (name: string) => void 
     }
   }
 
-  /** Ask the service, not only this window, which jobs are running. Any client may have started one. */
-  async function runningWork(): Promise<string[]> {
-    try {
-      const { jobs: list } = await api<{ jobs: JobStatus[] }>("jobs?active=1");
-      return list.filter(jobActive).map((j) => j.id);
-    } catch {
-      return running.map((j) => j.id);
-    }
-  }
-
-  function warn(ids: string[]) {
+  function warn(next: RestartWarning) {
     setOpen(true);
-    setWarning(ids);
+    setWarning(next);
     setWorking(false);
   }
 
-  /** `confirmed` lists the jobs the person chose to interrupt with Restart anyway. */
-  async function restart(confirmed: string[] | null = null) {
+  /** `confirmed` is the warning the person answered with Restart anyway. */
+  async function restart(confirmed: RestartWarning | null = null) {
     if (!offer || working) return;
     setWorking(true);
-    const ids = await runningWork();
-    if ((!confirmed && (busy || ids.length)) || unconfirmed(ids, confirmed ?? []).length) return warn(ids);
+    const ids = await checkRunningWork(() => api<{ jobs: JobStatus[] }>("jobs?active=1").then((r) => r.jobs));
+    const next = restartWarning(ids, confirmed, busy);
+    if (next) return warn(next);
     checking.current = true;
     setWarning(null);
     setOpen(true);
     setStatus("Installing the update…");
     try {
-      // The app checks again just before it installs and returns any work that started meanwhile.
-      const started = await invoke!<string[] | null>("install_update", { version: offer.version, confirmed: ids });
-      if (started) {
+      // The app checks again just before it installs and returns any work that started meanwhile,
+      // or that it could not check the work at all.
+      const blocked = await invoke!<RestartWarning | null>("install_update", {
+        version: offer.version, confirmed: ids ?? [], unchecked: ids === null,
+      });
+      if (blocked) {
         checking.current = false;
         setStatus("");
-        warn(started);
+        warn(blocked);
       }
     } catch (e) {
       setOffer(null);
@@ -178,8 +172,9 @@ export function DesktopUpdates({ setSheet }: { setSheet: (name: string) => void 
             {warning ? (
               <>
                 <p role="alert">
-                  {warning.length > 1 ? `${warning.length} renders, AI jobs or other tasks are` : "A render, AI job or another task is"} still
-                  running. Restarting can interrupt {warning.length > 1 ? "them" : "it"}.
+                  {!warning.checked
+                    ? "Running work could not be checked. Restarting can interrupt a render, AI job or another task."
+                    : `${warning.jobs.length > 1 ? `${warning.jobs.length} renders, AI jobs or other tasks are` : "A render, AI job or another task is"} still running. Restarting can interrupt ${warning.jobs.length > 1 ? "them" : "it"}.`}
                 </p>
                 <div className="actions">
                   <button className="primary" onClick={close}>Wait</button>

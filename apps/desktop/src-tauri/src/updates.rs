@@ -182,14 +182,35 @@ fn unconfirmed(running: Vec<String>, confirmed: &[String]) -> Option<Vec<String>
     running.iter().any(|id| !confirmed.contains(id)).then_some(running)
 }
 
-/// Installs and restarts. Returns the running jobs instead, keeping the download ready, if any of
-/// them started after the Studio asked: the Studio then asks the person again.
+/// Why a restart has to ask the person first.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Blocked {
+    /// The running jobs, when some were not among those the person agreed to interrupt.
+    jobs: Vec<String>,
+    /// False when the running work could not be checked at all.
+    checked: bool,
+}
+
+/// Whether a restart has to ask first. `running` is None when the server could not be asked or
+/// did not answer in time: that never counts as "no jobs" unless the person agreed to restart anyway.
+fn restart_blocked(running: Option<Vec<String>>, confirmed: &[String], unchecked_ok: bool) -> Option<Blocked> {
+    match running {
+        Some(ids) => unconfirmed(ids, confirmed).map(|jobs| Blocked { jobs, checked: true }),
+        None if unchecked_ok => None,
+        None => Some(Blocked { jobs: Vec::new(), checked: false }),
+    }
+}
+
+/// Installs and restarts. Checks the running work again first and keeps the download ready
+/// instead if any job started after the Studio asked, or if the work could not be checked and the
+/// person has not agreed to restart without a check: the Studio then asks the person again.
 #[tauri::command]
 pub async fn install_update(
     app: AppHandle,
     version: String,
     confirmed: Option<Vec<String>>,
-) -> Result<Option<Vec<String>>, &'static str> {
+    unchecked: Option<bool>,
+) -> Result<Option<Blocked>, &'static str> {
     let channel = update_settings(app.clone(), None)?.preferences.channel;
     let running = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
@@ -198,8 +219,8 @@ pub async fn install_update(
     .await
     .ok()
     .flatten();
-    if let Some(started) = running.and_then(|ids| unconfirmed(ids, &confirmed.unwrap_or_default())) {
-        return Ok(Some(started));
+    if let Some(blocked) = restart_blocked(running, &confirmed.unwrap_or_default(), unchecked.unwrap_or(false)) {
+        return Ok(Some(blocked));
     }
     let pending = app.state::<Pending>();
     let download = pending
@@ -269,6 +290,20 @@ mod tests {
         assert_eq!(unconfirmed(ids(&[]), &ids(&[])), None);
         assert_eq!(unconfirmed(ids(&["a", "b"]), &ids(&["a"])), Some(ids(&["a", "b"])));
         assert_eq!(unconfirmed(ids(&["a"]), &[]), Some(ids(&["a"])));
+    }
+
+    #[test]
+    fn a_failed_or_timed_out_check_never_counts_as_no_jobs() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let unchecked = Some(Blocked { jobs: vec![], checked: false });
+        assert_eq!(restart_blocked(None, &[], false), unchecked);
+        assert_eq!(restart_blocked(None, &ids(&["a"]), false), unchecked);
+        // The person saw "Running work could not be checked" and chose to restart anyway.
+        assert_eq!(restart_blocked(None, &[], true), None);
+        // A successful check still asks about work the person did not agree to interrupt.
+        assert_eq!(restart_blocked(Some(ids(&["a"])), &[], true), Some(Blocked { jobs: ids(&["a"]), checked: true }));
+        assert_eq!(restart_blocked(Some(ids(&["a"])), &ids(&["a"]), false), None);
+        assert_eq!(restart_blocked(Some(vec![]), &[], false), None);
     }
 
     #[test]

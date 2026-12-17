@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { JobStatus } from "@vibe-edit/shared";
-import { activeJobs, indexJob, unconfirmed } from "../src/jobIndex.ts";
+import { activeJobs, checkRunningWork, indexJob, restartWarning, unconfirmed } from "../src/jobIndex.ts";
 
 const job = (id: string, status: JobStatus["status"], progressPct = 0): JobStatus => ({
   id, projectId: "p1", kind: "export_nle", status, progressPct, stageLabel: status, logs: [], startedAt: "2026-01-01T00:00:00Z",
@@ -35,4 +35,28 @@ test("restart asks again for work that started after the person confirmed", () =
   assert.deepEqual(unconfirmed(["a", "b"], ["a", "b"]), []);
   assert.deepEqual(unconfirmed(["a", "c"], ["a", "b"]), ["c"]);
   assert.deepEqual(unconfirmed(["a"], []), ["a"]);
+});
+
+test("a failed or slow check of running work is never read as no work", async () => {
+  assert.deepEqual(await checkRunningWork(async () => [job("a", "running"), job("b", "succeeded")]), ["a"]);
+  assert.deepEqual(await checkRunningWork(async () => []), []);
+  assert.equal(await checkRunningWork(async () => { throw new Error("Local service returned 500 for jobs?active=1"); }), null);
+  assert.equal(await checkRunningWork(() => new Promise(() => undefined), 20), null);
+  assert.equal(await checkRunningWork(async () => ({ error: "not found" }) as unknown as JobStatus[]), null);
+});
+
+test("restart asks first when running work could not be checked", () => {
+  const unchecked = { jobs: [], checked: false };
+  assert.deepEqual(restartWarning(null, null, false), unchecked);
+  // Even after the person agreed to interrupt known jobs, a failed check asks again.
+  assert.deepEqual(restartWarning(null, { jobs: ["a"], checked: true }, false), unchecked);
+  // Restart anyway on that warning goes ahead without a list.
+  assert.equal(restartWarning(null, unchecked, false), null);
+  // A later successful check still asks about work it finds.
+  assert.deepEqual(restartWarning(["a"], unchecked, false), { jobs: ["a"], checked: true });
+  assert.equal(restartWarning([], unchecked, false), null);
+  assert.deepEqual(restartWarning([], null, true), { jobs: [], checked: true });
+  assert.equal(restartWarning([], null, false), null);
+  assert.equal(restartWarning(["a"], { jobs: ["a"], checked: true }, true), null);
+  assert.deepEqual(restartWarning(["a", "b"], { jobs: ["a"], checked: true }, false), { jobs: ["a", "b"], checked: true });
 });

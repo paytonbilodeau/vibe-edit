@@ -23,3 +23,33 @@ export const activeJobs = (all: Record<string, JobStatus>) => Object.values(all)
 export function unconfirmed(running: readonly string[], confirmed: readonly string[]): string[] {
   return running.filter((id) => !confirmed.includes(id));
 }
+
+/** What a restart for an update has to ask about first. `checked` is false when the running work could not be checked. */
+export type RestartWarning = { jobs: string[]; checked: boolean };
+
+/**
+ * Ask the service, not only this window, which jobs are running: any client may have started one.
+ * Gives null when the list could not be loaded in time. A failed check is never read as "no jobs".
+ */
+export async function checkRunningWork(list: () => Promise<JobStatus[]>, timeoutMs = 5000): Promise<string[] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), timeoutMs)));
+  try {
+    const jobs = await Promise.race([list(), late]);
+    return Array.isArray(jobs) ? jobs.filter(isActive).map((j) => j.id) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The warning to show before restarting, or null to go ahead. `running` is null when the check failed.
+ * `confirmed` is the warning the person last answered with Restart anyway.
+ */
+export function restartWarning(running: string[] | null, confirmed: RestartWarning | null, busy: boolean): RestartWarning | null {
+  if (running === null) return confirmed && !confirmed.checked ? null : { jobs: [], checked: false };
+  if (!confirmed && (busy || running.length)) return { jobs: running, checked: true };
+  return unconfirmed(running, confirmed?.jobs ?? []).length ? { jobs: running, checked: true } : null;
+}

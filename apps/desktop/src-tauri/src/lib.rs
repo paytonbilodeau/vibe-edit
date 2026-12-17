@@ -122,7 +122,8 @@ fn active_job_ids(body: &serde_json::Value) -> Option<Vec<String>> {
         .collect())
 }
 
-/// Ids of every job the local server is running, from any client. None if it cannot be asked.
+/// Ids of every job the local server is running, from any client. None if it cannot be asked or does
+/// not answer in time, which callers must never read as "no jobs".
 pub(crate) fn running_jobs(app: &tauri::AppHandle) -> Option<Vec<String>> {
     let port = app.try_state::<LocalServer>()?.0;
     active_job_ids(&local_json(port, "/api/jobs?active=1", 4 << 20, Duration::from_secs(3))?)
