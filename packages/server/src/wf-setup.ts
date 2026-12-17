@@ -8,7 +8,7 @@ import type { LauncherResult } from "./launcher.js";
 import type { Paths } from "./paths.js";
 import { managedPython } from "./python-env.js";
 import {
-  connectClients, detectedSkillTargets, installClientSkills, launcherStatus, listClients, setupPrompt,
+  connectClients, detectedSkillTargets, installClientSkills, launcherStatus, launcherChange, listClients, setupPrompt,
   type ClientEnv, type ClientStatus, type ConnectManyResult, type LauncherStatus, type SkillsInstallResult,
 } from "./setup-clients.js";
 import { checkCancelled, SetupCancelled, skillNames, type SkillSet } from "./skills-install.js";
@@ -374,6 +374,7 @@ export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: Se
     if ("results" in conn) {
       out.connect = conn;
       out.launcher = conn.launcher ?? null;
+      completed.push(...launcherChange(conn.launcher));
       for (const r of Object.values(conn.results)) {
         if (!r.ok) failures.push(`${r.name ?? r.client} was not connected: ${r.message}`);
         else if (r.changed) completed.push(`${r.name ?? r.client}: ${r.configPath}`);

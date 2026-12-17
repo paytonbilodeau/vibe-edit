@@ -1,6 +1,8 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type { Paths } from "./paths.js";
+import { tempName, writeNew } from "./setup-files.js";
+import { checkCancelled } from "./skills-install.js";
 
 /**
  * The stable launcher every AI client runs: <Vibe Edit home>/bin/vibe-edit (vibe-edit.cmd on Windows).
@@ -130,8 +132,15 @@ export interface LauncherResult {
   dryRun: boolean;
 }
 
-/** Write or refresh the launcher. Idempotent; points at this install's CLI. */
-export async function ensureLauncher(paths: Pick<Paths, "home" | "cliPath">, opts: { dryRun?: boolean; platform?: NodeJS.Platform } = {}): Promise<LauncherResult> {
+/**
+ * Write or refresh the launcher. Idempotent; points at this install's CLI. The new launcher is written under a
+ * hidden name first. With a signal, a cancel before the swap leaves the old launcher (or none) and throws
+ * SetupCancelled; once swapped, the change is reported by the caller.
+ */
+export async function ensureLauncher(
+  paths: Pick<Paths, "home" | "cliPath">,
+  opts: { dryRun?: boolean; platform?: NodeJS.Platform; signal?: AbortSignal } = {},
+): Promise<LauncherResult> {
   const platform = opts.platform ?? process.platform;
   const file = launcherPath(paths, platform);
   const text = launcherScript(paths.cliPath, platform, { home: paths.home });
@@ -143,10 +152,17 @@ export async function ensureLauncher(paths: Pick<Paths, "home" | "cliPath">, opt
   }
   const changed = current !== text;
   if (changed && !opts.dryRun) {
+    checkCancelled(opts.signal);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    const tmp = `${file}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, text, { mode: 0o755 });
-    await fs.rename(tmp, file);
+    const tmp = tempName(file, "new");
+    await writeNew(tmp, text, 0o755);
+    try {
+      checkCancelled(opts.signal);
+      await fs.rename(tmp, file);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => undefined);
+      throw err;
+    }
   }
   if (!opts.dryRun && platform !== "win32" && existsSync(file)) await fs.chmod(file, 0o755);
   return { path: file, cliPath: paths.cliPath, changed, dryRun: Boolean(opts.dryRun) };

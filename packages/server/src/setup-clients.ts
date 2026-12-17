@@ -5,6 +5,7 @@ import path from "node:path";
 import { ensureLauncher, launcherEntry, launcherPath, launcherTarget, type LauncherResult } from "./launcher.js";
 import type { Paths } from "./paths.js";
 import { getPath, hasInlineTomlEntry, readJsonc, readTomlEntry, upsertJsonc, upsertTomlTable } from "./setup-config-edit.js";
+import { linkUnsupported, publishNew, serialize, tempName, withLock, writeNew } from "./setup-files.js";
 import {
   checkCancelled, CORE_SKILLS, describeSkillDir, installSkillSet, SetupCancelled, type SkillDirResult, type SkillSet,
 } from "./skills-install.js";
@@ -338,15 +339,25 @@ interface ConfigBytes {
   text: string;
 }
 
-/** Read a config file. Only a missing file is absent (null); any other failure throws, so it is never taken as empty. */
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Read a config file. Only a missing file is absent (null); any other failure throws, so it is never taken as empty.
+ * A file that is not valid UTF-8 is refused before any change is planned, so no byte of it is rewritten.
+ */
 async function readConfig(file: string): Promise<ConfigBytes | null> {
+  let bytes: Buffer;
   try {
-    const bytes = await fs.readFile(file);
-    return { bytes, text: bytes.toString("utf8") };
+    bytes = await fs.readFile(file);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return null;
     throw new Error(`Could not read ${file} (${code ?? (err as Error).message}).`);
+  }
+  try {
+    return { bytes, text: utf8.decode(bytes) };
+  } catch {
+    throw new Error(`Could not read ${file}: it is not valid UTF-8 text. Save it as UTF-8, then try again.`);
   }
 }
 
@@ -412,7 +423,7 @@ export async function clientStatus(def: ClientDef, paths: Paths, e: ClientEnv, l
   const configPath = def.configPath(e);
   const { text, error: readError } = await readText(configPath);
   const cur = text === null ? { entry: undefined } : readEntry(def, text);
-  const errors = [readError ?? cur.error].filter((x): x is string => Boolean(x));
+  const errors = [readError ?? (cur.error ? `${configPath}: ${cur.error}` : undefined)].filter((x): x is string => Boolean(x));
   const problems: string[] = [];
   let configured = Boolean(cur.entry);
   if (cur.entry) {
@@ -425,6 +436,7 @@ export async function clientStatus(def: ClientDef, paths: Paths, e: ClientEnv, l
     if (le0) errors.push(le0);
     if (lt === null) continue;
     const le = readEntry(t, lt);
+    if (le.error) errors.push(`${t.file}: ${le.error}`);
     if (!le.entry) continue;
     legacyPaths.push(t.file);
     configured = true;
@@ -436,7 +448,7 @@ export async function clientStatus(def: ClientDef, paths: Paths, e: ClientEnv, l
   return {
     id: def.id,
     name: def.name,
-    detected: evidence.length > 0 || text !== null || Boolean(readError) || legacyPaths.length > 0,
+    detected: evidence.length > 0 || text !== null || errors.length > 0 || legacyPaths.length > 0,
     evidence,
     configPath,
     configExists: text !== null || Boolean(readError),
@@ -470,17 +482,26 @@ function stamp(d = new Date()): string {
 
 const errCode = (err: unknown) => (err as NodeJS.ErrnoException).code ?? (err as Error).message;
 
-/** Save these exact bytes to `<file>.vibe-edit-backup-<time>`, never overwriting an older backup. */
+/**
+ * Save these exact bytes to `<file>.vibe-edit-backup-<time>`, never overwriting an older backup. The bytes go to a
+ * hidden file first and the backup gets its name only once every byte is written; a failed write leaves nothing.
+ */
 async function backupBytes(file: string, bytes: Buffer, mode = 0o600): Promise<string> {
   const when = stamp();
-  for (let n = 0; ; n++) {
-    const dest = `${file}.vibe-edit-backup-${when}${n ? `-${n}` : ""}`;
-    try {
-      await fs.writeFile(dest, bytes, { flag: "wx", mode });
-      return dest;
-    } catch (err) {
-      if (errCode(err) !== "EEXIST" || n > 1000) throw err;
+  const partial = tempName(file, "partial");
+  await writeNew(partial, bytes, mode);
+  try {
+    for (let n = 0; ; n++) {
+      const dest = `${file}.vibe-edit-backup-${when}${n ? `-${n}` : ""}`;
+      try {
+        await publishNew(partial, dest);
+        return dest;
+      } catch (err) {
+        if (errCode(err) !== "EEXIST" || n > 1000) throw err;
+      }
     }
+  } finally {
+    await fs.rm(partial, { force: true }).catch(() => undefined);
   }
 }
 
@@ -502,10 +523,10 @@ async function realTarget(file: string): Promise<{ target: string; mode: number 
   }
 }
 
-/** A new temporary file beside the target, created exclusively. */
-async function writeTemp(target: string, text: string, mode: number): Promise<string> {
+/** A new temporary file beside the target, created exclusively. A failed write removes it. */
+async function writeTemp(target: string, text: string | Buffer, mode: number): Promise<string> {
   const tmp = path.join(path.dirname(target), `.${path.basename(target)}.vibe-edit-${process.pid}-${randomUUID().slice(0, 8)}.tmp`);
-  await fs.writeFile(tmp, text, { flag: "wx", mode });
+  await writeNew(tmp, text, mode);
   return tmp;
 }
 
@@ -521,58 +542,64 @@ export async function writeAtomic(file: string, text: string): Promise<void> {
   }
 }
 
-// One writer per config file in this process; a lock file covers other Vibe Edit processes.
-const fileQueues = new Map<string, Promise<void>>();
-
-async function inQueue<T>(file: string, fn: () => Promise<T>): Promise<T> {
-  const key = path.resolve(file);
-  const prev = fileQueues.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const mine = new Promise<void>((r) => (release = r));
-  const tail = prev.then(() => mine);
-  fileQueues.set(key, tail);
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (fileQueues.get(key) === tail) fileQueues.delete(key);
-  }
+interface Swap {
+  /** Another program saved the file between the last read and the swap. */
+  conflict?: {
+    /** Its version was put back in place of Vibe Edit's. */
+    restored: boolean;
+    /** Where its version is when it could not be put back. */
+    recovery?: string;
+  };
 }
 
-async function lockStale(lock: string): Promise<boolean> {
+/**
+ * Replace `target` with `tmp` and prove that the file it displaced held `expected`, the bytes the change was planned
+ * from. Right before the rename, the current file is hard-linked (or, where links are not available, copied) to a
+ * hidden recovery name. After the rename that copy is compared with `expected`. If another program saved the file in
+ * between, its version is put back and the swap reports a conflict.
+ */
+async function swapChecked(target: string, tmp: string, expected: Buffer, mine: Buffer): Promise<Swap> {
+  const recovery = tempName(target, "displaced");
+  let linked = true;
   try {
-    const [pid, st] = await Promise.all([fs.readFile(lock, "utf8"), fs.stat(lock)]);
-    if (Date.now() - st.mtimeMs > 60_000) return true;
-    process.kill(Number(pid), 0);
-    return false;
+    await fs.link(target, recovery);
   } catch (err) {
-    return errCode(err) === "ESRCH" || errCode(err) === "ENOENT";
+    if (!linkUnsupported(err)) throw err;
+    linked = false;
+    await writeNew(recovery, await fs.readFile(target), 0o600);
   }
-}
-
-async function withLockFile<T>(file: string, fn: () => Promise<T>): Promise<T> {
-  const lock = `${file}.vibe-edit-lock`;
-  const deadline = Date.now() + 10_000;
-  for (;;) {
+  try {
+    await fs.rename(tmp, target);
+  } catch (err) {
+    await fs.rm(recovery, { force: true }).catch(() => undefined);
+    throw err;
+  }
+  let displaced: Buffer | null = null;
+  try {
+    displaced = await fs.readFile(recovery);
+  } catch {
+    /* compared below as a mismatch */
+  }
+  if (displaced?.equals(expected)) {
+    await fs.rm(recovery, { force: true }).catch(() => undefined);
+    return {};
+  }
+  // Another program saved at the last moment. Put its version back, unless the file changed yet again.
+  const now = await fs.readFile(target).catch(() => null);
+  if (displaced && now?.equals(mine)) {
     try {
-      await fs.writeFile(lock, String(process.pid), { flag: "wx" });
-      break;
-    } catch (err) {
-      if (errCode(err) !== "EEXIST") throw err;
-      if (await lockStale(lock)) {
-        await fs.rm(lock, { force: true });
-        continue;
+      if (linked) await fs.rename(recovery, target);
+      else {
+        const back = await writeTemp(target, displaced, (await fs.stat(target)).mode & 0o777);
+        await fs.rename(back, target);
+        await fs.rm(recovery, { force: true }).catch(() => undefined);
       }
-      if (Date.now() > deadline) throw new Error(`Another Vibe Edit process is updating ${file}. Try again in a moment.`);
-      await new Promise((r) => setTimeout(r, 50));
+      return { conflict: { restored: true } };
+    } catch {
+      /* reported below with the recovery path */
     }
   }
-  try {
-    return await fn();
-  } finally {
-    await fs.rm(lock, { force: true });
-  }
+  return { conflict: { restored: false, recovery } };
 }
 
 interface EntryWrite {
@@ -582,6 +609,10 @@ interface EntryWrite {
   /** The entry Vibe Edit generates (command and args). Never the user's own keys or env values. */
   entry?: unknown;
   backupPath?: string;
+  /** Where another program's save is kept when it could not be put back. */
+  conflictPath?: string;
+  /** Problems after a finished write, such as a lock file that could not be removed. */
+  warnings?: string[];
   message?: string;
 }
 
@@ -649,11 +680,14 @@ interface WriteOptions {
 
 /**
  * Create or update our entry in one config file. Other servers, comments and user keys stay as they are. The
- * exact bytes read are backed up, the new text is checked against the file again right before it replaces it,
- * and the entry is read back afterwards.
+ * exact bytes read are backed up, the new text is checked against the file again right before it replaces it, the
+ * file it displaces is compared with those bytes after the swap, and the entry is read back afterwards. A save by
+ * another program at the last moment is put back and reported as a conflict.
  */
 async function writeEntry(t: ConfigTarget, cmd: Cmd, opts: WriteOptions): Promise<EntryWrite> {
-  return inQueue(t.file, async () => {
+  return serialize(path.resolve(t.file), async () => {
+    const warnings: string[] = [];
+    const warn = (w: EntryWrite): EntryWrite => (warnings.length ? { ...w, warnings: [...new Set(warnings)] } : w);
     for (let attempt = 0; attempt < 3; attempt++) {
       checkCancelled(opts.signal);
       let before: ConfigBytes | null;
@@ -663,49 +697,70 @@ async function writeEntry(t: ConfigTarget, cmd: Cmd, opts: WriteOptions): Promis
         plan = planEntry(t, cmd, before?.text ?? "");
       } catch (err) {
         const msg = (err as Error).message.replace(/\.$/, "");
-        return { ok: false, message: `${/^Could not read /.test(msg) ? msg : `Could not update ${t.file}: ${msg}`}. Nothing was changed.` };
+        return warn({ ok: false, message: `${/^Could not read /.test(msg) ? msg : `Could not update ${t.file}: ${msg}`}. Nothing was changed.` });
       }
       if (opts.requireEntry && !plan.had) {
-        return { ok: false, message: `${t.file} no longer has a ${SERVER_NAME} entry, so there was nothing to repair. Nothing was changed.` };
+        return warn({ ok: false, message: `${t.file} no longer has a ${SERVER_NAME} entry, so there was nothing to repair. Nothing was changed.` });
       }
       const action = !before?.text.trim() ? "create" : plan.changed ? "update" : "unchanged";
-      if (opts.dryRun || !plan.changed) return { ok: true, action, changed: plan.changed, entry: plan.want };
+      if (opts.dryRun || !plan.changed) return warn({ ok: true, action, changed: plan.changed, entry: plan.want });
       const text = plan.next.endsWith("\n") ? plan.next : `${plan.next}\n`;
+      const mine = Buffer.from(text, "utf8");
       let outcome: EntryWrite | "retry";
       try {
         const { target, mode } = await realTarget(t.file);
-        outcome = await withLockFile(target, async (): Promise<EntryWrite | "retry"> => {
-          let backupPath: string | undefined;
-          let tmp: string | undefined;
-          let replaced = false;
-          try {
-            if (before?.bytes.length) backupPath = await backupBytes(t.file, before.bytes, mode);
-            tmp = await writeTemp(target, text, mode);
-            // Another program may have changed the file since it was read: start again from its new bytes.
-            const now = await readConfig(t.file);
-            const same = now === null ? before === null : before !== null && now.bytes.equals(before.bytes);
-            if (!same) return "retry";
-            checkCancelled(opts.signal);
-            await fs.rename(tmp, target);
-            replaced = true;
-            return { ok: true, action, changed: true, entry: plan.want, ...(backupPath ? { backupPath } : {}) };
-          } catch (err) {
-            if (err instanceof SetupCancelled) throw err;
-            return { ok: false, message: `Could not update ${t.file} (${errCode(err)}). Nothing was changed.` };
-          } finally {
-            if (!replaced) {
-              if (tmp) await fs.rm(tmp, { force: true });
-              if (backupPath) await fs.rm(backupPath, { force: true });
+        const locked = await withLock(`${target}.vibe-edit-lock`, { busy: `Another Vibe Edit process is updating ${t.file}. Try again in a moment.` },
+          async (): Promise<EntryWrite | "retry"> => {
+            let backupPath: string | undefined;
+            let tmp: string | undefined;
+            let keepBackup = false;
+            try {
+              if (before?.bytes.length) backupPath = await backupBytes(t.file, before.bytes, mode);
+              tmp = await writeTemp(target, mine, mode);
+              // Another program may have changed the file since it was read: start again from its new bytes.
+              const now = await readConfig(t.file);
+              const same = now === null ? before === null : before !== null && now.bytes.equals(before.bytes);
+              if (!same) return "retry";
+              checkCancelled(opts.signal);
+              const done: EntryWrite = { ok: true, action, changed: true, entry: plan.want, ...(backupPath ? { backupPath } : {}) };
+              if (before === null) {
+                // A new file appears only if nothing else has created one in the meantime.
+                try {
+                  await publishNew(tmp, target);
+                } catch (err) {
+                  if (errCode(err) === "EEXIST") return "retry";
+                  throw err;
+                }
+                return done;
+              }
+              const swap = await swapChecked(target, tmp, before.bytes, mine);
+              keepBackup = true;
+              if (!swap.conflict) return done;
+              const saved = backupPath ? ` The file as it was before is at ${backupPath}.` : "";
+              return {
+                ok: false, action, changed: false, entry: plan.want, ...(backupPath ? { backupPath } : {}),
+                ...(swap.conflict.recovery ? { conflictPath: swap.conflict.recovery } : {}),
+                message: swap.conflict.restored
+                  ? `Another program saved ${t.file} while Vibe Edit was updating it. Its version was put back, so the ${SERVER_NAME} entry was not changed.${saved} Run the repair again.`
+                  : `Another program saved ${t.file} twice while Vibe Edit was updating it. Its earlier save is at ${swap.conflict.recovery}.${saved} Compare both with ${t.file}, then run the repair again.`,
+              };
+            } catch (err) {
+              if (err instanceof SetupCancelled) throw err;
+              return { ok: false, entry: plan.want, message: `Could not update ${t.file} (${errCode(err)}). Nothing was changed.` };
+            } finally {
+              if (tmp) await fs.rm(tmp, { force: true }).catch(() => undefined);
+              if (backupPath && !keepBackup) await fs.rm(backupPath, { force: true }).catch(() => undefined);
             }
-          }
           });
+        outcome = locked.value;
+        if (locked.leftover) warnings.push(locked.leftover);
       } catch (err) {
         if (err instanceof SetupCancelled) throw err;
         const msg = err instanceof Error && /^Another Vibe Edit process/.test(err.message) ? err.message : `Could not update ${t.file} (${errCode(err)}).`;
-        return { ok: false, message: `${msg} Nothing was changed.` };
+        return warn({ ok: false, message: `${msg} Nothing was changed.` });
       }
       if (outcome === "retry") continue;
-      if (!outcome.ok) return outcome;
+      if (!outcome.ok) return warn(outcome);
       // Read it back: the entry must hold the new command and be switched on.
       let problem: string | undefined;
       try {
@@ -714,11 +769,11 @@ async function writeEntry(t: ConfigTarget, cmd: Cmd, opts: WriteOptions): Promis
         problem = (err as Error).message;
       }
       if (problem) {
-        return { ...outcome, ok: false, message: `Updated ${t.file}, but ${problem}.${outcome.backupPath ? ` The previous file is at ${outcome.backupPath}.` : ""}` };
+        return warn({ ...outcome, ok: false, message: `Updated ${t.file}, but ${problem}.${outcome.backupPath ? ` The previous file is at ${outcome.backupPath}.` : ""}` });
       }
-      return outcome;
+      return warn(outcome);
     }
-    return { ok: false, message: `${t.file} kept changing while Vibe Edit tried to update it. Close the app that writes it, then try again. Nothing was changed.` };
+    return warn({ ok: false, message: `${t.file} kept changing while Vibe Edit tried to update it. Close the app that writes it, then try again. Nothing was changed.` });
   });
 }
 
@@ -749,6 +804,10 @@ export interface ConnectClientResult {
   entry?: unknown;
   /** Older config files that held a vibe-edit entry and were brought up to date too. */
   legacyUpdated?: string[];
+  /** Where another program's save was kept when it could not be put back after a conflict. */
+  conflictPath?: string;
+  /** Problems after a finished change, such as a lock file that could not be removed. */
+  warnings?: string[];
   skills?: SkillDirResult | null;
   launcher?: LauncherResult;
   restart?: string;
@@ -773,6 +832,11 @@ function findDef(id: string): ClientDef | undefined {
   return cid ? CLIENTS.find((c) => c.id === cid) : undefined;
 }
 
+/** A launcher that was written, for a cancel report. */
+export function launcherChange(l: LauncherResult | undefined | null): string[] {
+  return l && l.changed && !l.dryRun ? [`the launcher at ${l.path}`] : [];
+}
+
 /** What a finished connection changed, for a cancel report. */
 function changedText(r: ConnectClientResult): string[] {
   const out: string[] = [];
@@ -793,7 +857,8 @@ async function connectOne(id: string, paths: Paths, opts: ConnectOptions & { req
   const cmd = mcpCommand(paths, e.platform);
   const dryRun = Boolean(opts.dryRun);
   checkCancelled(opts.signal);
-  const launcher = opts.launcher === false ? undefined : await ensureLauncher(paths, { dryRun, platform: e.platform });
+  const launcher = opts.launcher === false ? undefined : await ensureLauncher(paths, { dryRun, platform: e.platform, signal: opts.signal });
+  const launcherDone = launcherChange(launcher);
   const base = {
     client: def.id, name: def.name, configPath: file, format: def.format, dryRun, restart: def.restart, docsUrl: def.docsUrl,
     ...(launcher ? { launcher } : {}), ...(def.note ? { note: def.note(e, cmd) } : {}),
@@ -808,21 +873,33 @@ async function connectOne(id: string, paths: Paths, opts: ConnectOptions & { req
       if (text !== null && readEntry(t, text).entry) requireEntry = false;
     }
   }
-  const w = await writeEntry({ file, format: def.format, keyPath: def.keyPath, entry: def.entry }, cmd,
-    { dryRun, requireEntry, signal: opts.signal });
-  if (!w.ok) {
-    return { ...base, ok: false, ...(w.backupPath ? { backupPath: w.backupPath, changed: true } : {}), message: w.message ?? `Could not update ${file}.` };
+  let w: EntryWrite;
+  try {
+    w = await writeEntry({ file, format: def.format, keyPath: def.keyPath, entry: def.entry }, cmd, { dryRun, requireEntry, signal: opts.signal });
+  } catch (err) {
+    if (err instanceof SetupCancelled) throw new SetupCancelled([...launcherDone, ...err.completed]);
+    throw err;
   }
-  const done = (): string[] => (!dryRun && w.changed ? [`${def.name}: ${file}${w.backupPath ? ` (backup ${w.backupPath})` : ""}`] : []);
+  const warnings = [...(w.warnings ?? [])];
+  const warnText = () => warnings.map((m) => ` ${m}`).join("");
+  if (!w.ok) {
+    return {
+      ...base, ok: false, ...(w.backupPath ? { backupPath: w.backupPath, changed: w.changed !== false } : {}), ...(w.entry ? { entry: w.entry } : {}),
+      ...(w.conflictPath ? { conflictPath: w.conflictPath } : {}), ...(warnings.length ? { warnings } : {}),
+      message: `${w.message ?? `Could not update ${file}.`}${warnText()}`,
+    };
+  }
+  const done = (): string[] => [...launcherDone, ...(!dryRun && w.changed ? [`${def.name}: ${file}${w.backupPath ? ` (backup ${w.backupPath})` : ""}`] : [])];
   const legacyUpdated: string[] = [];
   const legacyFailed: string[] = [];
   for (const t of legacy) {
     const { text, error } = await readText(t.file);
-    if (error) {
-      legacyFailed.push(error);
+    const le = text === null ? { entry: undefined } : readEntry(t, text);
+    if (error || le.error) {
+      legacyFailed.push(error ?? `Could not read ${t.file}: ${le.error}.`);
       continue;
     }
-    if (text === null || !readEntry(t, text).entry) continue;
+    if (!le.entry) continue;
     let lw: EntryWrite;
     try {
       lw = await writeEntry(t, cmd, { dryRun, requireEntry: true, signal: opts.signal });
@@ -830,6 +907,7 @@ async function connectOne(id: string, paths: Paths, opts: ConnectOptions & { req
       if (err instanceof SetupCancelled) throw new SetupCancelled([...done(), ...legacyUpdated.map((f) => `${def.name}: ${f}`)]);
       throw err;
     }
+    warnings.push(...(lw.warnings ?? []));
     if (lw.ok && lw.changed) legacyUpdated.push(t.file);
     else if (!lw.ok) legacyFailed.push(lw.message ?? `Could not update ${t.file}.`);
   }
@@ -851,11 +929,13 @@ async function connectOne(id: string, paths: Paths, opts: ConnectOptions & { req
   const legacyText = legacyUpdated.length ? ` ${dryRun ? "Would also update" : "Also updated"} ${legacyUpdated.join(", ")}.` : "";
   const failText = [...legacyFailed, ...(skillError ? [skillError] : [])].map((m) => ` ${m}`).join("");
   const skillText = skills ? ` ${describeSkillDir(skills)}` : "";
+  if (skills?.warnings) warnings.push(...skills.warnings);
   return {
     ...base, ok: !failText, action: w.action, changed, entry: w.entry, skills,
     ...(w.backupPath ? { backupPath: w.backupPath } : {}),
     ...(legacyUpdated.length ? { legacyUpdated } : {}),
-    message: `${def.name} ${verb}.${legacyText}${skillText}${failText}${!dryRun && changed ? ` ${def.restart}` : ""}`,
+    ...(warnings.length ? { warnings: [...new Set(warnings)] } : {}),
+    message: `${def.name} ${verb}.${legacyText}${skillText}${failText}${!dryRun && changed ? ` ${def.restart}` : ""}${[...new Set(warnings)].map((m) => ` ${m}`).join("")}`,
   };
 }
 
@@ -868,7 +948,7 @@ export async function connectClients(target: string, paths: Paths, opts: Connect
   if (target !== "all" && target !== "detected") return connectClient(target, paths, opts);
   const e = clientEnv(paths, opts.env);
   checkCancelled(opts.signal);
-  const launcher = await ensureLauncher(paths, { dryRun: opts.dryRun, platform: e.platform });
+  const launcher = await ensureLauncher(paths, { dryRun: opts.dryRun, platform: e.platform, signal: opts.signal });
   const statuses = await listClients(paths, opts.env);
   const ids = statuses.filter((s) => target === "all" || s.detected).map((s) => s.id);
   const results: Record<string, ConnectClientResult> = {};
@@ -876,7 +956,9 @@ export async function connectClients(target: string, paths: Paths, opts: Connect
     try {
       results[id] = await connectClient(id, paths, { ...opts, launcher: false });
     } catch (err) {
-      if (err instanceof SetupCancelled) throw new SetupCancelled([...Object.values(results).flatMap(changedText), ...err.completed]);
+      if (err instanceof SetupCancelled) {
+        throw new SetupCancelled([...launcherChange(launcher), ...Object.values(results).flatMap(changedText), ...err.completed]);
+      }
       throw err;
     }
   }
@@ -929,7 +1011,7 @@ export async function repairClients(
   }
   const e = clientEnv(paths, opts.env);
   checkCancelled(opts.signal);
-  const launcher = await ensureLauncher(paths, { dryRun, platform: e.platform });
+  const launcher = await ensureLauncher(paths, { dryRun, platform: e.platform, signal: opts.signal });
   const before = (await listClients(paths, opts.env)).filter((s) => !only || s.id === only);
   const repaired: Record<string, ConnectClientResult> = {};
   const found: Record<string, string> = {};
@@ -949,7 +1031,9 @@ export async function repairClients(
     try {
       repaired[s.id] = await connectOne(s.id, paths, { dryRun, skills: false, env: opts.env, launcher: false, requireEntry: true, signal: opts.signal });
     } catch (err) {
-      if (err instanceof SetupCancelled) throw new SetupCancelled([...Object.values(repaired).flatMap(changedText), ...err.completed]);
+      if (err instanceof SetupCancelled) {
+        throw new SetupCancelled([...launcherChange(launcher), ...Object.values(repaired).flatMap(changedText), ...err.completed]);
+      }
       throw err;
     }
   }
@@ -1066,7 +1150,7 @@ export async function installClientSkills(
   }
   const count = results[0]?.skills.length ?? 0;
   const backups = results.flatMap((r) => r.backups);
-  const failText = failed.map((m) => ` ${m}`).join("");
+  const failText = [...failed, ...results.flatMap((r) => r.warnings ?? [])].map((m) => ` ${m}`).join("");
   return {
     ok: results.length > 0 && count > 0 && !failed.length,
     target, set, dryRun, results,
