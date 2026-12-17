@@ -2297,7 +2297,8 @@ def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
     before the next (40 ms before a breathy onset). With `max_pause`, a pause longer than that is
     shortened to `max_pause` instead. Edges only move inward: nothing outside the kept ranges comes
     back, and kept ranges that touch are treated as one piece. Ranges outside the window are
-    returned untouched.
+    returned untouched. Every new edge sits on a frame edge, and a trim whose edge would land in
+    sound (the cut tools' quiet check) is left out and listed in `review`.
     """
     full_db, hf_db, win, levels, duration = _analysis(src)
     fps = float(probe(src).get("fps") or 0.0)
@@ -2326,6 +2327,7 @@ def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
             runs.append([r])
     min_piece = MIN_PIECE_FRAMES / (fps if fps > 1 else 30.0)
     out: list[dict[str, Any]] = []
+    review: list[dict[str, Any]] = []
     cuts = 0
     for run_ in runs:
         s0, e0 = run_[0]["srcStart"], run_[-1]["srcEnd"]
@@ -2339,6 +2341,9 @@ def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
         pieces, _ = dialogue.merge_small_gaps(_merge(pieces), 0.04, [])
         pieces, _ = no_slivers(pieces, min_piece, [], words, None)
         pieces = _merge(pieces)
+        # Each new edge goes on a frame edge and must pass the cut tools' quiet check, or the pause stays.
+        pieces, skipped = guard_trims(pieces, s0, e0, full_db, win, fps, duration)
+        review.extend(skipped)
         cuts += len(pieces) - 1
         # split the new pieces back over the original ranges, so each keeps its id and labels
         cursor = s0
@@ -2361,7 +2366,8 @@ def tighten_range(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
     removed_sec = sum(r["srcEnd"] - r["srcStart"] for r in ranges if r["kept"]) - \
         sum(r["duration"] for r in ranges_out if r["kept"])
     return {"cutRanges": ranges_out, "pausesShortened": cuts, "removedSec": round(max(0.0, removed_sec), 3),
-            "window": {"startSec": start, "endSec": end}, "maxPauseSec": keep_air, "pauseFloorSec": floor_sec}
+            "window": {"startSec": start, "endSec": min(end, duration) if duration else end},
+            "maxPauseSec": keep_air, "pauseFloorSec": floor_sec, "skippedTrims": len(review), "review": review}
 
 
 QUIET_EDGE_CONTEXT_SEC = 1.0   # audio read on each side of an edge window, for the local speech level
@@ -2380,6 +2386,55 @@ def _window_levels(src: Path, t0: float, t1: float) -> list[float]:
     return sounddet.window_db(raw, sr)
 
 
+def _edge_window(e: dict[str, Any], dur: float) -> tuple[float, float, float]:
+    t_in = float(e["t"])
+    lo = max(0.0, float(e.get("lo", t_in)))
+    hi = float(e.get("hi", t_in))
+    if dur:
+        hi = min(hi, dur)
+    return t_in, min(lo, t_in, hi), max(hi, t_in, lo)
+
+
+def _place_quiet_edge(dbs: list[float], a: float, e: dict[str, Any], fps: float, dur: float) -> dict[str, Any]:
+    """quiet_edges for one edge, on levels `dbs` (5 ms windows) that start at `a` seconds and reach
+    QUIET_EDGE_CONTEXT_SEC past both ends of the edge window."""
+    win = sounddet.WINDOW_MS / 1000.0
+    t_in, lo, hi = _edge_window(e, dur)
+    center = float(e.get("center", t_in))
+
+    def level(t: float) -> float:
+        return sounddet.level_between(dbs, win, t - a - 0.010, t - a + 0.010, "max")
+
+    speech = sounddet.percentile(dbs, 85)
+    floor = sounddet.percentile(dbs, 5)
+    bar = max(floor + QUIET_EDGE_ABOVE_FLOOR_DB, speech - QUIET_EDGE_BELOW_SPEECH_DB)
+    how = e.get("round", "nearest")
+    if fps and fps > 1:
+        tol = fps * 0.0006
+        k = (math.ceil(t_in * fps - tol) if how == "up" else math.floor(t_in * fps + tol) if how == "down"
+             else round(t_in * fps))
+        start_t = k / fps
+        cands = [k2 / fps for k2 in range(math.ceil(lo * fps - tol), math.floor(hi * fps + tol) + 1)]
+    else:
+        start_t = t_in
+        n = max(1, int(round((hi - lo) / win)))
+        cands = [lo + i * (hi - lo) / n for i in range(n + 1)]
+    if e.get("mode") == "keep" and level(start_t) <= bar:
+        best = start_t
+    elif cands:
+        # Frames within a dB or two of the quietest are equally quiet: take the one nearest the
+        # middle of the gap, and between two equally near, the one the cut would round to.
+        lv = {t: level(t) for t in cands}
+        low = min(lv.values())
+        near = [t for t in cands if lv[t] <= low + QUIET_EDGE_TIE_DB]
+        best = min(near, key=lambda t: (round(abs(t - center), 6), -t if how == "up" else t))
+    else:
+        best = start_t
+    lvl = level(best)
+    return {"t": round(best, 6), "levelDbfs": round(lvl, 1), "barDbfs": round(bar, 1),
+            "speechDbfs": round(speech, 1), "quiet": lvl <= bar, "moved": abs(best - t_in) > 1e-6}
+
+
 def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict[str, Any]]:
     """Place each cut edge on the frame edge with the least sound in its window.
 
@@ -2389,51 +2444,74 @@ def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict
     `center` among equals. Quiet means at least 24 dB under the nearby speech: the cut clips nothing.
     """
     dur = float(probe(src).get("durationSec") or 0.0)
-    win = sounddet.WINDOW_MS / 1000.0
     out = []
     for e in edges:
-        t_in = float(e["t"])
-        lo = max(0.0, float(e.get("lo", t_in)))
-        hi = float(e.get("hi", t_in))
-        if dur:
-            hi = min(hi, dur)
-        lo, hi = min(lo, t_in, hi), max(hi, t_in, lo)
-        center = float(e.get("center", t_in))
+        _, lo, hi = _edge_window(e, dur)
         a = max(0.0, lo - QUIET_EDGE_CONTEXT_SEC)
-        dbs = _window_levels(src, a, hi + QUIET_EDGE_CONTEXT_SEC)
-
-        def level(t: float) -> float:
-            return sounddet.level_between(dbs, win, t - a - 0.010, t - a + 0.010, "max")
-
-        speech = sounddet.percentile(dbs, 85)
-        floor = sounddet.percentile(dbs, 5)
-        bar = max(floor + QUIET_EDGE_ABOVE_FLOOR_DB, speech - QUIET_EDGE_BELOW_SPEECH_DB)
-        how = e.get("round", "nearest")
-        if fps and fps > 1:
-            tol = fps * 0.0006
-            k = (math.ceil(t_in * fps - tol) if how == "up" else math.floor(t_in * fps + tol) if how == "down"
-                 else round(t_in * fps))
-            start_t = k / fps
-            cands = [k2 / fps for k2 in range(math.ceil(lo * fps - tol), math.floor(hi * fps + tol) + 1)]
-        else:
-            start_t = t_in
-            n = max(1, int(round((hi - lo) / win)))
-            cands = [lo + i * (hi - lo) / n for i in range(n + 1)]
-        if e.get("mode") == "keep" and level(start_t) <= bar:
-            best = start_t
-        elif cands:
-            # Frames within a dB or two of the quietest are equally quiet: take the one nearest the
-            # middle of the gap, and between two equally near, the one the cut would round to.
-            lv = {t: level(t) for t in cands}
-            low = min(lv.values())
-            near = [t for t in cands if lv[t] <= low + QUIET_EDGE_TIE_DB]
-            best = min(near, key=lambda t: (round(abs(t - center), 6), -t if how == "up" else t))
-        else:
-            best = start_t
-        lvl = level(best)
-        out.append({"t": round(best, 6), "levelDbfs": round(lvl, 1), "barDbfs": round(bar, 1),
-                    "speechDbfs": round(speech, 1), "quiet": lvl <= bar, "moved": abs(best - t_in) > 1e-6})
+        out.append(_place_quiet_edge(_window_levels(src, a, hi + QUIET_EDGE_CONTEXT_SEC), a, e, fps, dur))
     return out
+
+
+def _quiet_edge_on(full_db: list[float], win: float, e: dict[str, Any], fps: float, dur: float) -> dict[str, Any]:
+    """The cut tools' edge check on levels already read for the whole recording."""
+    _, lo, hi = _edge_window(e, dur)
+    i0 = max(0, int((lo - QUIET_EDGE_CONTEXT_SEC) / win))
+    i1 = min(len(full_db), int((hi + QUIET_EDGE_CONTEXT_SEC) / win) + 1)
+    return _place_quiet_edge(full_db[i0:i1], i0 * win, e, fps, dur)
+
+
+def guard_trims(pieces: list[list[float]], s0: float, e0: float, full_db: list[float], win: float, fps: float,
+                dur: float) -> tuple[list[list[float]], list[dict[str, Any]]]:
+    """Keep a trim between kept pieces only when each new edge sits on a quiet frame edge, measured
+    the way the cut tools measure their edges. A trim whose edge would land in sound is put back and
+    returned as a review item. `s0` and `e0` are the edges of the kept run, which already exist."""
+    if not pieces or not full_db:
+        return pieces, []
+    frame = 1.0 / fps if fps > 1 else win
+    skipped: list[dict[str, Any]] = []
+
+    def edge(t: float, lo: float, hi: float, how: str) -> dict[str, Any]:
+        return _quiet_edge_on(full_db, win, {"t": t, "lo": lo, "hi": hi, "round": how, "mode": "keep", "center": t},
+                              fps, dur)
+
+    def skip(g0: float, g1: float, loud: dict[str, Any]) -> None:
+        under = loud["speechDbfs"] - loud["levelDbfs"]
+        skipped.append({"atSec": round(g0, 3), "srcSec": round(g0, 3), "endSec": round(g1, 3), "kind": "trim_skipped",
+                        "severity": "check",
+                        "message": f"Left the pause from {g0:.2f} to {g1:.2f} s: a cut edge at {loud['t']:.3f} s would "
+                                   f"land in sound ({under:.0f} dB under the speech near it). Listen, and cut it by "
+                                   "hand with vibe_cut_span if it should go."})
+
+    out = [list(pieces[0])]
+    if out[0][0] > s0 + 1e-6:  # a pause at the start of the run: only its far edge is new
+        g1 = out[0][0]
+        e_in = edge(g1, (s0 + g1) / 2, g1, "down")
+        if not e_in["quiet"]:
+            skip(s0, g1, e_in)
+            out[0][0] = s0
+        else:
+            out[0][0] = max(s0, e_in["t"])
+    for nxt in pieces[1:]:
+        g0, g1 = out[-1][1], nxt[0]
+        mid = (g0 + g1) / 2
+        e_out, e_in = edge(g0, g0, mid, "up"), edge(g1, mid, g1, "down")
+        if not (e_out["quiet"] and e_in["quiet"]):
+            skip(g0, g1, e_out if not e_out["quiet"] else e_in)
+            out[-1][1] = nxt[1]
+        elif e_in["t"] - e_out["t"] < frame - 1e-6:
+            out[-1][1] = nxt[1]  # nothing left to cut once both edges sit on frames
+        else:
+            out[-1][1] = e_out["t"]
+            out.append([e_in["t"], nxt[1]])
+    if out[-1][1] < e0 - 1e-6:  # a pause at the end of the run
+        g0 = out[-1][1]
+        e_out = edge(g0, g0, (g0 + e0) / 2, "up")
+        if not e_out["quiet"]:
+            skip(g0, e0, e_out)
+            out[-1][1] = e0
+        else:
+            out[-1][1] = min(e0, e_out["t"])
+    return [p for p in out if p[1] - p[0] > 1e-6], skipped
 
 
 def main() -> None:

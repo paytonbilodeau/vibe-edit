@@ -83,7 +83,7 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_tighten_range",
     description:
-      "Tighten pauses here: cut every pause of 0.15 s or more inside kept speech between startSec and endSec (SOURCE seconds), leaving 10 ms after the last sound and 10 ms before the next (40 ms before a breathy onset). Pass maxPauseSec to shorten longer pauses to that length instead. Edges only move inward and word decays and onsets stay whole. Leaves the rest of the cut alone. Applies as pending cut edits (render or reset like hand edits); pass apply:false to preview only.",
+      "Tighten pauses here: cut every pause of 0.15 s or more inside kept speech between startSec and endSec (SOURCE seconds), leaving 10 ms after the last sound and 10 ms before the next (40 ms before a breathy onset). Pass maxPauseSec to shorten longer pauses to that length instead. Edges only move inward, sit on frame edges, and word decays and onsets stay whole: a pause whose cut edge would land in sound (the same quiet check the cut tools use) is left alone and listed in review as trim_skipped. Leaves the rest of the cut alone. Applies as pending cut edits (render or reset like hand edits); pass apply:false to preview only.",
     inputSchema: {
       projectId: id,
       startSec: z.number().min(0).optional().describe("Source start; default 0"),

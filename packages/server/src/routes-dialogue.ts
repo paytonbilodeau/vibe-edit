@@ -109,14 +109,18 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     if (b.startSec !== undefined) args.push("--start", String(b.startSec));
     args.push("--end", String(b.endSec ?? p.sourceDurationSec));
     if (b.maxPauseSec !== undefined) args.push("--max-pause", String(b.maxPauseSec));
-    const res = await runEngine<{ cutRanges: CutRange[]; pausesShortened: number; removedSec: number }>(ctx.paths, "cut_engine", args);
+    const res = await runEngine<{ cutRanges: CutRange[]; pausesShortened: number; removedSec: number; skippedTrims?: number; review?: unknown[] }>(
+      ctx.paths, "cut_engine", args);
     const apply = b.apply ?? true;
     // The preview keeps the proposed ranges for the Studio and adds the same short diff an applied edit has.
     if (!apply || !res.pausesShortened) return c.json({ ...res, applied: false, ...cutChange(p.cutRanges, res.cutRanges, p.sourceFps) });
     const project = await savePending(deps, id, res.cutRanges,
       `Tightened ${res.pausesShortened} pause(s) between ${b.startSec ?? 0}s and ${b.endSec ?? "end"}s (-${res.removedSec}s)`);
     const change = cutChange(p.cutRanges, project.cutRanges, project.sourceFps);
-    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, applied: true, ...change, ...changeReview(project, change.changed), project });
+    const reviewed = changeReview(project, change.changed);
+    // Pauses left because a cut edge there would land in sound come first: a person should listen.
+    return c.json({ pausesShortened: res.pausesShortened, removedSec: res.removedSec, skippedTrims: res.skippedTrims ?? 0, applied: true,
+      ...change, ...reviewed, review: [...(res.review ?? []), ...reviewed.review], project });
   });
 
   app.post("/api/projects/:id/story/fit", async (c) => {
