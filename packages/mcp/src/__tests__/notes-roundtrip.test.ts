@@ -142,6 +142,91 @@ test("a trim inside a pause moves each note boundary and the marked frame indepe
     [[3.5, 3.8, 3.5, 105], [2.8, 3.8, 3.5, 105], [3.1, 3.8, 3.5, 105]]);
 });
 
+async function fasterMix(withMap = false) {
+  const id = await project();
+  await ctx.store.update(id, p => {
+    p.versions[0].durationSec = 10;
+    p.words = ["again", "again", "lantern"].map((word, i) => ({ word, start: 4 * i, end: 4 * i + 0.5 }));
+    const render = p.mixes![0].lastRender!;
+    render.versionId = "v1";
+    render.edits = 1;
+    if (withMap) Object.assign(render, { timeline: { pieces: [
+      { srcStart: 0, srcEnd: 10, outStart: 0, outEnd: 5, speed: 2 },
+    ] } });
+  });
+  return id;
+}
+
+async function trimOpening(id: string) {
+  await ctx.store.update(id, p => {
+    p.versions.push({ ...p.versions[0], id: "v2", sha256: "shorter", durationSec: 9,
+      cutMap: { removedSpans: [{ atOriginalSec: 0, removedSec: 1, outputSec: 0 }] } });
+    p.activeVersionId = "v2";
+  });
+}
+
+const fasterNotes = { format: "vibe-note", version: 1, media: { ...media, durationSec: 5 }, notes: [
+  { id: "light", text: "Hold here", atSec: 4, markedAtSec: 4, frame: 120, quote: "lantern" },
+  { id: "gap", text: "Shorten", atSec: 2.5 },
+  { id: "repeat", text: "Check", atSec: 2, quote: "again" },
+] };
+
+test("import from a faster mix follows a unique quote and flags marks with no reliable match", async () => {
+  const projectId = await fasterMix();
+  await trimOpening(projectId);
+  const report = await add.handler(api, { projectId, document: fasterNotes }) as {
+    byQuote: number; warnings: string[]; otherCut: { id: string; sourceCut: string }[];
+  };
+  const stored = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual(stored.map(n => [n.timestampSec, n.markedAtSec, n.frame]), [[7, 7, 210]]);
+  assert.equal(report.byQuote, 1);
+  assert.deepEqual(report.otherCut.map(n => [n.id, n.sourceCut]), [["gap", media.name], ["repeat", media.name]]);
+  assert.match(report.warnings.join(" "), /gap.*repeat/);
+});
+
+test("export after a recut leaves unmatched marks on the faster video", async () => {
+  const projectId = await fasterMix();
+  await add.handler(api, { projectId, document: fasterNotes });
+  await trimOpening(projectId);
+  const out = await dump.handler(api, { projectId }) as {
+    media: typeof media; compare: typeof media; notes: (typeof sample & { sourceCut?: string; unmapped?: boolean })[];
+  };
+  assert.deepEqual(out.notes.map(n => [n.id, n.sourceCut ?? out.media.name, n.atSec, n.frame]),
+    [["repeat", media.name, 2, 60], ["gap", media.name, 2.5, 75], ["light", "Talk-v2.mp4", 7, 210]]);
+  assert.equal(out.compare.name, media.name);
+  assert.deepEqual(out.notes.filter(n => n.unmapped).map(n => n.id), ["repeat", "gap"]);
+});
+
+test("a mix without a duration still keeps separate marks off the new cut when timing is unknown", async () => {
+  const projectId = await fasterMix();
+  await trimOpening(projectId);
+  const document = { ...fasterNotes, media, notes: [{ ...fasterNotes.notes[0], markedAtSec: 4.2, endSec: 4.5 }] };
+  const report = await add.handler(api, { projectId, document }) as { added: number; otherCut: typeof sample[] };
+  assert.equal(report.added, 0);
+  assert.deepEqual([report.otherCut[0].markedAtSec, report.otherCut[0].endSec], [4.2, 4.5]);
+});
+
+test("notes already on the cut keep their times alongside a current faster mix", async () => {
+  const projectId = await fasterMix();
+  await add.handler(api, { projectId, document: { ...fasterNotes, notes: [fasterNotes.notes[0]] } });
+  await add.handler(api, { projectId, document: { ...fasterNotes, media: { name: "Talk-v1.mp4", durationSec: 10 },
+    notes: [{ id: "cut", text: "Wait", atSec: 8 }] } });
+  const out = await dump.handler(api, { projectId }) as {
+    media: typeof media; compare: typeof media; notes: (typeof sample & { sourceCut?: string })[];
+  };
+  assert.deepEqual([out.media.name, out.compare.name], ["Talk-v1.mp4", media.name]);
+  assert.deepEqual(out.notes.map(n => [n.sourceCut ?? out.media.name, n.atSec]), [[media.name, 4], ["Talk-v1.mp4", 8]]);
+});
+
+test("a rendered speed map moves a range and its marked frame independently without a quote", async () => {
+  const projectId = await fasterMix(true);
+  await trimOpening(projectId);
+  await add.handler(api, { projectId, document: { ...fasterNotes,
+    notes: [{ text: "Check", atSec: 3.5, markedAtSec: 4, endSec: 4.5 }] } });
+  const [n] = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual([n.timestampSec, n.markedAtSec, n.endTimestampSec, n.frame], [6, 7, 8, 210]);
+});
+
 test("a later cut preserves an exact frame and a supplied frame on a rounded timestamp", async () => {
   const projectId = await project();
   await ctx.store.update(projectId, p => {

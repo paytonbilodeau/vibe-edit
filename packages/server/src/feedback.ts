@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
-  importSummary, keptRangeForWord, parseNotesFile, placeNote, quoteSpans, type FeedbackNote, type Mix, type NoteMedia, type ProjectState, type VersionRecord,
+  importSummary, keptRangeForWord, parseNotesFile, placeNote, quoteSpans, type FeedbackNote, type Mix, type NoteMedia,
+  type ParsedNote, type ProjectState, type VersionRecord,
 } from "@vibe-edit/shared";
 import { probeMedia, safeJoinReal } from "./media.js";
 import type { ProjectStore } from "./store.js";
@@ -29,7 +30,7 @@ function timeline(p: ProjectState, v: VersionRecord) {
   const words = p.words.filter(w => keptRangeForWord(kept, w));
   const toOutput = (s: number) => s - cuts.reduce((sum, c) => sum + Math.max(0, Math.min(c.removedSec, s - c.atOriginalSec)), 0);
   const toSource = (s: number) => s + cuts.reduce((sum, c) => sum + (s >= c.outputSec ? c.removedSec : 0), 0);
-  return { words, toOutput, toSource, durationSec: v.durationSec };
+  return { words, toOutput, toSource, durationSec: v.durationSec, cutDurationSec: toOutput(p.sourceDurationSec) };
 }
 
 function reviewedMix(p: ProjectState, name?: string) {
@@ -52,6 +53,43 @@ const seconds = (s: number) => Math.round(s * 1e6) / 1e6;
 function mappedFrame(frame: number | undefined, before: number, after: number, oldFps?: number, fps?: number) {
   if (frame !== undefined && oldFps === fps && Math.abs(after - before) < 1e-9) return frame;
   return fps ? Math.floor(after * fps + 1e-7) : undefined;
+}
+
+type Clock = ReturnType<typeof timeline>;
+type Piece = { srcStart: number; srcEnd: number; outStart: number; outEnd: number; speed: number };
+type Render = NonNullable<Mix["lastRender"]> & { timeline?: { pieces: Piece[] } };
+
+function changesTiming(mix: Mix, render: Render) {
+  if (!render.edits) return false;
+  const edits = mix.plan.edits.filter(e => render.editsAt ? Object.hasOwn(render.editsAt, e.id)
+    : e.status === "kept" || (e.status === "proposed" && render.includeProposed));
+  return edits.length < render.edits || edits.some(e => ["speed", "move", "transition"].includes(e.kind));
+}
+
+/** A mix shares the version ID even when its picture plays at a different speed. */
+function noteSource(old: Clock, current: Clock, match: { mix: Mix; render: Render } | undefined, duration: number | undefined,
+                    { atSec, endSec, markedAtSec, quote }: Pick<ParsedNote, "atSec" | "endSec" | "markedAtSec" | "quote">) {
+  const pieces = match?.render.timeline?.pieces;
+  if (pieces?.length) {
+    const source = (s: number) => {
+      const hits = pieces.filter(p => s === endSec ? p.outStart < s && s <= p.outEnd : p.outStart <= s && s < p.outEnd);
+      if (hits.length !== 1) return;
+      const p = hits[0];
+      return Math.min(p.srcEnd, p.srcStart + (s - p.outStart) * p.speed);
+    };
+    if ([atSec, endSec, markedAtSec].every(s => s === undefined || Number.isFinite(source(s))))
+      return { toSource: (s: number) => source(s)!, byQuote: false };
+  } else if ((duration === undefined || Math.abs(duration - old.durationSec) <= 0.05
+    || (!match && Math.abs(duration - old.cutDurationSec) <= 0.05))
+    && (!match || !changesTiming(match.mix, match.render))) {
+    return { toSource: old.toSource, byQuote: false };
+  }
+  // A quote can locate one point, but cannot tell us how a range was stretched.
+  if (!quote || endSec !== undefined || (markedAtSec !== undefined && markedAtSec !== atSec)) return;
+  const before = quoteSpans(old.words, quote);
+  const after = quoteSpans(current.words, quote);
+  if (before.length === 1 && after.length === 1 && before[0].start === after[0].start)
+    return { toSource: () => after[0].start, byQuote: true };
 }
 
 export async function importFeedback(store: ProjectStore, id: string, doc: unknown) {
@@ -87,10 +125,16 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
         otherCut.push({ ...n, sourceCut: n.sourceCut ?? parsed.mediaName });
         continue;
       }
+      const source = previous && noteSource(previous, clock, match, duration, n);
+      if (previous && !source) {
+        otherCut.push({ ...n, sourceCut: name });
+        warnings.push(`Could not place ${n.id} from ${name}. Check the mark on that video.`);
+        continue;
+      }
       // A mix can end later than its master, and the notes need not include a duration.
       const at = sameMix ? { atSec: n.atSec, endSec: n.endSec, markedAtSec: n.markedAtSec, how: "time" } : placeNote(n, {
-        ...clock, previous, isKept: () => true, sameTimeline: !hasIdentity && n.atSec < v.durationSec,
-        keepWithinQuote: true,
+        ...clock, previous: previous && { ...previous, ...source }, isKept: () => true,
+        sameTimeline: !hasIdentity && n.atSec < v.durationSec, keepWithinQuote: true,
       });
       const markedAtSec = at.markedAtSec ?? (n.markedAtSec === undefined ? undefined :
         Math.max(0, Math.min(v.durationSec, n.markedAtSec + (at.atSec - n.atSec))));
@@ -122,7 +166,7 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
       ids.add(note.id);
       p.notes.push(note);
       counts.added++;
-      if (at.how === "quote") counts.byQuote++;
+      if (source?.byQuote || at.how === "quote") counts.byQuote++;
       if (at.how === "out_of_range") counts.outOfRange++;
     }
   });
@@ -135,7 +179,10 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
   const v = active(p);
   const notes = p.notes;
   const clock = timeline(p, v);
-  const origin = notes.find(n => n.reviewedMixId) ?? notes.find(n => n.reviewedMedia?.width && n.reviewedMedia.height);
+  const onMix = (n: FeedbackNote) => n.reviewedMixId && !n.reviewedVersionId && n.versionId === v.id;
+  // Use the active cut for any notes already mapped there, even when a current mix was also reviewed.
+  const mixed = notes.some(onMix) && notes.some(n => !onMix(n));
+  const origin = mixed ? undefined : notes.find(n => n.reviewedMixId) ?? notes.find(n => n.reviewedMedia?.width && n.reviewedMedia.height);
   const mix = p.mixes?.find(m => m.id === origin?.reviewedMixId);
   let target: NoteMedia = media(p, v);
   const reviewed = origin?.reviewedMedia;
@@ -146,7 +193,7 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
   const canRemap = originVersion && originVersion.sha256 !== v.sha256;
   // A later render of the same mix can have a different speed. Switch files only when moving the marks.
   const render = match?.render ?? (canRemap ? mix?.lastFinal ?? mix?.lastRender : undefined);
-  if (mix && render && !render.partial && onCut(render, v)) {
+  if (mix && render && !render.partial && onCut(render, v) && !(canRemap && changesTiming(mix, render))) {
     const name = match && reviewed?.name ? path.basename(reviewed.name) : path.basename(render.path);
     // A review or phone copy can have a different frame size from its full final.
     const copy = name !== path.basename(render.path) && await safeJoinReal(store.dir(p.id), `exports/${encodeURIComponent(name)}`);
@@ -155,7 +202,7 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
     if (info?.hasVideo) {
       const { durationSec, width, height, fps } = info;
       target = { kind: "video", name: path.basename(file), label: mix.name, durationSec, width, height, fps };
-    } else if (match && reviewed && (sameCut || origin?.versionId !== v.id)) {
+    } else if (match && reviewed && (sameCut || origin?.versionId !== v.id || render.versionId === v.id)) {
       // Missing video: only use measurements from the named file, never from a different aspect.
       target = { ...reviewed, name };
     }
@@ -178,14 +225,18 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
     let atSec = n.timestampSec, endSec = n.endTimestampSec, markedAtSec = n.markedAtSec, frame = n.frame;
     let quoteStatus: "removed" | "not_found" | undefined;
     let separate: NoteMedia | undefined;
-    if (previous && previous.sha256 !== v.sha256) {
-      const old = timeline(p, previous);
+    const old = previous && previous.sha256 !== v.sha256 ? timeline(p, previous) : undefined;
+    const source = old && n.reviewedMixId && !n.reviewedVersionId
+      ? noteSource(old, clock, reviewedMix(p, n.reviewedMedia?.name), n.reviewedMedia?.durationSec,
+        { atSec, endSec, markedAtSec, quote: n.spokenQuote }) : old;
+    if (previous && old && source) {
       const duration = target.durationSec ?? v.durationSec;
-      const map = (s: number) => Math.max(0, Math.min(duration, clock.toOutput(old.toSource(s))));
+      const map = (s: number) => Math.max(0, Math.min(duration, clock.toOutput(source.toSource(s))));
       let start = map(atSec);
       if (n.spokenQuote) {
+        const originalTime = old.toOutput(source.toSource(atSec));
         const nearest = (a: { start: number }, b: { start: number }) =>
-          Math.abs(old.toOutput(a.start) - atSec) - Math.abs(old.toOutput(b.start) - atSec);
+          Math.abs(old.toOutput(a.start) - originalTime) - Math.abs(old.toOutput(b.start) - originalTime);
         const original = quoteSpans(old.words, n.spokenQuote).sort(nearest)[0];
         const hits = quoteSpans(clock.words, n.spokenQuote).sort(nearest);
         // Never move a mark on a removed take to another occurrence of the same words.
@@ -204,7 +255,7 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
         if (endSec <= atSec) endSec = undefined;
       }
       if (markedAtSec !== undefined) markedAtSec = seconds(move(markedAtSec));
-    } else if (n.reviewedMixId && !n.reviewedVersionId && n.reviewedMedia?.name && n.reviewedMedia.name !== reviewed?.name) {
+    } else if (n.reviewedMixId && !n.reviewedVersionId && n.reviewedMedia?.name && (old || n.reviewedMedia.name !== reviewed?.name)) {
       separate = n.reviewedMedia;
     }
     const row = {
@@ -216,7 +267,7 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
     // A notes file has room for two clocks. Keep any further files off both timelines.
     if (separate?.name) {
       compare ??= separate;
-      const other = { ...row, sourceCut: separate.name };
+      const other = { ...row, sourceCut: separate.name, ...(old ? { unmapped: true } : {}) };
       if (separate.name === compare.name) rows.push(other);
       else unmapped.push(other);
     } else rows.push(row);
