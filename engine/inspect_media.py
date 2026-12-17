@@ -305,7 +305,7 @@ def face_detector() -> tuple[Any, str | None]:
     """The OpenCV face classifier, or None and the reason face detection is unavailable (checked once)."""
     if "clf" in _FACE_MODEL:
         return _FACE_MODEL["clf"], _FACE_MODEL["why"]
-    clf, why = None, None
+    clf, why, version = None, None, ""
     try:
         import cv2  # type: ignore
     except ImportError:
@@ -323,8 +323,14 @@ def face_detector() -> tuple[Any, str | None]:
             clf = model
         except Exception as exc:
             why = f"OpenCV {version} is installed but face detection is unavailable ({exc})"
-    _FACE_MODEL.update(clf=clf, why=why)
+    _FACE_MODEL.update(clf=clf, why=why, version=version)
     return clf, why
+
+
+def face_detector_tag() -> str | None:
+    """Names the working face detector, so answers stored by another one (or by none) are not reused."""
+    clf, _ = face_detector()
+    return None if clf is None else f"opencv-{_FACE_MODEL.get('version') or 'unknown'}-haar-frontalface"
 
 
 def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
@@ -336,6 +342,7 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     faces: list[dict[str, float]] = []
     method = "fallback"
     note = None
+    error = None
     clf, why = face_detector()
     with tempfile.TemporaryDirectory(prefix="vibe-face-") as tmpd:
         frame_path = Path(tmpd) / "frame.jpg"
@@ -369,7 +376,8 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
         except Exception as exc:
             # Keep the center fallback, but say why detection did not run.
             method, faces = "fallback", []
-            why = f"Face detection failed on this frame ({type(exc).__name__}: {exc})"
+            error = f"{type(exc).__name__}: {exc}"
+            why = f"Face detection failed on this frame ({error})"
 
     primary = faces[0] if faces else {"x": 0.35, "y": 0.16, "w": 0.30, "h": 0.38, "centerX": 0.5, "eyeLineY": 0.32}
     res: dict[str, Any] = {
@@ -387,6 +395,8 @@ def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
         note = f"{note} {found}" if note else found
     if method == "fallback" and why:
         res["detectorProblem"] = why
+        if error:
+            res["detectorError"] = error
         fallback = f"{why}, so the anchor is a fixed center. Fix: {FACE_FIX}."
         note = f"{note} {fallback}" if note else fallback
     if note:

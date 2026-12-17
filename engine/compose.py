@@ -655,7 +655,17 @@ def _between(ctx: Ctx, f0: int, f1: int) -> str:
 # --------------------------------------------------------------------------- faces and reframing
 
 def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
-    key = hashlib.sha1(f"{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
+    """The face anchor at media time ``at``, or None for a fixed center.
+
+    Answers are stored per detector, so a repaired or upgraded OpenCV looks again. Only a detector that ran
+    is stored: no detector, a detection error or an unreadable frame is asked again on the next render.
+    """
+    tag = inspect_media.face_detector_tag()
+    if tag is None:
+        return None
+    seen = ctx.__dict__.setdefault("_face_looks", {"samples": 0, "failed": 0, "error": None})
+    seen["samples"] += 1
+    key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
     store = ctx.cache / "faces.json"
     try:
         known = json.loads(store.read_text()) if store.is_file() else {}
@@ -664,16 +674,30 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
     if key not in known:
         try:
             det = inspect_media.detect_faces(ctx.media, max(0.0, at))
-            known[key] = [det["recommendedAnchor"]["x"], det["recommendedAnchor"]["eyeLineY"]] \
-                if det.get("facesDetected") else None
         except EngineError:
-            known[key] = None
+            return None
+        if det.get("method") != "opencv_haar":
+            seen["failed"] += 1
+            seen["error"] = seen["error"] or det.get("detectorError") or det.get("detectorProblem")
+            return None
+        known[key] = [det["recommendedAnchor"]["x"], det["recommendedAnchor"]["eyeLineY"]] \
+            if det.get("facesDetected") else None
         try:
             store.write_text(json.dumps(known))
         except OSError:
             pass
     value = known.get(key)
     return (float(value[0]), float(value[1])) if value else None
+
+
+def face_problem_note(ctx: Any) -> str | None:
+    """A render note when the face model loaded but failed on sampled frames, with the error it gave."""
+    seen = ctx.__dict__.get("_face_looks") or {}
+    if not seen.get("failed"):
+        return None
+    return (f"Face detection failed on {seen['failed']} of {seen['samples']} sampled frames "
+            f"({seen.get('error') or 'unknown error'}), so face framing used a fixed center there. "
+            "Fix it with: vibe-edit setup opencv --confirm")
 
 
 def _crop_geometry(ctx: Ctx) -> tuple[int, int] | None:
@@ -2305,6 +2329,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
     if not quiet:
         progress(100, "Plan render ready")
     used_ids = {e.get("id") for e in used} | {r["id"] for r in plan.resolved if r["kind"] in STRUCTURAL}
+    face_note = face_problem_note(ctx)
+    if face_note and all(n.get("note") != face_note for n in plan.notes):
+        plan.notes.append({"id": None, "note": face_note})
     return {
         "outputPath": str(out), "wavPath": str(wav) if wav else None,
         "width": W, "height": H, "fps": round(fps, 6), "fpsRational": rate,
