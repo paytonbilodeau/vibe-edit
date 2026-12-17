@@ -30,6 +30,7 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
     const duration = compared ? parsed.compare?.durationSec : parsed.durationSec;
     const differentName = !!name && !names.has(name);
     const differentLength = duration !== undefined && Math.abs(duration - v.durationSec) > 0.05;
+    const hasIdentity = !!name || duration !== undefined;
     if (differentName) warnings.push(`These notes name ${name}. The open cut is ${media(p, v).name}.`);
     if (differentLength)
       warnings.push(`The notes cover ${duration}s. This cut lasts ${v.durationSec}s.`);
@@ -41,7 +42,8 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
         continue;
       }
       const at = placeNote(n, {
-        durationSec: v.durationSec, words: p.words, sameTimeline: !differentName && !differentLength,
+        durationSec: v.durationSec, words: p.words,
+        sameTimeline: hasIdentity ? !differentName && !differentLength : n.atSec < v.durationSec,
         isKept: s => !cuts.some(c => s >= c.atOriginalSec && s < c.atOriginalSec + c.removedSec),
         toOutput: s => s - cuts.reduce((total, c) => total + Math.max(0, Math.min(c.removedSec, s - c.atOriginalSec)), 0),
       });

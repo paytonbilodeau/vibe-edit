@@ -242,6 +242,28 @@ test("a comparison note returns on the exported primary timeline", async () => {
   assert.equal(reimported.project.notes.at(-1)?.markedAtSec, 0.57);
 });
 
+test("legacy notes without media details keep valid times and use quotes past the cut", async () => {
+  const id = await project();
+  await store.update(id, p => {
+    p.words = [{ word: "hello", start: 0.2, end: 0.3 }, { word: "world", start: 0.3, end: 0.4 }];
+  });
+  const imported = await importFeedback(store, id, {
+    schemaVersion: "1.2.0",
+    notes: [
+      { text: "Stay", timestampSec: 0.55, markedAtSec: 0.57, spokenQuote: "Hello world" },
+      { text: "Follow", timestampSec: 4.8, markedAtSec: 4.82, endTimestampSec: 5, spokenQuote: "Hello world" },
+      { text: "Clamp", timestampSec: 4.8, spokenQuote: "Different words" },
+    ],
+  });
+  const [stay, follow, clamp] = imported.project.notes;
+  assert.deepEqual([stay.timestampSec, stay.markedAtSec, stay.frame], [0.55, 0.57, 17]);
+  assert.equal(follow.timestampSec, 0.2);
+  assert.ok(Math.abs(follow.markedAtSec! - 0.22) < 1e-9);
+  assert.ok(Math.abs(follow.endTimestampSec! - 0.4) < 1e-9);
+  assert.equal(clamp.timestampSec, 0.95);
+  assert.deepEqual([imported.byQuote, imported.outOfRange], [1, 1]);
+});
+
 test("matching media keeps the marked frame and a recut follows the quote", async () => {
   const id = await project();
   await store.addVersion(id, { filePath: a, stage: "locked_master", title: "Master" });
