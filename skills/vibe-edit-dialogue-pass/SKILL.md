@@ -32,7 +32,7 @@ Use this for the cut itself: pauses, breaths, false starts, retakes, fillers and
 
 ## Where cuts inside speech need care
 
-When there is no quiet frame, try keeping or dropping the next whole word. Listen across the join. If it sounds clean, dismiss only that join with its source time and the reason. Confirm the dismissal with `vibe_review_cut`. Check the join again if you change the cut there.
+When there is no quiet frame, try keeping or dropping the next whole word. Listen across the join. If it sounds clean, dismiss only that join: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, using the item's `atSec` from `vibe_review_cut` and what you heard as the reason. Confirm the dismissal with `vibe_review_cut`. Check the join again if you change the cut there.
 
 ## Before you call it done
 

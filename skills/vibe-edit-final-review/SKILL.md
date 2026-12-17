@@ -29,8 +29,9 @@ A check can flag something that is correct: a name the transcript check calls a 
 
 1. Confirm it is a false alarm: look at the frame, listen to the moment, or read the source words. A tool reading is not enough on its own.
 2. For a transcript item from `vibe_check_transcript`, dismiss it: `vibe_call` with `vibe_fix_transcript { projectId, replacements }`, one entry per item with `op: "dismiss"`, the `index` and `kind` copied from the check, and a `reason` that says what you verified (for example "Product name, said as one word"). A dismissed item stops counting against QA. Run `vibe_check_transcript` again to confirm it is gone.
-3. For a check with no dismiss option, report the line as checked with the flag and the time, and say what you saw or heard and why it is correct. Tell the user, so they can listen to the same moment.
-4. Dismiss one verified item at a time. Never dismiss a whole check because most of it was wrong.
+3. For a `vibe_review_cut` join or a `vibe_check_repeats` repeat that is correct after listening, dismiss it: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, where `atSec` is the join item's source time from `vibe_review_cut`, or `kind: "repeat"` with `atSec` set to the repeat's `secondSrcStart`. The `reason` says what you heard. Run the check again to see it under `dismissed`. `undo: true` reverses it.
+4. For a check with no dismiss option, report the line as checked with the flag and the time, and say what you saw or heard and why it is correct. Tell the user, so they can listen to the same moment.
+5. Dismiss one verified item at a time. Never dismiss a whole check because most of it was wrong.
 
 ## The twelve lines
 
@@ -39,7 +40,7 @@ A check can flag something that is correct: a name the transcript check calls a 
 - `vibe_call` with `vibe_audit_joins { projectId }` for the level at each edge.
 - Read `joinMetrics` in `vibe_get_project { projectId, include: ["cutRanges"] }`. On camera, aim for a median near 0.05 s. Listen to joins over 0.10 s. Keep full words even if a join needs more room.
 - After a re-cut, read the join numbers again from the new version. Numbers from an earlier version do not describe this cut. If `joinMetrics` is missing, run `vibe_call` with `vibe_audit_joins { projectId }` on the active cut and use its numbers, or report the line as not checked.
-- Move a rough edge with `vibe_cut_span` and `snap: "words"`. If there is no quiet frame, try keeping or dropping the next whole word. If the join sounds clean after listening, dismiss that join by source time with a reason. Run `vibe_review_cut` again to confirm the dismissal. Recheck it after any cut at that join.
+- Move a rough edge with `vibe_cut_span` and `snap: "words"`. If there is no quiet frame, try keeping or dropping the next whole word. If the join sounds clean after listening, dismiss that join as described above (`vibe_dismiss_review_item` with `kind: "join"`, its `atSec` and a reason). Run `vibe_review_cut` again to confirm the dismissal. A new cut at that join ends the dismissal, so check it again after any cut there.
 - Person: listen across the joins with the least air (`vibe_call` with `vibe_extract_audio_clip { projectId, startSec, endSec }`).
 
 ### 2. Takes
@@ -67,7 +68,7 @@ A check can flag something that is correct: a name the transcript check calls a 
 - The close tells the viewer what to do next, or ends clean. It does not end on an ask to follow or comment unless the user wants that.
 
 ### 6. Captions
-- Before captions: `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, split words, missing periods and possible ghost words. Fix real ones with `vibe_fix_transcript`; dismiss a verified false alarm as described above.
+- Before captions: `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, split words, missing periods and possible ghost words. It covers every word the captions show: `silent_word` is a kept word with no voice under it, and `cut_edge_word` is a word a cut edge splits while the voice runs across it. Fix real ones with `vibe_fix_transcript`; dismiss a verified false alarm as described above.
 - Timing: the final `vibe_render_plan` checks caption words against the voice. It passes when the median offset is within 0.05 s and at most 5% of words are more than 0.10 s off. A failed check fails QA and names the fix.
 - 9:16: one line of 1 to 4 words at a time, no word alone on a line, captions on for the whole short.
 - Words match what was said. No caption sits over the face, the mouth, the throat, the mic, hands or a logo (frames from `vibe_extract_frame { projectId, mixId, atSec }`).
