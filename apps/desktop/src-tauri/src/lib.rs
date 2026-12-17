@@ -7,7 +7,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
 struct ServerProcess(Mutex<Option<OwnedServer>>);
@@ -19,7 +19,32 @@ struct LocalServer(u16);
 struct OwnedServer {
     child: Child,
     /// Worker groups the server still has running, written by the server (VIBE_EDIT_WORKERS_FILE).
-    workers: PathBuf,
+    workers: WorkerList,
+}
+
+/// The worker list of one server this app launched. Two windows of the app can run servers for
+/// different libraries side by side, so each launch has its own file and token, and the server
+/// writes both its pid and the token into the file.
+struct WorkerList {
+    file: PathBuf,
+    token: String,
+}
+
+impl WorkerList {
+    fn new(data_dir: &Path) -> Self {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+        let token = format!("{}-{nanos}", std::process::id());
+        Self { file: data_dir.join(format!("server-workers-{token}.json")), token }
+    }
+
+    /// The groups listed by `owner` for this launch. None for a list written by any other server or launch.
+    fn groups_of(&self, owner: u32) -> Option<Vec<u64>> {
+        let info: serde_json::Value = serde_json::from_slice(&std::fs::read(&self.file).ok()?).ok()?;
+        if info.get("pid")?.as_u64()? != u64::from(owner) || info.get("token")?.as_str()? != self.token {
+            return None;
+        }
+        Some(info.get("groups")?.as_array()?.iter().filter_map(|g| g.as_u64()).collect())
+    }
 }
 
 /// How long the server gets to cancel jobs and stop their workers before the app ends it.
@@ -194,8 +219,8 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
     let interpreter = data_dir.join("python-env")
         .join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python3" });
     let _ = std::fs::create_dir_all(&data_dir);
-    let workers = data_dir.join("server-workers.json");
-    let _ = std::fs::remove_file(&workers);
+    // Never clear another launch's list: it may belong to a server that is still running.
+    let workers = WorkerList::new(&data_dir);
     if std::env::var_os("VIBE_EDIT_PYTHON").is_none() && interpreter.is_file() {
         server.env("VIBE_EDIT_PYTHON", interpreter);
     }
@@ -210,7 +235,8 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
         .env("VIBE_EDIT_HOME", home)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("VIBE_EDIT_EXIT_ON_STDIN_CLOSE", "1")
-        .env("VIBE_EDIT_WORKERS_FILE", &workers)
+        .env("VIBE_EDIT_WORKERS_FILE", &workers.file)
+        .env("VIBE_EDIT_WORKERS_TOKEN", &workers.token)
         .env_remove("VIBE_EDIT_REPO")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -232,36 +258,73 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
     None
 }
 
-/// End the worker groups a server listed, for a server that did not shut down by itself.
-fn stop_worker_groups(file: &Path) {
-    let groups = std::fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|info| info.get("groups")?.as_array().cloned())
-        .unwrap_or_default();
-    // Never 0 or 1: as process groups those mean this app's own group and every process.
-    for id in groups.iter().filter_map(|g| g.as_u64()).filter(|id| *id > 1 && *id <= i32::MAX as u64) {
-        #[cfg(unix)]
-        let mut kill = {
-            let mut kill = Command::new("/bin/kill");
-            kill.args(["-KILL", "--", &format!("-{id}")]);
-            kill
-        };
-        #[cfg(windows)]
-        let mut kill = {
-            use std::os::windows::process::CommandExt;
-            let mut kill = Command::new("taskkill");
-            kill.args(["/T", "/F", "/PID", &id.to_string()]).creation_flags(0x0800_0000);
-            kill
-        };
-        let _ = kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+/// Windows: `taskkill /T` ends a process and every process it started. Exit 0 means stopped and 128
+/// means nothing was left to stop. A polite request that fails is repeated with /F. Returns a plain
+/// warning when the forced request fails too. `run` gives taskkill's exit code, None if it could not start.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn taskkill_tree(id: u64, force: bool, mut run: impl FnMut(&[String]) -> Option<i32>) -> Result<(), String> {
+    let args = |force: bool| {
+        let mut args = vec!["/PID".to_string(), id.to_string(), "/T".to_string()];
+        if force {
+            args.push("/F".to_string());
+        }
+        args
+    };
+    let done = |code: Option<i32>| matches!(code, Some(0 | 128));
+    let mut code = run(&args(force));
+    if !done(code) && !force {
+        code = run(&args(true));
     }
-    let _ = std::fs::remove_file(file);
+    if done(code) {
+        return Ok(());
+    }
+    let outcome = code.map_or("did not start".to_string(), |c| format!("exited {c}"));
+    Err(format!("Could not stop process {id} and the processes it started (taskkill {outcome}). If they keep running, end them in Task Manager."))
+}
+
+/// End the worker groups a server listed, for a server that did not shut down by itself. Only the
+/// list this launch's own server wrote is used and removed; another instance's list is left alone.
+fn stop_worker_groups(list: &WorkerList, owner: u32) {
+    let Some(groups) = list.groups_of(owner) else {
+        return;
+    };
+    // Never 0 or 1: as process groups those mean this app's own group and every process.
+    for id in groups.into_iter().filter(|id| *id > 1 && *id <= i32::MAX as u64) {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{id}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let result = taskkill_tree(id, true, |args| {
+                Command::new("taskkill")
+                    .args(args)
+                    .creation_flags(0x0800_0000)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .ok()
+                    .and_then(|status| status.code())
+            });
+            if let Err(warning) = result {
+                eprintln!("vibe-edit: {warning}");
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&list.file);
 }
 
 /// Closing the server's stdin starts the same shutdown as Ctrl-C: it cancels jobs and stops their
 /// workers. If it is still running after `grace`, end it and any worker groups it listed.
 fn shutdown(mut server: OwnedServer, grace: Duration) -> Option<std::process::ExitStatus> {
+    let owner = server.child.id();
     drop(server.child.stdin.take());
     let deadline = Instant::now() + grace;
     while matches!(server.child.try_wait(), Ok(None)) && Instant::now() < deadline {
@@ -271,7 +334,7 @@ fn shutdown(mut server: OwnedServer, grace: Duration) -> Option<std::process::Ex
         let _ = server.child.kill();
     }
     let status = server.child.wait().ok();
-    stop_worker_groups(&server.workers);
+    stop_worker_groups(&server.workers, owner);
     status
 }
 
@@ -408,9 +471,18 @@ mod tests {
         dir
     }
 
-    fn server(script: &str, workers: PathBuf) -> OwnedServer {
+    fn server(script: &str, data_dir: &Path) -> OwnedServer {
         let child = Command::new("/bin/sh").args(["-c", script]).stdin(Stdio::piped()).spawn().unwrap();
-        OwnedServer { child, workers }
+        OwnedServer { child, workers: WorkerList::new(data_dir) }
+    }
+
+    /// What the server writes: its pid, the launch token and its running worker groups.
+    fn write_list(list: &WorkerList, pid: u32, token: &str, groups: &[u32]) {
+        std::fs::write(&list.file, serde_json::json!({ "pid": pid, "token": token, "groups": groups }).to_string()).unwrap();
+    }
+
+    fn worker() -> Child {
+        Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap()
     }
 
     fn wait_for(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
@@ -446,31 +518,122 @@ mod tests {
 
     #[test]
     fn shutdown_lets_the_server_stop_on_its_own() {
-        let workers = scratch("graceful").join("workers.json");
-        std::fs::write(&workers, r#"{"pid":1,"groups":[]}"#).unwrap();
+        let dir = scratch("graceful");
         let started = Instant::now();
         // Like the server: finish when stdin closes, with a status a kill could not produce.
-        let status = shutdown(server("cat >/dev/null; exit 3", workers.clone()), Duration::from_secs(10)).unwrap();
+        let server = server("cat >/dev/null; exit 3", &dir);
+        write_list(&server.workers, server.child.id(), &server.workers.token.clone(), &[]);
+        let file = server.workers.file.clone();
+        let status = shutdown(server, Duration::from_secs(10)).unwrap();
         assert_eq!(status.code(), Some(3));
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(!workers.exists());
-        let _ = std::fs::remove_dir(workers.parent().unwrap());
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir(&dir);
     }
 
     #[test]
     fn shutdown_ends_a_stuck_server_and_the_worker_groups_it_listed() {
-        let workers = scratch("stuck").join("workers.json");
-        let mut worker = Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
-        let mut unlisted = Command::new("/bin/sleep").arg("30").process_group(0).spawn().unwrap();
-        std::fs::write(&workers, format!(r#"{{"pid":1,"groups":[{}]}}"#, worker.id())).unwrap();
-        let status = shutdown(server("trap '' TERM; while :; do sleep 1; done", workers.clone()), Duration::from_millis(300)).unwrap();
+        let dir = scratch("stuck");
+        let mut worker = worker();
+        let mut unlisted = self::worker();
+        let server = server("trap '' TERM; while :; do sleep 1; done", &dir);
+        write_list(&server.workers, server.child.id(), &server.workers.token.clone(), &[worker.id()]);
+        let file = server.workers.file.clone();
+        let status = shutdown(server, Duration::from_millis(300)).unwrap();
         assert_eq!(status.signal(), Some(9));
         let ended = wait_for(&mut worker, Duration::from_secs(5)).expect("the listed worker group kept running");
         assert_eq!(ended.signal(), Some(9));
         assert!(unlisted.try_wait().unwrap().is_none(), "a group the server did not list was stopped");
         let _ = unlisted.kill();
         let _ = unlisted.wait();
-        assert!(!workers.exists());
-        let _ = std::fs::remove_dir(workers.parent().unwrap());
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn closing_one_instance_leaves_another_instances_workers_alone() {
+        // Two app instances on different libraries share one app data folder.
+        let dir = scratch("two-instances");
+        let mut worker_a = worker();
+        let mut worker_b = worker();
+        let a = server("cat >/dev/null; exit 0", &dir);
+        let b = server("cat >/dev/null; exit 0", &dir);
+        assert_ne!(a.workers.file, b.workers.file, "two launches share one worker list");
+        assert_ne!(a.workers.token, b.workers.token);
+        write_list(&a.workers, a.child.id(), &a.workers.token.clone(), &[worker_a.id()]);
+        // B writes its list last.
+        write_list(&b.workers, b.child.id(), &b.workers.token.clone(), &[worker_b.id()]);
+        let b_file = b.workers.file.clone();
+        let b_list = std::fs::read(&b_file).unwrap();
+
+        shutdown(a, Duration::from_secs(10)).unwrap();
+        assert!(wait_for(&mut worker_a, Duration::from_secs(5)).is_some(), "A's own worker kept running");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(worker_b.try_wait().unwrap().is_none(), "closing A stopped B's worker");
+        assert_eq!(std::fs::read(&b_file).unwrap(), b_list, "closing A changed B's worker list");
+
+        shutdown(b, Duration::from_secs(10)).unwrap();
+        assert!(wait_for(&mut worker_b, Duration::from_secs(5)).is_some(), "B's own worker kept running");
+        assert!(!b_file.exists());
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_list_written_by_another_server_or_launch_is_left_alone() {
+        let dir = scratch("foreign");
+        let mut worker = worker();
+        // First a list naming another running process as its server, then one from another launch.
+        for (pid, token) in [(std::process::id(), None), (0, Some("another-launch"))] {
+            let server = server("trap '' TERM; while :; do sleep 1; done", &dir);
+            let token = token.map(str::to_string).unwrap_or_else(|| server.workers.token.clone());
+            let pid = if pid == 0 { server.child.id() } else { pid };
+            write_list(&server.workers, pid, &token, &[worker.id()]);
+            let file = server.workers.file.clone();
+            shutdown(server, Duration::from_millis(200)).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(worker.try_wait().unwrap().is_none(), "a group listed by another server or launch was stopped");
+            assert!(file.exists(), "another server's worker list was removed");
+            let _ = std::fs::remove_file(&file);
+        }
+        let _ = worker.kill();
+        let _ = worker.wait();
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
+
+#[cfg(test)]
+mod taskkill_tests {
+    use super::taskkill_tree;
+
+    #[test]
+    fn a_failed_taskkill_is_forced_and_a_forced_failure_is_reported() {
+        let record = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let run = |codes: Vec<Option<i32>>| {
+            let mut codes = codes.into_iter();
+            let record = &record;
+            move |args: &[String]| {
+                record.borrow_mut().push(args.to_vec());
+                codes.next().unwrap_or(Some(0))
+            }
+        };
+        let taken = || std::mem::take(&mut *record.borrow_mut());
+        let polite = vec!["/PID", "42", "/T"];
+        let forced = vec!["/PID", "42", "/T", "/F"];
+
+        assert!(taskkill_tree(42, false, run(vec![Some(0)])).is_ok());
+        assert_eq!(taken(), [polite.clone()]);
+        // A polite request taskkill refuses is sent again with /F.
+        assert!(taskkill_tree(42, false, run(vec![Some(1), Some(0)])).is_ok());
+        assert_eq!(taken(), [polite.clone(), forced.clone()]);
+        // Nothing left to stop is not a failure.
+        assert!(taskkill_tree(42, true, run(vec![Some(128)])).is_ok());
+        assert_eq!(taken(), [forced.clone()]);
+        // A forced failure, or taskkill not starting, comes back as a warning.
+        let warning = taskkill_tree(42, true, run(vec![Some(1)])).unwrap_err();
+        assert!(warning.contains("Could not stop process 42") && warning.contains("exited 1"), "{warning}");
+        assert_eq!(taken(), [forced.clone()]);
+        let warning = taskkill_tree(42, false, run(vec![Some(1), None])).unwrap_err();
+        assert!(warning.contains("did not start"), "{warning}");
+        assert_eq!(taken(), [polite, forced]);
     }
 }
