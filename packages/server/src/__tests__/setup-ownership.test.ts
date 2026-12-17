@@ -167,6 +167,134 @@ describe("new files on a volume without hard links", () => {
   });
 });
 
+describe("putting another program's save back", () => {
+  /** Start a repair where another program saves into the file at the swap, so its save must be put back. */
+  function saveAtSwap(p: Paths, file: string) {
+    const target = realpathSync(file);
+    const doc = JSON.parse(readFileSync(file, "utf8")) as { mcpServers: Record<string, unknown> };
+    doc.mcpServers.added = { command: "/usr/bin/false", args: [] };
+    const theirs = `${JSON.stringify(doc, null, 2)}\n`;
+    let saved = false;
+    const rename = async (a: unknown, b: unknown) => {
+      if (!saved && String(b) === target && String(a).endsWith(".tmp")) {
+        saved = true;
+        writeFileSync(file, theirs);
+      }
+      return real.rename(a, b);
+    };
+    return { target, theirs, rename, saved: () => saved };
+  }
+
+  test("a newer save written while the earlier one is put back is kept, and nothing is written over it", async () => {
+    const p = sandbox();
+    const file = cursorFile(p, { other: { command: "/usr/bin/true", args: [] }, "vibe-edit": stale(p) });
+    const swap = saveAtSwap(p, file);
+    const newest = `${JSON.stringify({ mcpServers: { newest: { command: "/usr/bin/true", args: [] } } }, null, 2)}\n`;
+    let late = false;
+    await patched({
+      rename: (async (a: unknown, b: unknown) => {
+        // The other program saves again, in place, right as Vibe Edit puts its earlier save back.
+        if (!late && String(b) === swap.target && path.basename(String(a)).includes("-displaced-")) {
+          late = true;
+          writeFileSync(file, newest);
+        }
+        return swap.rename(a, b);
+      }) as unknown,
+    }, async () => {
+      const res = await repairClients(p, { env: LINUX });
+      assert.ok(swap.saved() && late, "both saves happened");
+      const r = res.repaired.cursor!;
+      assert.equal(r.ok, false);
+      assert.equal(r.changed, false);
+      const kept = [file, ...(r.conflictPaths ?? [])].map((f) => readFileSync(f, "utf8"));
+      assert.ok(kept.includes(newest), `the newest save is kept: ${r.message}`);
+      assert.ok(kept.includes(swap.theirs), `the earlier save is kept: ${r.message}`);
+      for (const f of r.conflictPaths ?? []) assert.ok(r.message.includes(f), `the message names ${f}`);
+      assert.match(r.message, /Another program saved/);
+    });
+  });
+
+  test("a newer save that lands before the put-back stays in place and every version is kept", async () => {
+    const p = sandbox();
+    const file = cursorFile(p, { other: { command: "/usr/bin/true", args: [] }, "vibe-edit": stale(p) });
+    const swap = saveAtSwap(p, file);
+    const newest = `${JSON.stringify({ mcpServers: { newest: { command: "/usr/bin/true", args: [] } } }, null, 2)}\n`;
+    let late = false;
+    await patched({
+      rename: swap.rename as unknown,
+      readFile: (async (f: unknown, ...rest: unknown[]) => {
+        const out = await real.readFile(f, ...rest);
+        // The other program saves again right after Vibe Edit found its displaced save.
+        if (!late && path.basename(String(f)).includes("-displaced-")) {
+          late = true;
+          writeFileSync(file, newest);
+        }
+        return out;
+      }) as unknown,
+    }, async () => {
+      const res = await repairClients(p, { env: LINUX });
+      assert.ok(late);
+      const r = res.repaired.cursor!;
+      assert.equal(r.ok, false);
+      assert.equal(readFileSync(file, "utf8"), newest, "the newest save is still in the file");
+      const kept = (r.conflictPaths ?? []).map((f) => readFileSync(f, "utf8"));
+      assert.ok(kept.includes(swap.theirs), "the earlier save is kept");
+      assert.ok(kept.some((t) => t.includes(launcherEntry(p).command)), "Vibe Edit's version is kept");
+      for (const f of r.conflictPaths ?? []) assert.ok(r.message.includes(f), `the message names ${f}`);
+    });
+  });
+});
+
+describe("a replaced file that cannot be read back", () => {
+  test("the result says the update is in place and names both copies with the real error", async () => {
+    const p = sandbox();
+    const file = cursorFile(p, { other: { command: "/usr/bin/true", args: [] }, "vibe-edit": stale(p) });
+    const original = readFileSync(file);
+    await patched({
+      readFile: (async (f: unknown, ...rest: unknown[]) => {
+        if (path.basename(String(f)).includes("-displaced-")) throw errno("EIO");
+        return real.readFile(f, ...rest);
+      }) as unknown,
+    }, async () => {
+      const res = await connectClient("cursor", p, { skills: false, env: LINUX, launcher: false });
+      assert.equal(res.changed, true, res.message);
+      assert.match(res.message, /EIO/);
+      assert.doesNotMatch(res.message, /saved .*twice|more than once/);
+      assert.ok(res.backupPath && res.message.includes(res.backupPath), "the message names the backup");
+      assert.ok(res.conflictPath && res.message.includes(res.conflictPath), "the message names the replaced file");
+      assert.deepEqual(readFileSync(res.backupPath!), original);
+      assert.ok(existsSync(res.conflictPath!));
+    });
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).mcpServers["vibe-edit"].command, launcherEntry(p).command);
+  });
+
+  test("when the config cannot be read back either, the result says so instead of guessing", async () => {
+    const p = sandbox();
+    const file = cursorFile(p, { "vibe-edit": stale(p) });
+    const target = realpathSync(file);
+    let swapped = false;
+    await patched({
+      rename: (async (a: unknown, b: unknown) => {
+        if (String(b) === target) swapped = true;
+        return real.rename(a, b);
+      }) as unknown,
+      readFile: (async (f: unknown, ...rest: unknown[]) => {
+        if (path.basename(String(f)).includes("-displaced-")) throw errno("EIO");
+        if (swapped && String(f) === target) throw errno("EACCES");
+        return real.readFile(f, ...rest);
+      }) as unknown,
+    }, async () => {
+      const res = await connectClient("cursor", p, { skills: false, env: LINUX, launcher: false });
+      assert.equal(res.ok, false);
+      assert.equal(res.changed, undefined, "the state is not guessed");
+      assert.match(res.message, /EIO/);
+      assert.match(res.message, /EACCES/);
+      assert.ok(res.backupPath && res.message.includes(res.backupPath));
+      assert.ok(res.conflictPath && res.message.includes(res.conflictPath));
+    });
+  });
+});
+
 describe("one owner per lock", () => {
   test("a lock with this process's PID and a token it does not hold is busy", async () => {
     const p = sandbox();

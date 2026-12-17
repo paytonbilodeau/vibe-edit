@@ -547,16 +547,59 @@ interface Swap {
   conflict?: {
     /** Its version was put back in place of Vibe Edit's. */
     restored: boolean;
-    /** Where its version is when it could not be put back. */
-    recovery?: string;
+    /** When it was not put back: every version kept beside the file, what the file itself holds now, and whether that is Vibe Edit's version. */
+    kept?: { path: string; what: string }[];
+    holds?: string;
+    changed?: boolean;
   };
+  /** The file the swap replaced could not be read back, so it is not known whether it held the planned bytes. */
+  unread?: { error: string; recovery: string };
+}
+
+/**
+ * Put `back` (another program's save that the swap displaced) in place of Vibe Edit's version, only while the file
+ * still holds exactly `mine`. Where hard links work, the file gets a second name first, so a save written into it at
+ * the last moment is kept under that name instead of being lost. A program that replaces the whole file in the
+ * instant between the last check and the rename is not covered: Node has no atomic exchange to close it.
+ */
+async function putBack(target: string, back: string, mine: Buffer, linked: boolean): Promise<{ restored: boolean; moved: boolean; latest?: string }> {
+  const current = tempName(target, "current");
+  let named = false;
+  let keep = false;
+  if (linked) {
+    try {
+      await fs.link(target, current);
+      named = true;
+    } catch {
+      /* read the file itself below */
+    }
+  }
+  try {
+    if (!(await fs.readFile(named ? current : target)).equals(mine)) return { restored: false, moved: false };
+    await fs.rename(back, target);
+    if (named) {
+      let after: Buffer | null = null;
+      try {
+        after = await fs.readFile(current);
+      } catch {
+        /* kept below */
+      }
+      if (!after?.equals(mine)) {
+        keep = true;
+        return { restored: false, moved: true, latest: current };
+      }
+    }
+    return { restored: true, moved: true };
+  } finally {
+    if (named && !keep) await fs.rm(current, { force: true }).catch(() => undefined);
+  }
 }
 
 /**
  * Replace `target` with `tmp` and prove that the file it displaced held `expected`, the bytes the change was planned
  * from. Right before the rename, the current file is hard-linked (or, where links are not available, copied) to a
  * hidden recovery name. After the rename that copy is compared with `expected`. If another program saved the file in
- * between, its version is put back and the swap reports a conflict.
+ * between, its version is put back unless the file changed yet again; then every version is kept and reported.
  */
 async function swapChecked(target: string, tmp: string, expected: Buffer, mine: Buffer): Promise<Swap> {
   const recovery = tempName(target, "displaced");
@@ -574,32 +617,46 @@ async function swapChecked(target: string, tmp: string, expected: Buffer, mine: 
     await fs.rm(recovery, { force: true }).catch(() => undefined);
     throw err;
   }
-  let displaced: Buffer | null = null;
+  let displaced: Buffer;
   try {
     displaced = await fs.readFile(recovery);
-  } catch {
-    /* compared below as a mismatch */
+  } catch (err) {
+    // Not a mismatch: the caller reads the file back and reports what it holds.
+    return { unread: { error: errCode(err), recovery } };
   }
-  if (displaced?.equals(expected)) {
+  if (displaced.equals(expected)) {
     await fs.rm(recovery, { force: true }).catch(() => undefined);
     return {};
   }
   // Another program saved at the last moment. Put its version back, unless the file changed yet again.
+  let back = recovery;
+  let put: Awaited<ReturnType<typeof putBack>> = { restored: false, moved: false };
+  try {
+    if (!linked) back = await writeTemp(target, displaced, (await fs.stat(target)).mode & 0o777);
+    put = await putBack(target, back, mine, linked);
+  } catch {
+    /* reported below with every path */
+  }
+  if (back !== recovery) await fs.rm(back, { force: true }).catch(() => undefined);
+  if (put.restored) {
+    await fs.rm(recovery, { force: true }).catch(() => undefined);
+    return { conflict: { restored: true } };
+  }
+  const kept: { path: string; what: string }[] = [];
+  if (!put.moved || !linked) kept.push({ path: recovery, what: "the save Vibe Edit replaced" });
+  if (put.latest) kept.push({ path: put.latest, what: "a later save" });
   const now = await fs.readFile(target).catch(() => null);
-  if (displaced && now?.equals(mine)) {
+  if (!now?.equals(mine)) {
+    const ours = tempName(target, "ours");
     try {
-      if (linked) await fs.rename(recovery, target);
-      else {
-        const back = await writeTemp(target, displaced, (await fs.stat(target)).mode & 0o777);
-        await fs.rename(back, target);
-        await fs.rm(recovery, { force: true }).catch(() => undefined);
-      }
-      return { conflict: { restored: true } };
+      await writeNew(ours, mine, 0o600);
+      kept.push({ path: ours, what: "Vibe Edit's version" });
     } catch {
-      /* reported below with the recovery path */
+      /* the repair makes it again */
     }
   }
-  return { conflict: { restored: false, recovery } };
+  const holds = !now ? undefined : now.equals(mine) ? "Vibe Edit's version" : now.equals(displaced) ? "the save Vibe Edit replaced" : "a newer save";
+  return { conflict: { restored: false, kept, ...(holds ? { holds, changed: now!.equals(mine) } : {}) } };
 }
 
 interface EntryWrite {
@@ -611,6 +668,8 @@ interface EntryWrite {
   backupPath?: string;
   /** Where another program's save is kept when it could not be put back. */
   conflictPath?: string;
+  /** Every version kept beside the file after a conflict. */
+  conflictPaths?: string[];
   /** Problems after a finished write, such as a lock file that could not be removed. */
   warnings?: string[];
   message?: string;
@@ -735,14 +794,42 @@ async function writeEntry(t: ConfigTarget, cmd: Cmd, opts: WriteOptions): Promis
               }
               const swap = await swapChecked(target, tmp, before.bytes, mine);
               keepBackup = true;
-              if (!swap.conflict) return done;
               const saved = backupPath ? ` The file as it was before is at ${backupPath}.` : "";
+              if (swap.unread) {
+                // The update went in, but whether another program saved at the same moment is unknown: say what the
+                // file holds now and where both copies are.
+                const { error, recovery } = swap.unread;
+                const copies = `${saved} The file the update replaced is at ${recovery}.`;
+                let holdsMine: boolean | undefined;
+                let readErr = "";
+                try {
+                  holdsMine = (await fs.readFile(target)).equals(mine);
+                } catch (err) {
+                  readErr = errCode(err);
+                }
+                const unreadMsg = `Vibe Edit could not read the file its update replaced (${error})`;
+                return {
+                  ok: false, action, entry: plan.want, ...(backupPath ? { backupPath } : {}), conflictPath: recovery,
+                  ...(holdsMine === undefined ? {} : { changed: holdsMine }),
+                  message: holdsMine === undefined
+                    ? `${unreadMsg} or read ${t.file} back (${readErr}), so it is not known whether ${t.file} holds the update.${copies} Check ${t.file}, then run the repair again.`
+                    : holdsMine
+                      ? `Updated ${t.file}, but ${unreadMsg}, so it cannot confirm that no other program saved ${t.file} at the same moment.${copies} If ${t.file} is missing a change you made, copy it from the file the update replaced.`
+                      : `${unreadMsg}, and ${t.file} no longer holds the update.${copies} Compare them with ${t.file}, then run the repair again.`,
+                };
+              }
+              if (!swap.conflict) return done;
+              const kept = swap.conflict.kept ?? [];
+              const recovery = kept.find((k) => k.what === "the save Vibe Edit replaced")?.path;
+              const changed = swap.conflict.restored ? false : swap.conflict.changed;
               return {
-                ok: false, action, changed: false, entry: plan.want, ...(backupPath ? { backupPath } : {}),
-                ...(swap.conflict.recovery ? { conflictPath: swap.conflict.recovery } : {}),
+                ok: false, action, ...(changed === undefined ? {} : { changed }), entry: plan.want, ...(backupPath ? { backupPath } : {}),
+                ...(recovery ? { conflictPath: recovery } : {}), ...(kept.length ? { conflictPaths: kept.map((k) => k.path) } : {}),
                 message: swap.conflict.restored
                   ? `Another program saved ${t.file} while Vibe Edit was updating it. Its version was put back, so the ${SERVER_NAME} entry was not changed.${saved} Run the repair again.`
-                  : `Another program saved ${t.file} twice while Vibe Edit was updating it. Its earlier save is at ${swap.conflict.recovery}.${saved} Compare both with ${t.file}, then run the repair again.`,
+                  : `Another program saved ${t.file} while Vibe Edit was updating it${changed === true
+                    ? ", and its version could not be put back."
+                    : changed === false ? " and again while that save was being put back, so Vibe Edit kept every version." : ", so Vibe Edit kept every version."}${swap.conflict.holds ? ` ${t.file} holds ${swap.conflict.holds}.` : ""}${kept.map((k) => ` ${k.what[0].toUpperCase()}${k.what.slice(1)} is at ${k.path}.`).join("")}${saved} Compare them with ${t.file}, then run the repair again.`,
               };
             } catch (err) {
               if (err instanceof SetupCancelled) throw err;
@@ -806,6 +893,8 @@ export interface ConnectClientResult {
   legacyUpdated?: string[];
   /** Where another program's save was kept when it could not be put back after a conflict. */
   conflictPath?: string;
+  /** Every version kept beside the file after a conflict. */
+  conflictPaths?: string[];
   /** Problems after a finished change, such as a lock file that could not be removed. */
   warnings?: string[];
   skills?: SkillDirResult | null;
@@ -884,8 +973,10 @@ async function connectOne(id: string, paths: Paths, opts: ConnectOptions & { req
   const warnText = () => warnings.map((m) => ` ${m}`).join("");
   if (!w.ok) {
     return {
-      ...base, ok: false, ...(w.backupPath ? { backupPath: w.backupPath, changed: w.changed !== false } : {}), ...(w.entry ? { entry: w.entry } : {}),
-      ...(w.conflictPath ? { conflictPath: w.conflictPath } : {}), ...(warnings.length ? { warnings } : {}),
+      ...base, ok: false, ...(w.backupPath ? { backupPath: w.backupPath } : {}),
+      ...(typeof w.changed === "boolean" && (w.backupPath || w.conflictPath) ? { changed: w.changed } : {}), ...(w.entry ? { entry: w.entry } : {}),
+      ...(w.conflictPath ? { conflictPath: w.conflictPath } : {}), ...(w.conflictPaths ? { conflictPaths: w.conflictPaths } : {}),
+      ...(warnings.length ? { warnings } : {}),
       message: `${w.message ?? `Could not update ${file}.`}${warnText()}`,
     };
   }
