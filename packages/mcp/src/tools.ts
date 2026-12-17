@@ -345,6 +345,13 @@ const CORE_TOOLS: ToolDef[] = [
     },
   },
   {
+    name: "vibe_list_sfx",
+    description: "List built-in sound effects. Creates missing WAVs in the library and returns each name, path and durationSec for use with vibe_edit_add.",
+    inputSchema: {},
+    annotations: write("List built-in sound effects", true),
+    handler: async (api) => api.request("GET", "/api/library/sfx"),
+  },
+  {
     name: "vibe_list_motion_library",
     description: "List motion-graphic templates (with curation), locked style packs and built-in sound effects.",
     inputSchema: { kind: z.enum(["templates", "styles", "sfx", "all"]).default("all"), category: z.string().optional() },

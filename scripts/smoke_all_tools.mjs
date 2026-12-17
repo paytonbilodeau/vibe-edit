@@ -210,6 +210,12 @@ const CASES = [
   }],
   ["vibe_list_skills", async () => `${(await call("vibe_list_skills")).skills.length} skills`],
   ["vibe_get_skill", async () => `${(await call("vibe_get_skill", { name: "vibe-edit-dialogue-pass" })).skill.content.length} chars`],
+  ["vibe_list_sfx", async () => {
+    const { sounds } = await call("vibe_list_sfx");
+    if (!sounds.length) throw new Error("No built-in sounds");
+    for (const sound of sounds) fileOk(sound.path);
+    return `${sounds.length} sounds`;
+  }],
   ["vibe_list_motion_library", async () => {
     const r = await call("vibe_list_motion_library", { kind: "all" });
     state.template = r.templates?.[0]?.id ?? r.templates?.[0]?.slug;

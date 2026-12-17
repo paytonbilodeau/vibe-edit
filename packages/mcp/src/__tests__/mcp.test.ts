@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -9,6 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { HttpVibeClient, type VibeApi } from "../client.js";
 import { createMcpServer, TOOL_NAMES, TOOLS } from "../index.js";
 import { EXTENSION_TOOLS } from "../tools-ext.js";
+import { createApp, createContext, resolvePaths } from "@vibe-edit/server";
 
 // Feature modules add tools; the counts and annotation rules below cover the core set.
 const EXT = new Set(EXTENSION_TOOLS.map((t) => t.name));
@@ -83,6 +84,33 @@ async function connect(api: VibeApi, profile = "full"): Promise<Client> {
 }
 
 const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).content[0].text);
+
+test("list sound effects directly or through vibe_call and keep existing WAVs", async t => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "vibe-sounds-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const paths = resolvePaths({ home, userHome: home });
+  const app = createApp(createContext(paths, 0));
+  const api: VibeApi = { async request<T>(method: string, url: string) {
+    return (await app.request(url, { method })).json() as Promise<T>;
+  } };
+  const full = await connect(api);
+  const lean = await connect(api, "lean");
+  const name = "vibe_list_sfx";
+  assert.ok((await full.listTools()).tools.some(tool => tool.name === name));
+  assert.ok(!(await lean.listTools()).tools.some(tool => tool.name === name));
+  const result = JSON.parse(text(await lean.callTool({ name: "vibe_call", arguments: { name } })));
+  assert.ok(result.sounds.length > 0);
+  for (const sound of result.sounds) {
+    assert.ok(sound.name && sound.durationSec > 0);
+    assert.equal(path.dirname(sound.path), paths.sfxDir);
+    const wav = readFileSync(sound.path);
+    assert.equal(wav.toString("ascii", 0, 4), "RIFF");
+    assert.equal((wav.length - 44) / wav.readUInt32LE(28), sound.durationSec);
+  }
+  const before = statSync(result.sounds[0].path).mtimeMs;
+  assert.deepEqual(JSON.parse(text(await full.callTool({ name, arguments: {} }))), result);
+  assert.equal(statSync(result.sounds[0].path).mtimeMs, before);
+});
 
 describe("tool registry", () => {
   test("every tool, including the 18 core tools, is registered once with annotations and object schemas", async () => {
