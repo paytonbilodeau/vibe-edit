@@ -38,10 +38,12 @@ function stopGroups(pids: number[]) {
 }
 
 // A stand-in engine that exits as soon as it is asked to stop. Before that it starts a helper in its own
-// process group that ignores the polite stop and does not share its output pipes, then reports both pids.
+// process group that ignores the polite stop and does not share its output pipes, waits until the helper
+// ignores that stop (on a busy machine the stop could otherwise reach it first), then reports both pids.
 const quitter = path.join(bin, "quitting-engine");
 writeFileSync(quitter, `#!/bin/sh
-/bin/sh -c 'trap "" TERM; exec /bin/sleep 60' </dev/null >/dev/null 2>&1 &
+/bin/sh -c 'trap "" TERM; : > "$VIBE_TEST_PIDS.ready"; exec /bin/sleep 60' </dev/null >/dev/null 2>&1 &
+while [ ! -e "$VIBE_TEST_PIDS.ready" ]; do sleep 0.01; done
 echo "$$ $!" > "$VIBE_TEST_PIDS.tmp" && mv "$VIBE_TEST_PIDS.tmp" "$VIBE_TEST_PIDS"
 trap 'exit 0' TERM
 wait
