@@ -803,12 +803,12 @@ def _worth_proposing(item: dict[str, Any], item_toks: list[str], win_toks: list[
     if _contains_run(a, b):
         return False
     closing = item["end"] >= last_end - max(15.0, CLOSING_SHARE * span_all)
-    if closing and (dialogue.is_call_to_action(item["text"]) or (a and a[0] in dialogue.IMPERATIVE_VERBS)):
+    va, vb = dialogue.leading_verb(a), dialogue.leading_verb(b)
+    if closing and (dialogue.is_call_to_action(item["text"]) or va in dialogue.IMPERATIVE_VERBS):
         if sim < TAKE_APPLY_SIMILARITY:
             return False
         # Two closing steps that open with different verbs ("Use the template", "Download the template")
         # are separate instructions, not two takes of one.
-        va, vb = (a[0] if a else ""), (b[0] if b else "")
         if va != vb and va in dialogue.IMPERATIVE_VERBS and vb in dialogue.IMPERATIVE_VERBS:
             return False
     return True

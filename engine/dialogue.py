@@ -56,7 +56,21 @@ IMPERATIVE_VERBS = {"use", "try", "open", "click", "go", "make", "start", "stop"
                     "remember", "look", "find", "do", "call", "ask", "choose", "record", "film", "cut", "export",
                     "upload", "post", "drop", "move", "watch", "read", "learn", "test", "skip", "plan", "follow",
                     "search", "tell", "give", "subscribe", "comment", "share", "download", "install", "visit", "grab",
-                    "join", "type", "paste", "copy", "head", "hit"}
+                    "join", "type", "paste", "copy", "head", "hit", "sign", "register", "create", "enter", "select",
+                    "press", "tap", "scroll", "log", "send", "reply", "connect", "launch", "load", "unzip", "update",
+                    "upgrade", "restart"}
+# Words that can come before the verb of a step ("Next, choose the plan.", "Then open it.").
+STEP_LEAD_INS = {"next", "then", "now", "so", "just", "and", "also", "first", "finally", "lastly", "after", "that",
+                 "okay", "ok", "alright", "simply"}
+
+
+def leading_verb(tokens: list[str]) -> str:
+    """The first word of a step after any lead-in words, lowercased and stripped of punctuation."""
+    for tok in tokens:
+        word = tok.lower().strip(".,!?;:\"'")
+        if word and word not in STEP_LEAD_INS:
+            return word
+    return ""
 
 
 def is_call_to_action(text: str) -> bool:

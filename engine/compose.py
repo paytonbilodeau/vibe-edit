@@ -206,7 +206,7 @@ def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float, peak_ceiling: bool
 
 def _layer_gain(ctx: "Ctx", params: dict[str, Any], path: Path, default_db: float,
                 peak_ceiling: bool = False) -> tuple[float, bool]:
-    """(gain in dB, relative) for a music or sfx edit: gainDb wins, else luUnderVoice (default 27 LU)."""
+    """(gain in dB, relative) for a music or sfx edit: luUnderVoice wins, else gainDb, else 27 LU under the voice."""
     if params.get("gainDb") is not None and params.get("luUnderVoice") is None:
         return _num(params.get("gainDb"), default_db), False
     lu = max(6.0, min(40.0, _num(params.get("luUnderVoice"), LU_UNDER_VOICE)))

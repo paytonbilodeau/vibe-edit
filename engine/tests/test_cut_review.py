@@ -76,6 +76,13 @@ class TakeProposalTest(unittest.TestCase):
         spans, groups = self.detect(words)
         self.assertEqual((spans, groups), ([], []))
 
+    def test_closing_steps_with_a_lead_in_or_another_verb_are_not_takes(self):
+        for pair in (["Download the free trial from the company website.", "Sign up for the free trial from the company website."],
+                     ["Then use the free template from the website.", "Download the free template from the website."]):
+            words = talk(OPENING + pair + ["See you tomorrow."], pause=2.0)
+            spans, groups = self.detect(words)
+            self.assertEqual((spans, groups), ([], []), pair)
+
     def test_complete_line_said_again_is_still_a_proposal(self):
         words = talk(["If you want to grow your channel, post every single day.",
                       "If you want to grow your channel, post every day."], pause=2.0)
@@ -109,6 +116,16 @@ class FitClosingTest(unittest.TestCase):
         dropped = [d["text"] for d in res["drops"]]
         self.assertNotIn("Search it up.", dropped)
         self.assertTrue(dropped, "a line before the closing can still go")
+
+    def test_a_closing_step_with_a_lead_in_still_joins_the_closing(self):
+        words = talk(["Here is a free tool for writers.", "It checks your text for spelling errors.",
+                      "You can run it on a phone.", "The privacy controls keep your drafts on your device.",
+                      "It takes a few seconds to start.", "Search it up.", "Next, choose the free edition.",
+                      "Download the installer.", "Open the file.", "See you tomorrow."])
+        end = words[-1]["end"] + 0.2
+        dropped = [d["text"] for d in story.fit_length([kept("r1", 0, end, 0)], words, 20)["drops"]]
+        self.assertNotIn("Search it up.", dropped)
+        self.assertNotIn("Next, choose the free edition.", dropped)
 
     def test_call_to_action_lines(self):
         for text in ("Search it up.", "Tell it to download and set it up.", "So definitely check it out.",

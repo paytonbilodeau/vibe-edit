@@ -174,7 +174,7 @@ def closing_call_to_action(sents: list[dict[str, Any]]) -> int:
 
     def asks(i: int) -> bool:
         toks = sents[i]["tokens"]
-        return dialogue.is_call_to_action(sents[i]["text"]) or bool(toks and toks[0] in _IMPERATIVES)
+        return dialogue.is_call_to_action(sents[i]["text"]) or dialogue.leading_verb(toks) in _IMPERATIVES
 
     first = max(0, int(n * (1.0 - CLOSING_SHARE)))
     for i in range(first, n):
