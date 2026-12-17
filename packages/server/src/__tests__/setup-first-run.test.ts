@@ -193,3 +193,22 @@ describe("two Vibe Edit copies", () => {
     }
   });
 });
+
+test("a face-following mix warns when face detection is missing, checked once a minute", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "vibe-face-warn-"));
+  try {
+    const p = resolvePaths({ home });
+    let calls = 0;
+    const row = (status: SW.SetupToolRow["status"]) => async () => { calls++; return { status } as SW.SetupToolRow; };
+    assert.equal(await SW.faceFramingWarning(p, row("missing"), 1_000), SW.FACE_FRAMING_WARNING);
+    assert.match(SW.FACE_FRAMING_WARNING, /center only.*vibe-edit setup opencv --confirm/);
+    assert.equal(await SW.faceFramingWarning(p, row("ok"), 30_000), SW.FACE_FRAMING_WARNING, "cached for a minute");
+    assert.equal(calls, 1);
+    assert.equal(await SW.faceFramingWarning(p, row("ok"), 62_000), null);
+    assert.equal(calls, 2);
+    const other = resolvePaths({ home: path.join(home, "other") });
+    assert.equal(await SW.faceFramingWarning(other, async () => { throw new Error("no engine"); }, 1_000), null, "a failed check never blocks");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -942,6 +942,29 @@ class Plan:
     notes: list[dict[str, Any]] = field(default_factory=list)
 
 
+def face_fallback_note(reframe: str, crops: bool, edits: list[dict[str, Any]],
+                       has_detector: bool | None = None) -> str | None:
+    """A plan note when the plan asks for face framing but no face detector is installed."""
+    if has_detector is None:
+        import importlib.util
+        has_detector = importlib.util.find_spec("cv2") is not None
+    if has_detector:
+        return None
+    zooms = 0
+    for e in edits:
+        params = e.get("params") or {}
+        anchor = params.get("anchor") if isinstance(params.get("anchor"), dict) else {}
+        if e.get("kind") == "zoom" and params.get("face", not anchor):
+            zooms += 1
+    parts = (["the crop"] if reframe == "face" and crops else []) + \
+        ([f"{zooms} punch-in{'s' if zooms != 1 else ''}"] if zooms else [])
+    if not parts:
+        return None
+    verb = "uses" if len(parts) == 1 and zooms <= 1 else "use"
+    return (f"Face framing is center only: face detection (OpenCV) is not installed, so {' and '.join(parts)} "
+            f"{verb} a fixed center instead of the face. Install it with: vibe-edit setup opencv --confirm")
+
+
 def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
     tl = build_timeline(ctx.doc, edits, ctx.rate, ctx.kept)
     for p in tl.pieces:
@@ -952,6 +975,9 @@ def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
         plan.notes.append({"id": None, "note": (
             f"The plan renders at {ctx.fps:.3f} fps but the source is {src_fps:.3f} fps; "
             "frames will be repeated or dropped. Leave fps out to keep the source rate.")})
+    face_note = face_fallback_note(ctx.reframe, _crop_geometry(ctx) is not None, edits)
+    if face_note:
+        plan.notes.append({"id": None, "note": face_note})
     skipped_ids = {s["id"] for s in plan.skipped}
     for e in edits:
         eid = e.get("id")

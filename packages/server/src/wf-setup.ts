@@ -180,6 +180,25 @@ export async function checkTool(paths: Paths, toolId: string): Promise<SetupTool
   return runEngine<SetupToolRow>(enginePaths(paths).paths, "setup_tools", ["check", "--tool", toolId]);
 }
 
+export const FACE_FRAMING_WARNING =
+  "Face framing is center only: face detection (OpenCV) is not installed, so this mix and its punch-ins use a fixed center crop. Install it with: vibe-edit setup opencv --confirm";
+
+const faceCheck = new Map<string, { at: number; ok: boolean }>();
+
+/** The warning for a mix that should follow the face when face detection is missing, or null. Checked once a minute at most. */
+export async function faceFramingWarning(paths: Paths, check: typeof checkTool = checkTool, now = Date.now()): Promise<string | null> {
+  const seen = faceCheck.get(paths.home);
+  if (seen && now - seen.at < 60_000) return seen.ok ? null : FACE_FRAMING_WARNING;
+  let ok: boolean;
+  try {
+    ok = (await check(paths, "opencv")).status === "ok";
+  } catch {
+    return null;
+  }
+  faceCheck.set(paths.home, { at: now, ok });
+  return ok ? null : FACE_FRAMING_WARNING;
+}
+
 export interface InstallResult {
   ok: boolean;
   toolId: string;
