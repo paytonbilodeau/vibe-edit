@@ -1464,6 +1464,11 @@ def build_cues(words: list[dict[str, Any]], max_chars: int = 32, max_lines: int 
     _no_widows(cues, max_chars, limit)
     if cues and first_cue_at_zero:
         cues[0]["start"] = 0.0
+    for prev, cue in zip(cues, cues[1:]):
+        if cue["start"] <= prev["start"] + 1e-6:
+            # Timed to start with the cue before it: that one shows first and this one follows, so the two
+            # never share the screen.
+            cue["start"] = min(prev["end"], (prev["start"] + cue["end"]) / 2.0)
     for i, c in enumerate(cues):
         nxt = cues[i + 1]["start"] if i + 1 < len(cues) else math.inf
         cut = next((j for j in marks if j >= c["end"] - 1e-6), math.inf)
@@ -1608,7 +1613,7 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
             per_line.append(list(range(idx, idx + count)))
             idx += count
         for k, w in enumerate(words):
-            ws = w["start"] - shift
+            ws = max(w["start"], cue["start"]) - shift
             we = (words[k + 1]["start"] if k + 1 < len(words) else end) - shift
             if we <= 0 or ws >= limit - shift:
                 continue
