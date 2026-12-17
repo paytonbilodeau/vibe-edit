@@ -74,7 +74,9 @@ All notable user-facing releases of Vibe Edit are documented here.
 - The desktop app checks for signed updates at launch and every six hours, verifies each download, and asks before a restart would interrupt running work. Choose **Releases** (default) or **Every update** in Settings. See [docs/UPDATES.md](docs/UPDATES.md).
 - **Clean shutdown.** Quitting or updating the desktop app shuts its server down cleanly and stops every AI worker and engine job it started. A server that has not stopped after 10 seconds is ended along with every worker it listed. Settings the app gives its server stay out of the environment of AI apps and other child processes.
 - **Restart for an update checks every running job** on the server, from any client, and asks again for work that starts while you confirm.
-- **The Every update feed never moves backward** unless a rollback is run on purpose. New packages are checked before the feed changes, and the previous feed stays until the new one verifies.
+- **The Every update feed never moves backward** unless a rollback is run on purpose. New packages are checked before the feed changes, and the feed and its source tag move together, so the feed is never missing. Downloads of the previous build stay available.
+- **Rollback takes a commit.** Run the Every update workflow with rollback on and the full SHA of an earlier `main` commit. That build ships with a fresh update number.
+- Both update channels check every uploaded file, downloading and hashing it when GitHub gives no checksum. A first publish that stopped partway resumes from the same checked files.
 - **Release checks verify signatures.** Each updater signature is checked against its bundle, the configured key and the release version before upload.
 
 ### Notes import
