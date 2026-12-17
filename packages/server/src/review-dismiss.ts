@@ -93,15 +93,30 @@ export function applyJoinDismissals<T extends { items?: ReviewItem[] }>(
 
 export interface RepeatItem { phrase: string; secondSrcStart?: number; firstSrcStart?: number }
 
-/** A phrase as the repeat check compares it: lower case, words only. */
-const phraseKey = (s: string | undefined) => (s ?? "").toLowerCase().replace(/[‘’]/g, "'").split(/\s+/)
-  .map((t) => t.replace(/[^\p{L}\p{N}']+/gu, "")).filter(Boolean).join(" ");
+/** Marks the repeat check strips from each end of a word (ASCII punctuation and typographic marks). */
+const WORD_EDGE_MARKS = new Set([..."!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~\u201c\u201d\u2018\u2019\u2026\u2014\u2013"]);
 
-/** A repeat dismissal names this repeat: the same phrase, said at the same two places. */
+/** A word as the repeat check compares it: lower case, marks stripped from its ends, inside ones kept. */
+function wordKey(w: string): string {
+  const t = w.toLowerCase();
+  let a = 0;
+  let b = t.length;
+  while (a < b && WORD_EDGE_MARKS.has(t[a])) a++;
+  while (b > a && WORD_EDGE_MARKS.has(t[b - 1])) b--;
+  return t.slice(a, b);
+}
+
+/** A phrase as the repeat check compares it, word by word. */
+const phraseKey = (s: string | undefined) => (s ?? "").trim().split(/\s+/).map(wordKey).join(" ");
+
+/**
+ * A repeat dismissal names this repeat: the same phrase, said at the same two places. A mark saved
+ * without the first saying's start names no repeat, so that repeat is checked once more.
+ */
 export function sameRepeat(m: ReviewDismissal, r: RepeatItem): boolean {
-  if (m.kind !== "repeat" || r.secondSrcStart === undefined) return false;
+  if (m.kind !== "repeat" || r.secondSrcStart === undefined || m.firstSrcStart === undefined) return false;
   if (!near(m.secondSrcStart, r.secondSrcStart, REPEAT_TOL_SEC) || phraseKey(m.phrase) !== phraseKey(r.phrase)) return false;
-  return m.firstSrcStart === undefined || near(r.firstSrcStart, m.firstSrcStart, REPEAT_TOL_SEC);
+  return near(r.firstSrcStart, m.firstSrcStart, REPEAT_TOL_SEC);
 }
 
 /** Move dismissed repeats out of a repeat check; the check passes when nothing else is left. */

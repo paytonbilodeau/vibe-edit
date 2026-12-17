@@ -42,7 +42,7 @@ test("a dismissal needs a reason and a real join", () => {
 });
 
 test("a dismissed repeat no longer fails the repeat check", () => {
-  const repeats = [{ phrase: "open the door", secondSrcStart: 4.2 }];
+  const repeats = [{ phrase: "open the door", firstSrcStart: 1.2, secondSrcStart: 4.2 }];
   assert.throws(() => updateDismissals(state(), { kind: "repeat", atSec: 9, reason: "x" }, "t", repeats), /No repeat starts/);
   const { dismissals } = updateDismissals(state(), { kind: "repeat", atSec: 4.2, reason: "Said twice on purpose." }, "t", repeats);
   const check = applyRepeatDismissals({ passed: false, repeats, shortClips: [] }, { reviewDismissals: dismissals });
@@ -97,4 +97,25 @@ test("a repeat dismissal holds only for the same phrase said at the same two pla
   // A recut made another saying the first one.
   const moved = applyRepeatDismissals({ repeats: [{ ...repeats[0], firstSrcStart: 2.4 }] }, { reviewDismissals: dismissals });
   assert.equal(moved.passed, false);
+});
+
+test("a repeat dismissal compares words as the repeat check does, keeping inside hyphens", () => {
+  const repeats = [{ phrase: "re-sign the deal", firstSrcStart: 1, secondSrcStart: 5 }];
+  const { dismissals } = updateDismissals(state(), { kind: "repeat", atSec: 5, reason: "Both on purpose." }, "t", repeats);
+  // Outer punctuation and case are not part of a word.
+  assert.equal(applyRepeatDismissals({ repeats: [{ ...repeats[0], phrase: "\u201cRe-sign the deal.\u201d" }] }, { reviewDismissals: dismissals }).passed, true);
+  // "resign" is a different word from "re-sign": the corrected repeat is checked again.
+  const resign = applyRepeatDismissals({ repeats: [{ ...repeats[0], phrase: "resign the deal" }] }, { reviewDismissals: dismissals });
+  assert.deepEqual([resign.passed, resign.repeats.length], [false, 1]);
+});
+
+test("a repeat mark saved without the first saying's start is checked once more", () => {
+  const legacy = [{ kind: "repeat" as const, phrase: "open the door", secondSrcStart: 5, reason: "On purpose.", at: "t" }];
+  const repeats = [{ phrase: "open the door", firstSrcStart: 2.4, secondSrcStart: 5 }];
+  const check = applyRepeatDismissals({ repeats }, { reviewDismissals: legacy });
+  assert.deepEqual([check.passed, check.repeats.length], [false, 1]);
+  // Dismissing it again records both starts and replaces the old mark.
+  const { dismissals } = updateDismissals(state({ reviewDismissals: legacy }), { kind: "repeat", atSec: 5, reason: "On purpose." }, "t2", repeats);
+  assert.deepEqual(dismissals.map((d) => [d.firstSrcStart, d.secondSrcStart]), [[2.4, 5]]);
+  assert.equal(applyRepeatDismissals({ repeats }, { reviewDismissals: dismissals }).passed, true);
 });
