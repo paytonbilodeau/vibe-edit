@@ -1652,9 +1652,16 @@ def _speech_level(dbs: list[float], win: float, t0: float, t1: float, line: floa
     return sum(vals) / len(vals)
 
 
+REPEAT_MIN_WORDS = 3  # a repeated take says at least three words again ...
+REPEAT_WINDOW_SEC = 10.0  # ... within about ten seconds of the first saying
+
+
 def check_repeats(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None,
                   min_silence_flag: float = 1.5, min_clip_sec: float = 0.45) -> dict[str, Any]:
-    """Scan kept speech for remaining repeated takes, leftover long pauses, or tiny kept fragments."""
+    """Scan kept speech for remaining repeated takes, leftover long pauses, or tiny kept fragments.
+
+    A repeat is a phrase of REPEAT_MIN_WORDS or more words said again within REPEAT_WINDOW_SEC.
+    Each repeat carries the source start of both sayings, so a person can dismiss it."""
     kept = [r for r in ranges if r.get("kept")]
     kept_words: list[dict[str, Any]] = []
     if words:
@@ -1677,14 +1684,14 @@ def check_repeats(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | No
     for nxt in range(1, len(kept_words)):
         best_i, best_len = -1, 0
         for i in range(nxt - 1, -1, -1):
-            if kept_words[nxt]["start"] - kept_words[i]["end"] > 30.0:
+            if kept_words[nxt]["start"] - kept_words[i]["end"] > REPEAT_WINDOW_SEC:
                 break
             if not toks[i] or toks[i] != toks[nxt]:
                 continue
             cnt = 0
             while i + cnt < nxt and nxt + cnt < len(toks) and toks[i + cnt] == toks[nxt + cnt]:
                 cnt += 1
-            if cnt >= 2 and cnt > best_len and len(set(toks[i:i + cnt])) >= 2:
+            if cnt >= REPEAT_MIN_WORDS and cnt > best_len and len(set(toks[i:i + cnt])) >= 2:
                 best_i, best_len = i, cnt
         if best_i >= 0:
             phrase = " ".join(kept_words[k]["word"] for k in range(nxt, nxt + best_len))
@@ -1694,9 +1701,11 @@ def check_repeats(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | No
                     "firstStart": kept_words[best_i]["start"],
                     "firstEnd": kept_words[best_i + best_len - 1]["end"],
                     "firstRangeId": kept_words[best_i]["rangeId"],
+                    "firstSrcStart": round(float(kept_words[best_i]["srcStart"]), 3),
                     "secondStart": kept_words[nxt]["start"],
                     "secondEnd": kept_words[nxt + best_len - 1]["end"],
                     "secondRangeId": kept_words[nxt]["rangeId"],
+                    "secondSrcStart": round(float(kept_words[nxt]["srcStart"]), 3),
                 })
 
     # touching kept ranges (a take or a proposal with a range of its own) play as one piece

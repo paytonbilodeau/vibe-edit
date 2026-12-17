@@ -232,6 +232,30 @@ class TakeTest(unittest.TestCase):
                                                    "we built the color pipeline".split()), 0.55)
 
 
+class RepeatCheckRule(unittest.TestCase):
+    """The review's repeat check only reports a phrase of three or more words said again within about 10 s."""
+
+    def check(self, said: list[tuple[str, float]]) -> list[dict]:
+        words = []
+        for text, at in said:
+            for i, word in enumerate(text.split()):
+                words.append({"word": word, "start": round(at + i * 0.4, 3), "end": round(at + i * 0.4 + 0.35, 3)})
+        ranges = [{"id": "r1", "srcStart": 0.0, "srcEnd": 60.0, "kept": True, "recStart": 0.0, "duration": 60.0}]
+        return cut_engine.check_repeats(ranges, words)["repeats"]
+
+    def test_two_words_far_apart_are_not_a_repeat(self):
+        self.assertEqual(self.check([("open the plan", 1.0), ("then we wait", 10.0), ("the plan", 29.0)]), [])
+
+    def test_three_words_more_than_ten_seconds_apart_are_not_a_repeat(self):
+        self.assertEqual(self.check([("open the door now", 1.0), ("and then wait", 6.0), ("open the door now", 14.0)]), [])
+
+    def test_three_words_said_again_soon_are_a_repeat_with_source_times(self):
+        reps = self.check([("open the door now", 1.0), ("open the door now", 4.0), ("and rest", 8.0)])
+        self.assertEqual(len(reps), 1)
+        self.assertEqual(reps[0]["phrase"], "open the door now")
+        self.assertEqual((reps[0]["firstSrcStart"], reps[0]["secondSrcStart"]), (1.0, 4.0))
+
+
 class RepeatTest(unittest.TestCase):
     def detect(self, words, **kw):
         return cut_engine.detect_retakes_and_mistakes(words, [], WIN, [], sounds=None, **kw)
