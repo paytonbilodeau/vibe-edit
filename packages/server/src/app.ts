@@ -8,7 +8,7 @@ import { z, ZodError } from "zod";
 import type { JobStatus, ProjectConfig } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
-import { JobRunner } from "./jobs.js";
+import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
 import { extractWaveform, probeMedia, safeJoinReal, serveFile } from "./media.js";
@@ -103,7 +103,10 @@ export function createApp(ctx: AppContext): Hono {
       throw new HTTPException(400, { message: "Send a valid JSON body." });
     }
   };
-  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => jobs.start(id, kind, fn);
+  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => {
+    if (jobs.closed) throw new HTTPException(503, { message: CLOSING_MESSAGE });
+    return jobs.start(id, kind, fn);
+  };
 
   // ------------------------------------------------------------------ projects and media
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, port: ctx.port, workspaceRoot: paths.home }));

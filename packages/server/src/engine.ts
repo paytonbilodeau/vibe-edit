@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import type { Paths } from "./paths.js";
-import { trackWorkerGroup } from "./runners.js";
+import { taskkillTree, trackWorkerGroup } from "./runners.js";
 
 export interface EngineProgress {
   pct: number;
@@ -18,6 +18,23 @@ const DEFAULT_KILL_GRACE_MS = 2000;
 export function treeKillCommand(pid: number, force: boolean, platform: NodeJS.Platform = process.platform): [string, string[]] | null {
   return platform === "win32" ? ["taskkill", ["/PID", String(pid), "/T", ...(force ? ["/F"] : [])]] : null;
 }
+
+/**
+ * True while any process in POSIX process group `pgid` is still running. After its leader has exited,
+ * the group id stays reserved only while a member is left, so check this right before signalling it.
+ */
+export function groupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** How often a cancelled engine's group is checked after its leader exits, and how long it may take to empty. */
+const SURVIVOR_POLL_MS = 50;
+const SURVIVOR_LIMIT_MS = 2000;
 
 /**
  * Run `python3 -m engine.<module> ...args` from the repo root.
@@ -48,22 +65,25 @@ export function runEngine<T = unknown>(
     let errTail: string[] = [];
     let buf = "";
     let cancelled = false;
+    let leaderExited = false;
     let killTimer: NodeJS.Timeout | undefined;
+    const grace = KILL_GRACE_MS[module] ?? DEFAULT_KILL_GRACE_MS;
+    let killAt = 0;
     const signalTree = (sig: NodeJS.Signals) => {
-      const tree = child.pid ? treeKillCommand(child.pid, sig === "SIGKILL") : null;
-      if (tree) {
-        spawn(tree[0], tree[1], { stdio: "ignore", windowsHide: true }).on("error", () => {
-          try {
-            child.kill(sig);
-          } catch {
-            // Already exited.
-          }
+      const pid = child.pid;
+      if (!pid) return;
+      if (treeKillCommand(pid, sig === "SIGKILL")) {
+        if (leaderExited) return;
+        void taskkillTree(pid, sig === "SIGKILL").then((ok) => {
+          if (!ok) child.kill(sig);
         });
         return;
       }
-      if (detached && child.pid) {
+      if (detached) {
+        // Once the leader is gone, signal the group only while a member is still running in it.
+        if (leaderExited && !groupAlive(pid)) return;
         try {
-          process.kill(-child.pid, sig);
+          process.kill(-pid, sig);
           return;
         } catch {
           // Process group already exited; fall through to direct kill.
@@ -78,7 +98,8 @@ export function runEngine<T = unknown>(
     const onAbort = () => {
       cancelled = true;
       signalTree("SIGTERM");
-      killTimer = setTimeout(() => signalTree("SIGKILL"), KILL_GRACE_MS[module] ?? DEFAULT_KILL_GRACE_MS);
+      killAt = Date.now() + grace;
+      killTimer = setTimeout(() => signalTree("SIGKILL"), grace);
       killTimer.unref();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -99,24 +120,38 @@ export function runEngine<T = unknown>(
       signal?.removeEventListener("abort", onAbort);
       reject(err);
     });
+    child.once("exit", () => (leaderExited = true));
     child.on("close", (code) => {
-      untrack();
+      leaderExited = true;
       signal?.removeEventListener("abort", onAbort);
-      if (killTimer) clearTimeout(killTimer);
-      if (cancelled) {
-        reject(new Error(`engine.${module} cancelled`));
-        return;
-      }
-      if (code !== 0) {
-        reject(new Error(`engine.${module} exited ${code}: ${errTail.slice(-8).join("\n")}`));
-        return;
-      }
-      const last = stdout.trim().split(/\r?\n/).pop() ?? "";
-      try {
-        resolve(JSON.parse(last) as T);
-      } catch {
-        reject(new Error(`engine.${module} returned ${last ? "invalid JSON" : "no JSON result"}. Check the engine output and retry.`));
-      }
+      const settle = () => {
+        untrack();
+        if (killTimer) clearTimeout(killTimer);
+        if (cancelled) {
+          reject(new Error(`engine.${module} cancelled`));
+          return;
+        }
+        if (code !== 0) {
+          reject(new Error(`engine.${module} exited ${code}: ${errTail.slice(-8).join("\n")}`));
+          return;
+        }
+        const last = stdout.trim().split(/\r?\n/).pop() ?? "";
+        try {
+          resolve(JSON.parse(last) as T);
+        } catch {
+          reject(new Error(`engine.${module} returned ${last ? "invalid JSON" : "no JSON result"}. Check the engine output and retry.`));
+        }
+      };
+      // A cancelled engine can exit before a process it started in its group. Keep the group listed and
+      // stopped (forced once the grace period ends) until it is empty, then report the cancel.
+      const pid = child.pid;
+      if (!cancelled || !detached || !pid || !groupAlive(pid)) return settle();
+      const giveUp = Math.max(killAt, Date.now()) + SURVIVOR_LIMIT_MS;
+      const poll = setInterval(() => {
+        if (groupAlive(pid) && Date.now() < giveUp) return;
+        clearInterval(poll);
+        settle();
+      }, SURVIVOR_POLL_MS);
     });
   });
 }

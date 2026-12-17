@@ -14,10 +14,24 @@ export interface JobContext {
 
 const isTerminal = (s: JobStatus["status"]) => s === "succeeded" || s === "failed" || s === "cancelled";
 
+/** The refusal for work started while the server shuts down. */
+export const CLOSING_MESSAGE = "Vibe Edit is closing. Start this again after it reopens.";
+
 /** In-memory job runner. Every change is emitted as "job" so the WebSocket can broadcast it. */
 export class JobRunner extends EventEmitter {
   private jobs = new Map<string, JobStatus>();
   private controllers = new Map<string, AbortController>();
+  private closedFlag = false;
+
+  /** True once shutdown has begun. No job starts after that. */
+  get closed(): boolean {
+    return this.closedFlag;
+  }
+
+  /** Stop admitting jobs. Call before taking the list of jobs to cancel, so none starts in between. */
+  close(): void {
+    this.closedFlag = true;
+  }
 
   get(id: string): JobStatus | undefined {
     return this.jobs.get(id);
@@ -51,6 +65,7 @@ export class JobRunner extends EventEmitter {
 
   /** Create a job and run `work` in the background. Returns the queued job immediately. */
   start(projectId: string, kind: JobStatus["kind"], work: (ctx: JobContext) => Promise<void>): JobStatus {
+    if (this.closedFlag) throw new Error(CLOSING_MESSAGE);
     const job: JobStatus = {
       id: randomUUID(),
       projectId,

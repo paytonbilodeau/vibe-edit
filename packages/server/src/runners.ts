@@ -300,11 +300,41 @@ export function textFromEvent(evt: Record<string, unknown>): string | null {
 
 const detached = process.platform !== "win32";
 
+/** Runs taskkill with these arguments and gives its exit code, or null if it could not start. */
+export type TaskkillRun = (args: string[]) => Promise<number | null>;
+
+const runTaskkill: TaskkillRun = (args) => new Promise((resolve) => {
+  const killer = spawn("taskkill", args, { windowsHide: true, stdio: "ignore" });
+  killer.once("error", () => resolve(null));
+  killer.once("close", (code) => resolve(code));
+});
+
+/**
+ * Windows has no process groups: taskkill /T ends a process and every process it started. Exit 0 means
+ * stopped and 128 means nothing was left to stop. A polite request that fails is repeated with /F. If the
+ * forced request fails too, warn and return false so the caller can end the process it holds directly.
+ */
+export async function taskkillTree(pid: number, force: boolean, run: TaskkillRun = runTaskkill,
+  warn: (message: string) => void = (m) => console.warn(m)): Promise<boolean> {
+  const args = (f: boolean) => ["/PID", String(pid), "/T", ...(f ? ["/F"] : [])];
+  const done = (code: number | null) => code === 0 || code === 128;
+  let code = await run(args(force));
+  if (done(code)) return true;
+  if (!force) {
+    code = await run(args(true));
+    if (done(code)) return true;
+  }
+  warn(`Could not stop process ${pid} and the processes it started (taskkill ${code === null ? "did not start" : `exited ${code}`}). `
+    + "If they keep running, end them in Task Manager.");
+  return false;
+}
+
 function stopTree(child: ChildProcess) {
   if (!child.pid) return;
   if (!detached) {
-    const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
-    killer.on("error", () => child.kill());
+    void taskkillTree(child.pid, true).then((ok) => {
+      if (!ok) child.kill();
+    });
     return;
   }
   try {
@@ -320,13 +350,17 @@ const passes = new Map<ChildProcess, (err: Error) => void>();
 /** Engine processes (Python) this process started, each the leader of its own process group. */
 const engineGroups = new Set<number>();
 let workersFile: string | undefined;
+let workersToken: string | undefined;
 
 /**
  * List the worker groups still running in `file` (the server sets it from VIBE_EDIT_WORKERS_FILE),
- * so the desktop app can end them if the server stops responding. Undefined stops listing.
+ * so the desktop app can end them if the server stops responding. Undefined stops listing. The file
+ * names this server's pid and the app's launch token, so an app ends only the workers of the server
+ * it started.
  */
-export function listWorkersIn(file: string | undefined) {
+export function listWorkersIn(file: string | undefined, token?: string) {
   workersFile = file;
+  workersToken = token;
   recordWorkers();
 }
 
@@ -348,7 +382,7 @@ function recordWorkers() {
   try {
     const tmp = `${file}.${process.pid}.tmp`;
     const groups = [...passes.keys()].map((c) => c.pid).filter(Boolean);
-    writeFileSync(tmp, JSON.stringify({ pid: process.pid, groups: [...groups, ...engineGroups] }));
+    writeFileSync(tmp, JSON.stringify({ pid: process.pid, token: workersToken, groups: [...groups, ...engineGroups] }));
     renameSync(tmp, file);
   } catch {
     /* The host can still stop the server itself. */
