@@ -741,6 +741,8 @@ def extract_clips(src: Path, out_dir: Path, *, cut_data: dict[str, Any] | None =
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 

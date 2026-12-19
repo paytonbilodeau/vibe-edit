@@ -309,3 +309,15 @@ def write_json(path: str | Path, data: Any) -> None:
 def emit(data: Any) -> None:
     """Final machine-readable result on stdout."""
     print(strict_json(data))
+
+
+def install_cancel_handler() -> None:
+    """Unwind temporary directories when the job runner terminates an engine."""
+    import signal
+    import threading
+
+    def cancel(signum: int, frame: Any) -> None:
+        raise SystemExit(143)
+
+    if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        signal.signal(signal.SIGTERM, cancel)

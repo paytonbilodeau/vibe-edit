@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -342,6 +342,11 @@ describe("edit plan over a locked cut", () => {
     await finish((await call<{ job: JobStatus }>("POST", `/api/projects/${id}/lock-cut`, {}, 202)).job);
     const locked = await call<{ project: ProjectState }>("GET", `/api/projects/${id}`);
     assert.equal(locked.project.cutLocked, true);
+    const root = ctx.store.dir(id);
+    assert.deepEqual(readdirSync(path.join(root, "work")).filter(name => /^(first-cut|lock)-/.test(name)), []);
+    const stems = await ctx.store.readSide<Record<string, string>>(id, "stems.json", {});
+    assert.equal(path.dirname(stems.v1), path.join(root, "versions", "objects"));
+    assert.ok(existsSync(stems.v1));
     const keptSec = locked.project.cutRanges.filter((r) => r.kept).reduce((s, r) => s + r.srcEnd - r.srcStart, 0);
     const first = locked.project.cutRanges.find((r) => r.kept)!;
     await call("POST", `/api/projects/${id}/plan/edits`,

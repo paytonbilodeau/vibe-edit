@@ -20,11 +20,12 @@ import argparse
 import json
 import math
 import re
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from engine.common import EngineError, emit, ffmpeg, measure_loudness, probe
+from engine.common import EngineError, emit, ffmpeg, probe
 
 MIN_SHOT_SEC = 0.5
 SCENE_THRESHOLD = 0.35
@@ -46,28 +47,26 @@ _BLACK = re.compile(r"black_start:([\d.]+)\s+black_end:([\d.]+)\s+black_duration
 _PTS = re.compile(r"pts_time:([\d.]+)")
 
 
-def _black_runs(path: Path, negate: bool) -> list[tuple[float, float, float]]:
-    vf = ("negate," if negate else "") + "scale=320:-2,blackdetect=d=0:pic_th=0.98:pix_th=0.10"
-    proc = ffmpeg(["-i", str(path), "-vf", vf, "-an", "-f", "null", "-"])
-    return [(float(a), float(b), float(c)) for a, b, c in _BLACK.findall(proc.stderr or "")]
+@dataclass
+class _Scan:
+    black: list[tuple[float, float, float]] = field(default_factory=list)
+    white: list[tuple[float, float, float]] = field(default_factory=list)
+    cuts: list[float] = field(default_factory=list)
+    first: str | None = None
+    frames: list[dict[str, float]] = field(default_factory=list)
+    peak: float = -91.0
+    loudness: tuple[float, float] | None = None
 
 
-def scene_cuts(path: Path, threshold: float = SCENE_THRESHOLD) -> list[float]:
-    proc = ffmpeg(["-i", str(path), "-vf", f"scale=320:-2,select='gt(scene,{threshold})',metadata=print:file=-",
-                   "-an", "-f", "null", "-"])
-    return sorted({round(float(t), 3) for t in _PTS.findall(proc.stdout or "")})
-
-
-def flash_frames(path: Path, duration: float) -> list[dict[str, Any]]:
+def _flashes(scan: _Scan, duration: float) -> list[dict[str, Any]]:
     flags: list[dict[str, Any]] = []
-    for negate, kind in ((False, "black"), (True, "white")):
-        for start, end, dur in _black_runs(path, negate):
+    for runs, kind in ((scan.black, "black"), (scan.white, "white")):
+        for start, end, dur in runs:
             at_edge = start <= 0.001 or end >= duration - 0.05
             if dur < MIN_SHOT_SEC and not at_edge:
                 flags.append({"timestampSec": round(start, 3), "durationSec": round(dur, 3),
                               "reason": f"{kind} flash frame"})
-    cuts = scene_cuts(path)
-    bounds = [0.0, *cuts, duration]
+    bounds = [0.0, *scan.cuts, duration]
     for a, b in zip(bounds, bounds[1:]):
         if 0.0 < b - a < MIN_SHOT_SEC and a > 0.0:
             flags.append({"timestampSec": round(a, 3), "durationSec": round(b - a, 3), "reason": "shot under 0.5 s"})
@@ -112,9 +111,7 @@ def safe_zone_violations(boxes: list[dict[str, Any]], width: int, height: int, p
     return out
 
 
-def first_frame_blank(path: Path) -> str | None:
-    proc = ffmpeg(["-i", str(path), "-vf", "signalstats,metadata=print:file=-", "-frames:v", "1", "-an", "-f", "null", "-"])
-    text = proc.stdout or ""
+def _first_blank(path: Path, text: str) -> str | None:
     ymin = re.search(r"YMIN=([\d.]+)", text)
     ymax = re.search(r"YMAX=([\d.]+)", text)
     if not (ymin and ymax):
@@ -127,18 +124,25 @@ _STAT = re.compile(r"lavfi\.signalstats\.(YMIN|YMAX|YAVG|UAVG|VAVG)=([\d.]+)")
 SILENT_DB = -70.0
 
 
-def _frame_stats(path: Path, alpha: bool = False) -> list[dict[str, float]]:
-    """Per-sample luma and chroma stats (about 2 samples a second), or alpha stats when alpha is True."""
-    dur = probe(path)["durationSec"]
+def _sample_filter(dur: float, alpha: bool) -> str:
     rate = 2 if dur <= 120 else max(0.05, 240 / dur)
     # Decode every frame of short clips. Longer clips always include the first frame.
     sample = "" if dur <= 2 else f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{1 / rate:.6f})',"
     chain = sample + "scale=96:-2"
     chain += ",format=yuva444p,alphaextract,format=gray,signalstats" if alpha else ",format=yuv444p,signalstats"
-    proc = ffmpeg(["-i", str(path), "-vf", f"{chain},metadata=print:file=-", "-an", "-f", "null", "-"])
+    return f"{chain},metadata=print:file=-"
+
+
+def _frame_stats(path: Path, alpha: bool = False) -> list[dict[str, float]]:
+    chain = _sample_filter(probe(path)["durationSec"], alpha)
+    proc = ffmpeg(["-i", str(path), "-vf", chain, "-an", "-f", "null", "-"])
+    return _stats(proc.stdout or "")
+
+
+def _stats(text: str) -> list[dict[str, float]]:
     frames: list[dict[str, float]] = []
     cur: dict[str, float] = {}
-    for key, val in _STAT.findall(proc.stdout or ""):
+    for key, val in _STAT.findall(text):
         if key in cur:
             frames.append(cur)
             cur = {}
@@ -165,26 +169,78 @@ def has_alpha(info: dict[str, Any]) -> bool:
 def peak_db(path: Path) -> float:
     """Loudest sample in dBFS; -inf style -91 for digital silence."""
     proc = ffmpeg(["-i", str(path), "-vn", "-af", "volumedetect", "-f", "null", "-"])
-    m = re.search(r"max_volume:\s*(-?[\d.]+|-inf) dB", proc.stderr or "")
+    return _peak(proc.stderr or "")
+
+
+def _peak(text: str) -> float:
+    m = re.search(r"max_volume:\s*(-?[\d.]+|-inf) dB", text)
     if not m or m.group(1) == "-inf":
         return -91.0
     return float(m.group(1))
 
 
-def blank_problems(path: Path, source: Path | None = None, expect_audio: bool = True) -> list[str]:
+def _scan(path: Path, info: dict[str, Any], loudness: bool) -> _Scan:
+    """Decode each stream once. Named filters separate logs even when branches interleave."""
+    graph = []
+    if info["hasVideo"]:
+        detect = "d=0:pic_th=0.98:pix_th=0.10"
+        graph += [
+            "[0:v:0]split=4[normal][negative][start][samples]",
+            "[normal]scale=320:-2,split[dark][scene]",
+            f"[dark]blackdetect@black={detect}",
+            f"[negative]negate,scale=320:-2,blackdetect@white={detect},nullsink",
+            f"[scene]select='gt(scene,{SCENE_THRESHOLD})',metadata@cuts=print,nullsink",
+            "[start]select='eq(n,0)',signalstats,metadata@first=print,nullsink",
+            "[samples]" + _sample_filter(info["durationSec"], has_alpha(info)) + ",nullsink",
+        ]
+    if info["hasAudio"]:
+        if loudness:
+            graph += ["[0:a:0]asplit[vol][loud]", "[vol]volumedetect,anullsink",
+                      "[loud]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json"]
+        else:
+            graph.append("[0:a:0]volumedetect")
+    scan = _Scan()
+    if not graph:
+        return scan
+    proc = ffmpeg(["-nostats", "-i", str(path), "-filter_complex", ";".join(graph), "-f", "null", "-"])
+    text = proc.stderr or ""
+    lines = text.splitlines()
+
+    def output(name: str) -> str:
+        return "\n".join(line for line in lines if f"@{name} @" in line)
+
+    if info["hasVideo"]:
+        scan.black = [(float(a), float(b), float(c)) for a, b, c in _BLACK.findall(output("black"))]
+        scan.white = [(float(a), float(b), float(c)) for a, b, c in _BLACK.findall(output("white"))]
+        scan.cuts = sorted({round(float(t), 3) for t in _PTS.findall(output("cuts"))})
+        scan.first = _first_blank(path, output("first"))
+        scan.frames = _stats(proc.stdout or "")
+    if info["hasAudio"]:
+        scan.peak = _peak(text)
+        if loudness:
+            match = re.search(r'\{[^{}]*"input_i"[^{}]*\}', text)
+            if not match:
+                raise EngineError("loudnorm measurement returned no JSON")
+            data = json.loads(match.group())
+            scan.loudness = float(data["input_i"]), float(data["input_tp"])
+    return scan
+
+
+def blank_problems(path: Path, source: Path | None = None, expect_audio: bool = True,
+                   *, scan: _Scan | None = None, info: dict[str, Any] | None = None) -> list[str]:
     """Reasons this file must not ship as it is: flat picture, fully transparent plate, silent audio."""
-    info = probe(path)
+    info = info or probe(path)
     src = probe(source) if source and Path(source).exists() else None
     out: list[str] = []
     if info["hasVideo"]:
         if has_alpha(info):
             # A plate is judged by its alpha: flat colour under changing alpha is normal.
-            alpha = _frame_stats(path, alpha=True)
+            alpha = scan.frames if scan else _frame_stats(path, alpha=True)
             if not alpha:
                 out.append(f"{path.name}: no frames could be checked for transparency")
             elif max(f.get("YMAX", 0) for f in alpha) <= 1:
                 out.append(f"{path.name}: every frame is fully transparent, so the plate shows nothing")
-        elif not (stats := _frame_stats(path)):
+        elif not (stats := scan.frames if scan else _frame_stats(path)):
             out.append(f"{path.name}: no picture frames could be checked")
         elif _flat(stats) and not (src and src["hasVideo"] and _flat(_frame_stats(Path(source)))):
             luma = stats[0].get("YAVG", 0)
@@ -194,7 +250,7 @@ def blank_problems(path: Path, source: Path | None = None, expect_audio: bool = 
         if not info["hasAudio"]:
             if src is not None:
                 out.append(f"{path.name}: the source has sound but this file has no audio track")
-        elif peak_db(path) <= SILENT_DB and not (src and peak_db(Path(source)) <= SILENT_DB):
+        elif (scan.peak if scan else peak_db(path)) <= SILENT_DB and not (src and peak_db(Path(source)) <= SILENT_DB):
             out.append(f"{path.name}: the audio is silent for the whole video")
     return out
 
@@ -204,19 +260,19 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
            expect_audio: bool | None = None) -> dict[str, Any]:
     info = probe(path)
     notes: list[str] = []
-    flashes = flash_frames(path, info["durationSec"]) if info["hasVideo"] else []
+    scan = _scan(path, info, check_loudness)
+    flashes = _flashes(scan, info["durationSec"]) if info["hasVideo"] else []
     drift = av_drift_frames(info)
     audio = None
     loud_ok = True
-    if check_loudness and info["hasAudio"]:
-        m = measure_loudness(path)
-        lufs, peak = m["integratedLufs"], m["truePeakDbtp"]
+    if scan.loudness:
+        lufs, peak = scan.loudness
         audio = {"integratedLufs": round(lufs, 2) if math.isfinite(lufs) else None,
                  "truePeakDbtp": round(peak, 2) if math.isfinite(peak) else None,
                  "sampleRate": info.get("sampleRate", 0), "channels": info.get("channels", 0),
                  "profile": mic, "denoiser": denoiser}
         if not math.isfinite(lufs) or not math.isfinite(peak):
-            silent = peak_db(path) <= SILENT_DB
+            silent = scan.peak <= SILENT_DB
             short = info.get("audioDuration", 0) < 0.4
             reason = ("the track is silent" if silent else "the clip is too short for integrated loudness"
                       if short else "the audio level could not be measured")
@@ -241,8 +297,9 @@ def run_qa(path: Path, layout: dict[str, Any] | None = None, target: float = -16
     if unmeasured:
         notes.append(f"Safe zone check incomplete: {len(unmeasured)} text layer"
                      f"{'s' if len(unmeasured) != 1 else ''} without a measured box. Check them by eye.")
-    blank = [b for b in [first_frame_blank(path)] if b] if info["hasVideo"] else []
-    empty = blank_problems(path, source, check_loudness if expect_audio is None else expect_audio)
+    blank = [scan.first] if scan.first else []
+    empty = blank_problems(path, source, check_loudness if expect_audio is None else expect_audio,
+                           scan=scan, info=info)
     if drift > 1.0:
         notes.append(f"A/V offset {drift} frames")
     passed = not flashes and drift <= 1.0 and loud_ok and not safe and not blank and not empty
@@ -280,6 +337,8 @@ def failure_reasons(report: dict[str, Any]) -> list[str]:
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input")
     ap.add_argument("--layout")
@@ -290,12 +349,15 @@ def main() -> None:
     ap.add_argument("--source", help="the media this file was made from; a blank output only fails when it was not blank")
     ap.add_argument("--no-audio-expected", action="store_true", help="do not fail a file for silent or missing audio")
     args = ap.parse_args()
-    layout = json.loads(Path(args.layout).read_text()) if args.layout and Path(args.layout).exists() else None
     try:
+        layout = json.loads(Path(args.layout).read_text()) if args.layout and Path(args.layout).exists() else None
         emit(run_qa(Path(args.input), layout, args.target, args.mic, args.denoiser, not args.skip_loudness,
                     Path(args.source) if args.source else None, False if args.no_audio_expected else None))
     except EngineError as exc:
         raise SystemExit(f"ERROR {exc}")
+    except Exception as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+        raise SystemExit(f"ERROR Could not check the file. Check the inputs and try again. {cause}") from None
 
 
 if __name__ == "__main__":

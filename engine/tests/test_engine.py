@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -306,6 +307,16 @@ class AudioMasterTests(EngineTestBase):
         self.assertTrue(res["passed"])
         return res
 
+    def test_master_track_reuses_measured_encode(self) -> None:
+        track = self.tmp / "track.m4a"
+        with patch.object(audio_master, "measure_loudness", wraps=measure_loudness) as meter:
+            result = audio_master.master(self.mp4, track, "off")
+        self.assertNotIn(track, [call.args[0] for call in meter.call_args_list])
+        out = self.tmp / "joined.mp4"
+        audio_master.mux_master(self.mp4, track, out)
+        self.assertEqual(result["integratedLufs"], measure_loudness(out)["integratedLufs"])
+        self.assertEqual(probe(out)["videoDuration"], probe(self.mp4)["videoDuration"])
+
     def test_profiles_hit_minus_16_lufs(self) -> None:
         for mic in ("no_mic", "wireless", "dynamic", "shotgun", "off"):
             with self.subTest(mic=mic):
@@ -380,6 +391,16 @@ class ColorGradeTests(EngineTestBase):
                 self.assertAlmostEqual(res["fps"], 30.0, places=2)
                 if level == "light":
                     self.assertLess(abs(res["meanLumaDelta"]), 4.0)
+
+    def test_lut_inside_quoted_drive_path(self) -> None:
+        self.assertEqual(color_grade.filter_path(Path(r"D:\Looks\Film.cube")), r"'D\:/Looks/Film.cube'")
+        folder = self.tmp / ("D:" if os.name != "nt" else "Looks") / "editor's [A,B]"
+        folder.mkdir(parents=True)
+        cube = folder / "test.cube"
+        lines = ["LUT_3D_SIZE 2"] + [f"{r} {g} {b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)]
+        cube.write_text("\n".join(lines) + "\n")
+        result = color_grade.grade(self.mp4, folder / "output.mp4", "heavy", str(cube))
+        self.assertEqual(result["width"], 320)
 
     def test_heavy_with_cube_lut(self) -> None:
         cube = self.tmp / "id.cube"
@@ -495,6 +516,16 @@ class QATests(EngineTestBase):
 
 
 class MotionRenderTests(EngineTestBase):
+    def test_software_slices_keep_order_and_sync(self) -> None:
+        doc = {"width": 320, "height": 180, "fps": 30, "base": str(self.mp4),
+               "scenes": [{"id": "second", "start": 3, "end": 4}, {"id": "first", "start": 1, "end": 2}]}
+        with patch.dict(os.environ, VIBE_NO_HW="1"), patch.object(motion_render.os, "cpu_count", return_value=4):
+            result = motion_render.render(doc, self.tmp / "ordered.mp4")
+        self.assertEqual([s["sceneId"] for s in result["slices"]], [None, "first", None, "second", None])
+        info = probe(result["outputPath"])
+        self.assertAlmostEqual(info["videoDuration"], DURATION, delta=1/30)
+        self.assertLess(abs(info["audioDuration"] - info["videoDuration"]), 1/30)
+
     def test_hybrid_slices_over_one_audio_stem(self) -> None:
         doc = {"width": 180, "height": 320, "fps": 30, "base": str(self.mp4),
                "scenes": [{"id": "b1", "start": 1.0, "end": 2.0, "engine": "canvas", "text": "3x", "subtext": "faster"},

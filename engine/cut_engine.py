@@ -2780,6 +2780,8 @@ def guard_trims(pieces: list[list[float]], s0: float, e0: float, full_db: list[f
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("cut")

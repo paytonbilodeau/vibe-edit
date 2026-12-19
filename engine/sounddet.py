@@ -264,6 +264,8 @@ def detect(path: str | Path, line_offset_db: float = DEFAULT_LINE_OFFSET_DB, **k
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     from engine.common import emit
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input")

@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import color_grade, motion_render, qa_checks, sounddet
-from engine.common import EngineError, emit, extract_wav, ffmpeg, filters, log, probe
+from engine.common import EngineError, emit, ffmpeg, filters, log, probe
 
 _PTS_RE = re.compile(r"pts_time:([-+.\deE]+)")
 _BBOX_RE = re.compile(r"lavfi\.bbox\.x1=(\d+)\s+lavfi\.bbox\.x2=(\d+)\s+lavfi\.bbox\.y1=(\d+)\s+lavfi\.bbox\.y2=(\d+)")
@@ -307,21 +307,26 @@ def sound_picture(src: Path, at_sec: float, out: Path, *, window_sec: float = 2.
     peak_db = sounddet.FLOOR_DB
     if info["hasAudio"]:
         with tempfile.TemporaryDirectory(prefix="vibe-sp-") as tmpd:
-            wav = extract_wav(src, Path(tmpd) / "seg.wav", 24000)
+            # Keep a guard on both sides and align the excerpt to the original RMS windows.
+            win = sounddet.WINDOW_MS / 1000.0
+            origin = max(0.0, math.floor((t0 - 0.08) / win) * win)
+            wav = Path(tmpd) / "seg.wav"
+            ffmpeg(["-ss", f"{origin:.6f}", "-t", f"{max(0.1, t1 - origin + 0.08):.6f}", "-i", str(src),
+                    "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(wav)])
             raw, sr = sounddet.read_wav_int16(wav)
             dbs = sounddet.window_db(raw, sr)
-            win = sounddet.WINDOW_MS / 1000.0
+            center = at_sec - origin
             step = 0.04
             left, right = [], []
             n_steps = max(2, int(round(min(0.6, half) / step)))
             for k in range(n_steps, 0, -1):
-                v = sounddet.level_between(dbs, win, max(0.0, at_sec - k * step), max(0.01, at_sec - (k - 1) * step), "mean")
+                v = sounddet.level_between(dbs, win, max(0.0, center - k * step), max(0.01, center - (k - 1) * step), "mean")
                 left.append(str(int(round(v))))
             for k in range(n_steps):
-                v = sounddet.level_between(dbs, win, at_sec + k * step, at_sec + (k + 1) * step, "mean")
+                v = sounddet.level_between(dbs, win, center + k * step, center + (k + 1) * step, "mean")
                 right.append(str(int(round(v))))
             strip = " ".join(left) + " | " + " ".join(right)
-            peak_db = round(sounddet.level_between(dbs, win, t0, t1, "max"), 1)
+            peak_db = round(sounddet.level_between(dbs, win, t0 - origin, t1 - origin, "max"), 1)
 
     return {
         "atSec": round(at_sec, 3),
@@ -370,52 +375,70 @@ def face_detector_tag() -> str | None:
     return None if clf is None else f"opencv-{_FACE_MODEL.get('version') or 'unknown'}-haar-frontalface"
 
 
+def face_frames(src: Path, times: list[float], info: dict[str, Any], tmp: Path) -> dict[float, Path]:
+    """Seek directly to sparse samples, up to eight stills per FFmpeg process."""
+    vf = ",".join([*_preview_color_filters(info, tmp), "scale='min(640,iw)':-2,format=yuvj420p"])
+    found = {}
+    for offset in range(0, len(times), 8):
+        batch = times[offset:offset + 8]
+        files = [tmp / f"face-{offset+i}.jpg" for i in range(len(batch))]
+        args = []
+        for ts in batch:
+            args += ["-threads", "1", "-ss", f"{ts:.6f}", "-i", str(src)]
+        for i, file in enumerate(files):
+            args += ["-map", f"{i}:v:0", "-vf", vf, "-frames:v", "1", "-threads", "1",
+                     "-strict", "unofficial", "-q:v", "2", "-update", "1", str(file)]
+        if not ffmpeg(args, check=False).returncode:
+            found.update((ts, file) for ts, file in zip(batch, files) if file.is_file() and file.stat().st_size)
+    return found
+
+
 def detect_faces(src: Path, at_sec: float | None = None) -> dict[str, Any]:
     """Detect face boxes and speaker eye-line anchor in normalized 0..1 coordinates."""
     info = probe(src)
     if not info["hasVideo"]:
         raise EngineError("source has no video stream")
     ts = at_sec if at_sec is not None else min(1.0, info["durationSec"] * 0.25)
-    faces: list[dict[str, float]] = []
-    method = "fallback"
-    note = None
-    error = None
-    clf, why = face_detector()
     with tempfile.TemporaryDirectory(prefix="vibe-face-") as tmpd:
         frame_path = Path(tmpd) / "frame.jpg"
         shot = extract_frame(src, ts, frame_path, max_width=640)
-        note = shot.get("note")
-        ts = float(shot["timestampSec"])
-        try:
-            if clf is None:
-                raise _NoDetector()
-            import cv2  # type: ignore
-            img = cv2.imread(str(frame_path))
-            if img is None:
-                why = "The frame could not be read for face detection"
-            else:
-                ih, iw = img.shape[:2]
-                gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                rects = clf.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
-                method = "opencv_haar"
-                for (x, y, w, h) in rects:
-                    faces.append({
-                        "x": round(x / iw, 4),
-                        "y": round(y / ih, 4),
-                        "w": round(w / iw, 4),
-                        "h": round(h / ih, 4),
-                        "centerX": round((x + w / 2.0) / iw, 4),
-                        "eyeLineY": round((y + h * 0.38) / ih, 4),
-                    })
-                faces.sort(key=lambda f: f["w"] * f["h"], reverse=True)
-        except _NoDetector:
-            pass
-        except Exception as exc:
-            # Keep the center fallback, but say why detection did not run.
-            method, faces = "fallback", []
-            error = f"{type(exc).__name__}: {exc}"
-            why = f"Face detection failed on this frame ({error})"
+        return detect_frame_faces(frame_path, float(shot["timestampSec"]), info, shot.get("note"))
 
+
+def detect_frame_faces(frame_path: Path, ts: float, info: dict[str, Any], note: str | None = None) -> dict[str, Any]:
+    faces: list[dict[str, float]] = []
+    method = "fallback"
+    error = None
+    clf, why = face_detector()
+    try:
+        if clf is None:
+            raise _NoDetector()
+        import cv2  # type: ignore
+        img = cv2.imread(str(frame_path))
+        if img is None:
+            why = "The frame could not be read for face detection"
+        else:
+            ih, iw = img.shape[:2]
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            rects = clf.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(36, 36))
+            method = "opencv_haar"
+            for (x, y, w, h) in rects:
+                faces.append({
+                    "x": round(x / iw, 4),
+                    "y": round(y / ih, 4),
+                    "w": round(w / iw, 4),
+                    "h": round(h / ih, 4),
+                    "centerX": round((x + w / 2.0) / iw, 4),
+                    "eyeLineY": round((y + h * 0.38) / ih, 4),
+                })
+            faces.sort(key=lambda f: f["w"] * f["h"], reverse=True)
+    except _NoDetector:
+        pass
+    except Exception as exc:
+        # Keep the center fallback, but say why detection did not run.
+        method, faces = "fallback", []
+        error = f"{type(exc).__name__}: {exc}"
+        why = f"Face detection failed on this frame ({error})"
     primary = faces[0] if faces else {"x": 0.35, "y": 0.16, "w": 0.30, "h": 0.38, "centerX": 0.5, "eyeLineY": 0.32}
     res: dict[str, Any] = {
         "timestampSec": round(ts, 3),
@@ -529,6 +552,8 @@ def check_lip_sync(src: Path) -> dict[str, Any]:
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -592,6 +617,9 @@ def main() -> None:
     except EngineError as exc:
         log(f"ERROR {exc}")
         raise SystemExit(1)
+    except Exception as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+        raise SystemExit(f"ERROR Could not inspect the media. Check the inputs and try again. {cause}") from None
 
 
 if __name__ == "__main__":

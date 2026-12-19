@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -75,6 +76,40 @@ class MixAudioTests(unittest.TestCase):
         self.assertLessEqual(m["truePeakDbtp"], -1.0)
         self.assertAlmostEqual(measure_loudness(res["wavPath"])["integratedLufs"], -16.0, delta=1.0)
         self.assertEqual(probe(res["outputPath"])["channels"], 1)
+
+    def test_audio_only_final_writes_once_and_keeps_master_packets(self) -> None:
+        doc = {"source": str(self.talk), "media": "master", "sourceDurationSec": 5,
+               "edits": [edit("gain", "audio_fx", 0, 5, gainDb=-12)]}
+        with patch.object(compose, "ffmpeg", wraps=ffmpeg) as run:
+            result = self.render("copy", doc, target_lufs=-16.0)
+        calls = [call.args[0] for call in run.call_args_list]
+        writes = [cmd for cmd in calls if result["outputPath"] in cmd]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][writes[0].index("-c:v") + 1], "copy")
+        self.assertEqual(result["loudness"]["passes"], 1)
+        self.assertTrue(result["loudness"]["passed"])
+        self.assertLess(result["avDeltaSec"], 0.022)
+        def picture_hash(file):
+            return ffmpeg(["-i", str(file), "-map", "0:v:0", "-c:v", "copy", "-f", "hash", "-"]).stdout
+        self.assertEqual(picture_hash(self.talk), picture_hash(result["outputPath"]))
+        doc["edits"].append(edit("zoom", "zoom", 1, 3, scale=1.2))
+        with patch.object(compose, "ffmpeg", wraps=ffmpeg) as run:
+            result = self.render("zoom", doc, target_lufs=-16.0)
+        writes = [c.args[0] for c in run.call_args_list if result["outputPath"] in c.args[0]]
+        self.assertEqual(len(writes), 1)
+        self.assertIn("[vout]", writes[0])
+
+    def test_graph_script_flag_for_prepass_and_render(self) -> None:
+        # FFmpeg 9 removed the legacy spelling. Translate only after recording the requested option.
+        local_flag = "-/filter_complex" if compose._ffmpeg_major() >= 7 else "-filter_complex_script"
+        def local(args):
+            return ffmpeg([local_flag if arg in ("-/filter_complex", "-filter_complex_script") else arg for arg in args])
+
+        for major, flag in ((5, "-filter_complex_script"), (6, "-filter_complex_script"), (7, "-/filter_complex")):
+            with self.subTest(major=major), patch.object(compose, "_ffmpeg_major", return_value=major), \
+                    patch.object(compose, "ffmpeg", side_effect=local) as run:
+                self.render("flags", {"source": str(self.talk), "edits": []}, target_lufs=-16)
+                self.assertEqual(sum(flag in c.args[0] for c in run.call_args_list), 2)
 
     def test_fps_override_is_noted(self) -> None:
         res = self.render("fps", {"source": str(self.talk), "fps": 24, "edits": []})

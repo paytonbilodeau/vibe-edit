@@ -796,6 +796,8 @@ def _load(path: str) -> Any:
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("parse-captions")
@@ -885,6 +887,9 @@ def main() -> None:
     except EngineError as exc:
         log(f"ERROR {exc}")
         sys.exit(1)
+    except Exception as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+        raise SystemExit(f"ERROR Could not prepare the deliverable. Check the inputs and try again. {cause}") from None
 
 
 if __name__ == "__main__":

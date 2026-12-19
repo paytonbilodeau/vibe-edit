@@ -52,6 +52,20 @@ class FaceCropReacquires(unittest.TestCase):
             plan = compose.resolve(ctx, [])
             return compose.reframe_path(ctx, plan.tl) or []
 
+    def test_samples_share_one_grab_and_survive_new_render_inputs(self) -> None:
+        doc = {"source": str(self.src), "mix": {"width": 108, "height": 192, "reframe": "face"}}
+        analysis = self.tmp / "measurements"
+        detector = compose.inspect_media
+        with mock.patch.object(detector, "face_detector_tag", return_value="fixture"), \
+                mock.patch.object(detector, "detect_frame_faces", return_value={"method": "opencv_haar", "facesDetected": 0}) as detect, \
+                mock.patch.object(detector, "ffmpeg", wraps=ffmpeg) as grabs:
+            for label in ("preview", "final"):
+                compose.render_plan(doc, self.tmp / f"{label}.mp4", cache=self.tmp / label,
+                                    analysis_cache=analysis, quiet=True)
+                self.assertEqual(detect.call_count, 4)
+                self.assertEqual(grabs.call_count, 1)
+                self.assertTrue((analysis / "faces.json").is_file())
+
     def test_repeated_new_position_is_followed(self) -> None:
         path = self.path_for([0.2, 0.8, 0.8], [(0, 2.9), (3, 5.9), (6, 8.9)])
         xs = [x for _, x, _ in path]

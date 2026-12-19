@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { probeMedia } from "./media.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
 import { mediaTool } from "./toolchain.js";
 import { keptRangeForWord, MIN_WORD_OVERLAP_SEC, notesForVersion } from "@vibe-edit/shared";
-import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
-import { pipeline } from "node:stream/promises";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
+import { hostname, uptime } from "node:os";
+import { pidAlive } from "./live.js";
 import type {
   AgentRuntimeId,
   AudioMetrics,
@@ -73,6 +74,12 @@ function qaSettings(p: ProjectState, profile: string | undefined, denoiser: stri
   ])).digest("hex");
 }
 
+/** Cache only the measured report. Each export folds in its own plan problems. */
+export function rememberFinalQA(ctx: Ctx, p: ProjectState, sha256: string, layoutHash: string, report: QAReport, file: string) {
+  const settings = qaSettings(p, p.audioMetrics?.profile ?? p.config.micProfile, p.audioMetrics?.denoiser ?? "bypass", layoutHash);
+  lastQA.set(ctx.store, { sha256, settings, report, filename: path.basename(file) });
+}
+
 type Stems = Record<string, string>;
 
 export function stamp(): string {
@@ -105,6 +112,50 @@ export async function workDir(ctx: Ctx, id: string, label: string): Promise<stri
   return fs.mkdtemp(path.join(dir, `${label}-${stamp()}-`));
 }
 
+const ownerFile = ".version-work.json";
+
+/** Only version jobs move all durable outputs out of their work directory. */
+async function versionWork(ctx: Ctx, id: string, label: string) {
+  const dir = await workDir(ctx, id, label);
+  await fs.writeFile(path.join(dir, ownerFile), JSON.stringify({ pid: process.pid, host: hostname() }), { flag: "wx" });
+  return {
+    dir,
+    async [Symbol.asyncDispose]() {
+      // A busy file on Windows can outlive the engine. Leave it for the next startup sweep.
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    },
+  };
+}
+
+/** A killed server can leave detached encoders behind. Only reclaim marked work from an earlier boot. */
+export async function cleanStaleWork(ctx: Ctx): Promise<void> {
+  const root = ctx.paths.projectsDir;
+  const beforeBoot = Date.now() - uptime() * 1000 - 60_000;
+  const projects = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const project of projects) {
+    if (!project.isDirectory()) continue;
+    const work = path.join(root, project.name, "work");
+    if (!(await fs.lstat(work).catch(() => null))?.isDirectory()) continue;
+    const entries = await fs.readdir(work, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^(first-cut|recut|lock|sample|motion)-\d{4}-.*-[a-zA-Z0-9]{6}$/.test(entry.name)) continue;
+      const dir = path.join(work, entry.name);
+      try {
+        const marker = path.join(dir, ownerFile);
+        const stat = await fs.lstat(marker);
+        if (!stat.isFile() || stat.mtimeMs >= beforeBoot || stat.size > 1024) continue;
+        const { pid, host } = JSON.parse(await fs.readFile(marker, "utf8"));
+        if (host !== hostname() || !Number.isSafeInteger(pid) || pid <= 0 || pidAlive(pid)) continue;
+        const info = await fs.lstat(dir);
+        if (!info.isDirectory() || info.mtimeMs >= beforeBoot) continue;
+        await fs.rm(dir, { recursive: true, force: true });
+      } catch {
+        // Unmarked legacy folders can still hold the only copy of a cut stem.
+      }
+    }
+  }
+}
+
 export function engineLogger(job: JobContext, from = 0, to = 100) {
   return (line: string, p?: { pct: number; label: string }) => {
     if (p) job.progress(from + ((to - from) * p.pct) / 100, p.label);
@@ -119,9 +170,13 @@ export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
 }
 
 async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[]): Promise<void> {
+  const wav = res.outputWavPath;
+  const stem = wav ? path.join(ctx.store.dir(source.id), "versions", "objects", `stem-${randomUUID()}.wav`) : undefined;
   await ctx.store.addVersion(source.id, {
     source,
-    stem: res.outputWavPath,
+    stem,
+    // Move only after the store accepts the source revision, before it records the stem.
+    onCommit: async () => { if (wav && stem) await fs.rename(wav, stem); },
     filePath: res.outputPath,
     stage: "first_cut",
     title,
@@ -138,7 +193,8 @@ async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: st
 export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<void> {
   const p = await mustGet(ctx, id);
   await ensureDiskSpace(ctx.store.dir(id));
-  const out = await workDir(ctx, id, "first-cut");
+  await using scratch = await versionWork(ctx, id, "first-cut");
+  const out = scratch.dir;
   job.log(`Cut level: ${p.config.cutLevel}`);
   const extraFlags: string[] = [];
   if (p.config.autoRetakes === false) extraFlags.push("--no-auto-retakes");
@@ -306,7 +362,8 @@ export async function applyCutFeedback(
     }
   }
   await ensureDiskSpace(ctx.store.dir(id));
-  const out = await workDir(ctx, id, "recut");
+  await using scratch = await versionWork(ctx, id, "recut");
+  const out = scratch.dir;
   const rangesFile = path.join(out, "ranges.json");
   await fs.writeFile(rangesFile, JSON.stringify({ cutRanges: ranges, words: p.words }));
   const res = await runEngine<CutResult>(
@@ -366,35 +423,50 @@ export async function lockCut(
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   if (!active) throw new Error("no version to lock; run the first cut");
   await ensureDiskSpace(ctx.store.dir(id));
-  const out = await workDir(ctx, id, "lock");
+  await using scratch = await versionWork(ctx, id, "lock");
+  const out = scratch.dir;
   const graded = path.join(out, "graded.mp4");
-  const gradeArgs: string[] = [active.videoPath, "--level", p.config.colorGrade, "--out", graded];
+  const gradeArgs: string[] = [active.videoPath, "--level", p.config.colorGrade, "--out", graded, "--intermediate"];
   if ((p.config.colorGrade === "heavy" || p.config.colorGrade === "custom") && p.config.customLutPath) {
     gradeArgs.push("--lut", p.config.customLutPath);
   }
   if (p.config.colorPreset) gradeArgs.push("--preset", p.config.colorPreset);
   if (p.config.colorLook && Object.keys(p.config.colorLook).length) gradeArgs.push("--look", JSON.stringify(p.config.colorLook));
   if (p.config.fromLog) gradeArgs.push("--from-log", p.config.fromLog);
-  const color = await runEngine<ColorMetrics & { outputPath: string }>(
-    ctx.paths, "color_grade", gradeArgs, engineLogger(job, 0, 40), {}, job.signal,
-  );
   const stems = await ctx.store.readSide<Stems>(id, "stems.json", {});
   const audioSrc = stems[active.id] ?? active.videoPath;
   const final = path.join(out, "locked_master.mp4");
-  const audioArgs: string[] = [audioSrc, "--mic", p.config.micProfile, "--video", graded, "--out", final];
+  const track = path.join(out, "master.m4a");
+  const audioArgs: string[] = [audioSrc, "--mic", p.config.micProfile, "--out", track];
   if (p.config.targetLufs !== undefined) audioArgs.push("--target", String(p.config.targetLufs));
   if (p.config.useAuphonicIfConfigured) audioArgs.push("--use-auphonic");
   if (declick) audioArgs.push("--declick");
   if (dereverb) audioArgs.push("--dereverb");
-  const audio = await runEngine<MasterResult>(
-    ctx.paths, "audio_master", audioArgs, engineLogger(job, 40, 85), {}, job.signal,
-  );
+  const controller = new AbortController();
+  const signal = AbortSignal.any([job.signal, controller.signal]);
+  const progress = { picture: 0, sound: 0 };
+  const logger = (part: keyof typeof progress) => (line: string, update?: { pct: number; label: string }) => {
+    if (!update) return job.log(line);
+    progress[part] = update.pct;
+    job.progress((progress.picture + progress.sound) * 0.4, update.label);
+  };
+  const engines = [
+    runEngine<ColorMetrics & { outputPath: string }>(ctx.paths, "color_grade", gradeArgs, logger("picture"), {}, signal),
+    runEngine<MasterResult>(ctx.paths, "audio_master", audioArgs, logger("sound"), {}, signal),
+  ] as const;
+  const [color, audio] = await Promise.all(engines).catch(async error => {
+    controller.abort();
+    await Promise.allSettled(engines);
+    throw error;
+  });
+  job.progress(82, "Joining picture and mastered sound");
+  await runEngine(ctx.paths, "audio_master", [track, "--mux-only", "--video", graded, "--out", final], undefined, {}, job.signal);
   job.progress(88, "Delivery QA");
   const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser, ...qaTarget(p)], undefined, {}, job.signal);
   foldJoinContacts(qa, await joinContacts(ctx, p, job.signal));
   const audioMetrics: AudioMetrics = {
-    integratedLufs: audio.integratedLufs,
-    truePeakDbtp: audio.truePeakDbtp,
+    integratedLufs: qa.audioMetrics?.integratedLufs ?? audio.integratedLufs,
+    truePeakDbtp: qa.audioMetrics?.truePeakDbtp ?? audio.truePeakDbtp,
     sampleRate: audio.sampleRate,
     channels: audio.channels,
     profile: audio.profile,
@@ -432,7 +504,7 @@ export async function lockCut(
   lastQA.set(ctx.store, {
     sha256: version.sha256, settings: qaSettings(p, p.config.micProfile, audio.denoiser), report: qa, filename: path.basename(final),
   });
-  job.log(`Master ${audio.integratedLufs} LUFS / ${audio.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
+  job.log(`Master ${audioMetrics.integratedLufs} LUFS / ${audioMetrics.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
   job.progress(100, "Cut locked and mastered");
 }
 
@@ -625,7 +697,8 @@ async function renderDraft(ctx: Ctx, p: ProjectState, job: JobContext, body: Ren
   const templates = await ctx.library.templates();
   const style = p.config.activeStyleId ? await ctx.library.getStyle(p.config.activeStyleId) : null;
   await ensureDiskSpace(ctx.store.dir(id));
-  const out = await workDir(ctx, id, "motion");
+  await using scratch = await versionWork(ctx, id, "motion");
+  const out = scratch.dir;
   // A template picked on an A-roll beat renders too, as a full graphic, and the log says so.
   const chosen = plan.filter((b) => b.templateSlug && (!body.beatIds || body.beatIds.includes(b.id)));
   for (const b of chosen) {
@@ -745,7 +818,8 @@ export async function createSampleProject(ctx: Ctx): Promise<ProjectState> {
   const cutRanges = bounds.slice(1).map((end, i) => ({
     srcStart: bounds[i], srcEnd: end, kept: i % 2 === 0, reason: i % 2 ? "silence" : "speech",
   }));
-  const out = await workDir(ctx, p.id, "sample");
+  await using scratch = await versionWork(ctx, p.id, "sample");
+  const out = scratch.dir;
   const ranges = path.join(out, "ranges.json");
   await fs.writeFile(ranges, JSON.stringify({ words, cutRanges }));
   const res = await runEngine<CutResult>(ctx.paths, "cut_engine", ["render", file, "--ranges", ranges, "--out", out]);
@@ -832,7 +906,9 @@ export async function exportDeliverable(
       if (!video) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
       const staged = opts.channels ? path.join(stage, "input.mp4") : output;
-      await pipeline(createReadStream(video.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
+      signal.throwIfAborted();
+      await fs.copyFile(video.videoPath, staged, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL);
+      signal.throwIfAborted();
       if (await sha256File(staged) !== video.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
       if (opts.channels) {
         await runEngine(ctx.paths, "video_ops", ["channels", staged, "--out", output, "--channels", opts.channels],
@@ -840,7 +916,7 @@ export async function exportDeliverable(
       }
       const sha256 = opts.channels ? await sha256File(output) : video.sha256;
       signal.throwIfAborted();
-      const profile = p.audioMetrics?.profile;
+      const profile = p.audioMetrics?.profile ?? (hooked?.layout ? p.config.micProfile : undefined);
       const denoiser = p.audioMetrics?.denoiser ?? "bypass";
       const layout = hooked?.layout;
       const settings = qaSettings(p, profile, denoiser, layout ? await sha256File(layout) : undefined);

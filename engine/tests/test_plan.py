@@ -212,6 +212,17 @@ class ComposeRenderTests(unittest.TestCase):
         self.assertAlmostEqual(center, W / 2, delta=3)  # the anchor stays put
         self.assertAlmostEqual(after, 40, delta=3)
 
+    def test_still_overlay_holds_until_the_last_frame(self) -> None:
+        still = self.tmp / "red.png"
+        ffmpeg(["-i", str(self.red), "-frames:v", "1", str(still)])
+        doc = {"source": str(self.black), "edits": [
+            edit("o", "overlay", 1, 2, path=str(still), mode="pip", position="corner_tl",
+                 scale=0.25, radius=0.1, margin=0, fadeSec=0)]}
+        out = Path(self.render("still", doc)["outputPath"])
+        for n in (29, 30, 59, 60):
+            data, width, _ = frame(out, n, "rgb24")
+            self.assertEqual(data[(width * 10 + 10) * 3] > 160, 30 <= n < 60, n)
+
     def test_overlay_lands_at_output_time_after_cuts(self) -> None:
         doc = {"source": str(self.black), "cutRanges": cuts((0, 1, True), (1, 2, False), (2, 4, True)),
                "edits": [edit("o", "overlay", 2.5, 3.5, path=str(self.red), mode="pip", position="corner_tl",

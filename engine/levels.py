@@ -193,6 +193,8 @@ def even_levels(src: Path, out: Path, max_boost: float = 6.0, max_cut: float = 6
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("even")
