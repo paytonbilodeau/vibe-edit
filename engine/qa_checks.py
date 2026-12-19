@@ -20,12 +20,14 @@ import argparse
 import json
 import math
 import re
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from engine.common import EngineError, emit, ffmpeg, probe
+from engine.color_grade import filter_path as _graph_path
+from engine.common import EngineError, emit, ffmpeg, log, measure_loudness, probe
 
 MIN_SHOT_SEC = 0.5
 SCENE_THRESHOLD = 0.35
@@ -43,8 +45,13 @@ SAFE_ZONE_TOLERANCE_PX = 40
 # Kept for older callers: the single rectangle of the default zone's caption lane.
 SAFE_ZONE_916 = {"top": 0.135, "bottom": 0.264, "left": 0.198, "right": 0.198}
 
-_BLACK = re.compile(r"black_start:([\d.]+)\s+black_end:([\d.]+)\s+black_duration:([\d.]+)")
 _PTS = re.compile(r"pts_time:([\d.]+)")
+# Runs come from the frame metadata blackdetect writes on every FFmpeg version, never from its log:
+# before 8.1 the log line does not name the filter instance. Whole microseconds keep run lengths
+# exact at any timestamp.
+_DETECT = "settb=1/1000000,blackdetect=d=0:pic_th=0.98:pix_th=0.10"
+_FRAME = re.compile(r"^frame:\s*\d+\s+pts:\s*(\S+)")
+_EDGE = re.compile(r"^lavfi\.black_(start|end)=")
 
 
 @dataclass
@@ -56,6 +63,40 @@ class _Scan:
     frames: list[dict[str, float]] = field(default_factory=list)
     peak: float = -91.0
     loudness: tuple[float, float] | None = None
+
+
+def _runs(text: str, end: float) -> list[tuple[float, float, float]]:
+    """(start, end, duration) of each black run in blackdetect metadata printed in microseconds.
+
+    The run is measured here, so no minimum duration hides a one-frame flash. A run still open
+    at the last frame ends at `end`, where the picture ends.
+    """
+    runs: list[tuple[float, float, float]] = []
+    pts: int | None = None
+    start: int | None = None
+    for line in text.splitlines():
+        if (frame := _FRAME.match(line)):
+            value = frame.group(1)
+            pts = int(value) if value.lstrip("-").isdigit() else None
+        elif pts is not None and (edge := _EDGE.match(line)):
+            if edge.group(1) == "start":
+                start = pts if start is None else start
+            elif start is not None:
+                runs.append((start / 1e6, pts / 1e6, (pts - start) / 1e6))
+                start = None
+    if start is not None:
+        stop = max(start, round(end * 1e6))
+        runs.append((start / 1e6, stop / 1e6, (stop - start) / 1e6))
+    return runs
+
+
+def _picture_end(info: dict[str, Any]) -> float:
+    """Where the last video frame ends on FFmpeg's clock, which starts at the file's start time."""
+    try:
+        offset = float(((info.get("raw") or {}).get("format") or {}).get("start_time") or 0.0)
+    except (TypeError, ValueError):
+        offset = 0.0
+    return info.get("videoStart", 0.0) - offset + (info.get("videoDuration") or info["durationSec"])
 
 
 def _flashes(scan: _Scan, duration: float) -> list[dict[str, Any]]:
@@ -180,38 +221,59 @@ def _peak(text: str) -> float:
 
 
 def _scan(path: Path, info: dict[str, Any], loudness: bool) -> _Scan:
-    """Decode each stream once. Named filters separate logs even when branches interleave."""
-    graph = []
+    """Measure everything in one decode. An FFmpeg build that refuses the combined run gets separate passes."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="vibe-qa-") as tmp:
+            return _scan_once(path, info, loudness, Path(tmp))
+    except EngineError as exc:
+        if not str(exc).startswith("command failed"):
+            raise
+        log("The combined picture and sound check failed with this FFmpeg. Checking one measurement at a time.")
+        return _scan_separately(path, info, loudness)
+
+
+def _scan_once(path: Path, info: dict[str, Any], loudness: bool, tmp: Path) -> _Scan:
+    """Each stream gets its own graph: FFmpeg 7 can abort a single graph that reads both streams."""
+    black, white = tmp / "black.txt", tmp / "white.txt"
+    picture: list[str] = []
+    sound: list[str] = []
     if info["hasVideo"]:
-        detect = "d=0:pic_th=0.98:pix_th=0.10"
-        graph += [
+        picture = [
             "[0:v:0]split=4[normal][negative][start][samples]",
             "[normal]scale=320:-2,split[dark][scene]",
-            f"[dark]blackdetect@black={detect}",
-            f"[negative]negate,scale=320:-2,blackdetect@white={detect},nullsink",
+            f"[dark]{_DETECT},metadata=mode=print:file={_graph_path(black)}",
+            f"[negative]negate,scale=320:-2,{_DETECT},metadata=mode=print:file={_graph_path(white)},nullsink",
             f"[scene]select='gt(scene,{SCENE_THRESHOLD})',metadata@cuts=print,nullsink",
             "[start]select='eq(n,0)',signalstats,metadata@first=print,nullsink",
             "[samples]" + _sample_filter(info["durationSec"], has_alpha(info)) + ",nullsink",
         ]
     if info["hasAudio"]:
         if loudness:
-            graph += ["[0:a:0]asplit[vol][loud]", "[vol]volumedetect,anullsink",
-                      "[loud]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json"]
+            sound = ["[0:a:0]asplit[vol][loud]", "[vol]volumedetect,anullsink",
+                     "[loud]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json"]
         else:
-            graph.append("[0:a:0]volumedetect")
+            sound = ["[0:a:0]volumedetect"]
     scan = _Scan()
-    if not graph:
+    if not (picture or sound):
         return scan
-    proc = ffmpeg(["-nostats", "-i", str(path), "-filter_complex", ";".join(graph), "-f", "null", "-"])
+    args = ["-nostats", "-i", str(path)]
+    for graph in (picture, sound):
+        if graph:
+            args += ["-filter_complex", ";".join(graph)]
+    proc = ffmpeg([*args, "-f", "null", "-"])
     text = proc.stderr or ""
     lines = text.splitlines()
 
     def output(name: str) -> str:
         return "\n".join(line for line in lines if f"@{name} @" in line)
 
+    def printed(file: Path) -> str:
+        return file.read_text(errors="replace") if file.exists() else ""
+
     if info["hasVideo"]:
-        scan.black = [(float(a), float(b), float(c)) for a, b, c in _BLACK.findall(output("black"))]
-        scan.white = [(float(a), float(b), float(c)) for a, b, c in _BLACK.findall(output("white"))]
+        end = _picture_end(info)
+        scan.black = _runs(printed(black), end)
+        scan.white = _runs(printed(white), end)
         scan.cuts = sorted({round(float(t), 3) for t in _PTS.findall(output("cuts"))})
         scan.first = _first_blank(path, output("first"))
         scan.frames = _stats(proc.stdout or "")
@@ -223,6 +285,28 @@ def _scan(path: Path, info: dict[str, Any], loudness: bool) -> _Scan:
                 raise EngineError("loudnorm measurement returned no JSON")
             data = json.loads(match.group())
             scan.loudness = float(data["input_i"]), float(data["input_tp"])
+    return scan
+
+
+def _scan_separately(path: Path, info: dict[str, Any], loudness: bool) -> _Scan:
+    """The same measurements, one filter at a time, as the checks ran before the combined graph."""
+    scan = _Scan()
+    if info["hasVideo"]:
+        def video(chain: str, *extra: str) -> str:
+            return ffmpeg(["-nostats", "-i", str(path), "-vf", chain, *extra, "-an", "-f", "null", "-"]).stdout or ""
+
+        end = _picture_end(info)
+        scan.black = _runs(video(f"scale=320:-2,{_DETECT},metadata=mode=print:file=-"), end)
+        scan.white = _runs(video(f"negate,scale=320:-2,{_DETECT},metadata=mode=print:file=-"), end)
+        cuts = video(f"scale=320:-2,select='gt(scene,{SCENE_THRESHOLD})',metadata=print:file=-")
+        scan.cuts = sorted({round(float(t), 3) for t in _PTS.findall(cuts)})
+        scan.first = _first_blank(path, video("signalstats,metadata=print:file=-", "-frames:v", "1"))
+        scan.frames = _frame_stats(path, has_alpha(info))
+    if info["hasAudio"]:
+        scan.peak = peak_db(path)
+        if loudness:
+            measured = measure_loudness(path)
+            scan.loudness = measured["integratedLufs"], measured["truePeakDbtp"]
     return scan
 
 

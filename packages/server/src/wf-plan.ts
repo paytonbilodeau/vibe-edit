@@ -848,7 +848,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   if (final) {
     const layoutHash = await sha256File(layout);
     const measured = await checkFinal(ctx, p, out, job, doc.source, layout);
-    rememberQA = sha256 => rememberFinalQA(ctx, p, sha256, layoutHash, measured, out);
+    rememberQA = sha256 => rememberFinalQA(ctx, p, sha256, layoutHash, measured, out, doc.source);
     qa = measured;
     for (const skip of res.skipped) {
       if (required.some((edit) => edit.id === skip.id)) problems.push(`Skipped ${skip.kind} ${skip.id}: ${skip.reason}`);
