@@ -32,7 +32,8 @@ export function Waveform({
   const isSelected = useMemo(() => new Set(selectedKey ? selectedKey.split(",") : []), [selectedKey]);
   const ref = useRef<HTMLCanvasElement>(null),
     [wave, setWave] = useState<Wave>(),
-    [error, setError] = useState(""),
+    [error, setError] = useState(false),
+    [attempt, setAttempt] = useState(0),
     [zoom, setZoom] = useState<(typeof ZOOMS)[number]>(1),
     [layoutTick, setLayoutTick] = useState(0);
   const colorsRef = useRef({
@@ -50,11 +51,11 @@ export function Waveform({
     let active = true;
     api<Wave>("projects/" + p.id + "/waveform")
       .then((w) => active && setWave(w))
-      .catch((e) => active && setError(e.message));
+      .catch(() => active && setError(true));
     return () => {
       active = false;
     };
-  }, [p.id]);
+  }, [p.id, attempt]);
 
   // Observe container resizes and light/dark theme changes once instead of per playback tick.
   useEffect(() => {
@@ -101,7 +102,8 @@ export function Waveform({
     const text = timecode(t);
     if (counter.current && counter.current.textContent !== text) counter.current.textContent = text;
     ref.current?.setAttribute("aria-valuenow", t.toFixed(3));
-  }), [head, viewStart, viewEnd, viewDur, zoom, wave]);
+    ref.current?.setAttribute("aria-valuetext", timecode(t) + " of " + timecode(totalDur));
+  }), [head, viewStart, viewEnd, viewDur, zoom, wave, totalDur]);
 
   useEffect(() => {
     const canvas = ref.current;
@@ -177,7 +179,12 @@ export function Waveform({
     return Math.max(0, Math.min(totalDur, viewStart + frac * viewDur));
   };
 
-  if (error) return <small role="status">{error}</small>;
+  if (error) return (
+    <div className="wave toolbar" role="status">
+      <small>Couldn’t load the source waveform.</small>
+      <button type="button" onClick={() => { setError(false); setAttempt(n => n + 1); }}>Retry</button>
+    </div>
+  );
   return (
     <div className="wave">
       <div className="between">
@@ -205,7 +212,8 @@ export function Waveform({
         role="slider"
         aria-valuenow={head.source}
         aria-valuemin={0}
-        aria-valuemax={wave?.durationSec || 0}
+        aria-valuemax={totalDur}
+        aria-valuetext={timecode(head.source) + " of " + timecode(totalDur)}
         tabIndex={0}
         onWheel={(e) => {
           if (!e.ctrlKey && !e.metaKey) return;
