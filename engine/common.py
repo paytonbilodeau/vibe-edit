@@ -234,7 +234,7 @@ def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = Tr
     """H.264 settings for this computer. The encoder is chosen by a short test encode: see encode_choice.
 
     workload "cut" is a render whose speed the encoder sets (trim and join only); "filtered" is one
-    with a heavy filter graph, where a hardware encoder leaves the processor to the filters.
+    with a filter graph, where the software encoder is used only when it wins the test by more.
     """
     from engine import encode_choice
     return encode_choice.encoder_args(width, height, fps, prefer_hw=prefer_hw, workload=workload)

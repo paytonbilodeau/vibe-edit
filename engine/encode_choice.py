@@ -3,8 +3,8 @@
 A hardware encoder runs at a fixed rate that does not grow with the processor. On a computer with
 many fast cores the software encoder can be several times faster at the same picture quality. On a
 smaller one the hardware encoder wins and leaves the processor free. So the choice is measured for
-each output size, kept beside the other app data, and measured again after a month or when FFmpeg
-or the processor changes.
+each output size, kept in the library's cache folder, and measured again after a month or when
+FFmpeg or the processor changes.
 
 VIBE_ENCODER overrides the choice: `software`, `hardware`, or `auto` (the default).
 VIBE_NO_HW=1 still forces the software encoder.
@@ -16,6 +16,7 @@ import json
 import os
 import platform
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -35,10 +36,12 @@ HARDWARE: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 # A cut render only trims and joins, so the encoder sets its speed: software wins when it is
-# clearly faster. Renders with a heavy filter graph keep the hardware encoder, which leaves the
-# processor to the filters.
+# clearly faster in the test. A render with a filter graph (grade, captions, overlays) shares the
+# processor between the filters and the encoder, so software must win the test by more before it
+# is used there. Measured on one 14-core computer: 2.9 times faster in the test gave 2.0 to 2.2
+# times faster graded and composed 4K renders.
 WORKLOADS = ("cut", "filtered")
-SOFTWARE_MARGIN = 1.25
+SOFTWARE_MARGIN = {"cut": 1.25, "filtered": 1.75}
 
 CACHE_NAME = "encoder-choice.json"
 CACHE_VERSION = 1
@@ -124,10 +127,11 @@ def _machine_key() -> str:
 
 
 def cache_file() -> Path:
+    """In the library's cache folder. An engine run outside a library keeps it in the temporary folder."""
     home = os.environ.get("VIBE_EDIT_HOME")
     if home:
         return Path(home) / "cache" / CACHE_NAME
-    return Path(common.app_data_path(common._PLATFORM, str(Path.home()), os.environ)) / CACHE_NAME
+    return Path(tempfile.gettempdir()) / "vibe-edit" / CACHE_NAME
 
 
 def _read_cache() -> dict[str, Any]:
@@ -195,10 +199,11 @@ def decide(fps: dict[str, float], workload: str = "filtered", mode: str = "auto"
     if mode == "software" or not hardware:
         return SOFTWARE
     best = max(hardware, key=lambda cid: hardware[cid])
-    if mode == "hardware" or workload != "cut":
+    if mode == "hardware":
         return best
     software = fps.get(SOFTWARE) or 0.0
-    return SOFTWARE if software >= hardware[best] * SOFTWARE_MARGIN else best
+    margin = SOFTWARE_MARGIN.get(workload, SOFTWARE_MARGIN["filtered"])
+    return SOFTWARE if software >= hardware[best] * margin else best
 
 
 def _mode() -> str:
@@ -213,6 +218,19 @@ def choose(width: int, height: int, workload: str = "filtered") -> str:
     if mode == "software" or not _candidates():
         return SOFTWARE
     return decide(measure(width, height)["fps"], workload, mode)
+
+
+def expected(width: int, height: int, workload: str = "filtered") -> str:
+    """The encoder a render at this size would use, read from the saved answer without running a test."""
+    mode = _mode()
+    candidates = _candidates()
+    if mode == "software" or not candidates:
+        return SOFTWARE
+    width, height = _even(width, 1920), _even(height, 1080)
+    entry = _memo.get((width, height)) or _read_cache().get(f"{width}x{height}")
+    if isinstance(entry, dict) and isinstance(entry.get("fps"), dict) and entry["fps"]:
+        return decide(entry["fps"], workload, mode)
+    return candidates[0]
 
 
 def encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True, workload: str = "filtered") -> list[str]:

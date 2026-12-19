@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -22,9 +23,15 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 60}, "cut"), "videotoolbox")
         self.assertEqual(encode_choice.decide({"videotoolbox": 80, "software": 40}, "cut"), "videotoolbox")
 
-    def test_filtered_render_keeps_working_hardware(self):
-        self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 150}, "filtered"), "videotoolbox")
+    def test_filtered_render_needs_a_wider_software_lead(self):
+        # The filters share the processor with the encoder, so the test lead must be larger.
+        self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 150}, "filtered"), "software")
+        self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 87.5}, "filtered"), "software")
+        self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 80}, "filtered"), "videotoolbox")
+        self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 80}, "cut"), "software")
         self.assertEqual(encode_choice.decide({"nvenc": 300, "qsv": 120, "software": 90}, "filtered"), "nvenc")
+        self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 150}, "unknown"), "software")
+        self.assertEqual(encode_choice.decide({"videotoolbox": 50, "software": 80}, "unknown"), "videotoolbox")
 
     def test_no_working_hardware_means_software(self):
         self.assertEqual(encode_choice.decide({}, "cut"), "software")
@@ -74,6 +81,15 @@ class ArgsTests(unittest.TestCase):
             self.assertEqual(encode_choice.encoder_args(640, 360, 30.0)[:2], ["-c:v", "mpeg4"])
 
 
+class CacheLocationTests(unittest.TestCase):
+    def test_saved_in_the_library_or_else_the_temporary_folder(self):
+        with patch.dict(os.environ, {"VIBE_EDIT_HOME": "/library"}):
+            self.assertEqual(encode_choice.cache_file(), Path("/library") / "cache" / encode_choice.CACHE_NAME)
+        env = {k: v for k, v in os.environ.items() if k != "VIBE_EDIT_HOME"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(encode_choice.cache_file().parent, Path(tempfile.gettempdir()) / "vibe-edit")
+
+
 class MeasureTests(unittest.TestCase):
     def setUp(self):
         fresh()
@@ -96,7 +112,7 @@ class MeasureTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_measures_once_then_reads_the_saved_answer(self):
-        speeds = {"videotoolbox": 52.0, "software": 150.0}
+        speeds = {"videotoolbox": 52.0, "software": 80.0}
         with patch.object(encode_choice, "_time_encode", side_effect=lambda cid, w, h: speeds[cid]) as timed:
             entry = encode_choice.measure(3840, 2160)
             self.assertEqual(entry["fps"], speeds)
@@ -146,6 +162,21 @@ class MeasureTests(unittest.TestCase):
         with patch.object(encode_choice, "_time_encode", return_value=90.0) as timed:
             encode_choice.measure(1280, 720)
             self.assertTrue(timed.called)
+
+    def test_expected_reads_the_saved_answer_without_a_test(self):
+        with patch.object(encode_choice, "_time_encode", side_effect=AssertionError("must not run a test")):
+            self.assertEqual(encode_choice.expected(1920, 1080), "videotoolbox")  # nothing saved: first working hardware
+        speeds = {"videotoolbox": 50.0, "software": 150.0}
+        with patch.object(encode_choice, "_time_encode", side_effect=lambda cid, w, h: speeds[cid]):
+            encode_choice.measure(1920, 1080)
+        fresh()
+        with patch.object(encode_choice, "_time_encode", side_effect=AssertionError("must not run a test")):
+            self.assertEqual(encode_choice.expected(1920, 1080, "filtered"), "software")
+            self.assertEqual(encode_choice.expected(1921, 1081, "cut"), "software")  # odd sizes share the even entry
+            with patch.dict(os.environ, {"VIBE_ENCODER": "hardware"}):
+                self.assertEqual(encode_choice.expected(1920, 1080), "videotoolbox")
+            with patch.dict(os.environ, {"VIBE_NO_HW": "1"}):
+                self.assertEqual(encode_choice.expected(1920, 1080), "software")
 
     def test_an_unwritable_folder_does_not_stop_a_render(self):
         blocked = Path(self.folder.name) / "file-not-folder"

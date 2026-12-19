@@ -1040,6 +1040,26 @@ class EstimateTests(unittest.TestCase):
         with self.assertRaises(EngineError):
             deliver.estimate(0, 1920, 1080, 30)
 
+    def test_master_size_follows_the_encoder_this_computer_uses(self) -> None:
+        def master(encoder: str, width: int, height: int, fps: float = 30.0) -> dict:
+            with mock.patch.object(deliver.encode_choice, "expected", return_value=encoder):
+                presets = deliver.estimate(100.0, width, height, fps, has_audio=False)["presets"]
+            return next(p for p in presets if p["id"] == "master_h264")
+
+        # Rates measured on talking-head recordings with these settings: software 3.3 Mbps at
+        # 1080p and 9.4 at 2160p, Apple hardware 4.7 and 10.9. The estimate stays within a quarter.
+        self.assertAlmostEqual(master("software", 1920, 1080)["videoKbps"], 3270, delta=3270 * 0.25)
+        self.assertAlmostEqual(master("software", 3840, 2160)["videoKbps"], 9360, delta=9360 * 0.25)
+        self.assertAlmostEqual(master("videotoolbox", 1920, 1080)["videoKbps"], 4690, delta=4690 * 0.25)
+        self.assertAlmostEqual(master("videotoolbox", 3840, 2160)["videoKbps"], 10870, delta=10870 * 0.25)
+        # An unmeasured hardware encoder is estimated above software, never below.
+        self.assertGreater(master("nvenc", 1920, 1080)["videoKbps"], master("software", 1920, 1080)["videoKbps"])
+        self.assertEqual(master("software", 1920, 1080)["method"], "typical rate for this encoder")
+        # A 100 second 2160p master is about 110 MB, not the 600 MB the old hardware figure gave.
+        self.assertLess(master("software", 3840, 2160)["bytes"], 160e6)
+        self.assertAlmostEqual(master("software", 1920, 1080, 60.0)["videoKbps"],
+                               2 * master("software", 1920, 1080, 30.0)["videoKbps"], delta=2)
+
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg required")
 class ProbeTests(unittest.TestCase):

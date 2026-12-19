@@ -27,7 +27,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from engine.common import EngineError, emit, encoders, ffmpeg, log, probe, progress, video_encoder_args
+from engine.common import EngineError, emit, ffmpeg, log, probe, progress, video_encoder_args
+from engine import encode_choice
 from engine.motion_render import _clip_frames, _fps_fraction, _frames, kept_ranges, output_words
 
 MIN_CUE_SEC = 0.04
@@ -718,6 +719,22 @@ def _human(n: float) -> str:
     return f"{n:.0f} B"
 
 
+# Video bits per pixel at 1920x1080 for the master settings, and how fast that falls as the frame
+# grows. Measured on talking-head recordings from 720p to 2160p. Larger frames need fewer bits per
+# pixel. Other hardware encoders are not measured and use the software figure with a margin.
+_MASTER_BPP = {"software": (0.05, 0.25), "videotoolbox": (0.065, 0.4)}
+
+
+def _master_kbps(encoder: str, width: int, height: int, fps: float) -> float:
+    if encoder == "videotoolbox-bitrate":
+        # The average-bitrate form asks for 0.2 bits per pixel and spends well under half of it on speech.
+        return max(4_000_000, width * height * max(fps, 24.0) * 0.2) * 0.4 / 1000
+    base, slope = _MASTER_BPP.get(encoder, _MASTER_BPP["software"])
+    margin = 1.0 if encoder in _MASTER_BPP else 1.3
+    bpp = base * (1920 * 1080 / max(1, width * height)) ** slope * margin
+    return width * height * fps * bpp / 1000
+
+
 def _measure_kbps(source: Path, duration: float, args: list[str], scale: str | None) -> float | None:
     """Encode three 2 s samples with the real encoder settings and return the measured video kbps."""
     with tempfile.TemporaryDirectory(prefix="vibe-estimate-") as tmpd:
@@ -743,8 +760,6 @@ def estimate(duration: float, width: int, height: int, fps: float, *, source: Pa
     fps = fps or 30.0
     px_rate = width * height * fps
     hd_rate = 1920 * 1080 * 29.97
-    enc = encoders()
-    hw = sys.platform == "darwin" and "h264_videotoolbox" in enc
     audio_kbps = 320.0 if has_audio else 0.0
     presets = []
 
@@ -760,12 +775,8 @@ def estimate(duration: float, width: int, height: int, fps: float, *, source: Pa
     ww, wh = _fit(width, height, 2160)
     add("web_upload", "Web upload (H.264 at recommended upload rates)", ww, wh, _web_rate(ww, wh, fps) * 1000,
         audio_kbps, "rate table")
-    if hw:
-        master_kbps = max(4_000_000, int(width * height * max(fps, 24.0) * 0.2)) / 1000
-        method = "encoder settings"
-    else:
-        master_kbps = px_rate * 0.11 / 1000  # libx264 CRF 17 on talking-head footage, about 0.11 bits per pixel
-        method = "typical CRF 17 rate"
+    master_kbps = _master_kbps(encode_choice.expected(width, height), width, height, fps)
+    method = "typical rate for this encoder"
     if sample and source and source.exists():
         args = [a for a in video_encoder_args(width, height, fps)]
         measured = _measure_kbps(source, duration, args, None)
@@ -780,7 +791,7 @@ def estimate(duration: float, width: int, height: int, fps: float, *, source: Pa
         add("wav_stem", "Mastered WAV stem (48 kHz 24-bit mono)", 0, 0, 0, 1152.0, "exact")
     res: dict[str, Any] = {"durationSec": round(duration, 3), "width": width, "height": height, "fps": round(fps, 3),
                            "presets": presets,
-                           "notes": "H.264 sizes vary with detail and motion; estimates are usually within 25 percent. "
+                           "notes": "H.264 sizes vary with detail and motion, so treat these as a guide. "
                                     "Pass sample to measure the master encode on this footage."}
     if free_bytes is not None:
         res["freeBytes"] = free_bytes
