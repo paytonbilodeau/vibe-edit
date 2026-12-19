@@ -77,6 +77,25 @@ class MixAudioTests(unittest.TestCase):
         self.assertAlmostEqual(measure_loudness(res["wavPath"])["integratedLufs"], -16.0, delta=1.0)
         self.assertEqual(probe(res["outputPath"])["channels"], 1)
 
+    def test_clicks_over_a_quiet_bed_reach_the_target(self) -> None:
+        # Loud clicks set the measured level, so the true-peak limiter takes back much of the first gain.
+        clicks = "aevalsrc='0.95*sin(2*PI*2000*t)*lt(mod(t\\,1)\\,0.004)+0.06*(2*random(0)-1)':s=48000:d=6"
+        src = make_video(self.tmp / "clicks_source.mp4", 6.0, audio=clicks)
+        with patch.object(compose, "ffmpeg", wraps=ffmpeg) as run:
+            res = self.render("clicks", {"source": str(src), "edits": []}, target_lufs=-16.0)
+        loud = res["loudness"]
+        self.assertTrue(loud["passed"], loud)
+        self.assertEqual(loud["passes"], 2)
+        m = measure_loudness(res["outputPath"])
+        self.assertAlmostEqual(m["integratedLufs"], -16.0, delta=1.0)
+        self.assertLessEqual(m["truePeakDbtp"], -1.0)
+        self.assertAlmostEqual(measure_loudness(res["wavPath"])["integratedLufs"], -16.0, delta=1.0)
+        # The second correction changes the sound only: the picture is copied as encoded.
+        again = [c.args[0] for c in run.call_args_list if res["outputPath"] in c.args[0] and "-af" in c.args[0]]
+        self.assertEqual(len(again), 1)
+        self.assertEqual(again[0][again[0].index("-c:v") + 1], "copy")
+        self.assertLess(res["avDeltaSec"], 0.022)
+
     def test_audio_only_final_writes_once_and_keeps_master_packets(self) -> None:
         doc = {"source": str(self.talk), "media": "master", "sourceDurationSec": 5,
                "edits": [edit("gain", "audio_fx", 0, 5, gainDb=-12)]}

@@ -1991,6 +1991,19 @@ def _loudness_report(out: Path, target: float, before: float, gain: float, passe
             "passed": abs(m["integratedLufs"] - target) <= 1.0 and m["truePeakDbtp"] <= -1.0}
 
 
+def _regain(out: Path, wav: Path | None, gain: float, tmp: Path) -> None:
+    """Apply one more gain and the true-peak limiter to the sound. The picture is copied as encoded."""
+    af = f"volume={gain:.3f}dB,{FINAL_TP_LIMIT}"
+    fixed = tmp / f"regain{out.suffix}"
+    ffmpeg(["-i", str(out), "-map", "0:v:0?", "-map", "0:a:0", "-c:v", "copy", "-af", af, "-ar", str(SR),
+            *audio_encoder_args("320k"), "-movflags", "+faststart", str(fixed)])
+    fixed.replace(out)
+    if wav and wav.is_file():
+        stem = tmp / "regain.wav"
+        ffmpeg(["-i", str(wav), "-af", af, "-c:a", "pcm_s24le", "-ar", str(SR), str(stem)])
+        stem.replace(wav)
+
+
 def _guard_outputs(ctx: Ctx, *paths: Path | None) -> None:
     src = ctx.media.resolve()
     for p in paths:
@@ -2547,6 +2560,13 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         layout_out.write_text(json.dumps({"width": W, "height": H, "platform": ctx.platform,
                                           "boxes": layout_boxes, "unmeasured": unmeasured}))
     loudness = _loudness_report(out, target_lufs, before, gain, passes) if target_lufs is not None else None
+    if loudness and loudness["integratedLufs"] is not None and abs(loudness["integratedLufs"] - target_lufs) > 1.0:
+        # Loud clicks over a quiet bed: the limiter takes back much of one gain. Correct the sound once more.
+        fix = target_lufs - loudness["integratedLufs"]
+        if not quiet:
+            progress(97, f"Loudness pass 2: {loudness['integratedLufs']:.1f} LUFS to {target_lufs:.0f} LUFS")
+        _regain(out, wav, fix, ctx.tmp)
+        loudness = _loudness_report(out, target_lufs, before, gain + fix, passes + 1)
     _save_faces(ctx)
     oinfo = probe(out)
     expected = total_frames / fps
