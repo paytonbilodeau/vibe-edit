@@ -419,7 +419,9 @@ def filter_path(path: Path) -> str:
     text = str(path)
     if any(ord(c) < 32 for c in text):
         raise EngineError("LUT path cannot be placed in a filter graph")
-    return "".join("\\" + c if c in "\\:' ,[]" else c for c in text)
+    # Escape the option value first, then quote it for the outer filter graph parser.
+    value = text.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    return "'" + value.replace("'", "'\\''") + "'"
 
 
 def prepare_lut(lut: str, dest_dir: Path) -> Path:

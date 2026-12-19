@@ -391,6 +391,16 @@ class ColorGradeTests(EngineTestBase):
                 if level == "light":
                     self.assertLess(abs(res["meanLumaDelta"]), 4.0)
 
+    def test_lut_inside_quoted_drive_path(self) -> None:
+        self.assertEqual(color_grade.filter_path(Path(r"D:\Looks\Film.cube")), r"'D\:/Looks/Film.cube'")
+        folder = self.tmp / ("D:" if os.name != "nt" else "Looks") / "editor's [A,B]"
+        folder.mkdir(parents=True)
+        cube = folder / "test.cube"
+        lines = ["LUT_3D_SIZE 2"] + [f"{r} {g} {b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)]
+        cube.write_text("\n".join(lines) + "\n")
+        result = color_grade.grade(self.mp4, folder / "output.mp4", "heavy", str(cube))
+        self.assertEqual(result["width"], 320)
+
     def test_heavy_with_cube_lut(self) -> None:
         cube = self.tmp / "id.cube"
         lines = ["LUT_3D_SIZE 2"] + [f"{r} {g} {b}" for b in (0, 1) for g in (0, 1) for r in (0, 1)]
