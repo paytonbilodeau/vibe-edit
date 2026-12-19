@@ -89,6 +89,7 @@ function printDoctor(r: SW.SetupReport, verbose: boolean, notes: string[] = []):
   else if (s.nextFix) {
     console.log(`${s.state === "sound_only" ? "Sound only" : "Not ready"}: ${s.nextFix.message}`);
   } else console.log(`Not ready: ${(s.requiredMissing ?? []).join(", ")} missing.`);
+  if (s.recognizer) console.log(`Speech recognizer: ${s.recognizer}`);
   if (s.faceFraming) console.log(`${s.faceFraming.message} ${s.faceFraming.command}`);
   console.log("Full report: vibe-edit doctor --json");
   if (!s.ready) console.log(`Fix: ${nextFix(s)}`);

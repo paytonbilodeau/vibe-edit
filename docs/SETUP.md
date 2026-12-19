@@ -387,3 +387,26 @@ HyperFrames renders run with `HYPERFRAMES_NO_TELEMETRY=1`, `HYPERFRAMES_NO_UPDAT
 | Setup prompt | `setup-prompt` | `vibe_setup_check { detail: true }` | `GET /api/setup/prompt` |
 
 `doctor` exits with code 1 when Vibe Edit is not ready, so it works in scripts. `vibe-edit connect-mcp` still works and does the same as `connect`; `vibe-edit repair-mcp` is the same as `setup-mcp --repair`.
+
+### Speech recognition
+
+Use `vibe-edit cut recording.mp4 --language es` or set the project language to a two- or three-letter code your model supports. The default is `auto`. For non-English speech, spoken markers and English filler and restart detection are off. Pauses, breaths and repeated takes still work.
+
+Set `VIBE_EDIT_TRANSCRIBER` before starting the server or CLI. The choices are `auto` (tries `mlx-whisper`, `faster-whisper`, then `whisper-cli`), any one of those names, `none` for sound alone, or `command`. Use `VIBE_WHISPER_MODEL` for the first two or `VIBE_WHISPER_CPP_MODEL` for a local whisper-cli model file. Run `vibe-edit doctor` to see the selection.
+
+For a trusted local recognizer, set `VIBE_EDIT_TRANSCRIBER=command` and `VIBE_EDIT_TRANSCRIBER_COMMAND='python3 /path/to/read_words.py {language} {wav}'`. Use POSIX quoting on every platform, including Windows (use forward slashes and quote paths with spaces). No shell runs. The engine replaces the placeholders after splitting the arguments and appends the WAV path if omitted. The input is mono 24 kHz PCM. The time limit is 60 seconds plus three times the clip length.
+
+Write one UTF-8 JSON object to stdout and diagnostics to stderr. Return the actual language code and words in start order. Use seconds relative to this WAV, with 0 <= start < end <= clip length. Confidence is optional, from 0 to 1. Return an empty list for silence. This test script checks the connection with one fixed word. Replace that part with your recognizer.
+
+```python
+import json
+import sys
+import wave
+
+language, path = sys.argv[1:]
+with wave.open(path) as audio:
+    duration = audio.getnframes() / audio.getframerate()
+word = {"text": "hello", "start": 0.32, "end": 0.61, "confidence": 0.93}
+words = [word] if duration >= word["end"] else []
+print(json.dumps({"language": "en" if language == "auto" else language, "words": words}))
+```

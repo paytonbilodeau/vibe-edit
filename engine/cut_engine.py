@@ -293,7 +293,7 @@ def _read_transcript(path: Path | None, backend: str, details=None):
     if path:
         try:
             data = json.loads(path.read_bytes())
-            if data["backend"] == backend and backend in ("mlx-whisper", "faster-whisper", "whisper-cli") \
+            if data["backend"] == backend and backend in ("command", "mlx-whisper", "faster-whisper", "whisper-cli") \
                     and isinstance(data["words"], list):
                 words = _clean_words(data["words"])
                 if words and len(words) == len(data["words"]):
@@ -540,6 +540,9 @@ def first_choice_backend() -> tuple[str, str]:
     choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
     model = os.environ.get("VIBE_WHISPER_MODEL")
     cpp_model = os.environ.get("VIBE_WHISPER_CPP_MODEL") or ""
+    if choice == "command":
+        command = os.environ.get("VIBE_EDIT_TRANSCRIBER_COMMAND", "")
+        return "command", hashlib.sha256(command.encode()).hexdigest()
     if choice == "mlx-whisper" or (choice == "auto" and _installed("mlx_whisper")):
         return "mlx-whisper", model or MLX_DEFAULT_MODEL
     if choice == "faster-whisper" or (choice == "auto" and _installed("faster_whisper")):
@@ -560,6 +563,12 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None, *,
             failures.append(reason)
 
     choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
+    if choice == "command":
+        from engine.recognizer import decode
+        code, words = decode(wav, language)
+        if details is not None:
+            details["language"] = code
+        return _clean_words(words), "command"
     if choice in ("none", "acoustic", "off"):
         return None, "acoustic"
     model = os.environ.get("VIBE_WHISPER_MODEL")

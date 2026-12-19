@@ -1737,7 +1737,22 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
     """
     rows = list(by_id.values())
     speech_id = speech_model_id(sx)
-    speech_ok = any(by_id.get(t, {}).get("status") == "ok" for t in TRANSCRIBERS)
+    choice = sx.env.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
+    available = [t for t in TRANSCRIBERS if by_id.get(t, {}).get("status") == "ok"]
+    cpp = sx.env.get("VIBE_WHISPER_CPP_MODEL")
+    if cpp and sx.is_file(cpp) and sx.which("whisper-cli"):
+        available.append("whisper-cli")
+    selected = (available[0] if available else "acoustic") if choice == "auto" else choice
+    speech_ok = selected in available
+    if selected == "command":
+        from engine.recognizer import arguments
+        from engine.common import EngineError
+        try:
+            speech_ok = bool(sx.which(arguments(sx.env.get("VIBE_EDIT_TRANSCRIBER_COMMAND", ""))[0]))
+        except EngineError:
+            speech_ok = False
+    if selected in TRANSCRIBERS:
+        speech_id = selected
     ffmpeg = by_id.get("ffmpeg") or {}
     captions_ok = ffmpeg.get("status") == "ok"
     fix: dict[str, Any] | None = None
@@ -1772,6 +1787,8 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
     if face_row.get("status") == "broken":
         face_msg = (f"Face framing is center only: OpenCV {face_row.get('version') or ''} is installed but face "
                     "detection is unavailable, so 9:16 crops and punch-ins use a fixed center crop.").replace("  ", " ")
+    if fix is None and not speech_ok and selected == "command":
+        fix = {"id": "command", "command": "Check VIBE_EDIT_TRANSCRIBER_COMMAND and run vibe-edit doctor again.", "message": "Set VIBE_EDIT_TRANSCRIBER_COMMAND to an executable program."}
     if fix is None and not speech_ok:
         name = TOOL_BY_ID[speech_id]["name"]
         fix = {"id": speech_id, "command": f"vibe-edit setup {speech_id} --confirm",
@@ -1783,7 +1800,8 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
         "state": state,
         "requiredMissing": req_missing,
         "speechReady": speech_ok,
-        "speechModel": speech_id,
+        "speechModel": selected if speech_ok else speech_id,
+        "recognizer": selected,
         "captionsReady": captions_ok,
         "faceFramingReady": face_ok,
         "faceFraming": None if face_ok else {

@@ -354,7 +354,7 @@ export interface SpeechModelCache {
  */
 export function speechModelCache(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform,
   arch: string = process.arch, home: string = os.homedir()): SpeechModelCache | null {
-  if (["none", "acoustic", "off"].includes((env.VIBE_EDIT_TRANSCRIBER ?? "auto").toLowerCase())) return null;
+  if (["command", "whisper-cli", "none", "acoustic", "off"].includes((env.VIBE_EDIT_TRANSCRIBER ?? "auto").toLowerCase())) return null;
   const mlx = platform === "darwin" && arch === "arm64";
   const named = env.VIBE_WHISPER_MODEL;
   let repo: string;
