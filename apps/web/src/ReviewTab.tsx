@@ -10,7 +10,7 @@ import { TranscriptPanel } from "./TranscriptPanel";
 import { CutChecks } from "./CutChecks";
 import { Empty } from "./components";
 import { createPlayhead } from "./playhead";
-import { recordTime, sourceTime } from "./timeline";
+import { previewNote, recordTime, sourceTime } from "./timeline";
 import { previewClock } from "./preview";
 import { applyEdit, signature, type Change, type CutClient, type Edit, type History } from "./cutHistory";
 import { ignoreShortcut, typingIn } from "./keys";
@@ -69,7 +69,8 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const { launch, endpoint, run, busy, merge, hold, captionTiming, setPreviewingId } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
   const [before, setBefore] = useState(false),
-    [anchor, setAnchor] = useState(0),
+    // Where a new note goes: the paused frame on the rendered version, and the same frame in the recording.
+    [anchor, setAnchorAt] = useState({ record: 0, source: 0 }),
     [allVersions, setAllVersions] = useState(false),
     [all, setAll] = useState(false),
     [sideMode, setSideMode] = useState<"audit" | "takes" | "transcript" | "checks">("audit"),
@@ -83,6 +84,9 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const groups = useMemo(() => groupCuts(p.cutRanges, { showKept: all, words: p.words }), [p.cutRanges, p.words, all]);
   const [selected, setSelected] = useState(() => groups.find((g) => !g.kept)?.id ?? "");
   const shown = (previewId && p.versions.find((v) => v.id === previewId)) || version;
+  function setAnchor(record: number) {
+    setAnchorAt({ record, source: head.source });
+  }
   const head = useMemo(() => {
     const position = places.get(p.id);
     const source = position?.get(shown.id) ?? position?.get("") ?? (p.cutsPending ? 0 : sourceTime(0, shown));
@@ -744,7 +748,8 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           project={p}
           version={version}
           tab="review"
-          anchor={anchor}
+          anchor={anchor.record}
+          live={preview ? previewNote(p, anchor.source, version) : undefined}
           freeze={() => {
             video.current?.pause();
             setAnchor(head.record);
