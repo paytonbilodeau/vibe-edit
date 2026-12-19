@@ -419,7 +419,9 @@ def filter_path(path: Path) -> str:
     text = str(path)
     if any(ord(c) < 32 for c in text):
         raise EngineError("LUT path cannot be placed in a filter graph")
-    return "".join("\\" + c if c in "\\:' ,[]" else c for c in text)
+    # Escape the option value first, then quote it for the outer filter graph parser.
+    value = text.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+    return "'" + value.replace("'", "'\\''") + "'"
 
 
 def prepare_lut(lut: str, dest_dir: Path) -> Path:
@@ -757,20 +759,21 @@ def mean_luma(path: Path, max_frames: int = 30) -> float:
     return sum(vals) / len(vals) if vals else 0.0
 
 
-def _encode(src: Path, out: Path, vf: str, info: dict[str, Any]) -> None:
+def _encode(src: Path, out: Path, vf: str, info: dict[str, Any], intermediate: bool) -> None:
+    flags = [] if intermediate else ["-movflags", "+faststart"]
     if not vf:
-        ffmpeg(["-i", str(src), "-map", "0", "-c", "copy", "-movflags", "+faststart", str(out)])
+        ffmpeg(["-i", str(src), "-map", "0", "-c", "copy", *flags, str(out)])
         return
     ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-vf", f"{vf},format=yuv420p",
-            *video_encoder_args(info["width"], info["height"], info["fps"]),
+            *video_encoder_args(info["width"], info["height"], info["fps"], src=src, info=info),
             "-fps_mode", "passthrough", "-c:a", "copy",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-            "-movflags", "+faststart", str(out)])
+            *flags, str(out)])
 
 
 def grade(src: Path, out: Path, level: str = "light", lut: str | None = None, *,
           preset: str | None = None, look: dict[str, Any] | None = None,
-          from_log: str | None = None) -> dict[str, Any]:
+          from_log: str | None = None, intermediate: bool = False) -> dict[str, Any]:
     info = probe(src)
     if not info["hasVideo"]:
         raise EngineError("input has no video stream")
@@ -818,7 +821,7 @@ def grade(src: Path, out: Path, level: str = "light", lut: str | None = None, *,
     progress(30, "Grading")
     hdr_applied = bool(apply_hdr)
     try:
-        _encode(src, out, vf, info)
+        _encode(src, out, vf, info, intermediate)
     except EngineError:
         if not apply_hdr:
             raise
@@ -826,7 +829,7 @@ def grade(src: Path, out: Path, level: str = "light", lut: str | None = None, *,
         hdr_applied = False
         vf = build_filter(level, log_name, str(staged) if staged else None, None,
                           compiled_lut=str(compiled_lut) if compiled_lut else None)
-        _encode(src, out, vf, info)
+        _encode(src, out, vf, info, intermediate)
     progress(85, "Measuring luma change")
     before, after = mean_luma(src), mean_luma(out)
     oinfo = probe(out)
@@ -849,6 +852,8 @@ def grade(src: Path, out: Path, level: str = "light", lut: str | None = None, *,
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", nargs="?")
     ap.add_argument("--level", default="light", choices=sorted(TIERS))
@@ -857,6 +862,7 @@ def main() -> None:
     ap.add_argument("--preset", choices=sorted(LOOK_PRESETS))
     ap.add_argument("--look", help="JSON object of parametric look controls")
     ap.add_argument("--from-log", help="Force camera Log curve id (slog3, applelog, dlog, vlog, clog3, ...)")
+    ap.add_argument("--intermediate", action="store_true", help="skip MP4 relocation before a later mux")
     ap.add_argument("--detect-only", action="store_true")
     ap.add_argument("--analyze", action="store_true")
     ap.add_argument("--scopes", action="store_true")
@@ -896,10 +902,13 @@ def main() -> None:
             if not args.out:
                 raise EngineError("--out is required for grading")
             emit(grade(Path(args.input), Path(args.out), args.level, args.lut,
-                       preset=args.preset, look=look_obj, from_log=args.from_log))
+                       preset=args.preset, look=look_obj, from_log=args.from_log, intermediate=args.intermediate))
     except EngineError as exc:
         log(f"ERROR {exc}")
         sys.exit(1)
+    except Exception as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+        raise SystemExit(f"ERROR Could not process the grade. Check the inputs and try again. {cause}") from None
 
 
 if __name__ == "__main__":

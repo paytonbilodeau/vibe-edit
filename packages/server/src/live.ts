@@ -14,6 +14,8 @@ import { findRepoRoot, resolveHome } from "./paths.js";
  */
 
 export { defaultHome, findRepoRoot, resolveHome } from "./paths.js";
+// The FFmpeg every surface runs, for clients that make their own previews.
+export { mediaTool } from "./toolchain.js";
 
 export interface ServerInfo {
   port: number;

@@ -255,3 +255,46 @@ export function insetParam(on: boolean, position: InsetCorner, scale: number, pr
   const keep = previous && typeof previous === "object" ? (previous as Record<string, unknown>) : {};
   return { ...keep, position, scale };
 }
+
+/** One reading of a job's progress: when it was seen (seconds) and the percent shown. */
+export interface ProgressSample { at: number; percent: number }
+
+/** A step larger than this is a move to the next stage, not a measure of how fast the work is going. */
+const STAGE_JUMP = 5;
+const PROGRESS_READINGS = 12;
+
+/** Keep the recent readings that moved with the work. A stage change starts them again. */
+export function trackProgress(kept: ProgressSample[], at: number, percent: number): ProgressSample[] {
+  const last = kept.at(-1);
+  if (last?.percent === percent) return kept;
+  if (!last || percent < last.percent || percent - last.percent > STAGE_JUMP) return [{ at, percent }];
+  return [...kept, { at, percent }].slice(-PROGRESS_READINGS);
+}
+
+/** Time left, from progress that is moving. Empty while a stage reports no progress of its own. */
+export function exportRemaining(kept: readonly ProgressSample[], now: number): string {
+  const first = kept[0], last = kept.at(-1);
+  if (!first || !last || kept.length < 3 || last.percent >= 100) return "";
+  const span = last.at - first.at, moved = last.percent - first.percent;
+  if (!(span >= 3) || !(moved > 0)) return "";
+  const waited = now - last.at;
+  // No new reading for much longer than usual: the pace is no longer known.
+  if (!(waited >= 0) || waited > Math.max(10, 3 * span / (kept.length - 1))) return "";
+  const remaining = (100 - last.percent) * span / moved - waited;
+  if (remaining < 45) return "Less than a minute left";
+  return `About ${Math.round(remaining / 60)} min left`;
+}
+
+/**
+ * True when Export MP4 is sure to copy the active version's file: the main mix has no kept edit
+ * and the active version was not rendered from the main mix. Any other case may render again.
+ */
+export function exportCopiesActive(
+  p: { mixes?: { id: string; plan: { edits: { status: string }[] } }[] },
+  active: object,
+): boolean {
+  const main = p.mixes?.find((m) => m.id === "main");
+  // The server marks a version rendered from an edit plan with the mix it came from.
+  const from = (active as { renderedPlan?: { mixId?: string } }).renderedPlan?.mixId;
+  return !main?.plan.edits.some((e) => e.status === "kept") && from !== "main";
+}

@@ -34,6 +34,21 @@ class ShortAndSilentClips(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_streaming_levels_match_whole_windows_and_ignore_partial_tail(self):
+        from unittest.mock import patch
+        samples = [0, 12000, -32768, 1] * 70001
+        wav = write_pcm(self.tmp / "blocks.wav", samples)
+        raw, sr = sounddet.read_wav_int16(wav)
+        expected = sounddet.window_db(raw, sr, use_numpy=False)
+        with patch.object(wave.Wave_read, "readframes", autospec=True,
+                          side_effect=wave.Wave_read.readframes) as read:
+            _, actual = sounddet.detect_wav(wav)
+        self.assertGreater(read.call_count, 1)
+        self.assertLess(max(c.args[1] for c in read.call_args_list), len(samples))
+        self.assertEqual(len(actual), len(expected))
+        for a, b in zip(actual, expected):
+            self.assertAlmostEqual(a, b, places=6)
+
     def test_short_digital_silence_has_no_sound(self) -> None:
         wav = write_pcm(self.tmp / "zero.wav", [0] * 4800)  # 200 ms, shorter than the pause window
         res = sounddet.detect(wav)
@@ -139,6 +154,55 @@ class ClippedWordsOnly(unittest.TestCase):
                 p.media0, p.media1 = p.src0, p.src1
             out, _ = compose.caption_words(ctx, tl, compose._caption_style(ctx, {}))
         self.assertEqual([w["word"] for w in out], ["hello", "soft", "end"])
+
+
+class DigitalSilencePadding(unittest.TestCase):
+    """Exact zeros (padding before a late audio start, a muted stretch) are not the room."""
+
+    WIN = 0.005
+
+    def clip(self, pad_sec: float, seed: int = 3) -> list[float]:
+        import random
+        rnd = random.Random(seed)
+        room = [-60 + rnd.uniform(-1.5, 1.5) for _ in range(int(8 / self.WIN))]
+        for a, b in ((1.0, 2.5), (4.0, 6.0)):  # two spoken lines, level moving from syllable to syllable
+            for i in range(int(a / self.WIN), int(b / self.WIN)):
+                room[i] = -20 + rnd.uniform(-7, 3)
+        return [sounddet.FLOOR_DB] * int(pad_sec / self.WIN) + room
+
+    def test_padding_longer_than_a_fifth_of_the_clip_does_not_lower_the_line(self):
+        plain = sounddet.analyze_levels(self.clip(0), self.WIN)
+        for pad in (2.5, 6.0, 20.0):
+            padded = sounddet.analyze_levels(self.clip(pad), self.WIN)
+            with self.subTest(pad=pad):
+                self.assertAlmostEqual(padded["roomToneP99Dbfs"], plain["roomToneP99Dbfs"], delta=1.5)
+                self.assertAlmostEqual(padded["soundLineDbfs"], plain["soundLineDbfs"], delta=1.5)
+                self.assertEqual([(round(x["start"] - pad, 2), round(x["end"] - pad, 2)) for x in padded["sounds"]],
+                                 [(round(x["start"], 2), round(x["end"], 2)) for x in plain["sounds"]])
+                self.assertFalse(padded["noPauses"] or padded["digitalSilence"])
+
+    def test_padding_does_not_turn_quiet_room_tone_into_speech(self):
+        dbs = [sounddet.FLOOR_DB] * 600 + [-60.0, -59.0] * 400
+        res = sounddet.analyze_levels(dbs, self.WIN)
+        self.assertEqual(res["roomToneP99Dbfs"], -60.0)
+        self.assertEqual(res["sounds"], [])
+
+    def test_speech_between_exact_zeros_is_still_all_sound(self):
+        # a gated or generated voice: the pauses are exact zeros and there is no room tone to find
+        import random
+        rnd = random.Random(4)
+        dbs = [sounddet.FLOOR_DB] * 1600
+        for a, b in ((1.0, 2.5), (4.0, 6.0)):
+            for i in range(int(a / self.WIN), int(b / self.WIN)):
+                dbs[i] = -20 + rnd.uniform(-25, 3)
+        res = sounddet.analyze_levels(dbs, self.WIN)
+        self.assertEqual([(x["start"], x["end"]) for x in res["sounds"]], [(1.0, 2.5), (4.0, 6.0)])
+        self.assertEqual(res["roomToneP99Dbfs"], sounddet.FLOOR_DB)
+
+    def test_steady_tone_between_exact_zeros_is_still_sound(self):
+        dbs = [sounddet.FLOOR_DB] * 400 + [-12.0] * 600 + [sounddet.FLOOR_DB] * 400
+        res = sounddet.analyze_levels(dbs, self.WIN)
+        self.assertEqual([(x["start"], x["end"]) for x in res["sounds"]], [(2.0, 5.0)])
 
 
 if __name__ == "__main__":

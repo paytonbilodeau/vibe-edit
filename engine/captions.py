@@ -410,6 +410,8 @@ def _load_words(path: str) -> list[dict[str, Any]]:
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("snap")

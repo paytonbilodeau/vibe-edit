@@ -8,7 +8,6 @@ import type { JobStatus } from "@vibe-edit/shared";
 import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
 import { runAgent } from "../runners.js";
-import { DEFAULT_CONFIG } from "../store.js";
 import { waitForExit } from "./procs.js";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "vibe-local-"));
@@ -33,7 +32,7 @@ test("only loopback hosts can reach the local server", async () => {
 });
 
 test("cancel and time limits stop a long pass and its child before completion", { skip: process.platform === "win32" }, async () => {
-  const agent = DEFAULT_CONFIG.preferredAgent;
+  const agent = "claude";
   writeFileSync(path.join(home, agent), '#!/bin/sh\ntrap "" TERM\n/bin/sleep 60 &\necho "$$ $!"\nwait\n', { mode: 0o755 });
   for (const cancel of [true, false]) {
     const states: string[] = [];

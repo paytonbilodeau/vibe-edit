@@ -305,12 +305,16 @@ export interface ProjectConfig {
   joinFadeMs?: number;
   useAuphonicIfConfigured: boolean;
   preferredEngine: RenderEngine;
-  preferredAgent: AgentRuntimeId;
+  /** `auto` asks the first signed-in AI app found on this computer. A named one is tried first. */
+  preferredAgent: AgentRuntimeId | "auto";
   activeStyleId: string;
   spokenMarkers: string[];
 }
 
 export interface ProjectState {
+  schemaVersion?: number;
+  ownedUpload?: string;
+  sourceIdentity?: { size: number; mtimeMs: number };
   id: string;
   name: string;
   workspaceDir: string;

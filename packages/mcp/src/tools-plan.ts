@@ -1,3 +1,4 @@
+import { JOB_HINT } from "./tools-job.js";
 import type { JobStatus } from "@vibe-edit/shared";
 import { z } from "zod";
 import type { VibeApi } from "./client.js";
@@ -15,7 +16,7 @@ const destructive = (title: string): ToolAnnotations => ({
   title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false,
 });
 
-const JOB_HINT = "Started in the background. Check progress with vibe_get_project { projectId, jobId }; do not wait in a loop.";
+
 const jobReply = (r: { job: JobStatus }) => ({ job: { id: r.job.id, kind: r.job.kind, status: r.job.status }, next: JOB_HINT });
 
 function compact(obj: Record<string, unknown>): Record<string, unknown> {
@@ -57,28 +58,28 @@ const editShape = z.strictObject({
   atWord: wordAnchorShape.optional(),
   label: z.string().max(120).optional().describe("Short name shown in review"),
   reason: z.string().max(2000).optional().describe("Why this edit helps, shown to the reviewer"),
-  params: z.record(z.string(), z.unknown()).default({}).describe(PARAMS_HELP),
+  params: z.record(z.string(), z.unknown()).default({}).describe("By kind, e.g. zoom {scale}, captions {size,position}, overlay {path}, music {path,luUnderVoice}. See vibe_edit_update params for all options."),
   status: z.enum(["proposed", "kept"]).optional().describe("Default proposed; use kept only when the user already approved it"),
   linkedTo: z.array(z.string()).optional().describe("Edit ids reviewed together with this one"),
   needsReview: z.boolean().optional(),
 });
 
 const timeBase = z.enum(["source", "output"]).optional()
-  .describe("source (default): seconds of the original recording. output: seconds of the current cut, mapped back through the kept ranges.");
+  .describe("Seconds in the source (default) or current cut.");
 
 const planPath = (projectId: unknown, rest = "") => `/api/projects/${enc(String(projectId))}/plan${rest}`;
 
 export const PLAN_TOOLS: ToolDef[] = [
   {
     name: "vibe_plan_get",
-    description: "Read the edit plan of one mix: every reviewable edit (zoom, B-roll, captions, transitions, music and more) with its status, plus the mix list and undo depth. Use it before adding, reviewing or rendering edits.",
+    description: "Read one mix's edit plan: every edit (zoom, B-roll, captions, music and more) with its status, plus the mix list and undo depth. Use it before adding, reviewing or rendering edits.",
     inputSchema: { projectId: id, mixId },
     annotations: read("Read the edit plan"),
     handler: async (api, a) => api.request("GET", planPath(a.projectId, a.mixId ? `?mixId=${enc(String(a.mixId))}` : "")),
   },
   {
     name: "vibe_edit_add",
-    description: "Add one or more reviewable edits to a mix's plan. Use it instead of rendering separate files for zooms, B-roll, graphics, captions, titles, transitions, speed, music, sound and grades. Place edits by srcStart or on spoken words with atWord. Set luUnderVoice in music or sfx params for levels relative to speech. Times anchor to the recording through cut changes. Review proposed edits with vibe_edit_review before vibe_render_plan. Set link true to review a B-roll and its camera move as one.",
+    description: "Use srcStart or atWord to propose edits. Set luUnderVoice for music or sfx. Keep proposals with vibe_edit_review before rendering.",
     inputSchema: {
       projectId: id,
       mixId,
@@ -87,6 +88,8 @@ export const PLAN_TOOLS: ToolDef[] = [
       edits: z.array(editShape).min(1).max(100),
     },
     annotations: write("Add plan edits"),
+    detail: ["link", "edits.id", "edits.label", "edits.reason", "edits.status", "edits.linkedTo", "edits.needsReview",
+      "edits.atWord.occurrence", "edits.atWord.nearSec", "edits.atWord.startWord", "edits.atWord.endWord", "edits.atWord.span"],
     handler: async (api, a) => {
       const edits = (a.edits as Record<string, unknown>[]).map((e) => ({ ...compact(e), createdBy: "agent" }));
       return api.request("POST", planPath(a.projectId, "/edits"), compact({ mixId: a.mixId, timeBase: a.timeBase, link: a.link, edits }));
@@ -105,7 +108,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       srcStart: z.number().min(0).optional(),
       srcEnd: z.number().min(0).nullable().optional().describe("null removes the end time"),
       params: z.record(z.string(), z.unknown()).optional().describe(PARAMS_HELP),
-      replaceParams: z.boolean().optional(),
+      replaceParams: z.boolean().optional().describe("Replace all params instead of merging"),
       linkedTo: z.array(z.string()).optional(),
       needsReview: z.boolean().optional(),
       reviewNote: z.string().max(2000).nullable().optional(),
@@ -118,7 +121,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_edit_review",
-    description: "Keep, reject or reopen plan edits. Linked edits move together. Use it when the user decides on edits, or to reopen a rejected one for another look.",
+    description: "Keep, reject or reopen plan edits when the user decides. Linked edits move together.",
     inputSchema: {
       projectId: id,
       mixId,
@@ -148,7 +151,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_render_plan",
-    description: "Render a mix's plan in one pass: every kept edit composed into one MP4 (final also writes a WAV mix). Use preview at 540p or 720p, optionally for an output range like 12-20, while reviewing; use final for delivery. A full final render of the main mix over a locked cut is saved as a new version. Returns a job.",
+    description: "Use preview for review and final for delivery. Renders kept edits and reports omitted proposals. A full main final over a locked cut saves a version.",
     inputSchema: {
       projectId: id,
       mixId,
@@ -156,10 +159,11 @@ export const PLAN_TOOLS: ToolDef[] = [
       range: z.string().regex(/^\s*\d+(\.\d+)?\s*-\s*\d+(\.\d+)?\s*$/).optional().describe("Output seconds a-b, for example 12.5-20"),
       includeProposed: z.boolean().optional().describe("Also render proposed edits (default: kept only)"),
       previewHeight: z.union([z.literal(360), z.literal(540), z.literal(720)]).optional(),
-      saveVersion: z.boolean().optional(),
+      saveVersion: z.boolean().optional().describe("Only for a full render over a locked cut"),
       channels: z.enum(["mono", "stereo"]).optional().describe("Leave out to keep the input channel layout."),
     },
     annotations: write("Render the edit plan"),
+    detail: ["previewHeight", "saveVersion", "channels"],
     handler: async (api, a) => {
       const { projectId, ...rest } = a;
       return jobReply(await api.request("POST", planPath(projectId, "/render"), compact(rest)));

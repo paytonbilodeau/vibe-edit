@@ -9,6 +9,7 @@ set -eu
 REPO_URL="${VIBE_EDIT_REPO_URL:-https://github.com/paytonbilodeau/vibe-edit.git}"
 REF="${VIBE_EDIT_REF:-main}"
 INSTALL_DIR="${VIBE_EDIT_DIR:-$HOME/.local/share/vibe-edit}"
+case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
 BIN_DIR="${VIBE_EDIT_BIN_DIR:-$HOME/.local/bin}"
 OS="$(uname -s 2>/dev/null || echo unknown)"
 
@@ -16,28 +17,30 @@ say() {
   printf '%s\n' "$*"
 }
 
-has_brew() {
-  command -v brew >/dev/null 2>&1 || [ -x /opt/homebrew/bin/brew ] || [ -x /usr/local/bin/brew ]
-}
-
 # The one command that installs a missing tool on this computer.
 fix_for() {
   case "$OS:$1" in
     Darwin:git) say "  xcode-select --install" ;;
-    Darwin:node|Darwin:npm) say "  Install Node.js 22 LTS with the macOS installer from https://nodejs.org/dist/latest-v22.x/" ;;
-    Darwin:python3)
-      if has_brew; then say "  brew install python@3.12"; else say "  Download Python 3.12 from https://www.python.org/downloads/"; fi ;;
-    Darwin:ffmpeg)
-      if has_brew; then
-        say "  brew install ffmpeg-full"
-        say "This full build includes the caption and title filters Vibe Edit uses."
+    Darwin:node|Darwin:npm)
+      if command -v brew >/dev/null 2>&1; then say "  brew install node"
       else
-        say "  Install Homebrew from https://brew.sh, then run: brew install ffmpeg-full"
+        say "  open https://nodejs.org/en/download"
+        say "Choose the LTS macOS installer (.pkg). It includes npm."
       fi ;;
-    Linux:git) say "  sudo apt install git        (Fedora: sudo dnf install git)" ;;
-    Linux:node|Linux:npm) say "  Install Node.js 22 LTS from https://nodejs.org/dist/latest-v22.x/ (or with nvm: nvm install 22)" ;;
-    Linux:python3) say "  sudo apt install python3 python3-venv        (Fedora: sudo dnf install python3)" ;;
-    Linux:ffmpeg) say "  sudo apt install ffmpeg        (Fedora: sudo dnf install ffmpeg)" ;;
+    Darwin:python3)
+      if command -v brew >/dev/null 2>&1; then say "  brew install python"
+      else say "  open https://www.python.org/downloads/macos/  # Choose Python 3.12"; fi ;;
+    Linux:git|Linux:python3|Linux:ffmpeg)
+      if command -v dnf >/dev/null 2>&1; then say "  sudo dnf install $1"
+      elif [ "$1" = python3 ]; then say "  sudo apt install python3 python3-venv"
+      else say "  sudo apt install $1"; fi ;;
+    Linux:node|Linux:npm)
+      if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+        say '  . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm install 22'
+      elif command -v fnm >/dev/null 2>&1; then say "  fnm install 22 && fnm use 22"
+      elif command -v xdg-open >/dev/null 2>&1; then say "  xdg-open https://nodejs.org/en/download  # Choose Linux and LTS"
+      else say "  Follow the Linux instructions for Node.js LTS and npm at https://nodejs.org/en/download"
+      fi ;;
     *:ffmpeg) say "  Download a full FFmpeg build from https://ffmpeg.org/download.html" ;;
     *) say "  Install $1, then run this script again." ;;
   esac
@@ -69,74 +72,98 @@ if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' 
   stop "Vibe Edit needs Python 3.10 or newer to start (found $(python3 --version 2>&1)). Setup then builds its own 3.12 or 3.11 environment." python3
 fi
 
-# FFmpeg and ffprobe. Homebrew's full build is keg-only, so look there as well as on PATH.
-FFMPEG=""
-FFPROBE=""
-for dir in /opt/homebrew/opt/ffmpeg-full/bin /usr/local/opt/ffmpeg-full/bin; do
-  if [ -x "$dir/ffmpeg" ] && [ -x "$dir/ffprobe" ]; then
-    FFMPEG="$dir/ffmpeg"
-    FFPROBE="$dir/ffprobe"
-    break
-  fi
-done
-[ -n "$FFMPEG" ] || FFMPEG="$(command -v ffmpeg 2>/dev/null || true)"
-[ -n "$FFPROBE" ] || FFPROBE="$(command -v ffprobe 2>/dev/null || true)"
-if [ -z "$FFMPEG" ] && [ -z "$FFPROBE" ]; then
-  stop "Vibe Edit needs FFmpeg and ffprobe, and neither is installed." ffmpeg
-elif [ -z "$FFMPEG" ]; then
-  stop "Vibe Edit needs FFmpeg. ffprobe is installed ($FFPROBE) but ffmpeg is not." ffmpeg
-elif [ -z "$FFPROBE" ]; then
-  stop "Vibe Edit needs ffprobe, which comes with FFmpeg. ffmpeg is installed ($FFMPEG) but ffprobe is not." ffmpeg
-fi
-FILTERS="$("$FFMPEG" -hide_banner -filters 2>/dev/null || true)"
-MISSING=""
-for f in ass subtitles drawtext; do
-  printf '%s\n' "$FILTERS" | grep -Eq "^ *[A-Z.|]+ +$f +" || MISSING="$MISSING $f"
-done
-if [ -n "$MISSING" ]; then
-  say "Note: $FFMPEG has no$MISSING filter, so captions and titles cannot render with it."
-  say "Nothing to do now. The next step, vibe-edit setup, offers a full FFmpeg build and uses it for every job."
-fi
-
-mkdir -p "$(dirname "$INSTALL_DIR")" "$BIN_DIR"
-
-if [ -d "$INSTALL_DIR/.git" ]; then
-  say "Updating Vibe Edit in $INSTALL_DIR..."
-  git -C "$INSTALL_DIR" fetch --quiet origin "$REF"
-  git -C "$INSTALL_DIR" checkout --quiet "$REF"
-  git -C "$INSTALL_DIR" pull --ff-only --quiet origin "$REF"
+# On Mac, setup can install its own verified pair after the user sees the plan.
+if [ "$OS" = Darwin ]; then
+  say "Setup checks FFmpeg and ffprobe after installation. No Homebrew needed for video tools."
 else
-  say "Cloning Vibe Edit into $INSTALL_DIR..."
-  git clone --quiet --depth 1 --branch "$REF" "$REPO_URL" "$INSTALL_DIR"
+  if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+    stop "Vibe Edit needs FFmpeg and ffprobe." ffmpeg
+  fi
+  if ! ffmpeg -version >/dev/null 2>&1 || ! ffprobe -version >/dev/null 2>&1; then
+    stop "FFmpeg or ffprobe failed to start." ffmpeg
+  fi
 fi
 
-say "Installing dependencies and building Vibe Edit..."
-(
-  cd "$INSTALL_DIR"
-  npm install --no-audit --no-fund
-  npm run build
-)
+# Build each revision separately. Existing installations and projects stay usable if any step fails.
+remote="$(git ls-remote --exit-code --refs "$REPO_URL" "refs/heads/$REF" "refs/tags/$REF")" || {
+  say "Could not find $REF. Check the repository and your connection, then try again."
+  exit 1
+}
+revision="$(printf '%s\n' "$remote" | awk 'NR==1 {print $1}')"
+printf '%s\n' "$revision" | grep -Eq '^[0-9a-f]{40,64}$' || exit 1
+builds="$INSTALL_DIR/builds"
+release="$builds/$revision"
+mkdir -p "$builds" "$BIN_DIR"
+stage=""
+wrapper=""
+cleanup() {
+  if [ -n "$stage" ]; then rm -rf -- "$stage"; fi
+  if [ -n "$wrapper" ]; then rm -f -- "$wrapper"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
-CLI="$INSTALL_DIR/packages/server/dist/cli.js"
-if [ ! -f "$CLI" ]; then
-  say "The build did not produce $CLI. Run 'npm run build' in $INSTALL_DIR to see the error."
+check_build() {
+  expected="$(node -p 'require(process.argv[1]).version' "$1/package.json")"
+  actual="$(node "$1/packages/server/dist/cli.js" --version)"
+  if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+    say "The build reports $actual instead of $expected. Check the build output and run setup again."
+    exit 1
+  fi
+}
+
+if [ -d "$release" ]; then
+  check_build "$release"
+  say "Vibe Edit $expected is already built."
+else
+  stage="$(mktemp -d "$builds/.install.XXXXXXXX")"
+  say "Building Vibe Edit in $stage..."
+  git clone --quiet --depth 1 --branch "$REF" -- "$REPO_URL" "$stage"
+  [ "$(git -C "$stage" rev-parse --verify "$REF")" = "$revision" ] || {
+    say "The source changed during setup. Run the installer again."
+    exit 1
+  }
+  (
+    cd "$stage"
+    npm install --no-audit --no-fund
+    npm run build
+  )
+  check_build "$stage"
+  # Rename on the same filesystem. Concurrent installs cannot nest one checkout inside another.
+  node -e 'require("fs").renameSync(process.argv[1], process.argv[2])' "$stage" "$release"
+  stage=""
+fi
+
+CLI="$release/packages/server/dist/cli.js"
+# Prepare the command before switching the launcher that existing AI clients use.
+launcher_path() {
+  node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8")).path;if(!p)process.exit(1);console.log(p)'
+}
+LAUNCHER="$(node "$CLI" launcher --dry-run --json | launcher_path)"
+command_path="$BIN_DIR/vibe-edit"
+if [ -d "$command_path" ]; then
+  say "$command_path is a folder. Choose a different VIBE_EDIT_BIN_DIR."
   exit 1
 fi
-
-# The launcher finds Node each time it starts, so AI apps keep working after Node updates.
-LAUNCHER="$(node "$CLI" launcher --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).path))')"
-
 q() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
+wrapper="$(mktemp "$BIN_DIR/.vibe-edit.XXXXXXXX")"
 {
   printf '#!/bin/sh\n'
   printf '# Vibe Edit command. Runs the launcher, which finds Node and starts Vibe Edit.\n'
   printf 'L=%s\n' "$(q "$LAUNCHER")"
   printf 'if [ -x "$L" ]; then exec "$L" "$@"; fi\n'
   printf 'exec node %s "$@"\n' "$(q "$CLI")"
-} > "$BIN_DIR/vibe-edit"
-chmod +x "$BIN_DIR/vibe-edit"
+} > "$wrapper"
+chmod 755 "$wrapper"
+written="$(node "$CLI" launcher --json | launcher_path)"
+[ "$written" = "$LAUNCHER" ] && [ -x "$LAUNCHER" ] || { say "Could not verify the launcher."; exit 1; }
+if [ "$command_path" != "$LAUNCHER" ] && ! [ "$command_path" -ef "$LAUNCHER" ] &&
+    ! { [ -x "$command_path" ] && cmp -s "$wrapper" "$command_path"; }; then
+  mv -f "$wrapper" "$command_path"
+  wrapper=""
+fi
 
 say ""
 say "Vibe Edit is installed."

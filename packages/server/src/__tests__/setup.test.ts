@@ -442,7 +442,12 @@ describe("setup routes", () => {
     assert.equal(plan.dryRun, true);
     assert.equal(plan.job, undefined);
     assert.ok(Array.isArray(plan.commandLines));
-    const big = await json<{ manual?: boolean; downloadUrl?: string }>(await send("POST", "/api/setup/tools/blender/install", {}));
+    const ready = await json<{ skipped?: boolean; message: string; commandLines: string[] }>(
+      await send("POST", "/api/setup/tools/python3/install", {}));
+    assert.equal(ready.skipped, true);
+    assert.match(ready.message, /already installed/);
+    assert.deepEqual(ready.commandLines, []);
+    const big = await json<{ manual?: boolean; downloadUrl?: string }>(await send("POST", "/api/setup/tools/blender/install", { method: "download" }));
     assert.equal(big.manual, true);
     assert.match(big.downloadUrl ?? "", /blender\.org/);
     assert.equal((await send("POST", "/api/setup/tools/bad.id/install", {})).status, 400);

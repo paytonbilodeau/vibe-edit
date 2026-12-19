@@ -11,6 +11,17 @@ const MIME: Record<string, string> = {
   ".mov": "video/quicktime",
   ".webm": "video/webm",
   ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".mxf": "application/mxf",
+  ".mts": "video/mp2t",
+  ".m2ts": "video/mp2t",
+  ".mpg": "video/mpeg",
+  ".mpeg": "video/mpeg",
+  ".ogv": "video/ogg",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
   ".m4a": "audio/mp4",
   ".wav": "audio/wav",
   ".mp3": "audio/mpeg",
@@ -78,7 +89,7 @@ export async function safeJoinReal(root: string, rel: string): Promise<string | 
 }
 
 /** Serve a file with byte-range support (206 Partial Content) for instant scrubbing. */
-export async function serveFile(filePath: string, rangeHeader?: string | null, extraHeaders: Record<string, string> = {}): Promise<Response> {
+export async function serveFile(filePath: string, rangeHeader?: string | null, extraHeaders: Record<string, string> = {}, request?: Headers): Promise<Response> {
   let stat;
   try {
     stat = await fs.stat(filePath);
@@ -87,12 +98,50 @@ export async function serveFile(filePath: string, rangeHeader?: string | null, e
   }
   if (!stat.isFile()) return new Response("Not found", { status: 404 });
   const size = stat.size;
+  // The file opens on the first read of the body and closes when the reader stops. A response whose
+  // body is never read, such as the answer to a HEAD request, opens nothing and leaves no handle.
+  const lazyBody = (range?: { start: number; end: number }): ReadableStream<Uint8Array> => {
+    let stream: ReturnType<typeof createReadStream> | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    return new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          if (!reader) {
+            stream = createReadStream(filePath, range);
+            reader = (Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>).getReader();
+          }
+          const { done, value } = await reader.read();
+          if (done) controller.close();
+          else controller.enqueue(value);
+        },
+        async cancel(reason) {
+          await reader?.cancel(reason).catch(() => undefined);
+          stream?.destroy();
+        },
+      },
+      // No read-ahead: nothing is pulled until someone reads.
+      { highWaterMark: 0 },
+    );
+  };
   const headers: Record<string, string> = {
     "Content-Type": mimeOf(filePath),
     "Accept-Ranges": "bytes",
     "Last-Modified": stat.mtime.toUTCString(),
     ...extraHeaders,
   };
+  if (request) {
+    const tag = headers.ETag ?? `W/"${stat.ino}-${size}-${stat.mtimeMs}"`;
+    headers.ETag = tag;
+    headers["Cache-Control"] ??= "private, no-cache";
+    const matches = request.get("if-none-match")?.split(",").map((s) => s.trim().replace(/^W\//, ""));
+    if (matches?.some((s) => s === "*" || s === tag.replace(/^W\//, ""))) {
+      return new Response(null, { status: 304, headers });
+    }
+    const validator = request.get("if-range");
+    if (validator && validator !== headers["Last-Modified"] && (tag.startsWith("W/") || validator !== tag)) {
+      rangeHeader = null;
+    }
+  }
   const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
   if (rangeHeader && !m) {
     return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
@@ -111,14 +160,12 @@ export async function serveFile(filePath: string, rangeHeader?: string | null, e
     if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= size) {
       return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
     }
-    const body = Readable.toWeb(createReadStream(filePath, { start, end })) as unknown as ReadableStream;
-    return new Response(body, {
+    return new Response(lazyBody({ start, end }), {
       status: 206,
       headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
     });
   }
-  const body = Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream;
-  return new Response(body, { status: 200, headers: { ...headers, "Content-Length": String(size) } });
+  return new Response(lazyBody(), { status: 200, headers: { ...headers, "Content-Length": String(size) } });
 }
 
 export interface MediaInfo {
@@ -142,8 +189,10 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
       setTimeout(() => child.kill("SIGKILL"), 2000).unref();
     }, timeoutMs);
     timer.unref();
-    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    child.stderr.on("data", (d: Buffer) => (err = (err + d.toString()).slice(-4000)));
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => (out += d));
+    child.stderr.on("data", (d: string) => (err = (err + d).slice(-4000)));
     child.on("error", (e) => {
       clearTimeout(timer);
       reject(e);
@@ -176,15 +225,21 @@ export async function probeMedia(file: string): Promise<MediaInfo> {
   const out = await run(mediaTool("ffprobe"), [
     "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file,
   ]);
-  const data = JSON.parse(out) as { format?: { duration?: string }; streams?: Array<Record<string, string | number>> };
+  const data = JSON.parse(out) as { format?: { duration?: string }; streams?: Array<{
+    codec_type: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string;
+    side_data_list?: { rotation?: number }[]; tags?: { rotate?: string };
+  }> };
   const streams = data.streams ?? [];
   const v = streams.find((s) => s.codec_type === "video");
   const a = streams.find((s) => s.codec_type === "audio");
+  // FFmpeg autorotates on decode. Prefer the display matrix over legacy container tags.
+  const rotation = v?.side_data_list?.find((s) => s.rotation !== undefined)?.rotation ?? Number(v?.tags?.rotate);
+  const swap = Math.abs(rotation % 180) === 90;
   return {
     durationSec: Number(data.format?.duration ?? 0),
     fps: v ? timelineRate(String(v.r_frame_rate), String(v.avg_frame_rate)) : 0,
-    width: v ? Number(v.width) : 0,
-    height: v ? Number(v.height) : 0,
+    width: (swap ? v?.height : v?.width) ?? 0,
+    height: (swap ? v?.width : v?.height) ?? 0,
     hasVideo: Boolean(v),
     hasAudio: Boolean(a),
   };
@@ -201,7 +256,7 @@ export async function extractWaveform(file: string, buckets = 1000): Promise<Wav
   const info = await probeMedia(file);
   const sampleRate = 8000;
   const total = Math.max(1, Math.ceil(info.durationSec * sampleRate));
-  const perBucket = Math.max(1, Math.ceil(total / buckets));
+  const perBucket = total / buckets;
   const peaks = new Array<number>(buckets).fill(0);
   await new Promise<void>((resolve, reject) => {
     const child = spawn(mediaTool("ffmpeg"), [
@@ -239,6 +294,20 @@ export async function extractWaveform(file: string, buckets = 1000): Promise<Wav
       else reject(new Error(`ffmpeg waveform exited ${code}`));
     });
   });
-  const max = Math.max(...peaks, 1e-6);
+  const max = peaks.reduce((a, b) => Math.max(a, b), 1e-6);
   return { peaks: peaks.map((p) => Math.round((p / max) * 1000) / 1000), durationSec: info.durationSec, sampleRate };
+}
+
+/** Pool the cached envelope by maximum so a single transient survives a zoom out. */
+export function waveformWindow(wave: Waveform, from: number, to: number, points: number) {
+  const scale = wave.peaks.length / wave.durationSec;
+  const step = (to - from) / points;
+  const peaks = Array.from({ length: points }, (_, i) => {
+    const first = Math.floor((from + i * step) * scale);
+    const end = Math.min(wave.peaks.length, Math.ceil((from + (i + 1) * step) * scale));
+    let peak = 0;
+    for (let j = first; j < end; j++) peak = Math.max(peak, wave.peaks[j]);
+    return peak;
+  });
+  return { ...wave, from, to, peaks };
 }

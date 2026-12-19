@@ -1,9 +1,11 @@
+import { JOB_HINT, readJob } from "./tools-job.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
 import { keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
+import { pictureOptions } from "./media.js";
 import { catalog } from "./catalog.js";
 import { EXTENSION_TOOLS } from "./tools-ext.js";
 import { AS_PLAN_EDIT, opAsPlanEdit } from "./tools-plan.js";
@@ -21,6 +23,10 @@ export interface ToolDef {
   description: string;
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
+  /** Inputs the default listing shows by shape only (types and names), with the full schema left to vibe_list_tools. Dot paths; "edits.id" is id in each item of edits. */
+  detail?: string[];
+  /** For a read tool that leaves this computer only on request: true when these arguments make it do so. */
+  openWorldWhen?: (args: Record<string, unknown>) => boolean;
   handler: (api: VibeApi, args: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -40,10 +46,15 @@ const colorLook = z
     shadows: z.number().min(-1).max(1).optional(),
     highlights: z.number().min(-1).max(1).optional(),
     fade: z.number().min(0).max(0.25).optional(),
-    shadowTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
-    highlightTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
+    shadowTint: z.array(z.number()).length(3).optional(),
+    highlightTint: z.array(z.number()).length(3).optional(),
   })
   .describe("Parametric color look controls");
+const retakeOptions = {
+  autoRetakes: z.boolean().optional().describe("Find repeated takes (default true). False starts are removed; a complete line said twice is listed for you to pick"),
+  removeFillers: z.boolean().optional().describe("Remove every isolated um or uh. Left out, fillers are listed for review and stay in the cut"),
+  keepRepeats: z.boolean().optional().describe("Never treat a repeated word or phrase as a stutter (\"yes, yes, yes\")"),
+};
 const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
 const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 const enc = encodeURIComponent;
@@ -84,7 +95,7 @@ const destructive = (title: string): ToolAnnotations => ({
   title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false,
 });
 
-const JOB_HINT = "Started in the background. Check progress with vibe_get_project { projectId, jobId }; do not wait in a loop.";
+
 const jobReply = (r: { job: JobStatus }) => ({ job: { id: r.job.id, kind: r.job.kind, status: r.job.status }, next: JOB_HINT });
 
 function compact(obj: Record<string, unknown>): Record<string, unknown> {
@@ -115,25 +126,25 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Core 18 tools (backward-compatible)
   {
     name: "vibe_list_projects",
-    description: "List Vibe Edit projects with their stage, active version, take group count, and open note count.",
+    description: "List projects with their stage, active version, take group count and open note count.",
     inputSchema: {},
     annotations: read("List projects"),
     handler: async (api) => ({ projects: (await api.request<{ projects: ProjectState[] }>("GET", "/api/projects")).projects.map(summary) }),
   },
   {
     name: "vibe_create_project",
-    description: "Create a project from a video file already on this computer (absolute path). Nothing is copied or uploaded.",
+    description: "Create a project from a video file already on this computer. Nothing is copied or uploaded.",
     inputSchema: {
       name: z.string().min(1).max(120),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
       micProfile: micProfile.optional(),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
-      autoRetakes: z.boolean().optional().describe("Find repeated takes (default true). False starts are removed; a complete line said twice is listed for you to pick"),
-      removeFillers: z.boolean().optional().describe("Remove every isolated um or uh. Left out, fillers are listed for review and stay in the cut"),
-      keepRepeats: z.boolean().optional().describe("Never treat a repeated word or phrase as a stutter (\"yes, yes, yes\")"),
+      ...retakeOptions,
     },
     annotations: write("Create project"),
+    // Cut and sound settings are typed on the steps that use them: vibe_run_first_cut and vibe_lock_cut_and_master.
+    detail: ["cutLevel", "micProfile", "autoRetakes", "removeFillers", "keepRepeats"],
     handler: async (api, a) => {
       const config = compact({
         cutLevel: a.cutLevel,
@@ -149,7 +160,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_project",
-    description: "Read one project. Returns a compact summary plus the parts you ask for (cutRanges, takeGroups, words, notes, beats, versions, rules). Pass jobId to read a background job's progress, result, and logs.",
+    description: "Read a project summary and selected details. With jobId alone, only job progress and results are returned.",
     inputSchema: {
       projectId: id,
       include: z.array(z.enum(PROJECT_PARTS)).optional().describe("Extra parts to return, e.g. [\"cutRanges\",\"takeGroups\",\"notes\"]"),
@@ -157,29 +168,26 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: read("Get project"),
     handler: async (api, a) => {
+      if (a.jobId && !(a.include as string[] | undefined)?.length) return { job: await readJob(api, String(a.jobId)) };
       const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
-      const out: Record<string, unknown> = { project: summary(project), joinMetrics: project.joinMetrics, audioMetrics: project.audioMetrics, colorMetrics: project.colorMetrics };
+      const out: Record<string, unknown> = a.jobId ? { project: summary(project) } : { project: summary(project), joinMetrics: project.joinMetrics, audioMetrics: project.audioMetrics, colorMetrics: project.colorMetrics };
       for (const part of (a.include as string[] | undefined) ?? []) out[part] = project[part as (typeof PROJECT_PARTS)[number]];
-      if (a.jobId) {
-        const { job } = await api.request<{ job: JobStatus }>("GET", `/api/jobs/${enc(String(a.jobId))}`);
-        out.job = { ...job, logs: job.logs.slice(-20) };
-      }
+      if (a.jobId) out.job = await readJob(api, String(a.jobId));
       return out;
     },
   },
   {
     name: "vibe_run_first_cut",
-    description: "Start the first cut: transcription (or acoustic fallback), pause and breath removal at the chosen pace without clipping words, spoken markers, false starts removed, repeated takes and fillers listed for review, and a single-pass render.",
+    description: "Transcribe, trim silence and false starts, then render. Review repeated takes and fillers.",
     inputSchema: {
       projectId: id,
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
-      spokenMarkers: z.array(z.string()).optional(),
-      autoRetakes: z.boolean().optional(),
-      removeFillers: z.boolean().optional(),
-      keepRepeats: z.boolean().optional(),
-      joinFadeMs: z.number().min(1).max(25).optional(),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
+      spokenMarkers: z.array(z.string()).optional().describe("Spoken phrases that mark a redo, such as \"cut cut\". The failed attempt and the marker are removed"),
+      ...retakeOptions,
+      joinFadeMs: z.number().min(1).max(25).optional().describe("Audio fade at each join in milliseconds"),
     },
     annotations: write("Run first cut"),
+    detail: ["spokenMarkers", "autoRetakes", "removeFillers", "keepRepeats", "joinFadeMs"],
     handler: async (api, a) => {
       const config = compact({
         cutLevel: a.cutLevel,
@@ -205,7 +213,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_lock_cut_and_master",
-    description: "Lock the approved cut and run one mastering pass: mic-profile audio with hum notch to target LUFS (limiter at -2 dBFS, mono 48 kHz), auto-Log/HDR colour grade with optional Look preset or .cube LUT, and delivery QA.",
+    description: "Lock the approved cut, master audio, grade color and run delivery QA.",
     inputSchema: {
       projectId: id,
       micProfile: micProfile.optional(),
@@ -213,12 +221,13 @@ const CORE_TOOLS: ToolDef[] = [
       colorPreset: colorPreset.nullable().optional(),
       colorLook: colorLook.nullable().optional(),
       fromLog: z.string().nullable().optional(),
-      customLutPath: z.string().optional(),
-      targetLufs: z.number().min(-30).max(-6).optional(),
+      customLutPath: z.string().optional().describe("Absolute path to a local .cube LUT"),
+      targetLufs: z.number().min(-30).max(-6).optional().describe("Integrated loudness target, usually -16"),
       declick: z.boolean().optional(),
       dereverb: z.boolean().optional(),
     },
     annotations: write("Lock cut and master"),
+    detail: ["colorLook", "fromLog", "customLutPath"],
     handler: async (api, a) =>
       jobReply(
         await api.request(
@@ -393,7 +402,7 @@ const CORE_TOOLS: ToolDef[] = [
           maxConsecutiveAnimations: z.number().int().min(1),
           minHoldSec: z.number().min(0),
           maxSfxPer30s: z.number().min(0),
-          sfxLevelLuUnderVoice: z.tuple([z.number(), z.number()]),
+          sfxLevelLuUnderVoice: z.array(z.number()).length(2),
         }),
       }),
     },
@@ -422,7 +431,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_deliverable",
-    description: "Export MP4 with QA. For a Short, pass mixId to copy its latest full final. Without mixId, use the active version or main plan. Other formats include FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. MP4 and WAV keep the input channels unless specified. MP4 presets make mono copies. QA covers the original before compression.",
+    description: "Export a file and return outputPath in the job result. MP4 checks QA before compression. Review and phone presets use mono.",
     inputSchema: {
       projectId: id,
       format: exportBody.shape.format,
@@ -439,7 +448,7 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
   {
     name: "vibe_status",
-    description: "Check the Vibe Edit server: version, the shared library folder (home), the server URL this client is attached to and how it was found, and the project count. Call it first if tools fail.",
+    description: "Check the server: version, the shared library folder (home), the server URL and how it was found, and the project count. Call it first if tools fail.",
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
@@ -469,10 +478,20 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_delete_project",
-    description: "Permanently delete a Vibe Edit project and its workspace directory (source file outside workspace is untouched).",
-    inputSchema: { projectId: id },
+    description: "Preview permanent project deletion. Confirm only after reviewing the project and files with the user.",
+    inputSchema: { projectId: id, confirm: z.boolean().default(false).describe("True permanently deletes this project folder.") },
     annotations: destructive("Delete project"),
-    handler: async (api, a) => api.request("DELETE", `/api/projects/${enc(String(a.projectId))}`),
+    handler: async (api, a) => {
+      const route = `/api/projects/${enc(String(a.projectId))}`;
+      if (a.confirm) return api.request("DELETE", route);
+      const { project } = await api.request<{ project: ProjectState }>("GET", route);
+      return {
+        dryRun: true, id: project.id, name: project.name, versions: project.versions.length, notes: project.notes.length,
+        sourceVideoPath: project.sourceVideoPath,
+        removes: `projects/${project.id}/ including versions, notes, local media, work files and exports. Files outside this folder stay in place.`,
+        next: "Review the folder with the user. Pass confirm true only if they approve permanent deletion.",
+      };
+    },
   },
   {
     name: "vibe_update_config",
@@ -486,11 +505,11 @@ const CORE_TOOLS: ToolDef[] = [
       colorLook: colorLook.nullable().optional(),
       fromLog: z.string().nullable().optional(),
       customLutPath: z.string().nullable().optional(),
-      targetLufs: z.number().min(-30).max(-6).optional(),
+      targetLufs: z.number().min(-30).max(-6).optional().describe("Integrated loudness target, usually -16"),
       autoRetakes: z.boolean().optional(),
       removeFillers: z.boolean().optional(),
       keepRepeats: z.boolean().optional(),
-      joinFadeMs: z.number().min(1).max(25).optional(),
+      joinFadeMs: z.number().min(1).max(25).optional().describe("Audio fade at each join in milliseconds"),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
       preferredEngine: renderEngine.optional(),
       spokenMarkers: z.array(z.string()).optional(),
@@ -504,10 +523,13 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_transcript",
-    description: "Return timed words and spoken text. Each word keeps its sourceIndex through cuts and time filters. Use that value as index in vibe_fix_transcript.",
+    description: "Timed phrases with source word indices. | marks a cut join. One reply is one page: pass nextOffset as offset until it is null. format: \"words\" gives each word's timing and sourceIndex, plus text.",
     inputSchema: {
       projectId: id,
-      scope: z.enum(["kept", "all"]).default("kept").describe("kept maps words onto current output timeline; all returns source words"),
+      scope: z.enum(["kept", "all"]).default("kept").describe("kept uses cut seconds, all uses source seconds"),
+      format: z.enum(["phrases", "words"]).default("phrases"),
+      offset: z.number().int().nonnegative().default(0).describe("Phrases or words to skip after filtering"),
+      limit: z.number().int().min(1).max(500).optional().describe("Page size, default 60 phrases or all word objects"),
       startSec: z.number().min(0).optional(),
       endSec: z.number().min(0).optional(),
     },
@@ -520,19 +542,45 @@ const CORE_TOOLS: ToolDef[] = [
       if (typeof a.startSec === "number" && a.startSec > duration) throw new Error("startSec is past the end of this transcript.");
       if (typeof a.endSec === "number" && a.endSec > duration) throw new Error("endSec is past the end of this transcript.");
       if (typeof a.endSec === "number" && a.endSec <= Number(a.startSec ?? 0)) throw new Error("endSec must be later than startSec.");
+      const joins = new Set<number>();
       let words = (project.words ?? []).map((w, sourceIndex) => ({ ...w, sourceIndex }));
       if (a.scope !== "all" && project.cutRanges.length) {
         const kept = project.cutRanges.filter((r) => r.kept);
+        let prior: typeof kept[number] | undefined;
         words = words.flatMap((w) => {
           const r = keptRangeForWord(kept, w);
           if (!r) return [];
+          if (prior && prior !== r && r.srcStart > prior.srcEnd + 1e-6) joins.add(w.sourceIndex);
+          prior = r;
           const shift = r.recStart - r.srcStart;
           return [{ ...w, start: Number(Math.max(r.recStart, w.start + shift).toFixed(3)), end: Number(Math.min(r.recStart + r.duration, w.end + shift).toFixed(3)) }];
         });
       }
       if (typeof a.startSec === "number") words = words.filter((w) => w.end >= (a.startSec as number));
       if (typeof a.endSec === "number") words = words.filter((w) => w.start <= (a.endSec as number));
-      return { wordCount: words.length, text: words.map((w) => w.word).join(" "), words };
+      const offset = Number(a.offset);
+      const page = <T>(items: T[], size: number) => ({
+        offset, nextOffset: offset + size < items.length ? offset + size : null,
+        wordCount: words.length, items: items.slice(offset, offset + size),
+      });
+      if (a.format === "words") {
+        const { items, ...meta } = page(words, Number(a.limit ?? words.length));
+        // The spoken text of this page, as replies before paging carried it.
+        return { ...meta, text: items.map((w) => w.word).join(" "), words: items };
+      }
+      const lines: string[] = [];
+      for (let start = 0; start < words.length;) {
+        let end = start + 1;
+        while (end < words.length && end - start < 16 && !joins.has(words[end].sourceIndex)
+            && words[end].sourceIndex === words[end - 1].sourceIndex + 1
+            && words[end].start - words[end - 1].end < 0.6 && !/[.!?]$/.test(words[end - 1].word)) end++;
+        const first = words[start], last = words[end - 1];
+        const ids = first === last ? first.sourceIndex : `${first.sourceIndex}-${last.sourceIndex}`;
+        lines.push(`${joins.has(first.sourceIndex) ? "| " : ""}${first.start}-${last.end}s [${ids}] ${words.slice(start, end).map(w => w.word).join(" ")}`);
+        start = end;
+      }
+      const { items, ...meta } = page(lines, Number(a.limit ?? 60));
+      return { ...meta, scope: a.scope, lines: items };
     },
   },
   {
@@ -568,7 +616,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Use sourceIndex from vibe_get_transcript as index, even for a filtered read. Read again after edits. Find requires replace. An empty string deletes matches. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
+    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Use sourceIndex from vibe_get_transcript { format: \"words\" } as index, even for a filtered read; do not count words inside a phrase line. Read again after edits. Find requires replace. An empty string deletes matches. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
@@ -577,7 +625,7 @@ const CORE_TOOLS: ToolDef[] = [
             .describe("Replace (default), delete, insert, merge, split, or dismiss one verified issue by index and kind."),
           kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript. A silent_word or cut_edge_word dismissal holds until the cut next to the word changes."),
           reason: z.string().trim().min(1).max(500).optional().describe("Why this word is correct."),
-          index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
+          index: z.number().int().min(0).optional().describe("sourceIndex from the latest vibe_get_transcript read with format words"),
           find: z.string().min(1).optional(),
           replace: z.string().optional().describe("New text. Empty deletes the word; text with spaces splits it into timed words."),
           replacement: z.string().optional().describe("Alias for replace"),
@@ -662,7 +710,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_select_take",
-    description: "Swap which take is kept inside an automatically detected multi-take group (non-destructive). Render changes with vibe_apply_cut_feedback or vibe_lock_cut_and_master.",
+    description: "Choose which take of a detected take group is kept. Render with vibe_apply_cut_feedback or vibe_lock_cut_and_master.",
     inputSchema: { projectId: id, groupId: z.string().min(1), takeIndex: z.number().int().min(1) },
     annotations: write("Select best take", true),
     handler: async (api, a) => {
@@ -690,9 +738,10 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_apply_cut_feedback",
-    description: "Re-render pending cut range / take edits into a new version, optionally resolving review notes with the configured agent.",
+    description: "Render pending cut and take edits into a new version, optionally resolving review notes with the configured agent.",
     inputSchema: { projectId: id, noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs },
     annotations: write("Apply cut feedback"),
+    detail: ["timeoutMs"],
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/apply-cut-feedback`, compact({ noteIds: a.noteIds, prompt: a.prompt, timeoutMs: a.timeoutMs }))),
   },
   {
@@ -766,7 +815,7 @@ const CORE_TOOLS: ToolDef[] = [
       atSec: z.number().min(0).optional(),
       versionId: z.string().optional(),
       sourcePath: z.string().optional(),
-      area: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional().describe("Sample area [left, top, right, bottom] in percent (0-100)"),
+      area: z.array(z.number()).length(4).optional().describe("Sample area [left, top, right, bottom] in percent (0-100)"),
       scopes: z.boolean().default(true),
       skin: z.boolean().default(true),
     },
@@ -835,6 +884,7 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Render a timestamp-labeled contact sheet JPEG (uniform, scene-change, or activity-cluster sampling) with automatic Log/HDR preview conversion so you can see the footage.",
     inputSchema: {
       projectId: id,
+      ...pictureOptions,
       startSec: z.number().min(0).default(0),
       endSec: z.number().min(0).optional(),
       count: z.number().int().min(1).max(24).default(9),
@@ -843,11 +893,11 @@ const CORE_TOOLS: ToolDef[] = [
       columns: z.number().int().min(1).max(6).default(3),
       versionId: z.string().optional(),
       mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
-      includeBase64: z.boolean().default(false),
+      includeBase64: z.boolean().default(false).describe("Legacy CLI encoding. MCP uses includeImage."),
     },
     annotations: read("Render contact sheet"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      const { projectId, includeImage, fullSize, ...rest } = a;
       return api.request("POST", `/api/projects/${enc(String(projectId))}/inspect/sheet`, compact(rest));
     },
   },
@@ -856,16 +906,18 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Extract a single high-detail frame JPEG (full frame or percentage crop [left, top, right, bottom]) at a timestamp.",
     inputSchema: {
       projectId: id,
+      ...pictureOptions,
       atSec: z.number().min(0),
-      crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
-      maxWidth: z.number().int().min(160).max(3840).default(1280),
+      crop: z.array(z.number()).length(4).optional().describe("Percent [left, top, right, bottom], 0 to 100"),
+      maxWidth: z.number().int().min(160).max(3840).optional().describe("Saved width cap, 1280 by default or 3840 with fullSize"),
       versionId: z.string().optional(),
       mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
-      includeBase64: z.boolean().default(false),
+      includeBase64: z.boolean().default(false).describe("Legacy CLI encoding. MCP uses includeImage."),
     },
     annotations: read("Extract frame"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      const { projectId, includeImage, fullSize, ...rest } = a;
+      if (fullSize && !rest.maxWidth) rest.maxWidth = 3840;
       return api.request("POST", `/api/projects/${enc(String(projectId))}/inspect/frame`, compact(rest));
     },
   },
@@ -874,6 +926,7 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Inspect a moment with paired picture frames + an RMS dBFS audio strip centered on a timestamp to verify joins, reaction beats, or cutaways.",
     inputSchema: {
       projectId: id,
+      ...pictureOptions,
       atSec: z.number().min(0),
       windowSec: z.number().min(0.4).max(10).default(2.0),
       count: z.number().int().min(2).max(12).default(6),
@@ -882,7 +935,7 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: read("Inspect sound and picture"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      const { projectId, includeImage, fullSize, ...rest } = a;
       return api.request("POST", `/api/projects/${enc(String(projectId))}/inspect/sound-picture`, compact(rest));
     },
   },
@@ -927,7 +980,7 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Video Ops, Captions & Repurposing
   {
     name: "vibe_reframe_punch_in",
-    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes. Leave zoom out for 1.05x on a close frame and 1.12x on a wide one. A timed punch-in on the current cut starts and ends on a cut or a phrase edge, never mid-phrase. 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face, and 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
+    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes. Leave zoom out for 1.05x on a close frame and 1.12x on a wide one. A timed punch-in on the current cut starts and ends on a cut or a phrase edge, never mid-phrase. 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
     inputSchema: {
       projectId: id,
       aspect: z.string().optional().describe("Target aspect like 9:16, 1:1, 4:5, 16:9, or WxH"),

@@ -15,6 +15,34 @@ export class ApiError extends Error {
   }
 }
 
+// Long calls that do their work inside the request. The server answers them directly and starts no job.
+const INLINE_SCANS = /\/(qa|audit-joins|check-repeats|cuts\/review|inspect\/(screen-activity|lip-sync)|audio\/(levels|loudness))$/;
+const INLINE_PICTURES = /\/inspect\/(sound-picture|faces|sheet)$/;
+const LONG_CUT_EDITS = /\/cuts\/(remove|tighten)$/;
+/** Cut edits answered in the request: they save pending cuts, never a job. */
+const INLINE_CUT_EDITS = /\/(cuts\/(remove|tighten|words|span|batch)|story\/fit)$/;
+
+/** Inline media scans can take several minutes. Older servers ignore the async preference. */
+export function requestTimeoutMs(path: string) {
+  if (INLINE_SCANS.test(path) || LONG_CUT_EDITS.test(path)) return 270_000;
+  if (INLINE_PICTURES.test(path)) return 180_000;
+  return 120_000;
+}
+
+/**
+ * What to do after a timeout, chosen from what the route does. A call answered inside the request
+ * is not in the job list, so sending the agent there finds nothing and invites a second run.
+ */
+export function timeoutAdvice(path: string): string {
+  if (INLINE_CUT_EDITS.test(path)) {
+    return "This call is not a job, so vibe_job does not list it, and it may still finish and save its cuts. Wait a minute, then check cutsPending in vibe_get_project before retrying.";
+  }
+  if (INLINE_SCANS.test(path) || INLINE_PICTURES.test(path)) {
+    return "This call is not a job, so vibe_job does not list it, and it may still be running on the server. Wait a minute before retrying, so two runs do not overlap.";
+  }
+  return "Work may still be running on the server. Check vibe_job list before retrying.";
+}
+
 /** Only a refused connection is retried: the request never reached a server. */
 const refused = (err: unknown) => (err as { cause?: { code?: string } })?.cause?.code === "ECONNREFUSED";
 
@@ -74,15 +102,25 @@ export class HttpVibeClient implements VibeApi {
 
   async request<T = unknown>(method: string, apiPath: string, body?: unknown, retry = true): Promise<T> {
     const { url } = await this.ensureServer();
+    const timeout = requestTimeoutMs(apiPath);
+    const signal = AbortSignal.timeout(timeout);
     let res: Response;
+    let text: string;
     try {
       res = await fetch(`${url}${apiPath}`, {
         method,
-        headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+        headers: body === undefined ? undefined : {
+          "Content-Type": "application/json",
+          ...(timeout > 120_000 ? { Prefer: "respond-async" } : {}),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(120_000),
+        signal,
       });
+      text = await res.text();
     } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
+        throw new ApiError(504, `${apiPath} timed out after ${timeout / 1000}s. ${timeoutAdvice(apiPath)}`);
+      }
       // The server we attached to quit (for example the desktop app closed): find or start another once.
       if (retry && refused(err)) {
         this.ready = null;
@@ -91,7 +129,6 @@ export class HttpVibeClient implements VibeApi {
       }
       throw err;
     }
-    const text = await res.text();
     let data: T & { error?: string };
     try {
       data = text ? (JSON.parse(text) as T & { error?: string }) : ({} as T & { error?: string });

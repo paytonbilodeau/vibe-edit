@@ -14,30 +14,45 @@ const short = (res: unknown) => {
   return rest;
 };
 
+function applySummary(save: boolean, res: { applied: boolean }) {
+  return { ...short(res) as Record<string, unknown>, outcome: res.applied ? "pending" : save ? "unchanged" : "preview" };
+}
+
 export const DIALOGUE_TOOLS: ToolDef[] = [
   {
+    name: "vibe_cut_batch",
+    description: "Preview up to 100 removals in order. Each cut takes {phrase, occurrence? or nearSec?, occurrenceIn?}, {startWord, endWord?} or {srcStart, srcEnd, snap?}. Times are source seconds. occurrence counts copies in the recording, cut ones too; occurrenceIn \"kept\" counts only copies still in the cut before this call. Each result gives startWord, endWord, srcStart, srcEnd and cutSec (its place in that cut): check they name the copy you mean, then set dryRun false to save valid cuts together. Check failed indices before rendering.",
+    inputSchema: {
+      projectId: id,
+      cuts: z.array(z.record(z.string(), z.unknown())).min(1).max(100)
+        .describe("Zero-based word indices, one-based occurrence. Span snap is none (default) or words."),
+      dryRun: z.boolean().default(true).describe("Preview only. False saves successful cuts as pending edits."),
+    },
+    annotations: write("Preview or save multiple cuts"),
+    handler: (api, a) => api.request("POST", post(a.projectId, "cuts/remove"), { cuts: a.cuts, dryRun: a.dryRun }),
+  },
+  {
     name: "vibe_cut_words",
-    description:
-      "Cut (or keep) exact words, even inside one kept range: give the phrase as spoken, or startWord and endWord numbers from vibe_get_transcript (scope all). Each edge goes on the quietest frame between the words, measured in the sound, and the rest of the range keeps its state. When the labels are off and no frame between them is quiet, an edge may move up to 0.15 s outside to the quiet the sound shows (past no more than 0.1 s of sound), never past the middle of a word it must cover; when no quiet is found the edge stays between the labels and is listed as edge_in_sound. The cut always takes the middle of every word it names; a word that would still count as kept is listed as a word_still_kept fix item to play. A kept piece of 1 s or less that the cut leaves between two cuts with no voice in it is cut too when it holds no words, and listed as a silent_piece fix item when it does; longer pieces are not checked. A phrase said more than once needs occurrence (1 = first) or nearSec (SOURCE seconds). Replies with the frame-exact span, how quiet each edge is, the spans that changed, the new length, problems near the cut and the next step (vibe_get_project shows the whole project). Saved as a pending cut edit; render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
+    description: "Remove or restore a phrase or inclusive source word indices. occurrence counts copies in the recording, cut ones too. The reply's span gives startWord, endWord, srcStart, srcEnd and cutSec. Check edge warnings, then render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
     inputSchema: {
       projectId: id,
       phrase: z.string().min(1).max(400).optional().describe("The words to cut, as spoken"),
-      occurrence: z.number().int().min(1).optional(),
-      nearSec: z.number().min(0).optional(),
-      startWord: z.number().int().min(0).optional().describe("First word number (source transcript)"),
-      endWord: z.number().int().min(0).optional().describe("Last word number; defaults to startWord"),
+      occurrence: z.number().int().min(1).optional().describe("Repeated phrase, 1 = first"),
+      nearSec: z.number().min(0).optional().describe("Source seconds near the phrase, instead of occurrence"),
+      occurrenceIn: z.enum(["recording", "kept"]).optional().describe("kept counts only copies still in the cut. Default recording"),
+      startWord: z.number().int().min(0).optional().describe("First source index, starting at 0"),
+      endWord: z.number().int().min(0).optional().describe("Last source index, default startWord"),
       keep: z.boolean().optional().describe("true puts the words back instead of cutting them"),
     },
     annotations: write("Cut words"),
     handler: async (api, a) =>
       short(await api.request("POST", post(a.projectId, "cuts/words"), compact({
-        phrase: a.phrase, occurrence: a.occurrence, nearSec: a.nearSec, startWord: a.startWord, endWord: a.endWord, keep: a.keep,
+        phrase: a.phrase, occurrence: a.occurrence, nearSec: a.nearSec, occurrenceIn: a.occurrenceIn, startWord: a.startWord, endWord: a.endWord, keep: a.keep,
       }))),
   },
   {
     name: "vibe_cut_span",
-    description:
-      "Cut or keep any span of the SOURCE (srcStart to srcEnd seconds), even one inside a single range; ranges crossing its edges are split and the rest keeps its state. Edges land on whole frames; a span of one frame is fine, and times this tool reports can be passed back as they are. By default your times are kept (snap \"none\"), as in the Studio and CLI. snap:\"words\" puts each edge on the quietest frame between the words, measured in the sound: an edge inside a word moves to the gap beside it, an edge already in quiet stays, an edge never moves to a louder frame than your time, and a span that sits inside one gap keeps your times. Warnings are about the edges that exist after the cut joins any cut next to it and that have kept footage beside them. To cut whole words, vibe_cut_words is simpler. A kept piece of 1 s or less that a cut leaves between two cuts with no voice in it is cut too when it holds no words, and listed as a silent_piece fix item when it does; longer pieces are not checked. Replies with the spans that changed, the new length, problems near the cut and the next step. Saved as a pending cut edit.",
+    description: "Remove or restore a span of source seconds. Edges snap to frames. Check join warnings before rendering pending changes.",
     inputSchema: {
       projectId: id,
       srcStart: z.number().min(0),
@@ -59,8 +74,7 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_review_cut",
-    description:
-      "Final review of the current cut (hand edits included) before export: joins that fall inside running speech, the same word on both sides of a join, a dropped final line, a mid-sentence ending, long kept pauses and tiny kept pieces. Each item has a source time (atSec), kind, severity (fix, check, info) and a plain message. Joins dismissed with vibe_dismiss_review_item are listed under dismissed with their reasons. Run it before vibe_lock_cut_and_master.",
+    description: "Review joins, repeats, long pauses, short pieces and endings before locking. Items include source seconds and severity. Check dismissed items separately.",
     inputSchema: { projectId: id },
     annotations: read("Review cut before export"),
     handler: async (api, a) => api.request("POST", post(a.projectId, "cuts/review"), {}),
@@ -89,11 +103,11 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
       startSec: z.number().min(0).optional().describe("Source start; default 0"),
       endSec: z.number().min(0).optional().describe("Source end; default end of file"),
       maxPauseSec: z.number().min(0.05).max(2).optional().describe("Shorten longer pauses to this many seconds; leave out to cut them to 10 ms margins"),
-      apply: z.boolean().optional(),
+      apply: z.boolean().optional().describe("Default true saves pending trims. False previews. Check applied for actual changes."),
     },
     annotations: write("Tighten pauses in a range"),
     handler: async (api, a) =>
-      short(await api.request("POST", post(a.projectId, "cuts/tighten"), compact({ startSec: a.startSec, endSec: a.endSec, maxPauseSec: a.maxPauseSec, apply: a.apply }))),
+      applySummary(a.apply !== false, await api.request("POST", post(a.projectId, "cuts/tighten"), compact({ startSec: a.startSec, endSec: a.endSec, maxPauseSec: a.maxPauseSec, apply: a.apply }))),
   },
   {
     name: "vibe_fit_length",
@@ -104,11 +118,11 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
       targetSec: z.number().positive().describe("Target output length in seconds"),
       keepFirst: z.number().int().min(0).max(20).optional().describe("Opening sentences to protect (default 2)"),
       keepLast: z.number().int().min(0).max(20).optional().describe("Closing sentences to protect (default 1)"),
-      apply: z.boolean().optional(),
+      apply: z.boolean().optional().describe("Default false previews drops. True saves pending edits. Check applied for actual changes."),
     },
     annotations: write("Fit cut to length"),
     handler: async (api, a) =>
-      short(await api.request("POST", post(a.projectId, "story/fit"), compact({ targetSec: a.targetSec, keepFirst: a.keepFirst, keepLast: a.keepLast, apply: a.apply }))),
+      applySummary(a.apply === true, await api.request("POST", post(a.projectId, "story/fit"), compact({ targetSec: a.targetSec, keepFirst: a.keepFirst, keepLast: a.keepLast, apply: a.apply }))),
   },
   {
     name: "vibe_find_hooks",

@@ -254,6 +254,30 @@ const CASES = [
     state.words = p.words;
     return `${p.cutRanges.length} ranges, ${p.takeGroups.length} take groups, ${p.words.length} words`;
   }],
+  ["vibe_job", async () => {
+    const r = await call("vibe_job", { action: "wait", jobId: state.firstCutJob });
+    if (r.job.status !== "succeeded" || r.job.logs.length > 3) throw new Error("Unexpected job summary");
+    return r.job.status;
+  }],
+  ["vibe_read", async () => {
+    const r = await call("vibe_read", { name: "vibe_get_transcript", arguments: { projectId: S(), limit: 1 } });
+    if (r.lines.length !== 1) throw new Error("Expected one phrase");
+    return r.lines[0];
+  }],
+  ["vibe_hear", async () => {
+    const clip = await call("vibe_hear", { projectId: S(), atSec: 2.65 });
+    return fileOk(clip.outputPath);
+  }],
+  ["vibe_map_time", async () => {
+    const r = await call("vibe_map_time", { projectId: S(), sourceSec: 4 });
+    if (!r.kept || r.cutSec >= 4) throw new Error("Expected a kept moment after a cut");
+    return String(r.cutSec);
+  }],
+  ["vibe_cut_batch", async () => {
+    const r = await call("vibe_cut_batch", { projectId: S(), cuts: [{ phrase: "after the rain" }, { startWord: 999 }] });
+    if (r.applied || r.passed !== 1 || r.failed !== 1) throw new Error("Unexpected preview");
+    return r.results[0].words;
+  }],
   ["vibe_get_project", async () => {
     const r = await call("vibe_get_project", { projectId: M(), include: ["versions", "notes"], jobId: state.firstCutJob });
     if (r.job?.status !== "succeeded" || !r.versions.length) throw new Error("job or versions missing");
@@ -697,7 +721,9 @@ const CASES = [
     return JSON.stringify(r).slice(0, 60);
   }],
   ["vibe_delete_project", async () => {
-    const r = await call("vibe_delete_project", { projectId: S() });
+    const preview = await call("vibe_delete_project", { projectId: S() });
+    if (!preview.dryRun || preview.id !== S()) throw new Error("Missing deletion preview");
+    const r = await call("vibe_delete_project", { projectId: S(), confirm: true });
     if (!r.ok) throw new Error("delete failed");
     return `deleted ${S()}`;
   }],

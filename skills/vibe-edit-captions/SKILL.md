@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-captions
-description: Add captions in Vibe Edit that are timed on the voice, read in one short line on vertical video, stay inside the safe zone and match what was said. Fix the transcript first, burn captions on a mix, export SRT or WebVTT, and check timing and placement on the render.
+description: Fix transcript errors and add readable captions or subtitle files to a settled cut.
 ---
 
 # Vibe Edit: Captions
@@ -10,10 +10,18 @@ Use this on a locked cut, or on a cut that will not change again. Tools that are
 ## 1. Fix the words first
 
 1. `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, empty words, two words in one slot, a comma before a capital at a cut, a missing period where a sentence ends, and words that were hard to hear. Each comes with the word index and a one-line fix.
-2. Fix them with `vibe_call` and `vibe_fix_transcript { projectId, replacements }`, using `sourceIndex` from `vibe_get_transcript { projectId }` as the index. Read the transcript again after each fix.
+2. Fix them with `vibe_call` and `vibe_fix_transcript { projectId, replacements }`, using `sourceIndex` from `vibe_get_transcript { projectId, format: "words" }` as the index. Take the number from the word object; do not count words inside a phrase line, because an empty word shifts the count. Read the transcript again after each fix.
 3. Spell names, products and numbers the way the speaker means them. Never caption a word that was not said.
 
 A final render with captions fails QA while the transcript check still lists a problem.
+
+## Reading time
+
+Aim for 15 to 17 characters per second or slower. Divide visible characters, including spaces, by the seconds the cue stays up. A 32-character cue needs about 2 s. Give unfamiliar terms more time.
+
+Break at a natural pause. Never split a name, a number from its unit or an article from its noun. End the caption with its sentence. Begin the next sentence in a fresh cue. If a cue rushes by, regroup the words or use spare silence without covering the next line. Preserve the spoken wording.
+
+Check exported SRT cues separately from burned text. If automatic breaks fail, adjust a local SRT and use `vibe_burn_captions { projectId, srtPath }` on the desired input. Check the returned file and any new active version. Timing QA alone cannot judge reading effort.
 
 ## 2. Burn captions on a mix (recommended)
 
@@ -33,8 +41,8 @@ The final render checks caption timing against the voice. It passes when the med
 
 ## 3. Other routes
 
-- **One-shot burn** on a rendered version: `vibe_call` with `vibe_burn_captions { projectId, style, safeZone: true }`. Styles: `clean`, `bold_pop`, `minimal`, `highlight`. Vertical video gets one centered line of 1 to 4 words. It does not run the timing check, and QA cannot measure its boxes, so check placement by eye.
-- **Caption files:** `vibe_call` with `vibe_export_captions { projectId, format: "srt", lineStyle: "shorts" }` for vertical, or `vibe_export_deliverable { projectId, format: "vtt" }`. Upload the file next to the video so captions stay editable.
+- **One-shot burn** on a rendered version: `vibe_call` with `vibe_burn_captions { projectId, style, safeZone: true }`. Styles: `clean`, `bold_pop`, `minimal`, `highlight`. Vertical video gets one centered line of 1 to 4 words. It does not run the timing check, and QA cannot measure its boxes, so ask the creator to check placement on that export.
+- **Caption files:** `vibe_call` with `vibe_export_captions { projectId, format: "srt", lineStyle: "shorts" }` for vertical, or `vibe_export_deliverable { projectId, format: "vtt" }`. Deliver the file alongside the video so captions stay editable.
 - **A caption file you already have:** `vibe_call` with `vibe_captions_import { projectId, path }`, then use its track.
 
 ## 4. Placement rules
@@ -47,7 +55,7 @@ The final render checks caption timing against the voice. It passes when the med
 ## 5. Check on the render
 
 - Look for `safeZonesChecked: true` and an empty `safeZoneViolations` in the final render's QA. Inspect the longest captions and the start, middle and end using `vibe_call` with `vibe_extract_frame { projectId, mixId, atSec }`. Check every punch-in that overlaps a card. Keep both text layers clear of each other and the speaker's head.
-- Watch a few seconds at full speed: each caption appears with its word and leaves before the next phrase.
+- Compare cue times with the timed words. If images are supported, inspect frames across changes. Ask the creator to check reading speed and sync at normal playback on the captioned review MP4.
 
 ## Before you call it done
 

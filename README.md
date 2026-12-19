@@ -48,7 +48,7 @@ Vibe Edit always runs on your computer. The Studio opens in your browser at a lo
 3. **Dry run.** Setup ends with a real first cut on a sample project named **Setup check**, so you can see it work in the Studio or ask your AI about it. Run it again any time with `vibe-edit sample`.
 4. **First real job.** Ask your AI to edit one of your recordings.
 
-You need Git, Node.js 22.6 or newer, Python 3.10 or newer, FFmpeg and ffprobe. The installer stops with the exact command to run when one is missing.
+You need Git, Node.js 22.6 or newer and Python 3.10 or newer. On a Mac that is all: setup downloads a verified FFmpeg and ffprobe when none is installed, with no Homebrew. On Windows and Linux, install FFmpeg and ffprobe first. The installer stops with the exact command to run when something is missing.
 
 macOS and Linux:
 
@@ -73,12 +73,12 @@ It installs the free core (an FFmpeg that can draw captions, a private Python 3.
 Or paste this into your AI and let it do the setup:
 
 ```text
-Set up Vibe Edit from https://github.com/paytonbilodeau/vibe-edit for me.
+Set up Vibe Edit from https://github.com/paytonbilodeau/vibe-edit for me. Follow the AGENTS.md file in that repo.
 Install it, connect it to this AI, install its core skills, then run its sample so I can see it work.
 Tell me each step in plain words and stop if something needs my approval.
 ```
 
-`vibe-edit setup-prompt` prints a longer, step-by-step version.
+`vibe-edit setup-prompt` prints a longer, step-by-step version. [AGENTS.md](AGENTS.md) is the guide any AI app reads when it opens this repo: setup, the edit loop and how to change the code.
 
 ## What your AI can do
 
@@ -109,7 +109,7 @@ Recipes for shorts, talking-head videos, tutorials, podcasts and more are in the
 ## MCP and CLI
 
 <!-- vibe-counts:start -->
-Vibe Edit includes 117 MCP tools and 32 portable skills. The default list shows 22 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
+Vibe Edit includes 122 MCP tools and 34 portable skills. The default list shows 24 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
 <!-- vibe-counts:end -->
 
 The default list holds the core editing tools. Your AI calls any other tool with `vibe_call { name, arguments }` and reads its inputs with `vibe_list_tools`. Inputs are checked strictly: a misspelled key returns the list of accepted keys.
@@ -144,7 +144,7 @@ Set `VIBE_EDIT_HOME` to use another folder. When no server is running, the MCP s
 
 ## Works with Vibe Feedback and Vibe Package
 
-[Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) is for watching a cut, drawing on the frame and talking your notes. [Vibe Package](https://github.com/paytonbilodeau/vibe-package) is for testing thumbnails and titles side by side. Both are free and open source, and both can be tried as a page with nothing to install: [Vibe Feedback page](https://claude.ai/artifact/Lz9Db9n4xAwXoZ7UF7V39a) and [Vibe Package page](https://claude.ai/artifact/98WuK2yd9jo1yGYh1XohER).
+[Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) is for watching a cut, drawing on the frame and talking your notes. [Vibe Package](https://github.com/paytonbilodeau/vibe-package) is for testing thumbnails and titles side by side. Both are free and open source and run from their GitHub repos in any AI app: ask your AI to build the page from the repo, or to install its skills.
 
 Notes move between them in one shared format, [vibe-note](docs/vibe-note-format.md). To bring notes into Vibe Edit:
 
@@ -194,6 +194,6 @@ npm --prefix apps/desktop run build
 
 ## Documentation
 
-- [Setup](docs/SETUP.md) · [Audio and colour](docs/AUDIO-COLOR-RECIPES.md) · [Edit plan and mixes](docs/EDIT-PLAN.md) · [Sources and deliverables](docs/SOURCES.md)
+- [Guide for AI agents](AGENTS.md) · [Setup](docs/SETUP.md) · [Audio and colour](docs/AUDIO-COLOR-RECIPES.md) · [Edit plan and mixes](docs/EDIT-PLAN.md) · [Sources and deliverables](docs/SOURCES.md)
 - [HTTP, CLI and MCP contract](docs/API_CONTRACT.md) · [Note format](docs/vibe-note-format.md) · [Desktop updates](docs/UPDATES.md) · [Cloud offload](docs/COMPUTE-OFFLOAD.md) · [Upstream radar](docs/UPSTREAM-RADAR.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Third-party notices](NOTICE.md) · [Trademarks and forks](TRADEMARK.md) · [MIT License](LICENSE)

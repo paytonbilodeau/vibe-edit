@@ -1,4 +1,5 @@
-import { useState } from "react";
+import type { Playhead } from "./playhead";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Info, SlidersHorizontal, Timer, Wind } from "lucide-react";
 import type { ProjectState } from "@vibe-edit/shared";
 import { api, timecode, useStudio } from "./studio";
@@ -36,8 +37,12 @@ interface FitResult {
 const ICON = { fix: AlertTriangle, check: Info, info: Info } as const;
 
 /** Pre-export checks for the current cut: review list, tighten pauses near the playhead, fit to length. */
-export function CutChecks({ p, sourceTime, seek, levelsReason }: { p: ProjectState; levelsReason?: string; sourceTime: number; seek: (srcSec: number) => void }) {
+export function CutChecks({ p, head, seek, levelsReason }: { p: ProjectState; levelsReason?: string; head: Playhead; seek: (srcSec: number) => void }) {
   const { endpoint, run, busy, merge, launch } = useStudio();
+  const here = useRef<HTMLSpanElement>(null);
+  useEffect(() => head.subscribe(() => {
+    if (here.current) here.current.textContent = timecode(head.source);
+  }), [head]);
   const [levels, setLevels] = useState<LevelsReport | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [tightened, setTightened] = useState<string>("");
@@ -48,11 +53,11 @@ export function CutChecks({ p, sourceTime, seek, levelsReason }: { p: ProjectSta
   const runReview = () => run(async () => setReview(await api<Review>(endpoint("cuts/review"), "POST", {})));
   const tightenHere = (span: number | null) =>
     run(async () => {
-      const body = span === null ? {} : { startSec: Math.max(0, sourceTime - span), endSec: sourceTime + span };
+      const body = span === null ? {} : { startSec: Math.max(0, head.source - span), endSec: head.source + span };
       const res = await api<{ pausesShortened: number; removedSec: number; applied: boolean; project?: ProjectState }>(
         endpoint("cuts/tighten"), "POST", body);
       if (res.project) merge(res.project);
-      setTightened(res.pausesShortened ? `${res.pausesShortened} pause${res.pausesShortened === 1 ? "" : "s"} shortened, ${res.removedSec.toFixed(1)}s saved. Render to hear it.` : "No long pauses there.");
+      setTightened(res.pausesShortened ? `${res.pausesShortened} pause${res.pausesShortened === 1 ? "" : "s"} shortened, ${res.removedSec.toFixed(1)}s saved. Play the preview to hear it.` : "No long pauses there.");
     });
   const fitTo = (apply: boolean) =>
     run(async () => {
@@ -95,7 +100,7 @@ export function CutChecks({ p, sourceTime, seek, levelsReason }: { p: ProjectSta
         </div>
         <div className="toolbar">
           <button type="button" disabled={busy || !p.cutRanges.length} title="Shorten pauses within 15 seconds of the playhead"
-            onClick={() => void tightenHere(15)}>Here ({timecode(sourceTime)})</button>
+            onClick={() => void tightenHere(15)}>Here (<span ref={here} />)</button>
           <button type="button" disabled={busy || !p.cutRanges.length} onClick={() => void tightenHere(null)}>Whole cut</button>
         </div>
         {tightened && <p className="inset" role="status">{tightened}</p>}
@@ -151,7 +156,7 @@ export function CutChecks({ p, sourceTime, seek, levelsReason }: { p: ProjectSta
               {fit.drops.length
                 ? `${fit.applied ? "Dropped" : "Would drop"} ${fit.drops.length} sentence${fit.drops.length === 1 ? "" : "s"}: ${fit.currentSec.toFixed(1)}s to ${fit.predictedSec.toFixed(1)}s.`
                 : fit.note || "Already within the target."}
-              {fit.applied ? " Render to hear it." : ""}
+              {fit.applied ? " Play the preview to hear it." : ""}
             </p>
             {fit.drops.map((d, i) => (
               <button key={i} type="button" className="check-item check" onClick={() => seek(d.start)}>

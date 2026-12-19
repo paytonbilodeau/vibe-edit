@@ -8,6 +8,7 @@ import { ensureLauncher } from "./launcher.js";
 import { openUrl, probeHealth } from "./live.js";
 import { legacyHomeHint } from "./migrate.js";
 import { getSkill, listSkills } from "./runners.js";
+import { ProjectStore } from "./store.js";
 import { startServer } from "./server.js";
 import {
   CLIENT_IDS, connectClients, genericEntry, installClientSkills, listClients, repairClients, setupPrompt,
@@ -26,12 +27,16 @@ function line(cells: Array<[string, number]>): string {
   return cells.map(([text, w]) => (w ? text.padEnd(w) : text)).join(" ").trimEnd();
 }
 
+function nextFix(s: SW.SetupSummary): string {
+  return s.nextFix?.command ?? s.nextFix?.url ?? "vibe-edit setup --confirm";
+}
+
 function printDoctor(r: SW.SetupReport, verbose: boolean): void {
   const platform = r.platform as { os?: string; arch?: string; python?: string };
   console.log(`Vibe Edit doctor  ${platform.os ?? ""} ${platform.arch ?? ""}  engine python: ${r.python}`);
   if (r.warning) console.log(`\n!! ${r.warning}`);
   if (r.error) {
-    console.log(`\n!! ${r.error}`);
+    console.log(`\n!! ${r.error}\nFix: ${nextFix(r.summary)}`);
     return;
   }
   const byId = new Map(r.tools.map((t) => [t.id, t]));
@@ -47,7 +52,7 @@ function printDoctor(r: SW.SetupReport, verbose: boolean): void {
         if (t.detail) console.log(`       ${t.detail}`);
         const cmd = (t.install as { commandLines?: string[] } | null)?.commandLines?.[0];
         const url = (t.install as { downloadUrl?: string } | null)?.downloadUrl;
-        console.log(`       fix: vibe-edit setup ${t.id}${cmd ? `   (runs: ${cmd})` : url ? `   (download: ${url})` : ""}`);
+        console.log(`       Preview: vibe-edit setup ${t.id}${cmd ? `   (runs: ${cmd})` : url ? `   (download: ${url})` : ""}`);
       }
       if (verbose && t.path) console.log(`       ${t.path}`);
     }
@@ -80,11 +85,10 @@ function printDoctor(r: SW.SetupReport, verbose: boolean): void {
   if (s.ready) console.log(`Ready to edit. ${s.ok ?? 0} ok, ${s.missing ?? 0} not installed${attention.length ? `, needs attention: ${attention.join(", ")}` : ""}.`);
   else if (s.nextFix) {
     console.log(`${s.state === "sound_only" ? "Sound only" : "Not ready"}: ${s.nextFix.message}`);
-    console.log(`Fix: ${s.nextFix.command ?? s.nextFix.url ?? "vibe-edit setup"}`);
   } else console.log(`Not ready: ${(s.requiredMissing ?? []).join(", ")} missing.`);
-  if (s.faceFraming) console.log(`${s.faceFraming.message} Fix: ${s.faceFraming.command}`);
-  if (!s.ready) console.log("Or set up everything at once: vibe-edit setup");
+  if (s.faceFraming) console.log(`${s.faceFraming.message} ${s.faceFraming.command}`);
   console.log("Full report: vibe-edit doctor --json");
+  if (!s.ready) console.log(`Fix: ${nextFix(s)}`);
 }
 
 async function waitJob(ctx: CliContext, job: JobStatus): Promise<JobStatus> {
@@ -160,10 +164,15 @@ export function installLines(res: SW.InstallResult, toolId: string, method: stri
     out.push("Dry run. These commands would run:", ...res.commandLines.map((c) => `  ${c}`));
     const notes = Array.isArray(res.notes) ? res.notes.filter((n): n is string => typeof n === "string" && !!n) : [];
     out.push(...notes.map((n) => `Note: ${n}`));
-    out.push(`Run them with: vibe-edit setup ${toolId} --confirm${method !== "auto" ? ` --method ${method}` : ""}${rebuild ? " --rebuild" : ""}`);
   } else out.push(res.message);
-  if (res.downloadUrl) out.push(`Download: ${res.downloadUrl}`);
-  if (res.needsUser && res.userCommand) out.push(`Run this yourself:\n  ${res.userCommand.split("\n").join("\n  ")}`);
+  if (res.needsUser && res.userCommand) {
+    if (res.userCommand.includes("\n")) out.push(`Run these commands in order:\n  ${res.userCommand.split("\n").join("\n  ")}`);
+    out.push(`Fix: ${res.userCommand.split("\n")[0]}`);
+  } else if (res.dryRun && res.commandLines?.length) {
+    out.push(`Fix: vibe-edit setup ${toolId} --confirm${method !== "auto" ? ` --method ${method}` : ""}${rebuild ? " --rebuild" : ""}`);
+  } else if (!res.skipped && (res.manual || !res.ok)) {
+    out.push(`Fix: ${res.downloadUrl ?? res.tool?.docsUrl ?? "vibe-edit doctor"}`);
+  }
   return out;
 }
 
@@ -198,6 +207,7 @@ function printPlan(plan: SW.FullSetupPlan): void {
   else {
     console.log(`  1. Install the free core set: ${tools.map((t) => t.toolId).join(", ")}`);
     for (const c of plan.installs.commandLines ?? []) console.log(`       ${c}`);
+    if (Array.isArray(plan.installs.notes)) for (const n of plan.installs.notes) console.log(`       ${n}`);
   }
   console.log(`  2. Connect AI apps through the launcher ${plan.launcher}`);
   if (!plan.clients.length) console.log("       none found here; a generic MCP entry is printed instead");
@@ -208,7 +218,11 @@ function printPlan(plan: SW.FullSetupPlan): void {
   }
   if (plan.sample) {
     console.log(`  4. Make a sample project named "${SW.SAMPLE_PROJECT_NAME}" and run a real first cut on it to prove the whole chain works.`);
-    console.log("       The first cut downloads the speech model once (about 0.5 to 1.6 GB). On a slow connection this can take 10 minutes or more.");
+    const model = SW.speechModelCache();
+    if (model && !model.complete) {
+      const size = model.approxMb ? ` (about ${model.approxMb} MB)` : "";
+      console.log(`       The sample downloads the speech model${size}. To wait until the first cut, use --skip-sample.`);
+    }
   }
   console.log("Everything it installs is free. Nothing is installed into your own Python virtual environment.");
 }
@@ -219,7 +233,10 @@ async function runSetup(rest: string[], ctx: CliContext): Promise<void> {
   if (!ctx.asJson) printPlan(plan);
   if (!(await confirmed(rest))) {
     if (ctx.asJson) outJson({ dryRun: true, plan });
-    else console.log("\nDry run. Nothing changed. Run it with: vibe-edit setup --confirm");
+    else {
+      const flags = rest.filter((v) => ["--skip-sample", "--skip-clients", "--skip-installs", "--no-skills", "--all-skills", "--rebuild"].includes(v));
+      console.log(`\nDry run. Nothing changed.\nFix: ${["vibe-edit setup --confirm", ...flags].join(" ")}`);
+    }
     return;
   }
   const bar = progressPrinter();
@@ -229,7 +246,7 @@ async function runSetup(rest: string[], ctx: CliContext): Promise<void> {
     outJson(res);
   } else {
     if (res.installs) console.log(`${res.installs.ok ? "ok" : "!!"}  ${res.installs.message}`);
-    if (res.installs?.needsUser && res.installs.userCommand) console.log(`Run this yourself, then run vibe-edit setup again:\n  ${res.installs.userCommand.split("\n").join("\n  ")}`);
+    if (res.installs?.needsUser && res.installs.userCommand?.includes("\n")) console.log(`Run these in order:\n  ${res.installs.userCommand.split("\n").join("\n  ")}`);
     if (res.connect) printConnect(res.connect);
     if (res.skills) printSkills(res.skills);
     if (res.sample) console.log(`${res.sample.ok ? "ok" : "!!"}  ${res.sample.message}`);
@@ -285,8 +302,13 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
     usage: "doctor [--json] [--all]                      check the editing stack, encoders and AI clients",
     run: async (rest, ctx) => {
       const r = await SW.setupReport(ctx.paths);
-      if (ctx.asJson) outJson(r);
-      else printDoctor(r, rest.includes("--all"));
+      const store = new ProjectStore(ctx.paths);
+      await store.list();
+      if (ctx.asJson) outJson({ ...r, projectWarnings: Object.fromEntries(store.damage) });
+      else {
+        printDoctor(r, rest.includes("--all"));
+        for (const warning of store.damage.values()) console.log(`!! ${warning}`);
+      }
       if (r.error || !r.summary.ready) process.exitCode = 1;
     },
   },
@@ -297,11 +319,21 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
       // -y is short for --yes; normalize it before positionals so it never becomes a tool id.
       const rest = args.map((a) => (a === "-y" ? "--yes" : a));
       const [toolId] = positionals(rest, ["method"]);
+      const rebuilding = toolId === "python-env" && rest.includes("--rebuild");
+      const paths = rebuilding ? SW.enginePaths(ctx.paths, { probe: true }).paths : ctx.paths;
+      if ((!rest.includes("--skip-installs") || toolId) && !SW.pythonWorks(paths.python)) {
+        const message = "The configured Python could not start.";
+        const fix = SW.pythonNextStep(ctx.paths);
+        if (ctx.asJson) outJson({ ok: false, message, nextFix: fix });
+        else console.log(`${message}\nFix: ${fix}`);
+        process.exitCode = 1;
+        return;
+      }
       if (!toolId) return runSetup(rest, ctx);
       const method = flag(rest, "method", "auto")!;
       const confirm = (rest.includes("--confirm") || rest.includes("--yes")) && !rest.includes("--dry-run");
       const engineArgs = ["install", toolId, "--method", method, ...(confirm ? ["--confirm"] : []), ...(rest.includes("--rebuild") ? ["--rebuild"] : [])];
-      const res = await runEngine<SW.InstallResult>(SW.enginePaths(ctx.paths).paths, "setup_tools", engineArgs, ctx.logger);
+      const res = await runEngine<SW.InstallResult>(paths, "setup_tools", engineArgs, ctx.logger);
       if (confirm && res.ok) SW.adoptInstalled(ctx.paths, toolId);
       if (ctx.asJson) outJson(res);
       else for (const l of installLines(res, toolId, method, rest.includes("--rebuild"))) console.log(l);

@@ -53,3 +53,16 @@ test("groupAt finds the row under the playhead", () => {
   assert.equal(groupAt(g, 2), undefined);
   assert.equal(reasonLabel({ filler: 3 }), "3 fillers");
 });
+
+test("with the transcript, a row reads from the words inside its times, not the text stored on the range", () => {
+  const words = "one two three four five six seven eight nine".split(" ").map((word, i) => ({ word, start: i, end: i + 0.6 }));
+  // The stored text is from before the range grew to cover "four" and "five".
+  const stale = [r("a", 0, 2.9, true, "speech", { text: "one two three" }), r("b", 2.9, 5, false, "retake", { text: "four", afterText: "five six" }), r("c", 5, 9, true, "speech")];
+  const [row] = groupCuts(stale, { words });
+  assert.deepEqual([row.beforeText, row.text, row.afterText], ["one two three", "four five", "six seven eight nine"]);
+  // Without a transcript the stored text is all there is.
+  assert.equal(groupCuts(stale)[0].text, "four");
+  // A word belongs to the row that holds its middle, as on the server.
+  const edge = groupCuts([r("a", 0, 3.3, true, "speech"), r("b", 3.3, 4.2, false, "trim"), r("c", 4.2, 9, true, "speech")], { words });
+  assert.equal(edge[0].text, "four");
+});

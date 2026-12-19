@@ -60,6 +60,41 @@ class EvenLevelsTest(unittest.TestCase):
             self.assertEqual(even["quietest"], [])
             self.assertIn("already even", even["message"])
 
+    def test_sound_that_starts_late_gets_each_gain_on_its_own_phrase(self):
+        import math
+        import wave
+        from array import array
+        from engine import common
+        with tempfile.TemporaryDirectory() as d:
+            tone, src, out = Path(d) / "tone.wav", Path(d) / "late.mp4", Path(d) / "out.mp4"
+            vols = [0.3, 0.3, 0.06, 0.3, 0.3, 0.3]
+            parts = [f"sine=sample_rate=48000:f=330:d=1.2,volume={v}[s{i}];anullsrc=r=48000:cl=mono:d=0.5[z{i}]"
+                     for i, v in enumerate(vols)]
+            chain = ";".join(parts) + ";" + "".join(f"[s{i}][z{i}]" for i in range(6)) + "concat=n=12:v=0:a=1[a]"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-filter_complex", chain, "-map", "[a]", "-ac", "1",
+                            "-ar", "48000", str(tone)], check=True)
+            # The picture starts at 0 s. The sound track starts 0.7 s later.
+            common.ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=11.5",
+                           "-itsoffset", "0.7", "-i", str(tone), "-map", "0:v", "-map", "1:a",
+                           "-c:v", "mpeg4", "-q:v", "8", "-c:a", "aac", "-b:a", "192k", str(src)])
+            levels.even_levels(src, out)
+            wav = common.extract_wav(out, Path(d) / "check.wav", 8000)
+            with wave.open(str(wav), "rb") as f:
+                rate = f.getframerate()
+                samples = array("h", f.readframes(f.getnframes()))
+
+            def level(start, end):
+                part = samples[int(start * rate):int(end * rate)]
+                return 20 * math.log10(max(1.0, math.sqrt(sum(v * v for v in part) / len(part))))
+
+            quiet_start = 0.7 + 2 * 1.7  # the quiet phrase on the picture's clock
+            first_half = level(quiet_start + 0.15, quiet_start + 0.5)
+            second_half = level(quiet_start + 0.75, quiet_start + 1.1)
+            self.assertAlmostEqual(first_half, second_half, delta=1.0)
+            # The phrase after it keeps its level from its first word.
+            after = quiet_start + 1.7
+            self.assertAlmostEqual(level(after + 0.1, after + 0.4), level(after + 0.7, after + 1.0), delta=1.0)
+
 
 
 class ChannelLayoutTest(unittest.TestCase):

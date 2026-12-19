@@ -6,6 +6,7 @@ import {
   compareVersions, ensureLauncher, launcherEntry, launcherPath, launcherTarget, vibeEditCopy, type LauncherResult,
 } from "./launcher.js";
 import type { Paths } from "./paths.js";
+import { parseToml, tomlEqual, type TomlTable } from "./setup-toml.js";
 import { getPath, hasInlineTomlEntry, readJsonc, readTomlEntry, upsertJsonc, upsertTomlTable } from "./setup-config-edit.js";
 import { linkUnsupported, publishNew, serialize, tempName, withLock, writeNew } from "./setup-files.js";
 import {
@@ -39,6 +40,7 @@ type Cmd = { command: string; args: string[] };
 
 /** A config file that can hold our entry. */
 interface ConfigTarget {
+  clientId?: ClientId;
   file: string;
   format: ConfigFormat;
   /** Key path of our entry inside the JSON document (TOML uses [mcp_servers.vibe-edit]). */
@@ -704,6 +706,25 @@ interface EntryPlan {
 
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
+/** Insert only missing numeric timeouts in the explicit table produced by upsertTomlTable. */
+function codexTimeouts(text: string): string {
+  const doc = parseToml(text);
+  const header = doc.headers.find(h => !h.array && h.path.length === 2 && h.path[0] === "mcp_servers" && h.path[1] === SERVER_NAME);
+  if (!header) throw new Error("Expected a Vibe Edit server table.");
+  const entry = (doc.value.mcp_servers as TomlTable)[SERVER_NAME] as TomlTable;
+  const lines: string[] = [];
+  for (const [key, value] of Object.entries({ tool_timeout_sec: 300, startup_timeout_sec: 60 })) {
+    if (Object.hasOwn(entry, key)) continue;
+    entry[key] = value;
+    lines.push(`${key} = ${value}`);
+  }
+  if (!lines.length) return text;
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  const next = text.slice(0, header.end) + lines.join(newline) + newline + text.slice(header.end);
+  if (!tomlEqual(parseToml(next).value, doc.value)) throw new Error("Adding timeouts would change other settings.");
+  return next;
+}
+
 /** The new file text with our entry created or updated. Throws when the file cannot be edited safely. */
 function planEntry(t: ConfigTarget, cmd: Cmd, existing: string): EntryPlan {
   if (t.format === "toml") {
@@ -712,7 +733,8 @@ function planEntry(t: ConfigTarget, cmd: Cmd, existing: string): EntryPlan {
     }
     const had = Boolean(existing.trim()) && readTomlEntry(existing, "mcp_servers", SERVER_NAME) !== null;
     const res = upsertTomlTable(existing, "mcp_servers", SERVER_NAME, cmd);
-    return { next: res.text, changed: res.changed, had, want: { command: cmd.command, args: cmd.args } };
+    const next = t.clientId === "codex" ? codexTimeouts(res.text) : res.text;
+    return { next, changed: next !== existing, had, want: { command: cmd.command, args: cmd.args } };
   }
   const doc = readJsonc(existing);
   const keyPath = t.keyPath!(doc);
@@ -983,7 +1005,7 @@ async function connectOne(id: string, paths: Paths, opts: ConnectOptions & { req
   }
   let w: EntryWrite;
   try {
-    w = await writeEntry({ file, format: def.format, keyPath: def.keyPath, entry: def.entry }, cmd, { dryRun, requireEntry, signal: opts.signal });
+    w = await writeEntry({ file, clientId: def.id, format: def.format, keyPath: def.keyPath, entry: def.entry }, cmd, { dryRun, requireEntry, signal: opts.signal });
   } catch (err) {
     if (err instanceof SetupCancelled) throw new SetupCancelled([...launcherDone, ...err.completed]);
     throw err;
@@ -1259,15 +1281,18 @@ export async function installClientSkills(
     if (desk?.note) notes.push(desk.note);
   }
   const count = results[0]?.skills.length ?? 0;
+  const preserved = results.some((r) => r.kept.length || r.retired.length);
   const backups = results.flatMap((r) => r.backups);
   const failText = [...failed, ...results.flatMap((r) => r.warnings ?? [])].map((m) => ` ${m}`).join("");
   return {
     ok: results.length > 0 && count > 0 && !failed.length,
     target, set, dryRun, results,
-    installedCount: count,
+    installedCount: new Set(results.flatMap((r) => [...r.installed, ...r.updated, ...r.unchanged])).size,
     paths: results.map((r) => r.dir),
     notes,
-    message: count
+    message: preserved
+      ? results.map(describeSkillDir).join(" ") + failText
+      : count
       ? `${dryRun ? "Would install" : "Installed"} ${count} ${set === "core" ? "core " : ""}Vibe Edit skills in ${results.length} folder${results.length === 1 ? "" : "s"}: ${results.map((r) => r.dir).join(", ")}.${backups.length ? ` Previous copies were saved to ${path.dirname(path.dirname(backups[0]))}.` : ""}${set === "core" ? " Every skill: vibe-edit install-skills all." : ""}${failText}`
       : failed.length ? `No skills were installed.${failText}` : "No bundled skills found in skills/.",
   };

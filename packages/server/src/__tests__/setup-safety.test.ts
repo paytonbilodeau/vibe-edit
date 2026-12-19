@@ -11,6 +11,7 @@ import { resolvePaths, type Paths } from "../paths.js";
 import { connectClient, listClients, repairClients } from "../setup-clients.js";
 import { upsertTomlTable } from "../setup-config-edit.js";
 import { CORE_SKILLS, installSkillSet } from "../skills-install.js";
+import { prepareSkillUpgrade } from "./skill-upgrade-fixture.js";
 import * as SW from "../wf-setup.js";
 
 /**
@@ -205,6 +206,22 @@ describe("TOML repair", () => {
     assert.equal(readFileSync(codex, "utf8"), `[mcp_servers]\nvibe-edit.command = "${CELLAR}"\n`);
   });
 
+  test("codex setup adds missing timeouts once and respects custom limits", async () => {
+    const p = sandbox();
+    const opts = { skills: false, env: LINUX, launcher: false };
+    const file = path.join(p.userHome, ".codex", "config.toml");
+    assert.equal((await connectClient("codex", p, opts)).ok, true);
+    const fresh = readFileSync(file, "utf8");
+    assert.match(fresh, /tool_timeout_sec = 300/);
+    assert.match(fresh, /startup_timeout_sec = 60/);
+    const custom = fresh.replace("= 300", "= 450 # custom").replace("= 60", "= 90");
+    writeFileSync(file, custom);
+    assert.equal((await connectClient("codex", p, opts)).ok, true);
+    assert.equal(readFileSync(file, "utf8"), custom);
+    assert.equal((await connectClient("grok", p, opts)).ok, true);
+    assert.doesNotMatch(readFileSync(path.join(p.userHome, ".grok", "config.toml"), "utf8"), /timeout_sec/);
+  });
+
   test("a codex repair keeps every unrelated key", async () => {
     const p = sandbox();
     const text = `# mine\nmodel = "x"\n\n[mcp_servers.vibe-edit]\n"command" = "${CELLAR}"\nargs = [\n  "${p.cliPath}", # cli\n  "mcp",\n]\nstartup_timeout_sec = 30\n\n[mcp_servers.vibe-edit.env]\nKEY = "v"\n\n[profiles.fast]\nmodel = "mini"\n`;
@@ -213,7 +230,7 @@ describe("TOML repair", () => {
     assert.equal(res.ok, true, res.message);
     const parsed = tomlParse(readFileSync(codex, "utf8"));
     const launcher = launcherEntry(p);
-    assert.deepEqual((parsed.mcp_servers as Record<string, unknown>)["vibe-edit"], { ...launcher, startup_timeout_sec: 30, env: { KEY: "v" } });
+    assert.deepEqual((parsed.mcp_servers as Record<string, unknown>)["vibe-edit"], { ...launcher, startup_timeout_sec: 30, tool_timeout_sec: 300, env: { KEY: "v" } });
     assert.deepEqual(parsed.profiles, { fast: { model: "mini" } });
     assert.equal(parsed.model, "x");
   });
@@ -397,9 +414,7 @@ describe("skill upgrades", () => {
   test("a failed copy keeps the installed skill and the error names the backup", async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".claude", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const mine = path.join(dir, "vibe-edit-captions", "SKILL.md");
-    writeFileSync(mine, "my notes");
+    const mine = await prepareSkillUpgrade(p, dir, "vibe-edit-captions", "my notes");
     const real = fsp.cp;
     await patched("cp", (async (src: unknown, dest: unknown, opts?: unknown) => {
       if (String(src).startsWith(p.skillsDir) && String(dest).startsWith(dir)) throw errno("ENOSPC");
@@ -420,9 +435,7 @@ describe("skill upgrades", () => {
   test("a failed swap puts the installed skill back", async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".agents", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const mine = path.join(dir, "vibe-edit", "SKILL.md");
-    writeFileSync(mine, "edited");
+    const mine = await prepareSkillUpgrade(p, dir, "vibe-edit", "edited");
     const real = fsp.rename;
     await patched("rename", (async (a: unknown, b: unknown) => {
       if (String(b) === path.join(dir, "vibe-edit") && path.basename(String(a)).includes("new")) throw errno("EXDEV");
@@ -496,6 +509,29 @@ describe("CLI entry points", () => {
       VIBE_EDIT_NO_BROWSER: "1", HOME: p.userHome,
     };
   }
+
+  test("doctor and setup end with one actionable fix", { skip: !posix && "POSIX shell only" }, () => {
+    const p = sandbox();
+    const python = write(path.join(p.home, "fake-python"), `#!/bin/sh
+echo '{"summary":{"ready":false,"state":"sound_only","nextFix":{"message":"No speech model.","command":"vibe-edit setup whisper --confirm"},"faceFraming":{"message":"Center only.","command":"vibe-edit setup opencv --confirm"}},"tools":[],"groups":[],"encoders":[],"folders":{},"recommended":{"ids":[],"missing":[]},"platform":{},"aiPrompts":{}}'
+`);
+    chmodSync(python, 0o755);
+    const run = (args: string[], py: string) => spawnSync(process.execPath, [p.cliPath, ...args], {
+      env: { ...cliEnv(p), VIBE_EDIT_PYTHON: py }, encoding: "utf8",
+    });
+    const doctor = run(["doctor"], python);
+    assert.equal(doctor.status, 1);
+    assert.equal(doctor.stdout.match(/Fix:/g)?.length, 1);
+    assert.match(doctor.stdout.trim(), /Fix: vibe-edit setup whisper --confirm$/);
+    const preview = run(["setup", "--dry-run", "--skip-sample"], python);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout.trim(), /Fix: vibe-edit setup --confirm --skip-sample$/);
+    for (const args of [["doctor"], ["setup", "--dry-run"]]) {
+      const result = run(args, path.join(p.home, "absent"));
+      assert.equal(result.status, 1);
+      assert.match(result.stdout.trim(), /Fix: (unset VIBE_EDIT_PYTHON|Install Python 3.12 from https:\/\/www.python.org\/downloads\/)$/);
+    }
+  });
 
   test("-y works like --yes for the full setup and for one tool", { skip: !posix && "POSIX shell only" }, () => {
     const p = sandbox();

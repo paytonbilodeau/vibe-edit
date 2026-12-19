@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import type { AppContext } from "./app.js";
 import type { JobRunner } from "./jobs.js";
+import { cleanStaleWork } from "./workflows.js";
 import type * as W from "./workflows.js";
 import { registerDialogueRoutes } from "./routes-dialogue.js";
 import { register as registerOps } from "./routes-ops.js";
@@ -10,6 +11,7 @@ import { register as registerSources } from "./routes-sources.js";
 import { startWatchService, stopWatchService } from "./watch-sources.js";
 import { register as planRoutes } from "./routes-plan.js";
 import { register as registerSetup } from "./routes-setup.js";
+import { register as registerReveal } from "./routes-reveal.js";
 
 /**
  * Feature modules add HTTP routes without editing app.ts. Each module exports
@@ -20,7 +22,7 @@ export interface RouteDeps {
   wf: W.Ctx;
   project: (id: string) => Promise<ProjectState>;
   body: (c: { req: { json: () => Promise<unknown> } }) => Promise<unknown>;
-  startJob: (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => JobStatus;
+  startJob: (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2], previewMix?: string) => JobStatus;
 }
 
 export type RouteModule = (app: Hono, deps: RouteDeps) => void;
@@ -32,6 +34,7 @@ const ROUTE_MODULES: RouteModule[] = [
   registerSources,
   planRoutes,
   registerSetup,
+  registerReveal,
 ];
 
 export function registerExtensionRoutes(app: Hono, deps: RouteDeps): void {
@@ -45,6 +48,10 @@ export function registerExtensionRoutes(app: Hono, deps: RouteDeps): void {
 export type ServerStartHook = (ctx: AppContext) => () => void | Promise<void>;
 
 const SERVER_START_HOOKS: ServerStartHook[] = [
+  (ctx) => {
+    const cleanup = cleanStaleWork(ctx);
+    return () => cleanup;
+  },
   (ctx) => {
     void startWatchService({ paths: ctx.paths, store: ctx.store, library: ctx.library })
       .catch((err) => console.error(`watch folders: ${err instanceof Error ? err.message : String(err)}`));

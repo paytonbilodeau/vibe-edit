@@ -11,6 +11,12 @@ Each folder holds one plain Markdown `SKILL.md`. A skill tells your AI how to do
 
 Every recipe ends with `vibe-edit-final-review`, the check before export.
 
+## Updating safely
+
+Run `vibe-edit install-skills all --target agents --dry-run` to preview changes in the shared skills folder. Omit `--dry-run` to apply them. Edited or unrecognized copies, linked folders and folders with extra files stay in place. The result names the local copies kept. Backups of replaced copies go under the library's `backups/skills/` folder.
+
+The installer checks the last installed SHA-256 for each destination. For older installs without a receipt, `retired.json` lists known SKILL.md hashes by folder under `previous`. When retiring a skill, list its released hashes under `retired`. Only an exact match for an explicitly retired name can be removed during an all-skills install.
+
 ## Core skills
 
 Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they cover one full edit.
@@ -62,6 +68,8 @@ Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they 
 
 | Skill (slash name) | What it does | Studio |
 | --- | --- | --- |
+| [`vibe-edit-find-sources`](vibe-edit-find-sources/SKILL.md) | Check a claim against the original source and keep its attribution visible. | |
+| [`vibe-edit-frame-screen`](vibe-edit-frame-screen/SKILL.md) | Frame the action and result in a screen recording at a readable size. | |
 | [`vibe-edit-punch-in`](vibe-edit-punch-in/SKILL.md) | Subtle punch-ins that pivot on the eyes and land on existing cuts or strong lines. | `/punch-in` |
 | [`vibe-edit-b-roll-pip`](vibe-edit-b-roll-pip/SKILL.md) | B-roll, picture in picture and split screens that cover no text, face or action. | `/b-roll` |
 | [`vibe-edit-transitions`](vibe-edit-transitions/SKILL.md) | Transitions only at real shifts, with full-frame wipes kept rare. | `/transition` |
@@ -75,4 +83,4 @@ Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they 
 | --- | --- | --- |
 | [`vibe-edit-creative-stack`](vibe-edit-creative-stack/SKILL.md) | Check, install and repair the local tools, prove a renderer works, and connect an AI app. | |
 
-Want a browser page for review notes instead? [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) exports the vibe-note files the `vibe-edit-feedback` skill reads.
+Any AI can build the [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) review page from its repository. Export a vibe-note file from the page and load it with `vibe-edit-feedback`.

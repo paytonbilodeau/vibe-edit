@@ -1,3 +1,5 @@
+import { JOB_HINT } from "./tools-job.js";
+import type { ProjectState } from "@vibe-edit/shared";
 import { z } from "zod";
 import type { ToolDef } from "./tools.js";
 
@@ -7,6 +9,41 @@ const post = (projectId: unknown, route: string) => `/api/projects/${enc(String(
 const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
 export const AUDIO_TOOLS: ToolDef[] = [
+  {
+    name: "vibe_hear",
+    description: "Save up to 10 seconds of mono WAV around a join or span. Use rendered version times. Pending edits must be rendered first.",
+    inputSchema: {
+      projectId: id,
+      versionId: z.string().optional().describe("Defaults to the active version. Use source for the original."),
+      atSec: z.number().nonnegative().optional().describe("Center of a join instead of startSec and endSec"),
+      windowSec: z.number().min(0.1).max(10).optional().describe("Total seconds around atSec, default 2"),
+      startSec: z.number().nonnegative().optional(),
+      endSec: z.number().positive().optional(),
+      includeAudio: z.boolean().default(false).describe("Attach WAV audio only for clients that support MCP audio."),
+    },
+    annotations: { title: "Hear a join or span", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    handler: async (api, a) => {
+      let startSec = a.startSec, endSec = a.endSec;
+      const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
+      if (typeof a.atSec === "number") {
+        if (startSec !== undefined || endSec !== undefined) throw new Error("Choose atSec or startSec and endSec.");
+        const version = project.versions.find(v => v.id === (a.versionId ?? project.activeVersionId));
+        const duration = version?.durationSec ?? project.sourceDurationSec;
+        if (a.atSec > duration) throw new Error(`Join is past the end. Choose at most ${duration} seconds.`);
+        const half = Number(a.windowSec ?? 2) / 2;
+        startSec = Math.max(0, a.atSec - half);
+        endSec = Math.min(duration, a.atSec + half);
+      } else if (a.windowSec !== undefined) throw new Error("Use windowSec only with atSec.");
+      if (typeof startSec !== "number" || typeof endSec !== "number" || endSec <= startSec || endSec - startSec > 10) {
+        throw new Error("Choose a join with atSec or a span up to 10 seconds long with startSec and endSec.");
+      }
+      const clip = await api.request<Record<string, unknown>>("POST", post(a.projectId, "audio/clip"), compact({ startSec, endSec, versionId: a.versionId }));
+      // The clip is cut from a rendered file. While cuts are pending, vibe_map_time counts on another clock.
+      if (!project.cutsPending || a.versionId === "source") return clip;
+      return { ...clip, cutsPending: true,
+        note: `Cuts are pending. This clip plays the rendered version ${a.versionId ?? project.activeVersionId ?? "source"}, from before those cuts, so a cutSec from vibe_map_time is a different moment here. Render with vibe_apply_cut_feedback, then listen again.` };
+    },
+  },
   {
     name: "vibe_measure_levels",
     description:
@@ -18,7 +55,7 @@ export const AUDIO_TOOLS: ToolDef[] = [
   {
     name: "vibe_even_levels",
     description:
-      "Even out the spoken level phrase by phrase, like riding a fader: quiet asides come up and loud bursts come down toward one reference, with each gain change placed in the pause between phrases so nothing pumps. Writes a new file to exports (video stream copied) and reports the spread before and after. Run it on the locked cut before mastering loudness. Background job: check it with vibe_get_project { projectId, jobId }.",
+      "Even out the spoken level phrase by phrase, like riding a fader: quiet asides come up and loud bursts come down toward one reference, with each gain change placed in the pause between phrases so nothing pumps. Writes a new file to exports (video stream copied) and reports the spread before and after. Run it on the locked cut before mastering loudness. Wait with vibe_job.",
     inputSchema: {
       projectId: id,
       versionId: z.string().optional(),
@@ -31,7 +68,7 @@ export const AUDIO_TOOLS: ToolDef[] = [
       const res = (await api.request("POST", post(a.projectId, "audio/even-levels"), compact({
         versionId: a.versionId, maxBoostDb: a.maxBoostDb, maxCutDb: a.maxCutDb, strength: a.strength,
       }))) as { job?: { id?: string } };
-      return { ...res, next: `Poll vibe_get_project { projectId: "${String(a.projectId)}", jobId: "${res.job?.id ?? ""}" } until it succeeds; the result has outputPath and the before/after spread.` };
+      return { ...res, next: JOB_HINT };
     },
   },
 ];

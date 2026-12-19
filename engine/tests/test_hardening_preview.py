@@ -42,7 +42,9 @@ class WhisperRecoveryTests(unittest.TestCase):
                 if device == "cuda":
                     raise RuntimeError("CUDA out of memory")
 
-            def transcribe(self, wav_path: str, word_timestamps: bool = True, vad_filter: bool = False):
+            def transcribe(self, wav_path: str, word_timestamps: bool = True, vad_filter: bool = False,
+                           condition_on_previous_text: bool = True):
+                assert condition_on_previous_text
                 return [FakeSeg()], None
 
         fake_mod = types.SimpleNamespace(WhisperModel=FakeModel)
@@ -84,6 +86,7 @@ class WhisperRecoveryTests(unittest.TestCase):
                 words = cut_engine._whisper_cli_transcribe("whisper-cli", "/models/base.bin", wav, workdir)
 
             self.assertEqual(len(seen_cmds), 2)
+            self.assertNotIn("-mc", seen_cmds[0])  # the decoder keeps its text context
             self.assertNotIn("-t", seen_cmds[0])
             self.assertIn("-t", seen_cmds[1])
             self.assertIn("1", seen_cmds[1])

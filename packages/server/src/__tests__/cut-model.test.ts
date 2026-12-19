@@ -92,6 +92,18 @@ describe("take swaps", () => {
     assert.deepEqual(g.takes.map((t) => t.selected), [false, true]);
   });
 
+  test("a small timing overlap does not pull a neighbouring word into a take", () => {
+    const words = [{ word: "Intro", start: 0, end: 0.55 }, { word: "One.", start: 0.5, end: 1.0 },
+      { word: "Two.", start: 0.95, end: 1.5 }, { word: "End.", start: 1.46, end: 2 }];
+    const p = {
+      words, cutRanges: [r("a", 0, 2, true)],
+      takeGroups: [{ id: "tg", takes: [{ takeIndex: 1, start: 0.5, end: 1.0 }, { takeIndex: 2, start: 0.95, end: 1.5 }] }],
+    } as unknown as ProjectState;
+    const out = selectTakeInState(p, "tg", 2);
+    assert.deepEqual(spans(out.cutRanges.filter(x => !x.kept)), [[0.525, 0.975, false]]);
+    assert.equal(wordSpanFor(words, { startWord: 1 }).srcEnd, 0.975);
+  });
+
   test("a take inside a larger range is split out at the quiet around its words", () => {
     const words: WordTiming[] = [
       { word: "Take", start: 0.5, end: 0.8 }, { word: "one.", start: 0.9, end: 1.3 },
@@ -359,6 +371,12 @@ test("phrase search matches straight and curly apostrophes both ways", () => {
     const words = [{ word, start: 0, end: 0.5 }, { word: "go", start: 0.5, end: 1 }];
     assert.equal(wordSpanFor(words, { phrase: query + " go" }).text, word + " go");
   }
+});
+
+test("aligned words with up to 50 ms overlap share one edge", () => {
+  const words = [{ word: "one", start: 0, end: 0.55 }, { word: "two", start: 0.5, end: 1 }];
+  assert.equal(wordSpanFor(words, { startWord: 0 }).srcEnd, 0.525);
+  assert.equal(wordSpanFor(words, { startWord: 1 }).srcStart, 0.525);
 });
 
 test("overlapping words require a manual boundary and name the overlapping words", () => {

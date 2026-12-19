@@ -292,6 +292,8 @@ describe("diagnostics", () => {
     const paths = resolvePaths({ home: path.join(tmp, "diag", "home"), userHome: path.join(tmp, "diag") });
     const ctx = createContext(paths, 0);
     const app = createApp(ctx);
+    mkdirSync(path.join(paths.home, "logs"), { recursive: true });
+    writeFileSync(path.join(paths.home, "logs", "desktop-server.log"), "EADDRINUSE\nconfidential");
     const p = await ctx.store.create({ name: "Secret Client Name", sourceVideoPath: clip });
     await ctx.store.update(p.id, (x) => void (x.words = [{ word: "confidential", start: 0, end: 0.5 }]));
     const job = ctx.jobs.start(p.id, "video_op", async () => {
@@ -309,6 +311,7 @@ describe("diagnostics", () => {
     assert.equal(dump.status, 0, dump.stderr);
     assert.doesNotMatch(dump.stdout, /Secret Client Name|secret-client-name|confidential/);
     assert.match(dump.stdout, /project-1/);
+    assert.match(dump.stdout, /EADDRINUSE/);
     assert.ok(!dump.stdout.includes(path.join(tmp, "diag")), "user home is written as ~");
     assert.match(dump.stdout, /engine failed reading ~\/x\.mp4/);
     assert.match(dump.stdout, /"ffmpeg"/);

@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **117-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **122-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -75,6 +75,7 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/render-blender` -> `{ blendPath?, scriptPath?, startFrame?, endFrame?, fps?, alpha? }` -> `202 { job }`
 - `POST /api/projects/:id/export` -> `{ format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem", mixId?, source?, preset?, channels? }` -> `202 { job }`. For MP4, pass `mixId` to copy the latest full final of that mix. Omit `source` when selecting a mix. Both `review` and `phone` presets use the selected file.
 - `GET /api/projects/:id/exports` and `GET /api/projects/:id/exports/*` -> Safe listing and attachment downloads
+- `POST /api/projects/:id/exports/reveal` `{ name }` -> Shows an exported file in the computer's file manager (`name` as listed by `exports`). `403` for anything outside the exports folder, `501` when no file manager can be opened
 
 ## 7. Notes, Versions, Motion Library & Style Kits
 - `GET / POST / PATCH / DELETE /api/projects/:id/notes`
@@ -110,8 +111,26 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
-## 9. MCP Tool Index (117 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 117 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (122 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 122 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+
+### Agent calls
+
+- Use `vibe_list_tools` with `brief: true` for one line per tool, `name` for one schema or `names` for up to 20 schemas. Use `vibe_read` for local read-only calls. Use `vibe_call` for writes and external tools. `vibe_narration_voices` lists local voices through `vibe_read`; with `includeCloud: true` it asks a cloud voice service and needs `vibe_call`. Both take `name` and `arguments`.
+- The default list of 24 tools stays under 18 KB. Each entry names every input and gives the type, choices and help for the common ones. An input shown as `{}` is rarely needed: `vibe_list_tools` with `name` returns its type and help. Length limits, patterns, the closed-object marker and hints equal to the protocol default are left out of the default list; `vibe_list_tools` returns the full schema, and every call is checked against it. `VIBE_EDIT_MCP=full` lists every tool with its full schema.
+- `vibe_job` accepts `wait`, `status` or `cancel` with a `jobId`. Wait returns after 50 seconds by default. Set `timeoutSec` up to 240 seconds and repeat while running. Use `list` with optional `projectId` and `active` to find jobs. The job summary includes the last three log lines, `startedAt`, and `finishedAt` once the job has ended.
+- `vibe_get_transcript` returns up to 60 timed phrases by default. Brackets show source word indices. A leading `|` marks a join in the kept cut. Pass `nextOffset` as `offset` until null. Use `format: "words"` for individual timings: the reply is `{ offset, nextOffset, wordCount, text, words }`, where each word carries its `sourceIndex` (the index `vibe_fix_transcript` takes) and `text` is the words of that page. Set `limit` to page word objects too.
+- `vibe_map_time` takes either `sourceSec` or `cutSec` on the dialogue cut, including pending changes. A removed source time has `cutSec: null` and a nearby `boundaryCutSec`. The reply carries `cutsPending`; when it is true the cut time belongs to the unrendered cut and a `note` says to render before using it with `vibe_hear` or a frame tool. Plan changes such as speed ramps have a separate clock.
+- `vibe_contact_sheet`, `vibe_extract_frame` and `vibe_sound_picture` attach a JPEG of up to 1024 pixels on its long side. Use `fullSize: true` for the saved image when it is 4 MB or less (a larger file attaches the preview and a `note` says so) or `includeImage: false` for text only. The path and dimensions describe the saved file. Image downloads and completed `vibe_job` wait or status calls also support these options for JPEG, PNG and WebP previews.
+- `vibe_hear` saves a WAV of up to ten seconds. Give `atSec` and optional `windowSec` around a join or a range with `startSec` and `endSec`. The clock belongs to the selected rendered version. While cuts are pending the reply adds `cutsPending: true` and a `note`, because a `cutSec` from `vibe_map_time` is then a different moment. Set `includeAudio: true` only for clients that accept audio blocks.
+- `vibe_delete_project` previews deletion. Only `confirm: true` deletes the project directory. The direct HTTP DELETE route is unchanged.
+- `vibe_render_plan` jobs report `omittedProposed`. Keep the edits or set `includeProposed: true` to render proposals.
+
+### Word cuts
+`vibe_cut_words` calls `POST /api/projects/:id/cuts/words` with `{ phrase, occurrence?, nearSec?, occurrenceIn?, keep? }` or `{ startWord, endWord?, keep? }`. `occurrence` and `occurrenceIn` count as in the batch below. The reply's `span` gives `startWord`, `endWord`, `text`, `srcStart`, `srcEnd` and `cutSec` for the copy that was cut or put back.
+
+### Batch dialogue preview
+`vibe_cut_batch` calls `POST /api/projects/:id/cuts/remove` with 1 to 100 cuts and optional `dryRun` (default true). Give a phrase, source word indices or increasing source seconds (`srcStart`, `srcEnd`). `occurrence` counts copies of a phrase in the recording, including copies an earlier cut removed, so the second copy still in the cut may be `occurrence: 3`. Add `occurrenceIn: "kept"` to count only the copies still in the cut before the call. Every result, in a dry run and when saved, carries `srcStart` and `srcEnd` (the frame edges of the removal), `startWord` and `endWord` when words are involved, and `cutSec`: where the removal begins in the cut before the call, or null when none of it was in that cut. A failure after the lookup carries the same fields for the copy it looked at. Results also describe each successive join and newly removed words. With `dryRun: false` valid cuts become one pending update. Check failed indices before retrying. A failure at a place in the recording carries `suggestedEdgeSec`, the nearest gap between words, to listen at; a phrase or word number that was not found carries none.
 
 ## 10. Sources and Deliverables
 Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).

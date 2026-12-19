@@ -195,3 +195,12 @@ test("one dismissal counts as one changed word, and repeating it changes nothing
   const moved = [r(0, 1.3, true), r(1.3, 3.6, false), r(3.6, 9, true)];
   assert.equal(applyTranscriptEdits(first.words, [{ op: "dismiss", index: 1, kind: "silent_word", reason: "Heard it." }], moved).changed, 1);
 });
+
+test("range context uses half-open midpoints, six neighbors and transcript order", () => {
+  const range: CutRange = { id: "r", srcStart: 7.2, srcEnd: 9.2, recStart: 0, duration: 2, kept: true, reason: "speech" };
+  const ws = words(Array.from({ length: 18 }, (_, i) => String(i)), 1);
+  const [r] = refreshRangeTexts([range], ws);
+  assert.deepEqual([r.beforeText, r.text, r.afterText], ["1 2 3 4 5 6", "7 8", "9 10 11 12 13 14"]);
+  [ws[7], ws[8]] = [ws[8], ws[7]];
+  assert.equal(refreshRangeTexts([range], ws)[0].text, "8 7");
+});

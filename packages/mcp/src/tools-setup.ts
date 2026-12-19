@@ -1,3 +1,4 @@
+import { JOB_HINT, readJob } from "./tools-job.js";
 import type { JobStatus } from "@vibe-edit/shared";
 import { z } from "zod";
 import type { ToolAnnotations, ToolDef } from "./tools.js";
@@ -10,8 +11,8 @@ const write = (title: string, idempotent = false, openWorld = false): ToolAnnota
   title, readOnlyHint: false, destructiveHint: false, idempotentHint: idempotent, openWorldHint: openWorld,
 });
 const compact = (obj: Record<string, unknown>) => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
-const SETUP_JOB_HINT = "Started in the background. Check it with vibe_setup_check { jobId }; do not wait in a loop.";
-const setupJob = (job: JobStatus) => ({ job: { id: job.id, kind: job.kind, status: job.status }, next: SETUP_JOB_HINT });
+
+const setupJob = (job: JobStatus) => ({ job: { id: job.id, kind: job.kind, status: job.status }, next: JOB_HINT });
 
 /** Same ids the server accepts (setup-clients.ts). */
 export const CLIENT_TARGETS = [
@@ -88,8 +89,7 @@ export const SETUP_TOOLS: ToolDef[] = [
     annotations: read("Check editing stack"),
     handler: async (api, a) => {
       if (a.jobId) {
-        const { job } = await api.request<{ job: JobStatus }>("GET", `/api/jobs/${enc(String(a.jobId))}`);
-        return { job: { ...job, logs: job.logs.slice(-30) } };
+        return { job: await readJob(api, String(a.jobId)) };
       }
       if (a.toolId) return api.request("GET", `/api/setup/tools/${enc(String(a.toolId))}`);
       const report = await api.request<Report>("GET", "/api/setup/tools");

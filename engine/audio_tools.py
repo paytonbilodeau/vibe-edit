@@ -185,7 +185,7 @@ def duck_music(speech_src: Path, music_src: Path, out: Path, *, depth_db: float 
 
     out.parent.mkdir(parents=True, exist_ok=True)
     graph = (
-        f"[0:a:0]aresample=48000,aformat=channel_layouts=stereo[sp];"
+        f"[0:a:0]aresample=48000:async=1:min_hard_comp=0.01:first_pts=0,aformat=channel_layouts=stereo[sp];"
         f"[1:a:0]aloop=loop=-1:size=2e+09,atrim=0:{dur:.3f},aresample=48000,aformat=channel_layouts=stereo,"
         f"volume='{vol_expr}':eval=frame[mu];"
         f"[sp][mu]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
@@ -317,6 +317,8 @@ def extract_audio_clip(src: Path, start_sec: float, end_sec: float, out: Path) -
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 

@@ -21,6 +21,7 @@ const docs = [
   ...skills.map((s) => path.join("skills", s, "SKILL.md")),
   "skills/README.md",
   "README.md",
+  "AGENTS.md",
   ...readdirSync(path.join(root, "docs")).filter((f) => f.endsWith(".md")).map((f) => path.join("docs", f)),
 ];
 const docText = (rel: string) => readFileSync(path.join(root, rel), "utf8");
@@ -81,6 +82,22 @@ test("arguments written inline in a skill are accepted by the tool", () => {
     }
   }
   assert.deepEqual(wrong, [], wrong.join("\n"));
+});
+
+test("a skill that reads a whole transcript says to follow nextOffset", () => {
+  const partial: string[] = [];
+  for (const name of skills) {
+    const text = skillText(name);
+    for (const line of text.split("\n")) {
+      if (line.startsWith("Core tools:")) continue;
+      for (const [, body] of line.matchAll(/`vibe_get_transcript(?: \{([^`]*)\})?`/g)) {
+        // A time window or the word format (every word unless limit is set) is one reply.
+        if (body && objectKeys(body).keys.some((k) => ["startSec", "endSec", "format", "offset"].includes(k))) continue;
+        if (!text.includes("nextOffset")) partial.push(`${name}: reads the transcript without paging`);
+      }
+    }
+  }
+  assert.deepEqual([...new Set(partial)], []);
 });
 
 test("the main skill names every tool in the default list", () => {

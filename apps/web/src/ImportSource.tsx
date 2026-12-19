@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Upload, FolderOpen, FileVideo2, ArrowRight } from "lucide-react";
 import type { ProjectState } from "@vibe-edit/shared";
 import { api, useStudio } from "./studio";
@@ -69,14 +69,14 @@ export function ImportSource({ close }: { close?: () => void }) {
   }
 
   useEffect(() => () => request.current?.abort(), []);
+  const onNativeDrop = useEffectEvent((ev: Event) => {
+    const path = (ev as CustomEvent<{ path?: string }>).detail?.path;
+    if (path) start(path);
+  });
   useEffect(() => {
-    const onNativeDrop = (ev: Event) => {
-      const path = (ev as CustomEvent<{ path?: string }>).detail?.path;
-      if (path) start(path);
-    };
     window.addEventListener("vibe:native-drop", onNativeDrop);
     return () => window.removeEventListener("vibe:native-drop", onNativeDrop);
-  });
+  }, []);
 
   return (
     <div className={"import" + (close ? "" : " welcome")}>

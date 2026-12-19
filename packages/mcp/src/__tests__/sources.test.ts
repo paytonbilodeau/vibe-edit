@@ -42,7 +42,7 @@ const call = async (c: Client, name: string, args: Record<string, unknown>) => {
 };
 
 const READ_ONLY = new Set(["vibe_assets_list", "vibe_find_images", "vibe_narration_voices", "vibe_export_estimate"]);
-const OPEN_WORLD = new Set(["vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip"]);
+const OPEN_WORLD = new Set(["vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip", "vibe_narration_voices"]);
 
 describe("sources tools", () => {
   test("registered with honest annotations", async () => {
@@ -80,10 +80,10 @@ describe("sources tools", () => {
     const fresh = await call(c, "vibe_import_url", { url: "https://example.com/a.mp4", name: "Clip" });
     assert.deepEqual(api.calls.at(-1), { method: "POST", path: "/api/import-url", body: { url: "https://example.com/a.mp4", name: "Clip" } });
     assert.equal(fresh.out.job.id, "j1");
-    assert.match(fresh.out.next, /vibe_import_url \{ jobId \}/);
+    assert.match(fresh.out.next, /vibe_job.*wait/);
     const into = await call(c, "vibe_import_url", { url: "https://example.com/a.mp4", projectId: "p1" });
     assert.equal(api.calls.at(-1)!.path, "/api/projects/p1/assets/import-url");
-    assert.match(into.out.next, /vibe_get_project/);
+    assert.match(into.out.next, /vibe_job.*wait/);
     const status = await call(c, "vibe_import_url", { jobId: "j9" });
     assert.equal(status.out.job.result.projectId, "new-1");
     const bad = await call(c, "vibe_import_url", {});

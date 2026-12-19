@@ -90,7 +90,25 @@ def run(cmd: list[str], *, capture: bool = True, check: bool = True,
 
 
 def ffmpeg(args: list[str], **kw: Any) -> subprocess.CompletedProcess:
-    return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *args], **kw)
+    """Run FFmpeg. A render that a hardware encoder refuses is run once more on the software encoder.
+
+    Only an encoder failure earns the second run. A missing file, a full disk, a filter error or a
+    cancelled job fails once, with its own message.
+    """
+    try:
+        return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *args], **kw)
+    except EngineError as exc:
+        from engine import encode_choice
+        retry = encode_choice.retry_args(args, str(exc))
+        if retry is None:
+            raise
+        log("the hardware video encoder refused this render; running it again on the software encoder")
+        try:
+            return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *retry], **kw)
+        except EngineError as second:
+            first_reason = encode_choice.failure_summary(str(exc), args)
+            raise EngineError(f"{second}\nThe first attempt, on the hardware encoder, failed with:\n"
+                              f"{first_reason}") from exc
 
 
 def which(name: str) -> str | None:
@@ -214,16 +232,19 @@ def missing_filter(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True) -> list[str]:
-    """h264_videotoolbox on macOS when available, libx264 elsewhere."""
-    enc = encoders()
-    if prefer_hw and sys.platform == "darwin" and "h264_videotoolbox" in enc and os.environ.get("VIBE_NO_HW") != "1":
-        bits = max(4_000_000, int(width * height * max(fps, 24.0) * 0.2))
-        return ["-c:v", "h264_videotoolbox", "-b:v", str(bits), "-maxrate", str(int(bits * 1.5)),
-                "-bufsize", str(bits * 2), "-allow_sw", "1", "-pix_fmt", "yuv420p", "-tag:v", "avc1"]
-    if "libx264" in enc:
-        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p"]
-    return ["-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p"]
+def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True,
+                       workload: str = "filtered", src: str | Path | None = None,
+                       info: dict[str, Any] | None = None, decode: list[str] | None = None) -> list[str]:
+    """H.264 settings for this computer. The encoder is chosen by a short test encode: see encode_choice.
+
+    workload "cut" is a render whose speed the encoder sets (trim and join only); "filtered" is one
+    with a filter graph, where the software encoder is used only when it wins the test by more.
+    Pass the recording being rendered as `src` (with its probe `info` and the `decode` input options
+    when they are at hand) so the test runs on that footage.
+    """
+    from engine import encode_choice
+    return encode_choice.encoder_args(width, height, fps, prefer_hw=prefer_hw, workload=workload,
+                                      src=src, info=info, decode=decode)
 
 
 def audio_encoder_args(bitrate: str = "320k") -> list[str]:
@@ -260,10 +281,10 @@ def measure_loudness(path: str | Path, start: float | None = None, duration: flo
 
 
 def extract_wav(src: str | Path, dst: str | Path, sr: int = 24000, af: str | None = None) -> Path:
-    args = ["-i", str(src), "-vn", "-ac", "1", "-ar", str(sr)]
-    if af:
-        args += ["-af", af]
-    args += ["-c:a", "pcm_s16le", str(dst)]
+    """Mono analysis audio on the picture's clock: sound that starts late in the file starts late here too."""
+    align = f"aresample={sr}:async=1:min_hard_comp=0.01:first_pts=0"
+    args = ["-i", str(src), "-vn", "-ac", "1", "-ar", str(sr), "-af", f"{align},{af}" if af else align,
+            "-c:a", "pcm_s16le", str(dst)]
     ffmpeg(args)
     return Path(dst)
 
@@ -295,3 +316,15 @@ def write_json(path: str | Path, data: Any) -> None:
 def emit(data: Any) -> None:
     """Final machine-readable result on stdout."""
     print(strict_json(data))
+
+
+def install_cancel_handler() -> None:
+    """Unwind temporary directories when the job runner terminates an engine."""
+    import signal
+    import threading
+
+    def cancel(signum: int, frame: Any) -> None:
+        raise SystemExit(143)
+
+    if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        signal.signal(signal.SIGTERM, cancel)

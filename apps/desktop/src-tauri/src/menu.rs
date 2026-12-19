@@ -82,7 +82,7 @@ pub fn install(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-fn dispatch(app: &AppHandle, action: &str, value: &str) {
+pub(super) fn dispatch(app: &AppHandle, action: &str, value: &str) {
     if let Some(window) = app.get_webview_window("main") {
         let Some(origin) = app.try_state::<super::StudioOrigin>() else {
             return;
@@ -90,7 +90,14 @@ fn dispatch(app: &AppHandle, action: &str, value: &str) {
         let origin = serde_json::json!(origin.0);
         let detail = serde_json::json!({ "action": action, "value": value });
         let _ = window.eval(format!(
-            "if (location.origin === {origin}) window.dispatchEvent(new CustomEvent('vibe:menu', {{ detail: {detail} }}))"
+            "if (location.origin === {origin}) {{
+                const detail = {detail};
+                if (detail.action === 'open_video' && document.querySelector('.import')) {{
+                    window.dispatchEvent(new CustomEvent('vibe:native-drop', {{ detail: {{ path: detail.value }} }}));
+                }} else {{
+                    window.dispatchEvent(new CustomEvent('vibe:menu', {{ detail }}));
+                }}
+            }}"
         ));
     }
 }
@@ -140,7 +147,7 @@ pub fn handle(app: &AppHandle, action: &str) {
             let video = action == "open_video";
             let dialog = app.dialog().file();
             let dialog = if video {
-                dialog.add_filter("Video", super::VIDEO_EXTS)
+                dialog.add_filter("Video and audio", &super::MEDIA_EXTS)
             } else {
                 dialog.add_filter("Notes", &["json"])
             };

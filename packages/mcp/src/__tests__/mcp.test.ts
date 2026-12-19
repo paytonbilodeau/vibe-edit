@@ -22,7 +22,7 @@ const CORE_18 = [
 ];
 
 const READ_ONLY = new Set([
-  "vibe_list_tools", "vibe_export_notes",
+  "vibe_map_time", "vibe_read", "vibe_list_tools", "vibe_export_notes",
   "vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library",
   "vibe_status", "vibe_get_transcript", "vibe_search_transcript", "vibe_check_transcript", "vibe_get_waveform",
   "vibe_audit_joins", "vibe_check_repeats",
@@ -36,7 +36,7 @@ const READ_ONLY = new Set([
 ]);
 const OPEN_WORLD = new Set([
   "vibe_call",
-  "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip",
+  "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip", "vibe_narration_voices",
 ]);
 const DESTRUCTIVE = new Set(["vibe_call", "vibe_delete_project", "vibe_asset_remove", "vibe_mix_delete"]);
 
@@ -164,7 +164,7 @@ describe("tool behaviour against the API", () => {
     const res = await client.callTool({ name: "vibe_run_first_cut", arguments: { projectId: "p1", cutLevel: "tight", autoRetakes: true } });
     const out = JSON.parse(text(res));
     assert.equal(out.job.id, "j1");
-    assert.match(out.next, /vibe_get_project/);
+    assert.match(out.next, /vibe_job.*wait/);
     assert.deepEqual(api.calls[0].body, { config: { cutLevel: "tight", autoRetakes: true } });
     const status = JSON.parse(text(await client.callTool({ name: "vibe_get_project", arguments: { projectId: "p1", jobId: "j1", include: ["cutRanges", "takeGroups"] } })));
     assert.equal(status.job.status, "running");
@@ -264,7 +264,18 @@ describe("live server round trip", () => {
     assert.equal(one.tool.id, "ffprobe");
     const plan = JSON.parse(text(await client.callTool({ name: "vibe_setup_install", arguments: { toolId: "blender" } })));
     assert.equal(plan.dryRun, true);
-    assert.equal(plan.manual, true);
+    if (full.tools.find((t: { id: string }) => t.id === "blender")?.status === "ok") {
+      assert.equal(plan.skipped, true);
+      assert.match(plan.message, /already installed/);
+      assert.deepEqual(plan.commandLines, []);
+    } else {
+      assert.equal(plan.manual, true);
+    }
+    const download = JSON.parse(text(await client.callTool({
+      name: "vibe_setup_install", arguments: { toolId: "blender", method: "download" },
+    })));
+    assert.equal(download.manual, true);
+    assert.match(download.downloadUrl, /blender\.org/);
     const starter = JSON.parse(text(await client.callTool({ name: "vibe_scaffold_starter", arguments: { template: "html", outDir: path.join(tmp, "mcp-starter") } })));
     assert.equal(starter.ok, true);
     assert.match(starter.next, /vibe_render_starter/);
@@ -282,7 +293,11 @@ describe("live server round trip", () => {
     assert.equal(dry.dryRun, true);
     const lib = JSON.parse(text(await client.callTool({ name: "vibe_list_motion_library", arguments: { kind: "sfx" } })));
     assert.equal(lib.sfx.length, 5);
-    const del = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id } })));
+    const preview = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id } })));
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.name, "Clip");
+    assert.equal(JSON.parse(text(await client.callTool({ name: "vibe_list_projects" }))).projects.length, 1);
+    const del = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id, confirm: true } })));
     assert.equal(del.ok, true);
   });
 });
@@ -291,11 +306,16 @@ test("lean discovery leaves the full catalog callable with the same validation",
   const api = new StubApi();
   const client = await connect(api, "lean");
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 24);
   for (const name of ["vibe_cut_words", "vibe_cut_span", "vibe_list_tools"]) assert.ok(tools.some(t => t.name === name));
   const call = tools.find(t => t.name === "vibe_call")!;
   const hidden = TOOLS.filter(t => !tools.some(v => v.name === t.name));
-  for (const t of hidden) assert.ok(call.description?.split(/\s+/).includes(t.name), t.name);
+  const read = tools.find(t => t.name === "vibe_read")!;
+  for (const t of hidden) {
+    // A read tool that reaches outside only on request is listed with the local reads.
+    const route = t.annotations.readOnlyHint && (!t.annotations.openWorldHint || t.openWorldWhen) ? read : call;
+    assert.ok(route.description?.split(/\s+/).includes(t.name), t.name);
+  }
   const late = await client.callTool({ name: "vibe_get_transcript", arguments: { projectId: "p1", startSec: 99 } });
   assert.ok(late.isError);
   assert.match(text(late), /startSec.*past the end/);

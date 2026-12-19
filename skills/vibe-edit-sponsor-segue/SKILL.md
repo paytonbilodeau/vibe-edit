@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-sponsor-segue
-description: Find a sponsor read in a Vibe Edit cut and land clean segues into and out of it.
+description: Place a sponsor read between complete thoughts and preserve the required wording.
 ---
 
 # Vibe Edit: Sponsor Segue
@@ -8,8 +8,8 @@ description: Find a sponsor read in a Vibe Edit cut and land clean segues into a
 Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
 1. `vibe_find_sponsor_segments` finds reads by their cues (brought to you by, sponsored by, promo codes, discounts, links in the description) and returns the span, the brand when it is named, `segueInAt`, `returnAt` and the lines on either side.
-2. Segue in on a finished thought. If the line before stops mid-idea, move the read one sentence later or earlier with `vibe_batch_edit_cuts`. Never split a sentence to make room.
-3. Mark the change: a short transition (`vibe_apply_transition`, dip or slide) or a title card naming the sponsor. Keep it under a second.
+2. Segue in on a finished thought. If the line before stops mid-idea, propose a `move` edit with `vibe_edit_add`, the source bounds of the read and `params: { mode: "move", to: "before", toSrc }` at a complete sentence. Never split a sentence to make room.
+3. Mark the change: a short `transition` edit at a join (`type: "dip_black"` or `"slide"`) or a title card naming the sponsor. Keep it under a second.
 4. Return on the next topic line (`lineAfter`). If it opens with "So" or "Anyway", trim that word with a range nudge so the return feels intentional.
 5. Keep the read itself tight: `vibe_tighten_range` over the sponsor span, then `vibe_review_cut`.
 6. If the brand asks for a disclosure, keep the line that says it. Do not remove required wording.

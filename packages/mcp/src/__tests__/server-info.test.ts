@@ -75,3 +75,16 @@ test("the setup prompt only calls tools that exist", () => {
   assert.ok(tools.length >= 3, prompt);
   for (const name of tools) assert.ok(TOOL_NAMES.includes(name), name);
 });
+
+test("the default instructions route every unlisted tool through the correct directory", async () => {
+  const client = await connect();
+  const { tools } = await client.listTools();
+  for (const name of INSTRUCTIONS.match(/vibe_[a-z_]+/g) ?? []) {
+    if (tools.some(t => t.name === name)) continue;
+    const route = TOOLS.find(t => t.name === name)!.annotations.readOnlyHint ? "vibe_read" : "vibe_call";
+    assert.ok(tools.find(t => t.name === route)?.description?.split(/\s+/).includes(name), name);
+  }
+  assert.match(INSTRUCTIONS, /Read vibe_audit_joins/);
+  assert.match(INSTRUCTIONS, /Call vibe_cut_batch/);
+  await client.close();
+});

@@ -48,7 +48,7 @@ from typing import Any
 from engine import captions, color_grade, common, inspect_media, motion_render
 from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log,
                            measure_loudness, missing_filter, probe, progress, require_filter, video_encoder_args)
-from engine.cut_engine import drop_subframe_keeps
+from engine.cut_engine import _ffmpeg_major, drop_subframe_keeps
 
 SR = 48000
 KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "music", "sfx", "move",
@@ -150,6 +150,10 @@ def _level(path: Path) -> dict[str, Any]:
     return {"lufs": lufs, "peakDb": peak, "reason": None if lufs is not None else "silent"}
 
 
+def _analysis_dir(ctx: "Ctx") -> Path:
+    return getattr(ctx, "analysis_cache", None) or ctx.cache
+
+
 def _cached_level(path: Path, cache: Path) -> dict[str, Any]:
     """_level of a file, cached by path, size and modified time."""
     st = path.stat()
@@ -184,7 +188,7 @@ def voice_lufs(ctx: "Ctx") -> float:
     audio = ctx.doc.get("audio") or {}
     if isinstance(audio.get("voiceLufs"), (int, float)) and math.isfinite(float(audio["voiceLufs"])):
         return float(audio["voiceLufs"])
-    measured = _cached_level(ctx.media, ctx.cache)["lufs"] if ctx.info.get("hasAudio") else None
+    measured = _cached_level(ctx.media, _analysis_dir(ctx))["lufs"] if ctx.info.get("hasAudio") else None
     return float(measured) if measured is not None else _target(ctx)
 
 
@@ -194,7 +198,7 @@ def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float, peak_ceiling: bool
     With peak_ceiling (sound effects), the gain also keeps the file's peak within
     SFX_PEAK_ABOVE_TARGET_DB of its loudness target. A silent file gets no gain.
     """
-    level = _cached_level(path, ctx.cache)
+    level = _cached_level(path, _analysis_dir(ctx))
     if level["lufs"] is None:
         return 0.0
     target = voice_lufs(ctx) - lu_under
@@ -555,6 +559,7 @@ class Ctx:
     kept: list[tuple[float, float]]
     master_map: list[tuple[float, float, float]] | None
     words: list[dict[str, Any]]
+    analysis_cache: Path | None = None
     px: float = 1.0  # output pixels per plan pixel (below 1 for preview renders)
 
     @property
@@ -624,7 +629,7 @@ def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: 
     cache_dir.mkdir(parents=True, exist_ok=True)
     return Ctx(doc, media, info, rate, width, height, str(mix.get("reframe") or "face"),
                _platform(mix, width, height), cache_dir, tmp, kept, master_map,
-               [w for w in doc.get("words") or [] if isinstance(w, dict)], px)
+               [w for w in doc.get("words") or [] if isinstance(w, dict)], px=px)
 
 
 # --------------------------------------------------------------------------- expressions
@@ -656,6 +661,32 @@ def _between(ctx: Ctx, f0: int, f1: int) -> str:
 
 # --------------------------------------------------------------------------- faces and reframing
 
+def _face_key(ctx: Ctx, tag: str, at: float) -> str:
+    return hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
+
+
+def _face_cache(ctx: Ctx) -> dict[str, Any]:
+    if "_known_faces" not in ctx.__dict__:
+        try:
+            data = json.loads((_analysis_dir(ctx) / "faces.json").read_text())
+        except (OSError, ValueError):
+            data = {}
+        ctx.__dict__["_known_faces"] = data if isinstance(data, dict) else {}
+    return ctx.__dict__["_known_faces"]
+
+
+def _save_faces(ctx: Ctx) -> None:
+    if not ctx.__dict__.pop("_faces_changed", False):
+        return
+    store = _analysis_dir(ctx) / "faces.json"
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=store.parent, delete=False) as f:
+            json.dump(_face_cache(ctx), f)
+        Path(f.name).replace(store)
+    except OSError:
+        pass
+
+
 def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
     """The face anchor at media time ``at``, or None for a fixed center.
 
@@ -667,18 +698,16 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
         return None
     seen = ctx.__dict__.setdefault("_face_looks", {"samples": 0, "failed": 0, "found": 0, "error": None})
     seen["samples"] += 1
-    key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
-    store = ctx.cache / "faces.json"
-    try:
-        known = json.loads(store.read_text()) if store.is_file() else {}
-    except (OSError, ValueError):
-        known = {}
+    key = _face_key(ctx, tag, at)
+    known = _face_cache(ctx)
     cached = known.get(key, "missing")
     # Older caches stored only the anchor. Look again so the crop can keep the face box.
     stale = isinstance(cached, list) and len(cached) == 2
     if cached == "missing" or stale:
         try:
-            det = inspect_media.detect_faces(ctx.media, max(0.0, at))
+            frame = ctx.__dict__.get("_face_frames", {}).get(at)
+            det = (inspect_media.detect_frame_faces(frame, at, ctx.info) if frame else
+                   inspect_media.detect_faces(ctx.media, max(0.0, at)))
         except EngineError as exc:
             # The frame itself could not be read: a failed look with its reason, never a face-free answer.
             seen["failed"] += 1
@@ -689,10 +718,7 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
             seen["error"] = seen["error"] or det.get("detectorError") or det.get("detectorProblem")
             return None
         known[key] = _stored_face(det)
-        try:
-            store.write_text(json.dumps(known))
-        except OSError:
-            pass
+        ctx.__dict__["_faces_changed"] = True
     value = known.get(key)
     anchor = _cached_anchor(value)
     if anchor is None:
@@ -727,13 +753,7 @@ def _face_box(ctx: Ctx, at: float) -> tuple[float, float, float, float] | None:
     tag = inspect_media.face_detector_tag()
     if tag is None:
         return None
-    key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
-    store = ctx.cache / "faces.json"
-    try:
-        known = json.loads(store.read_text()) if store.is_file() else {}
-    except (OSError, ValueError):
-        return None
-    value = known.get(key)
+    value = _face_cache(ctx).get(_face_key(ctx, tag, at))
     box = value.get("box") if isinstance(value, dict) else (value[2:6] if isinstance(value, list) and len(value) >= 6 else None)
     if not isinstance(box, list) or len(box) < 4:
         return None
@@ -845,24 +865,31 @@ def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | N
     # (output t, x, y, media t, piece start in output seconds or None when not a piece's first sample)
     targets: list[tuple[float, float, float, float, float | None]] = []
     pieces = sorted((p for p in tl.pieces), key=lambda p: p.out0)
-    for k, p in enumerate(pieces):
-        dur = p.media1 - p.media0
-        if ctx.reframe == "face":
+    samples = []
+    if ctx.reframe == "face":
+        for k, p in enumerate(pieces):
+            dur = p.media1 - p.media0
             count = 1 if dur <= 6.0 else min(8, int(dur // 3.0) + 1)
-            # A piece that does not continue the one before it may show a different shot.
             hard = k > 0 and abs(pieces[k - 1].media1 - p.media0) > 1e-3
             for i in range(count):
-                local = dur * (i + 0.5) / count
-                found = _faces(ctx, p.media0 + local)
-                if found:
-                    x, y, clipped = crop_origin_for_face(
-                        found[0], found[1], _face_box(ctx, p.media0 + local),
-                        float(cw), float(ch), float(ctx.width), float(ctx.height))
-                    if clipped:
-                        clips = ctx.__dict__.setdefault("_face_clips", [])
-                        clips.append(round(p.media0 + local, 3))
-                    targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
-                                    tl.sec(p.out0) if hard and i == 0 else None))
+                samples.append((p, dur * (i + 0.5) / count, hard and i == 0))
+    tag = inspect_media.face_detector_tag() if samples else None
+    if tag:
+        missing = list(dict.fromkeys(p.media0 + local for p, local, _ in samples
+                                     if _face_key(ctx, tag, p.media0 + local) not in _face_cache(ctx)))
+        if len(missing) > 1:
+            ctx.__dict__["_face_frames"] = inspect_media.face_frames(ctx.media, missing, ctx.info, ctx.tmp)
+    for p, local, first_after_cut in samples:
+        found = _faces(ctx, p.media0 + local)
+        if found:
+            x, y, clipped = crop_origin_for_face(
+                found[0], found[1], _face_box(ctx, p.media0 + local),
+                float(cw), float(ch), float(ctx.width), float(ctx.height))
+            if clipped:
+                clips = ctx.__dict__.setdefault("_face_clips", [])
+                clips.append(round(p.media0 + local, 3))
+            targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
+                            tl.sec(p.out0) if first_after_cut else None))
     if not targets:
         x, y = min(max(0.5 * cw - ctx.width / 2.0, 0.0), float(span_x)), min(max(0.42 * ch - 0.38 * ctx.height, 0.0), float(span_y))
         cache[id(tl)] = [(0.0, x, y)]
@@ -987,6 +1014,7 @@ class Graph:
     def __init__(self) -> None:
         self.inputs: list[list[str]] = []
         self.chains: list[str] = []
+        self.audio: list[str] = []
         self.n = 0
 
     def add_input(self, args: list[str]) -> int:
@@ -1000,8 +1028,11 @@ class Graph:
     def add(self, chain: str) -> None:
         self.chains.append(chain)
 
-    def text(self) -> str:
-        return ";\n".join(self.chains)
+    def sound(self, chain: str) -> None:
+        self.audio.append(chain)
+
+    def text(self, copy_picture: bool = False) -> str:
+        return ";\n".join(self.audio if copy_picture else self.chains + self.audio)
 
 
 @dataclass
@@ -1309,11 +1340,26 @@ def _speaker_inset(ctx: Ctx, params: dict[str, Any]) -> tuple[int, int, int, int
     return iw, ih, x, y, min(r_px, min(iw, ih) / 2), note
 
 
-def _asset_dims(path: Path) -> tuple[int, int, bool, float]:
+# Animated GIF and WebP open in their own demuxers: no -loop or -framerate, and they loop on request.
+ANIMATED_FORMATS = {"gif", "webp_anim"}
+
+
+def _animated_webp(path: Path) -> bool:
+    """A WebP whose extended header sets the animation flag."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(21)
+    except OSError:
+        return False
+    return len(head) == 21 and head[:4] == b"RIFF" and head[8:16] == b"WEBPVP8X" and bool(head[20] & 0x02)
+
+
+def _asset_dims(path: Path) -> tuple[int, int, bool, float, str]:
     info = probe(path)
     if not info["hasVideo"]:
         raise EngineError("the overlay file has no picture")
-    return int(info["width"]), int(info["height"]), bool(info["hasAudio"]), float(info.get("durationSec") or 0.0)
+    fmt = str(((info.get("raw") or {}).get("format") or {}).get("format_name") or "")
+    return int(info["width"]), int(info["height"]), bool(info["hasAudio"]), float(info.get("durationSec") or 0.0), fmt
 
 
 def _graphic_asset(ctx: Ctx, params: dict[str, Any], frames: int) -> Path:
@@ -1880,48 +1926,52 @@ FEATURE_FOR_FILTER = {"ass": "Captions", "subtitles": "Captions", "drawtext": "T
 
 
 def _ffmpeg_with_fallback(build: Any) -> None:
-    args = build(True)
+    """Run the render. ffmpeg() itself runs it once more on the software encoder when a hardware encoder refuses."""
     try:
-        ffmpeg(args)
+        ffmpeg(build(True))
     except EngineError as exc:
         name = missing_filter(str(exc))
         if name:
-            # A missing filter is not an encoder problem: the CPU encoder cannot help.
+            # A missing filter is not an encoder problem: the software encoder cannot help.
             raise EngineError(filter_message(name, FEATURE_FOR_FILTER.get(name, "This edit"))) from exc
-        if "h264_videotoolbox" not in args:
-            raise
-        log(f"hardware video encode failed ({exc}); retrying on the CPU encoder")
-        ffmpeg(build(False))
+        raise
 
 
 def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, wav: Path | None = None,
                 range_sec: tuple[float, float] | None = None, preview_height: int | None = None,
                 include_proposed: bool = False, cache: Path | None = None, force: tuple[str, ...] = (),
                 exclude: tuple[str, ...] = (), quiet: bool = False, layout_out: Path | None = None,
-                target_lufs: float | None = None) -> dict[str, Any]:
+                target_lufs: float | None = None, analysis_cache: Path | None = None) -> dict[str, Any]:
     """Render the plan in one pass. With target_lufs, the encoded mix is measured and corrected to it."""
     with tempfile.TemporaryDirectory(prefix="vibe-compose-") as tmpd:
         tmp = Path(tmpd)
         ctx = make_ctx(doc, source, cache, tmp, preview_height)
+        if analysis_cache:
+            analysis_cache.mkdir(parents=True, exist_ok=True)
+            ctx.analysis_cache = analysis_cache
         _guard_outputs(ctx, out, wav)
         edits = active_edits(doc, include_proposed, force, exclude)
         plan = resolve(ctx, edits)
         if not quiet:
             progress(10, f"Planned {len(plan.resolved)} edits on {len(plan.tl.pieces)} pieces")
-        result = _render(plan, out, wav, range_sec, quiet, layout_out)
-        if target_lufs is not None and probe(out)["hasAudio"]:
-            result["loudness"] = correct_loudness(out, wav, float(target_lufs), tmp, quiet)
-    return result
+        return _render(plan, out, wav, range_sec, quiet, layout_out, target_lufs)
 
 
-def correct_loudness(out: Path, wav: Path | None, target: float, tmp: Path, quiet: bool = True,
-                     passes: int = 2) -> dict[str, Any]:
-    """Measure the encoded mix and fix it to the target: constant gain, then a limiter for true-peak headroom.
+def _measure_mix(g: Graph, label: str, script: Path, graph_flag: str) -> tuple[float, float]:
+    """Run just the sound branches. No video stream is mapped or decoded."""
+    meter = f"[{label}]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[meter]"
+    script.write_text(";\n".join([*g.audio, meter]))
+    args = [arg for inp in g.inputs for arg in inp]
+    proc = ffmpeg([*args, graph_flag, str(script), "-map", "[meter]", "-f", "null", "-"])
+    match = re.search(r'\{[^{}]*"input_i"[^{}]*\}', proc.stderr or "")
+    if not match:
+        raise EngineError("Could not measure the audio mix. Check the audio tracks and try again.")
+    data = json.loads(match.group())
+    return float(data["input_i"]), float(data["input_tp"])
 
-    The picture is copied, never re-encoded. Up to two passes; the result reports the final measurement.
-    When integrated loudness cannot be measured, nothing is changed and the result says why with
-    null values: a silent mix passes (there is nothing to correct), a mix too short to measure does not.
-    """
+
+def _loudness_report(out: Path, target: float, before: float, gain: float, passes: int) -> dict[str, Any]:
+    """Verify the actual AAC without feeding it back to the encoder."""
     m = measure_loudness(out)
     if not math.isfinite(m["integratedLufs"]):
         peak = _level(out)["peakDb"]
@@ -1932,33 +1982,23 @@ def correct_loudness(out: Path, wav: Path | None, target: float, tmp: Path, quie
                 "gainDb": 0.0, "passes": 0, "passed": silent,
                 "unavailableReason": ("the mix is silent, so there is no loudness to correct" if silent else
                                       "the mix is too short to measure integrated loudness")}
-    first = dict(m)
-    total = 0.0
-    n = 0
-    while n < passes and (abs(m["integratedLufs"] - target) > 0.5 or m["truePeakDbtp"] > -1.0):
-        if m["integratedLufs"] <= -69.0:
-            break
-        gain = target - m["integratedLufs"]
-        n += 1
-        if not quiet:
-            progress(97, f"Loudness pass {n}: {m['integratedLufs']:.1f} LUFS to {target:.0f} LUFS")
-        af = f"volume={gain:.3f}dB,{FINAL_TP_LIMIT}"
-        fixed = tmp / f"loud-{n}{out.suffix}"
-        info = probe(out)
-        ffmpeg(["-i", str(out), "-map", "0:v:0?", "-map", "0:a:0", "-c:v", "copy", "-af", af,
-                "-ar", str(info.get("sampleRate") or SR), *audio_encoder_args("320k"),
-                "-movflags", "+faststart", str(fixed)])
-        fixed.replace(out)
-        if wav and wav.is_file():
-            wfixed = tmp / f"loud-{n}.wav"
-            ffmpeg(["-i", str(wav), "-af", af, "-c:a", "pcm_s24le", str(wfixed)])
-            wfixed.replace(wav)
-        total += gain
-        m = measure_loudness(out)
     return {"targetLufs": target, "integratedLufs": round(m["integratedLufs"], 2),
-            "truePeakDbtp": round(m["truePeakDbtp"], 2), "beforeLufs": round(first["integratedLufs"], 2),
-            "gainDb": round(total, 2), "passes": n,
+            "truePeakDbtp": round(m["truePeakDbtp"], 2), "beforeLufs": round(before, 2) if math.isfinite(before) else None,
+            "gainDb": round(gain, 2), "passes": passes,
             "passed": abs(m["integratedLufs"] - target) <= 1.0 and m["truePeakDbtp"] <= -1.0}
+
+
+def _regain(out: Path, wav: Path | None, gain: float, tmp: Path) -> None:
+    """Apply one more gain and the true-peak limiter to the sound. The picture is copied as encoded."""
+    af = f"volume={gain:.3f}dB,{FINAL_TP_LIMIT}"
+    fixed = tmp / f"regain{out.suffix}"
+    ffmpeg(["-i", str(out), "-map", "0:v:0?", "-map", "0:a:0", "-c:v", "copy", "-af", af, "-ar", str(SR),
+            *audio_encoder_args("320k"), "-movflags", "+faststart", str(fixed)])
+    fixed.replace(out)
+    if wav and wav.is_file():
+        stem = tmp / "regain.wav"
+        ffmpeg(["-i", str(wav), "-af", af, "-c:a", "pcm_s24le", "-ar", str(SR), str(stem)])
+        stem.replace(wav)
 
 
 def _guard_outputs(ctx: Ctx, *paths: Path | None) -> None:
@@ -1975,8 +2015,36 @@ def _included(tl: Timeline, range_frames: tuple[int, int] | None) -> list[int]:
     return [i for i, p in enumerate(tl.pieces) if p.out0 < b and p.out0 + p.frames > a]
 
 
+def _copy_picture(plan: Plan) -> bool:
+    """Only an unchanged, full-length H.264 master on the exact output frame grid can pass through."""
+    ctx, tl = plan.ctx, plan.tl
+    info = ctx.info
+    if (ctx.doc.get("media") != "master" or info["videoCodec"] != "h264" or info["pixFmt"] != "yuv420p"
+            or (info["width"], info["height"]) != (ctx.width, ctx.height) or info["videoStart"] != 0
+            or any(e["kind"] not in ("audio_fx", "music", "sfx") for e in plan.edits)):
+        return False
+    for piece in tl.pieces:
+        if (abs(piece.media0 - tl.sec(piece.out0)) > EPS
+                or abs(piece.media1 - tl.sec(piece.out0 + piece.frames)) > EPS):
+            return False
+    stream = next(s for s in info["raw"]["streams"] if s["codec_type"] == "video")
+    if (stream.get("sample_aspect_ratio", "1:1") != "1:1" or stream.get("side_data_list")
+            or stream.get("nb_frames") != str(tl.total) or not stream.get("time_base")):
+        return False
+    # Nominal and average rates alone cannot rule out variable-frame-rate media.
+    ticks = 1 / (Fraction(stream["time_base"]) * ctx.rate)
+    if ticks.denominator != 1:
+        return False
+    packets = common.run([common.FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "packet=pts,duration", "-of", "csv=p=0", str(ctx.media)], check=False)
+    if packets.returncode:
+        return False
+    rows = packets.stdout.splitlines()
+    return len(rows) == tl.total and set(rows) == {f"{i * ticks.numerator},{ticks.numerator}" for i in range(tl.total)}
+
+
 def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, float] | None, quiet: bool,
-            layout_out: Path | None = None) -> dict[str, Any]:
+            layout_out: Path | None = None, target_lufs: float | None = None) -> dict[str, Any]:
     ctx, tl = plan.ctx, plan.tl
     fps = tl.fps
     W, H = ctx.width, ctx.height
@@ -2015,7 +2083,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         g.add(f"[{k}:v:0]" + (f"split={n}" + "".join(f"[{x}]" for x in vlabels) if n > 1 else f"null[{vlabels[0]}]"))
         if has_audio:
             alabels = [g.label("as") for _ in run]
-            g.add(f"[{k}:a:0]" + (f"asplit={n}" + "".join(f"[{x}]" for x in alabels) if n > 1 else f"anull[{alabels[0]}]"))
+            g.sound(f"[{k}:a:0]" + (f"asplit={n}" + "".join(f"[{x}]" for x in alabels) if n > 1 else f"anull[{alabels[0]}]"))
         for j, i in enumerate(run):
             p = tl.pieces[i]
             s0, s1 = p.media0 - start, p.media1 - start
@@ -2048,7 +2116,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             af += [f"apad=whole_len={n_samples}", f"atrim=end_sample={n_samples}"]
             if has_audio and not (join_out and (join_out.seamless or join_out.frames)) and i != idx[-1]:
                 af.append(f"afade=t=out:st={max(0.0, n_samples / SR - fade):.6f}:d={fade}:curve=hsin")
-            g.add(src + ",".join(af) + f"[{la}]")
+            g.sound(src + ",".join(af) + f"[{la}]")
             seg_a[i] = la
 
     # ---- assemble: hard cuts concat, transitions xfade + acrossfade on the same frame counts.
@@ -2067,7 +2135,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             # concat answers on a microsecond timebase; put the group back on the frame and sample grid.
             g.add("".join(f"[{seg_v[i]}]" for i in group) + f"concat=n={len(group)}:v=1:a=0,"
                   f"settb={ctx.rate.denominator}/{ctx.rate.numerator},setpts=N/({rate})/TB[{lv}]")
-            g.add("".join(f"[{seg_a[i]}]" for i in group) + f"concat=n={len(group)}:v=0:a=1,"
+            g.sound("".join(f"[{seg_a[i]}]" for i in group) + f"concat=n={len(group)}:v=0:a=1,"
                   f"asettb=1/{SR},asetpts=N/SR/TB[{la}]")
         else:
             lv, la = seg_v[group[0]], seg_a[group[0]]
@@ -2080,7 +2148,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         xf = XFADE.get((j.kind, None)) or XFADE.get((j.kind, j.direction)) or "fade"
         nv, na = g.label("xv"), g.label("xa")
         g.add(f"[{acc_v}][{lv}]xfade=transition={xf}:duration={d / fps:.6f}:offset={(acc_frames - d) / fps:.6f}[{nv}]")
-        g.add(f"[{acc_a}][{la}]acrossfade=ns={_samples(tl, d)}:c1=tri:c2=tri[{na}]")
+        g.sound(f"[{acc_a}][{la}]acrossfade=ns={_samples(tl, d)}:c1=tri:c2=tri[{na}]")
         acc_v, acc_a, acc_frames = nv, na, acc_frames + frames - d
 
     shift = base / fps
@@ -2182,10 +2250,19 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 if e["kind"] == "overlay" and (not params.get("path") or not path.is_file()):
                     raise EngineError(f"overlay file not found: {path.name if params.get('path') else '(none)'}")
                 is_image = path.suffix.lower() in IMAGE_EXT
-                sw, sh, s_audio, s_dur = _asset_dims(path)
+                sw, sh, s_audio, s_dur, s_fmt = _asset_dims(path)
                 in_sec = max(0.0, _num(params.get("inSec"), 0.0))
-                if is_image:
-                    k = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(path)])
+                animated = is_image and s_fmt in ANIMATED_FORMATS
+                if not animated and path.suffix.lower() == ".webp" and _animated_webp(path):
+                    raise EngineError("this FFmpeg plays animated WebP as a still image. Update FFmpeg to 8 or later, "
+                                      "or convert the file to GIF or MP4.")
+                still = is_image and not s_dur and not animated and path.suffix.lower() not in (".gif", ".webp")
+                if animated:
+                    # Play the file's own loop; one that stops holds its last frame below.
+                    k = g.add_input(["-ignore_loop", "0", "-i", str(path)])
+                elif is_image:
+                    loop = [] if still else ["-loop", "1"]
+                    k = g.add_input([*loop, "-framerate", rate, "-i", str(path)])
                 else:
                     k = g.add_input(["-ss", f"{in_sec:.6f}", "-i", str(path)])
                 ow, oh, ox, oy, fit_mode = _overlay_box(ctx, params, sw, sh, "full" if e["kind"] == "overlay" else "full")
@@ -2194,7 +2271,10 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=decrease,pad={ow}:{oh}:(ow-iw)/2:(oh-ih)/2:color=black")
                 else:
                     chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh}")
-                chain += ["setsar=1", "format=yuva420p", f"trim=end_frame={frames}"]
+                chain += ["setsar=1", "format=yuva420p"]
+                if still or animated:
+                    chain.append(f"tpad=stop_mode=clone:stop={frames}")
+                chain.append(f"trim=end_frame={frames}")
                 if not is_image and e["kind"] == "overlay" and params.get("hold", True):
                     chain.append(f"tpad=stop_mode=clone:stop={frames}")
                     chain.append(f"trim=end_frame={frames}")
@@ -2202,9 +2282,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 if radius > 0 and (ow < W or oh < H):
                     r_px = radius * oh if radius <= 0.5 else radius
                     mask = _rounded_mask(ctx, ow, oh, min(r_px, min(ow, oh) / 2))
-                    km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(mask)])
+                    km = g.add_input(["-framerate", rate, "-i", str(mask)])
                     lm = g.label("mk")
-                    g.add(f"[{km}:v:0]format=gray,trim=end_frame={frames}[{lm}]")
+                    g.add(f"[{km}:v:0]format=gray,tpad=stop_mode=clone:stop={frames},trim=end_frame={frames}[{lm}]")
                     lp = g.label("pa")
                     g.add(",".join(chain) + f"[{lp}]")
                     chain = [f"[{lp}][{lm}]alphamerge"]
@@ -2219,7 +2299,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     la = g.label("oa")
                     dur = frames / fps
                     gain = _db(_num(params.get("gainDb"), 0.0))
-                    g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
+                    g.sound(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
                           f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={gain:.5f},"
                           f"afade=t=in:d=0.03,afade=t=out:st={max(0.0, dur - 0.05):.4f}:d=0.05,"
                           f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{la}]")
@@ -2241,9 +2321,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     plan.notes.append({"id": e.get("id"), "note": inset_note})
                 chain = f"[{ls}]scale={iw}:{ih},setsar=1,format=yuva420p"
                 if r_px >= 1:
-                    km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(_rounded_mask(ctx, iw, ih, r_px))])
+                    km = g.add_input(["-framerate", rate, "-i", str(_rounded_mask(ctx, iw, ih, r_px))])
                     lm, lsc = g.label("mk"), g.label("sc")
-                    g.add(f"[{km}:v:0]format=gray,trim=end_frame={end_frame - base}[{lm}]")
+                    g.add(f"[{km}:v:0]format=gray,tpad=stop_mode=clone:stop={end_frame - base},trim=end_frame={end_frame - base}[{lm}]")
                     g.add(chain + f"[{lsc}]")
                     chain = f"[{lsc}][{lm}]alphamerge"
                 li, lv3 = g.label("si"), g.label("vo")
@@ -2311,7 +2391,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         gains.append(f"(1-clip(min((t-{t0:.5f})/0.02,({t1:.5f}-t)/0.02),0,1))")
     if gains:
         lg = g.label("ag")
-        g.add(f"[{a}]volume='{'*'.join(gains)}':eval=frame[{lg}]")
+        g.sound(f"[{a}]volume='{'*'.join(gains)}':eval=frame[{lg}]")
         a = lg
 
     musics = [x for x in layered if x["kind"] == "music"]
@@ -2319,7 +2399,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
     dialog_sc: list[str] = []
     if sidechain_users:
         labels = [g.label("dsc") for _ in range(len(sidechain_users) + 1)]
-        g.add(f"[{a}]asplit={len(labels)}" + "".join(f"[{x}]" for x in labels))
+        g.sound(f"[{a}]asplit={len(labels)}" + "".join(f"[{x}]" for x in labels))
         a, dialog_sc = labels[0], labels[1:]
     all_words = tl.words(ctx.words)
     for e in musics:
@@ -2360,25 +2440,25 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                                max(0.02, _num(params.get("releaseSec"), 0.6)))
                 ke = g.add_input(["-i", str(env)])
                 le = g.label("env")
-                g.add(f"[{ke}:a:0]aresample={SR},aformat=sample_fmts=fltp:channel_layouts={ctx.layout},"
+                g.sound(f"[{ke}:a:0]aresample={SR},aformat=sample_fmts=fltp:channel_layouts={ctx.layout},"
                       f"apad=whole_dur={dur:.6f},atrim=0:{dur:.6f}[{le}]")
-                g.add(chain + f"[{lm}_raw]")
-                g.add(f"[{lm}_raw][{le}]amultiply,adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
+                g.sound(chain + f"[{lm}_raw]")
+                g.sound(f"[{lm}_raw][{le}]amultiply,adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
             elif mode == "sidechain" and dialog_sc:
-                g.add(chain + f",adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}_raw]")
+                g.sound(chain + f",adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}_raw]")
                 sc = dialog_sc.pop(0)
                 ratio = max(1.5, min(20.0, _num(params.get("ratio"), 8.0)))
-                g.add(f"[{lm}_raw][{sc}]sidechaincompress=threshold=0.02:ratio={ratio:.2f}:"
+                g.sound(f"[{lm}_raw][{sc}]sidechaincompress=threshold=0.02:ratio={ratio:.2f}:"
                       f"attack={max(1.0, _num(params.get('attackSec'), 0.02) * 1000):.0f}:"
                       f"release={max(10.0, _num(params.get('releaseSec'), 0.4) * 1000):.0f}:makeup=1[{lm}]")
             else:
-                g.add(chain + f",adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
+                g.sound(chain + f",adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
             extra_audio.append(lm)
             used.append(e)
         except (EngineError, OSError) as exc:
             fail(e, exc)
     for leftover in dialog_sc:
-        g.add(f"[{leftover}]anullsink")
+        g.sound(f"[{leftover}]anullsink")
 
     for e in (x for x in layered if x["kind"] == "sfx"):
         params = e.get("params") or {}
@@ -2394,7 +2474,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             k = g.add_input(["-i", str(path)])
             ls = g.label("sfx")
             dur = (w.f1 - w.f0) / fps
-            g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
+            g.sound(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
                   f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={sfx_gain:.5f},"
                   f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{ls}]")
             extra_audio.append(ls)
@@ -2418,7 +2498,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
 
     if extra_audio:
         lmix = g.label("mix")
-        g.add(f"[{a}]" + "".join(f"[{x}]" for x in extra_audio) +
+        g.sound(f"[{a}]" + "".join(f"[{x}]" for x in extra_audio) +
               f"amix=inputs={1 + len(extra_audio)}:duration=first:dropout_transition=0:normalize=0,"
               f"alimiter=limit=0.891:attack=5:release=50:level=disabled:latency=true[{lmix}]")
         a = lmix
@@ -2429,17 +2509,26 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         r0, r1 = rf[0] - base, rf[1] - base
         lt, la2 = g.label("vt"), g.label("at")
         g.add(f"[{v}]trim=start_frame={r0}:end_frame={r1},setpts=PTS-STARTPTS[{lt}]")
-        g.add(f"[{a}]atrim=start_sample={_samples(tl, rf[0]) - _samples(tl, base)}:"
+        g.sound(f"[{a}]atrim=start_sample={_samples(tl, rf[0]) - _samples(tl, base)}:"
               f"end_sample={_samples(tl, rf[1]) - _samples(tl, base)},asetpts=PTS-STARTPTS[{la2}]")
         v, a = lt, la2
         total_frames = r1 - r0
+    copy_picture = target_lufs is not None and not rf and _copy_picture(plan)
     g.add(f"[{v}]format=yuv420p[vout]")
+    graph_flag = "-/filter_complex" if _ffmpeg_major() >= 7 else "-filter_complex_script"
+    gain, passes = 0.0, 0
+    if target_lufs is not None:
+        before, peak = _measure_mix(g, a, ctx.tmp / "mix.txt", graph_flag)
+        if math.isfinite(before) and before > -69 and (abs(before - target_lufs) > 0.5 or peak > -1.5):
+            gain, passes = target_lufs - before, 1
+            g.sound(f"[{a}]volume={gain:.3f}dB,{FINAL_TP_LIMIT}[corrected]")
+            a = "corrected"
     if wav:
-        g.add(f"[{a}]asplit=2[aout][awav]")
+        g.sound(f"[{a}]asplit=2[aout][awav]")
     else:
-        g.add(f"[{a}]anull[aout]")
+        g.sound(f"[{a}]anull[aout]")
 
-    graph = g.text()
+    graph = g.text(copy_picture)
     script = ctx.tmp / "graph.txt"
     script.write_text(graph)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -2448,9 +2537,13 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         args: list[str] = []
         for inp in g.inputs:
             args += inp
-        args += ["-/filter_complex", str(script), "-map", "[vout]",
-                 *video_encoder_args(W, H, fps, prefer_hw=prefer_hw), "-r", rate, "-fps_mode", "cfr",
-                 "-map", "[aout]", *audio_encoder_args("320k"), "-ar", str(SR),
+        args += [graph_flag, str(script)]
+        if copy_picture:
+            args += ["-map", "0:v:0", "-c:v", "copy"]
+        else:
+            args += ["-map", "[vout]", *video_encoder_args(W, H, fps, prefer_hw=prefer_hw, src=ctx.media, info=ctx.info),
+                     "-r", rate, "-fps_mode", "cfr"]
+        args += ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", str(SR),
                  "-movflags", "+faststart", str(out)]
         if wav:
             args += ["-map", "[awav]", "-c:a", "pcm_s24le", "-ar", str(SR), str(wav)]
@@ -2464,6 +2557,15 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         layout_out.parent.mkdir(parents=True, exist_ok=True)
         layout_out.write_text(json.dumps({"width": W, "height": H, "platform": ctx.platform,
                                           "boxes": layout_boxes, "unmeasured": unmeasured}))
+    loudness = _loudness_report(out, target_lufs, before, gain, passes) if target_lufs is not None else None
+    if loudness and loudness["integratedLufs"] is not None and abs(loudness["integratedLufs"] - target_lufs) > 1.0:
+        # Loud clicks over a quiet bed: the limiter takes back much of one gain. Correct the sound once more.
+        fix = target_lufs - loudness["integratedLufs"]
+        if not quiet:
+            progress(97, f"Loudness pass 2: {loudness['integratedLufs']:.1f} LUFS to {target_lufs:.0f} LUFS")
+        _regain(out, wav, fix, ctx.tmp)
+        loudness = _loudness_report(out, target_lufs, before, gain + fix, passes + 1)
+    _save_faces(ctx)
     oinfo = probe(out)
     expected = total_frames / fps
     v_dur = float(oinfo.get("videoDuration") or 0.0)
@@ -2478,6 +2580,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
     if clip_note and all(n.get("note") != clip_note for n in plan.notes):
         plan.notes.append({"id": None, "note": clip_note})
     return {
+        **({"loudness": loudness} if loudness else {}),
         "outputPath": str(out), "wavPath": str(wav) if wav else None,
         "width": W, "height": H, "fps": round(fps, 6), "fpsRational": rate,
         "frames": total_frames, "expectedDurationSec": round(expected, 6),
@@ -2575,13 +2678,16 @@ def _face_in_mix(ctx: Ctx, face: tuple[float, float]) -> tuple[float, float]:
 
 def preview_edit(doc: dict[str, Any], edit_id: str, before: Path, after: Path, *, source: Path | None = None,
                  pad: float = 1.0, preview_height: int | None = 540, include_proposed: bool = True,
-                 cache: Path | None = None) -> dict[str, Any]:
+                 cache: Path | None = None, analysis_cache: Path | None = None) -> dict[str, Any]:
     edit = next((e for e in doc.get("edits") or [] if str(e.get("id")) == edit_id), None)
     if not edit:
         raise EngineError(f"edit {edit_id} not found in the plan")
     with tempfile.TemporaryDirectory(prefix="vibe-before-after-") as tmpd:
         tmp = Path(tmpd)
         ctx = make_ctx(doc, source, cache, tmp, preview_height)
+        if analysis_cache:
+            analysis_cache.mkdir(parents=True, exist_ok=True)
+            ctx.analysis_cache = analysis_cache
         _guard_outputs(ctx, before, after)
         with_edit = resolve(ctx, active_edits(doc, include_proposed, force=(edit_id,)))
         without = resolve(ctx, active_edits(doc, include_proposed, exclude=(edit_id,)))
@@ -2894,6 +3000,8 @@ def load_doc(path: Path) -> dict[str, Any]:
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("render")
@@ -2905,6 +3013,7 @@ def main() -> None:
     r.add_argument("--preview", type=int)
     r.add_argument("--include-proposed", action="store_true")
     r.add_argument("--cache")
+    r.add_argument("--analysis-cache", type=Path)
     r.add_argument("--layout", help="write the caption and title boxes this render drew (for QA)")
     r.add_argument("--target-lufs", type=float, help="measure the encoded mix and correct it to this loudness")
     pe = sub.add_parser("preview-edit")
@@ -2916,6 +3025,7 @@ def main() -> None:
     pe.add_argument("--pad", type=float, default=1.0)
     pe.add_argument("--preview", type=int, default=540)
     pe.add_argument("--cache")
+    pe.add_argument("--analysis-cache", type=Path)
     t = sub.add_parser("timeline")
     t.add_argument("plan")
     t.add_argument("--source")
@@ -2939,11 +3049,11 @@ def main() -> None:
         if args.cmd == "render":
             emit(render_plan(doc, Path(args.out), source=source, wav=Path(args.wav) if args.wav else None,
                              range_sec=_parse_range(args.range), preview_height=args.preview,
-                             include_proposed=args.include_proposed, cache=Path(args.cache) if args.cache else None,
+                             include_proposed=args.include_proposed, analysis_cache=args.analysis_cache, cache=Path(args.cache) if args.cache else None,
                              layout_out=Path(args.layout) if args.layout else None, target_lufs=args.target_lufs))
         elif args.cmd == "preview-edit":
             emit(preview_edit(doc, args.edit, Path(args.before), Path(args.after), source=source, pad=args.pad,
-                              preview_height=args.preview, cache=Path(args.cache) if args.cache else None))
+                              preview_height=args.preview, analysis_cache=args.analysis_cache, cache=Path(args.cache) if args.cache else None))
         elif args.cmd == "timeline":
             emit(timeline_report(doc, source=source, include_proposed=args.include_proposed))
         elif args.cmd == "captions":
@@ -2956,6 +3066,9 @@ def main() -> None:
     except EngineError as exc:
         log(f"ERROR {exc}")
         sys.exit(1)
+    except Exception as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+        raise SystemExit(f"ERROR Could not process the edit plan. Check the inputs and try again. {cause}") from None
 
 
 if __name__ == "__main__":

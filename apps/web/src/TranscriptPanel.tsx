@@ -1,20 +1,26 @@
-import { useMemo, useState } from "react";
+import type { Playhead } from "./playhead";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Search, PencilLine } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { api, timecode, useStudio } from "./studio";
 import { recordTime } from "./timeline";
 import { removedWordIndexes } from "./format";
+import { scrollTopToShow } from "./scrub";
 
 const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-export function TranscriptPanel({ project, version, currentSourceTime, seekSource, lockedReason }: {
+export function TranscriptPanel({ project, version, head, seekSource, lockedReason }: {
   project: ProjectState;
   version: VersionRecord;
-  currentSourceTime: number;
+  head: Playhead;
   seekSource: (srcSec: number) => void;
   /** Why words cannot be fixed right now, for example while an older version is previewed. */
   lockedReason?: string;
 }) {
+  const pane = useRef<HTMLDivElement>(null);
+  const current = useRef(-1);
+  const focusAfterPage = useRef(false);
+  const [focus, setFocus] = useState(0);
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const [visited, setVisited] = useState(false);
@@ -55,7 +61,6 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
     });
     return found;
   }, [term, tokens]);
-  if (!words.length) return <p className="inset">No timed transcript yet. Install Whisper in Setup, then run a first cut.</p>;
   function jump(delta: number) {
     if (!matches.length) return;
     const next = (cursor + delta + matches.length) % matches.length;
@@ -65,8 +70,45 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
   }
   const hit = matches[cursor] ?? -1;
   const first = term ? Math.max(0, hit - 12) : cursor * 120;
-  const playingIndex = words.findIndex(w => w.start <= currentSourceTime && currentSourceTime < w.end);
-  const last = term ? hit + term.split(" ").length + 18 : first + 120;
+  const last = Math.min(words.length, term ? hit + term.split(" ").length + 18 : first + 120);
+  const tabStop = focus >= first && focus < last ? focus : first;
+  useLayoutEffect(() => {
+    if (!focusAfterPage.current) return;
+    focusAfterPage.current = false;
+    pane.current?.querySelector<HTMLButtonElement>(`[data-word="${tabStop}"]`)?.focus();
+  }, [tabStop, first]);
+  useEffect(() => {
+    let previous: HTMLElement | null = null;
+    let lastIndex: number | undefined;
+    const unsubscribe = head.subscribe(() => {
+      let lo = 0, hi = words.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (words[mid].end <= head.source) lo = mid + 1;
+        else hi = mid;
+      }
+      const index = words[lo]?.start <= head.source ? lo : -1;
+      if (index === lastIndex) return;
+      current.current = lastIndex = index;
+      previous?.removeAttribute("aria-current");
+      previous = pane.current?.querySelector<HTMLElement>(`[data-word="${index}"]`) ?? null;
+      previous?.setAttribute("aria-current", "true");
+      if (!head.playing || term || editing || index < 0 || pane.current?.contains(document.activeElement)) return;
+      if (index < first || index >= last) setCursor(Math.floor(index / 120));
+      else {
+        // Scroll the side panel only. scrollIntoView would also move the page under the player.
+        const panel = previous?.closest<HTMLElement>(".side-scroll");
+        if (previous && panel) {
+          panel.scrollTop = scrollTopToShow(panel.scrollTop, panel.getBoundingClientRect(), previous.getBoundingClientRect(), 32);
+        }
+      }
+    });
+    return () => {
+      unsubscribe();
+      previous?.removeAttribute("aria-current");
+    };
+  }, [head, words, first, last, editing, term, editIndex]);
+  if (!words.length) return <p className="inset">No timed transcript yet. Install Whisper in Setup, then run a first cut.</p>;
   return (
     <div className="inset stack">
       <label><span className="wrap"><Search size={14} /> Search the transcript</span>
@@ -82,8 +124,12 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
         </div>
       </div> : words.length > 120 && <div className="between">
         <button disabled={!cursor} onClick={() => setCursor(cursor - 1)}>Earlier</button>
-        <button disabled={playingIndex < 0 || (playingIndex >= first && playingIndex < last)}
-          onClick={() => setCursor(Math.floor(playingIndex / 120))}>At playhead</button>
+        <button onClick={() => {
+          const i = Math.max(0, current.current);
+          setCursor(Math.floor(i / 120));
+          setFocus(i);
+          requestAnimationFrame(() => pane.current?.querySelector(`[data-word="${i}"]`)?.scrollIntoView({ block: "nearest" }));
+        }}>At playhead</button>
         <button disabled={last >= words.length} onClick={() => setCursor(cursor + 1)}>Later</button>
       </div>}
       <div className="between transcript-tools">
@@ -106,7 +152,7 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
       )}
       {editing && <small>Click a word to correct it. Press Enter to save, Esc to cancel.</small>}
       {done && <small role="status">{done}</small>}
-      {(!term || hit >= 0) && <div className={"transcript-words" + (editing ? " editing" : "")}>
+      {(!term || hit >= 0) && <div ref={pane} className={"transcript-words" + (editing ? " editing" : "")}>
         {words.slice(first, last).map((w, i) => {
           const index = first + i;
           const cut = removed.has(index);
@@ -121,7 +167,19 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
               }} />
           );
           return (
-            <button key={index} aria-pressed={w.start <= currentSourceTime && currentSourceTime < w.end}
+            <button key={index} data-word={index} tabIndex={index === tabStop ? 0 : -1}
+              onFocus={() => setFocus(index)}
+              onKeyDown={e => {
+                const delta = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+                if (!delta) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const next = index + delta;
+                if (next < 0 || next >= words.length || (term && (next < first || next >= last))) return;
+                focusAfterPage.current = true;
+                if (!term) setCursor(Math.floor(next / 120));
+                setFocus(next);
+              }}
               className={cut ? "removed" : undefined}
               data-match={hit >= 0 && index >= hit && index < hit + term.split(" ").length}
               title={editing ? `Correct “${w.word}”` : cut ? `Cut from the edit · ${timecode(w.start)} in the original` : `Jump to ${timecode(recordTime(w.start, version))}`}

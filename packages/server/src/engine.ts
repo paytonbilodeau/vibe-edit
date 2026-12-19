@@ -43,6 +43,13 @@ export function groupAlive(pgid: number): boolean {
 const WORKER_LINE = /^WORKER (\S+) (\{.*\})$/;
 const CONTROL_TOKEN_ENV = "VIBE_EDIT_CONTROL_TOKEN";
 
+/**
+ * Node writes UTF-8 files and reads UTF-8 output. Without these, Python before 3.15 uses the locale
+ * codec for files and pipes: on Windows an accented caption turns to mojibake and a curly quote
+ * can fail to decode.
+ */
+export const UTF8_ENV = { PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } as const;
+
 /** How often an exited engine's groups are checked for survivors, and how long they may take to empty after the forced stop. */
 const SURVIVOR_POLL_MS = 50;
 const SURVIVOR_LIMIT_MS = 2000;
@@ -71,9 +78,11 @@ export function runEngine<T = unknown>(
     }
     const detached = process.platform !== "win32";
     const token = randomBytes(16).toString("hex");
+    // Engines keep reusable analysis and the measured encoder choice in the library folder.
+    env = { VIBE_EDIT_HOME: paths.home, ...env };
     const child = spawn(paths.python, ["-m", `engine.${module}`, ...args], {
       cwd: paths.repoRoot,
-      env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...env, [CONTROL_TOKEN_ENV]: token },
+      env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...UTF8_ENV, ...env, [CONTROL_TOKEN_ENV]: token },
       detached,
     });
     // On POSIX the engine leads its own process group; on Windows taskkill /T ends its tree from its pid.
@@ -158,9 +167,12 @@ export function runEngine<T = unknown>(
       }
     };
     signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdout.on("data", (d: Buffer) => (stdout += d.toString()));
-    child.stderr.on("data", (d: Buffer) => {
-      buf += d.toString();
+    // Decode as a stream, so a character split across two chunks is not replaced.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => (stdout += d));
+    child.stderr.on("data", (d: string) => {
+      buf += d;
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {

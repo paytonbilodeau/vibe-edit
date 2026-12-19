@@ -1,3 +1,5 @@
+import { TIME_TOOLS } from "./tools-time.js";
+import { JOB_TOOLS } from "./tools-job.js";
 import { OPS_TOOLS } from "./tools-ops.js";
 import { PLAN_TOOLS } from "./tools-plan.js";
 import type { ToolDef } from "./tools.js";
@@ -8,6 +10,8 @@ import { SETUP_TOOLS } from "./tools-setup.js";
 
 /** Feature modules append their MCP tools here (one import and one spread per module). */
 export const EXTENSION_TOOLS: ToolDef[] = [
+  ...JOB_TOOLS,
+  ...TIME_TOOLS,
   ...DIALOGUE_TOOLS,
   ...OPS_TOOLS,
   ...AUDIO_TOOLS,

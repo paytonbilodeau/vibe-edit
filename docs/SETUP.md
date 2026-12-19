@@ -8,7 +8,7 @@ Vibe Edit checks, installs and connects everything an AI needs to edit video on 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.sh | sh
    ```
-   It stops with the exact command to run when Git, Node.js 22.6 or newer, Python 3.10 or newer, FFmpeg or ffprobe is missing. Python 3.10 is only needed to start; setup builds its own Python 3.12 or 3.11 environment. On Windows run this in PowerShell:
+   The installer checks Git, Node.js 22.6 or newer, npm and Python 3.10 or newer. On Mac, setup can fetch FFmpeg and ffprobe after you approve the plan. The Linux and Windows command-line installers also check for FFmpeg and ffprobe before cloning. Python 3.10 is only needed to start; setup builds its own Python 3.12 or 3.11 environment. On Windows run this in PowerShell:
    ```powershell
    irm https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.ps1 | iex
    ```
@@ -19,6 +19,7 @@ Vibe Edit checks, installs and connects everything an AI needs to edit video on 
    ```
    It installs the free core set (an FFmpeg that can draw captions and titles, a managed Python 3.12 or 3.11, the speech model for this computer and OpenCV for face framing), connects every AI app it finds, installs the core skills, and runs a first cut on a sample project. Installs show one progress number.
 3. **Dry run.** The last step of setup makes a project named **Setup check** from the bundled sample and runs a real first cut on it. It proves FFmpeg, Python and speech work together, and the project shows up in the Studio and in `vibe_list_projects`. The first cut downloads the speech model once (about 1.6 GB on Apple Silicon, about 0.5 GB elsewhere); setup shows the megabytes as they arrive, and on a slow connection this can take 10 minutes or more. Run the sample again any time with `vibe-edit sample`.
+   To put off the model download, run `vibe-edit setup --skip-sample`. This installs the speech software but skips the test cut. Run `vibe-edit sample` later to download and test the same model with progress before you edit. Otherwise the first real cut needs a connection to fetch it.
 4. **First real job.** Ask your AI to edit one of your recordings.
 
 `vibe-edit setup-prompt` prints these steps as a prompt for any AI that has a terminal.
@@ -33,6 +34,18 @@ vibe-edit install-skills          # core skills into every AI app found here; ad
 vibe-edit sample                  # make the Setup check project and run a real first cut on it
 vibe-edit <command> --help        # the usage and every option of one command (-h works too)
 ```
+
+### Running the installer again
+
+Each revision builds in its own folder under `<install directory>/builds`. A repeat run checks the existing build and reuses it. Updates switch the launcher only after the new command reports the expected version. Earlier builds and projects stay in place.
+
+### Node.js and npm
+
+Install Node.js 22.6 or newer before opening the desktop app or running the installer. The LTS installer includes npm. Reopen the app or terminal after installing.
+
+- Mac: choose the LTS macOS installer (.pkg) at [nodejs.org](https://nodejs.org/en/download). If you use Homebrew, run `brew install node`.
+- Windows: run `winget install --id OpenJS.NodeJS.LTS -e` or choose the [Windows installer (.msi)](https://nodejs.org/en/download).
+- Linux: with nvm, run `nvm install 22`. Otherwise follow the [Linux instructions](https://nodejs.org/en/download) for an LTS version. Some distribution packages are too old.
 
 ### Ready means ready
 
@@ -73,16 +86,22 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 
 | Tool | What it does | Install |
 | --- | --- | --- |
-| `ffmpeg` | Every cut, master, grade and export. | brew `ffmpeg`, winget `Gyan.FFmpeg`, apt `ffmpeg` |
+| `ffmpeg` | Every cut, master, grade and export. | verified download on Mac and Windows x64, apt `ffmpeg` on Linux |
 | `ffprobe` | Durations, frame rates and streams, so cuts land on exact frames. | ships with FFmpeg |
 | `python3` | Runs the engine: cutting, audio, color, inspection and QA. | brew `python@3.12`, winget `Python.Python.3.12`, apt `python3 python3-venv` |
-| `node` | Studio, the CLI, the MCP server and HTML or Three.js renders. | brew `node`, winget `OpenJS.NodeJS.LTS`, apt `nodejs npm` |
+| `node` | Studio, the CLI, the MCP server and HTML or Three.js renders. | [Node.js and npm](#nodejs-and-npm) |
 | `python-env` | A private Python for the engine, so speech and vision packages install without admin rights. | `python3 -m venv` (see below) |
 | `hw-encoders` | Faster H.264 and HEVC encodes. | detected, not installed |
 
 The recommended core set is `ffmpeg`, `node`, `python-env`, the speech model for this computer (`mlx-whisper` on Apple Silicon Macs, `faster-whisper` elsewhere) and `opencv` for face framing. `setup recommended` installs whatever of those is missing; `setup` does that and the rest of the five-minute path.
 
 ### One FFmpeg for everything
+
+Setup keeps a working pair. If you need one, preview it with `vibe-edit setup ffmpeg`. Run `vibe-edit setup ffmpeg --confirm` to install. On Apple Silicon and Intel Macs and Windows x64, setup downloads FFmpeg and FFprobe 9.0.2 to `<app data>/tools`. No Homebrew or administrator access is needed for this step.
+
+These third-party builds use the GNU GPL v3 or later. The Mac builds come from [Martin Riedl](https://ffmpeg.martin-riedl.de/). Windows uses [Gyan Essentials](https://www.gyan.dev/ffmpeg/builds/) with a [GitHub mirror](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2). The preview shows each archive URL, byte count and SHA-256. Setup honors `HTTPS_PROXY`, retries interrupted transfers, verifies the digest before unpacking and checks both programs and all three caption filters before saving the pair.
+
+To use Homebrew (`ffmpeg-full`) or winget instead, run `vibe-edit setup ffmpeg --method package_manager --confirm`. Linux uses the distribution package, for example `sudo apt install ffmpeg` on Debian or Ubuntu.
 
 Whenever setup or the doctor verifies an FFmpeg that can draw captions and titles and none is saved yet, it records that binary and its ffprobe in `<app data>/toolchain.json` (the app data folder is listed under the managed Python environment below). The CLI, Studio, the MCP server and the desktop app read this file when they start, so the doctor, the app and every job use the same FFmpeg even when an app was opened from the Dock with a shorter PATH, or when the launcher puts Node's folder (which may hold a plainer FFmpeg) first on PATH. `VIBE_FFMPEG` and `VIBE_FFPROBE` still win when you set them. To pin a build yourself:
 
@@ -101,7 +120,28 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 | Quick Sync (QSV) | `h264_qsv`, `hevc_qsv`, `av1_qsv` | Intel GPUs (Windows, Linux) |
 | AMF | `h264_amf`, `hevc_amf`, `av1_amf` | AMD GPUs (Windows, Linux) |
 
-"Compiled" means the FFmpeg build includes it; "usable" means the test frame encoded. Exports on macOS use VideoToolbox when it is usable.
+"Compiled" means the FFmpeg build includes it; "usable" means the test frame encoded.
+
+### Which encoder a render uses
+
+On macOS Vibe Edit times a short test before it picks between the hardware encoder (VideoToolbox) and the software encoder (libx264). The faster one depends on the computer and on the picture: on a Mac with many cores the software encoder is often two times faster on a clean 4K recording, and close to level on camera footage with grain. Cuts, plan renders, grades, reframes and clip exports are tested on two seconds of the recording they read, and the answer is kept for that kind of recording for a month in `<library>/cache/encoder-choice.json`. Other renders use the answer from a generated test clip of the same size. Both encoders are set for constant quality, so a file from either one is about the same size and sharpness: clean footage stays small, and heavy grain makes a large file on both. If a hardware encoder refuses a render, the render runs again on the software encoder and that hardware encoder is left out for a day.
+
+On Windows and Linux renders use the software encoder unless you turn hardware on. NVENC, Quick Sync and AMF settings are included but are not covered by this project's automated checks.
+
+| Setting | Effect |
+| --- | --- |
+| `VIBE_ENCODER=auto` | Measure and pick. This is the default. |
+| `VIBE_ENCODER=software` | Always the software encoder and software decode. |
+| `VIBE_ENCODER=hardware` | Always a hardware encoder when one works. The only way to use NVENC, Quick Sync or AMF. |
+| `VIBE_NO_HW=1` | The same as `VIBE_ENCODER=software`. |
+
+To see what your computer would use and the measured speeds, run this from the repo folder:
+
+```bash
+python3 -m engine.encode_choice 3840 2160 /path/to/recording.mp4
+```
+
+The reply names the file the answer was saved in (`cache`). Run from a terminal, that is a `vibe-edit` folder in the temporary folder, not the library, so the app measures again on its first render. Set `VIBE_EDIT_HOME` to your library folder first to save the answer where the app reads it.
 
 ### Speech and audio
 
@@ -261,7 +301,7 @@ Setup and `setup-mcp` install the **core skills**, the six that cover one full e
 | `vibe-edit-feedback` | Turning review notes into edits |
 | `vibe-edit-final-review` | The check before export |
 
-`vibe-edit install-skills` installs the core set into every AI app found here that has a skills folder, plus `~/.agents/skills` when `~/.agents` exists (the shared folder most apps read; it is also the fallback). `vibe-edit install-skills all` installs every bundled skill. `--target <client|agents>` picks one folder and `--dry-run` shows the plan. A skill copy someone edited is moved to `<Vibe Edit home>/backups/skills/<time>/` before it is replaced.
+`vibe-edit install-skills` installs the core set into every AI app found here that has a skills folder, plus `~/.agents/skills` when `~/.agents` exists (the shared folder most apps read; it is also the fallback). `vibe-edit install-skills all` installs every bundled skill. `--target <client|agents>` picks one folder and `--dry-run` shows the plan. An upgrade replaces only a copy it recognises as an earlier release, and first saves that copy in `<Vibe Edit home>/backups/skills/<time>/`. A skill you edited, or a folder with files of your own in it, is kept as it is and listed as kept. To take the new version of a skill you edited, move your copy aside and run the command again.
 
 | Target | Folder |
 | --- | --- |

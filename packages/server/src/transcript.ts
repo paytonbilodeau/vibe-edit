@@ -310,10 +310,29 @@ export function applyTranscriptEdits(input: WordTiming[], edits: TranscriptEdit[
 export function refreshRangeTexts(ranges: CutRange[], words: WordTiming[]): CutRange[] {
   const mid = (w: WordTiming) => (w.start + w.end) / 2;
   const join = (ws: WordTiming[]) => ws.map((w) => w.word).join(" ").trim();
+  const times = words.map(mid);
+  const ordered = times.every((time, i) => !i || time >= times[i - 1]);
+  const lowerBound = (time: number) => {
+    let lo = 0, hi = times.length;
+    while (lo < hi) {
+      const i = (lo + hi) >>> 1;
+      if (times[i] < time) lo = i + 1;
+      else hi = i;
+    }
+    return lo;
+  };
   return ranges.map((r) => {
-    const inside = words.filter((w) => mid(w) >= r.srcStart && mid(w) < r.srcEnd);
-    const before = words.filter((w) => mid(w) < r.srcStart).slice(-6);
-    const after = words.filter((w) => mid(w) >= r.srcEnd).slice(0, 6);
-    return { ...r, beforeText: join(before), text: join(inside), afterText: join(after) };
+    // Overlapping imports can have out-of-order midpoints. Preserve their transcript order.
+    if (!ordered) {
+      const before = words.filter((_, i) => times[i] < r.srcStart).slice(-6);
+      const inside = words.filter((_, i) => times[i] >= r.srcStart && times[i] < r.srcEnd);
+      const after = words.filter((_, i) => times[i] >= r.srcEnd).slice(0, 6);
+      return { ...r, beforeText: join(before), text: join(inside), afterText: join(after) };
+    }
+    const start = lowerBound(r.srcStart), end = lowerBound(r.srcEnd);
+    return {
+      ...r, beforeText: join(words.slice(Math.max(0, start - 6), start)),
+      text: join(words.slice(start, end)), afterText: join(words.slice(end, end + 6)),
+    };
   });
 }

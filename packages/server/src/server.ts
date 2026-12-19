@@ -51,6 +51,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   ctx.port = port;
 
   const wss = new WebSocketServer({ noServer: true });
+  const summaries = new WeakSet<WebSocket>();
   server.on("upgrade", (req, socket, head) => {
     if (new URL(req.url ?? "/", "http://x").pathname !== "/ws") return socket.destroy();
     const origin = req.headers.origin;
@@ -58,14 +59,45 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
       socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return socket.destroy();
     }
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      if (new URL(req.url ?? "/", "http://x").searchParams.get("summary") === "1") summaries.add(ws);
+      wss.emit("connection", ws, req);
+    });
   });
   const broadcast = (msg: unknown) => {
     const data = JSON.stringify(msg);
     for (const client of wss.clients) if ((client as WebSocket).readyState === 1) client.send(data);
   };
-  const onJob = (job: JobStatus) => broadcast({ type: "job:update", job });
-  const onProject = (project: ProjectState) => broadcast({ type: "project:update", project });
+  const pending = new Map<string, NodeJS.Timeout>();
+  const sendJob = (job: JobStatus) => broadcast({ type: "job:update", job: { ...job, logs: job.logs.slice(-6) } });
+  const onJob = (job: JobStatus) => {
+    if (job.status !== "running" || job.stageLabel === "Stopping...") {
+      clearTimeout(pending.get(job.id));
+      pending.delete(job.id);
+      sendJob(job);
+    } else if (!pending.has(job.id)) {
+      pending.set(job.id, setTimeout(() => {
+        pending.delete(job.id);
+        const latest = ctx.jobs.get(job.id);
+        if (latest) sendJob(latest);
+      }, 250));
+    }
+  };
+  const onProject = (project: ProjectState) => {
+    // Older Studios replace their local project wholesale. Only opted-in clients refetch details.
+    const { id, name, updatedAt, activeVersionId } = project;
+    let full, summary;
+    for (const client of wss.clients) {
+      if (client.readyState !== 1) continue;
+      if (summaries.has(client)) {
+        summary ??= JSON.stringify({ type: "project:summary", id, name, updatedAt, activeVersionId, wordCount: project.words.length });
+        client.send(summary);
+      } else {
+        full ??= JSON.stringify({ type: "project:update", project });
+        client.send(full);
+      }
+    }
+  };
   const onDelete = (id: string) => broadcast({ type: "project:delete", id });
   ctx.jobs.on("job", onJob);
   ctx.store.on("project", onProject);
@@ -117,6 +149,7 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
     await stopEngineGroups();
     if (workersFile) listWorkersIn(undefined);
     await stopHooks();
+    for (const timer of pending.values()) clearTimeout(timer);
     ctx.jobs.off("job", onJob);
     ctx.store.off("project", onProject);
     ctx.store.off("delete", onDelete);

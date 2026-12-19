@@ -2,6 +2,70 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.3.0] - 2026-12-19
+
+### Speed
+- **Faster first cuts.** Each computer now times its hardware and software encoders on two seconds of the recording it is about to render and uses the faster one, and chooses hardware or software decoding the same way. The answer is remembered per kind of recording under an exclusive lock so concurrent renders do not skew each other. On a 14-core Apple laptop the first cut of a five-minute 4K recording went from 116 seconds to 67, and the file came out 40% smaller at the same measured quality. `VIBE_ENCODER=auto|software|hardware` overrides the choice; `python3 -m engine.encode_choice <width> <height> <recording>` shows what a render would use. On Windows and Linux hardware encoders (including review copies) are opt-in via `VIBE_ENCODER=hardware`.
+- **A hardware encoder that refuses a job no longer fails the render.** The render runs once more on the software encoder and that hardware encoder is left out for a day. Other failures (including audio stream open errors) are reported as they are with no second run, and when both attempts fail the hardware failure lines are preserved.
+- **Changing the pace does not transcribe again.** The transcript, sound levels and face measurements are saved per recording and reused by recuts, reviews, previews and export checks.
+- **Faster lock, final and export.** Picture and sound are checked in one pass, the grade and the voice master run together, and an unchanged final exports without repeating its checks. On a 60-second 1080p clip, lock plus final plus MP4 export went from 32 seconds to 19, and exporting an unchanged final from 4.9 seconds to 0.1.
+- The picture is copied, not encoded again, when only the sound changed and the frame timing matches. Motion slices that do not depend on each other render two at a time on the software encoder.
+- Master size estimates follow the measured encoder rates.
+
+### Cuts
+- **Keep intentional repetitions and parallel lines.** Parallel clauses and clear pairs stay in the cut instead of being trimmed as mistakes.
+- **Spoken markers hold up better.** Configured markers ("cut cut", "full stop restart") catch common recognizer variants such as plural forms, short connecting words, triple markers and split punctuation while leaving conversational uses of the words alone. A sentence that breaks off before a marker goes with the failed take, and the search back uses pauses and the redo opening so a missing full stop cannot erase an earlier good sentence. Multi-word restart phrases ("let me redo that", "let me start over" and similar) stay active with strict context checks; single-word cues ("cut", "again") and paired "command ... command" instructions are now opt-in.
+- **Cleaner breath and word edges.** Frame snapping keeps removed sound out without clipping the start or end of the adjacent kept word. Quiet inhales next to words trim cleanly at tight pace without leaving a pause behind or cutting soft trailing syllables.
+- **Cleaner missed-speech recovery and noise handling.** Rereads of unexplained sound start after the previous word's measured audio ends, require higher word confidence and filter stock hallucination phrases. Short knocks, clicks, room noise and post-marker reset noises no longer stay as missed-speech warnings; long stretches of digital silence no longer skew room-tone detection; and many unheard-sound warnings fold into one summary note with timestamps.
+- **Reliable transcripts and caches.** Delayed audio tracks and timestamp gaps down to 10 ms stay aligned on the picture clock during analysis, level riding and music ducking. Fallback transcripts are not pinned over the first-choice recognizer, `--fresh-transcript` forces a fresh read, and unused transcript and level cache files prune automatically.
+
+### Finals and checks
+- **Flash checks work on every FFmpeg.** The black and white flash checks read frame data instead of the log, so they flag a one-frame flash on FFmpeg 6 and 7 as well as 8 and 9, and the final check no longer stops on FFmpeg 7.
+- **Loudness lands on target.** The mix is corrected before the MP4 is encoded, and a final that still misses its target by more than 1 LU gets one more sound-only correction.
+- **GIF and animated WebP overlays play.** On FFmpeg before 8, an animated WebP layer is skipped with a clear reason and the fix, instead of hanging the render.
+- Export checks, lock checks and reused final checks compare against the same source, so they agree. Recutting a video with no sound saves the new version.
+- Lossless cut stems are kept while finished work folders are removed. Cancelling a job cleans its temporary files on macOS and Linux; on Windows they are reclaimed at the next start.
+- LUT paths that contain an apostrophe work.
+
+### Tools for your AI
+- **See and hear the edit.** Frames and contact sheets attach as images in AI apps that accept them, and `vibe_hear` returns a short clip of a join or a span. A full-size image over 4 MB attaches as a preview with a note.
+- **Try cuts before saving them.** `vibe_cut_batch` previews up to 100 removals in order and saves the valid ones together. A failed item suggests a cut edge only when it named a place.
+- **One tool for jobs.** `vibe_job` waits for a job, checks it, cancels it or lists jobs. Poll replies carry the start and finish times and the last three log lines.
+- **Transcripts an AI can work from.** `vibe_get_transcript` returns timed phrases with each cut join marked, page by page; the word format carries the page text too. `vibe_map_time` maps a moment between the recording and the current cut.
+- **Repeated phrases.** A word cut says which copy it picked (word numbers and times), and `occurrenceIn: "kept"` counts only the copies still in the cut.
+- **Clearer replies.** Time mapping and listening say when unrendered cuts put them on different clocks. A timeout says whether the call was a job. A render lists the proposed edits it left out. `vibe_delete_project` without `confirm` shows what would be removed.
+- **A smaller default list.** The 24 default tools now take 18.6 KB of listing, down from 30.3 KB, and every input keeps a type so strict AI apps read it correctly. The help for rarely used inputs is one `vibe_list_tools { name }` call away.
+- Changed replies to know about: `vibe_get_project { projectId, jobId }` returns only the job; `vibe_cut_words` refuses a call that mixes a phrase with word numbers; `includeBase64: true` returns an image block.
+
+### Studio
+- **See a cut change at once.** Review plays your pending edits straight from the original recording, so you hear a change before any render. Before and After switch without reloading, and the preview skips removed speech in a background tab too.
+- **Undo and redo that are exact.** Undo, redo and Cmd/Ctrl+Z bring the cut back exactly as it was, for cuts, footage you put back and frame nudges. If the cut changed somewhere else, your click is not applied and the Studio shows the latest cut. An undo that can no longer run says so and points to Reset edits.
+- **Follow the words.** The transcript follows playback inside its panel, and the keyboard moves word by word. Scrubbing lands on the frame you point at, and the waveform zooms for detailed edits and snaps hand edits to video frames.
+- **Honest export numbers.** Export shows a file size only when the MP4 is a copy of the current version and time left only while progress is moving. Finished jobs get a plain notice, such as "Cut render done."
+- Notes on speech you put back wait until you render the change. Every saved version is listed and you keep your place when you switch versions. Failed cancels and waveform loads can be retried. The Studio reloads projects when the connection returns. Screen readers no longer hear the waveform time on every frame.
+
+### Setup
+- **A Mac needs no Homebrew.** Setup downloads FFmpeg and ffprobe 9.0.2 when none is installed and checks each download against a pinned SHA-256 before using it. Windows x64 setup does the same; the Windows installer script still asks for FFmpeg first.
+- `vibe-edit doctor` and setup print one clear next step when something is missing, show what is already installed, and say when the sample cut could not use speech recognition. Running the installer again reuses the existing build.
+- The installer keeps the working launcher when an upgrade fails.
+
+### Skills
+- New recipes for checking sources and for framing screen recordings. Better guidance for B-roll, opening hooks, trimming to length, multicam, captions, audio and colour.
+- Skills say how to review an edit in an AI app that cannot take images or audio.
+- **Your edits to a skill are kept.** An upgrade replaces only a copy it recognises as an earlier release, and saves that copy first. A check now fails the build when a skill names a tool, command or flag that does not exist.
+
+### Reliability
+- A damaged project file is recovered from its previous save. A recording that changed since import is flagged before a cut.
+- Rotated phone video imports the right way up. Accented captions and emoji survive on Windows.
+- The same render cannot be started twice, and different mix previews can run together.
+- The desktop app restarts its local server after a crash and asks before quitting during an edit. **Show in folder** works for exports in the browser and the desktop app.
+
+### Any AI app
+- **No favourite AI.** New projects no longer name one AI app for applying notes. An explicitly named app is used as requested; otherwise the first signed-in app that can run in the background is asked, and the agent list is ordered by name.
+- **`AGENTS.md`.** One guide at the top of the repo tells any AI app how to set Vibe Edit up, how to run an edit and how to change the code.
+- The README no longer links to pages hosted by one AI provider. Vibe Feedback and Vibe Package run from their own repos in any AI app.
+- 122 MCP tools, 34 skills.
+
 ## [3.2.3] - 2026-12-19
 
 ### Edit plan, framing and graphics

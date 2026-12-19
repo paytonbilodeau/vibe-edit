@@ -8,6 +8,7 @@ import {
   MoveUpRight,
   MapPin,
   Download,
+  FolderOpen,
   Copy,
   Check,
   Palette,
@@ -18,13 +19,14 @@ import {
 } from "lucide-react";
 import type {
   FrameMark,
+  JobStatus,
   NormalizedPoint,
   ProjectState,
   VersionRecord,
 } from "@vibe-edit/shared";
 import { api, useStudio } from "./studio";
 import { Player } from "./Player";
-import { Choices, Empty } from "./components";
+import { Choices, Empty, useElapsed } from "./components";
 import { Library } from "./Library";
 import { StyleLab } from "./StyleLab";
 import { Feedback, useNotes, type DraftMarks } from "./Feedback";
@@ -37,6 +39,10 @@ import {
   asksExportSource,
   captionTimingText,
   exportRequest,
+  exportCopiesActive,
+  exportRemaining,
+  trackProgress,
+  type ProgressSample,
   hexGrid,
   qaFix,
   type ExportSource,
@@ -179,6 +185,39 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
+function ExportEstimate({ url, name, job }: { url?: string; name: string; job?: JobStatus }) {
+  const [bytes, setBytes] = useState(0);
+  const [readings, setReadings] = useState<{ job: string; kept: ProgressSample[] }>({ job: "", kept: [] });
+  useElapsed(job); // Redraws every second so a stalled estimate goes away.
+  const kept = job && readings.job === job.id ? readings.kept : [];
+  const eta = job ? exportRemaining(kept, Date.now() / 1000) : "";
+  useEffect(() => {
+    if (!job) return;
+    setReadings((old) => {
+      const kept = trackProgress(old.job === job.id ? old.kept : [], Date.now() / 1000, job.progressPct);
+      return old.job === job.id && kept === old.kept ? old : { job: job.id, kept };
+    });
+  }, [job?.id, job?.progressPct]);
+  useEffect(() => {
+    setBytes(0);
+    if (!url) return;
+    // Read the file's length without downloading the video.
+    const controller = new AbortController();
+    fetch(url, { method: "HEAD", signal: controller.signal })
+      .then(response => {
+        const size = Number(response.headers.get("Content-Length"));
+        if (!controller.signal.aborted && response.ok && size > 0) setBytes(size);
+      })
+      .catch(() => {}); // The size is optional when the file is unavailable.
+    return () => controller.abort();
+  }, [url]);
+  if (!bytes && !eta) return null;
+  return <small className="inset export-estimate">
+    {bytes > 0 && <>Export MP4 copies {name} as it is: {formatBytes(bytes)}</>}
+    {eta && <>{bytes > 0 && " · "}{eta}</>}
+  </small>;
+}
+
 function MotionStage({
   p,
   version,
@@ -200,6 +239,7 @@ function MotionStage({
     [playing, setPlaying] = useState(false),
     [format, setFormat] = useState("premiere_xml"),
     [exportsList, setExportsList] = useState<ExportItem[]>([]),
+    [canReveal, setCanReveal] = useState(true),
     [copiedPath, setCopiedPath] = useState(""),
     [scopeData, setScopeData] = useState<{
       timeSec: number;
@@ -584,6 +624,11 @@ function MotionStage({
             {chosen.action}
           </button>
         </div>
+        <ExportEstimate
+          url={exportCopiesActive(p, version) ? version.videoUrl : undefined}
+          name={version.id}
+          job={job?.kind === "export_nle" && job.status === "running" ? job : undefined}
+        />
         {askSource && (
           <div className="inset export-source" role="group" aria-labelledby="export-source-title">
             <p id="export-source-title">
@@ -649,10 +694,23 @@ function MotionStage({
               <div className="export-row" key={item.name}>
                 <div className="export-meta">
                   <small className="tag">{item.format.toUpperCase()}</small>
-                  <code>{item.name}</code>
+                  <code title={item.name}>{item.name}</code>
                   <small>{formatBytes(item.sizeBytes)}</small>
                 </div>
                 <div className="export-actions">
+                  {canReveal && (
+                    <button type="button" onClick={async () => {
+                      try {
+                        // The local server opens the file manager, so this works in a browser and in the desktop app.
+                        await api(endpoint("exports/reveal"), "POST", { name: item.name });
+                      } catch {
+                        setCanReveal(false);
+                        setError("Couldn’t open the export folder. Choose Copy path to find the file.");
+                      }
+                    }}>
+                      <FolderOpen size={12} /> Show in folder
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={async () => {

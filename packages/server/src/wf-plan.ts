@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -13,7 +14,7 @@ import { safeJoinReal } from "./media.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
 import { withLock, writeNew } from "./setup-files.js";
 import { assertEditCurrent, lockedMaster, nextStep, sha256File, type StoredVersion } from "./store.js";
-import { EXPORT_HOOKS, checkFinal, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, withPlanProblems, workDir, type Ctx } from "./workflows.js";
+import { EXPORT_HOOKS, checkFinal, rememberFinalQA, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, withPlanProblems, workDir, type Ctx } from "./workflows.js";
 
 export const MAIN_MIX_ID = "main";
 const HISTORY_FILE = "plan-history.json";
@@ -99,13 +100,13 @@ function ensureMixes(p: ProjectState): Mix[] {
 export function findMix(mixes: Mix[], mixId?: string): Mix {
   const id = mixId || MAIN_MIX_ID;
   const mix = mixes.find((m) => m.id === id);
-  if (!mix) throw new Error(`mix ${id} not found`);
+  if (!mix) throw new NotFoundError(`mix ${id} not found`);
   return mix;
 }
 
 export function findEdit(mix: Mix, editId: string): PlanEdit {
   const edit = mix.plan.edits.find((e) => e.id === editId);
-  if (!edit) throw new Error(`edit ${editId} not found in mix ${mix.id}`);
+  if (!edit) throw new NotFoundError(`edit ${editId} not found in mix ${mix.id}`);
   return edit;
 }
 
@@ -164,7 +165,7 @@ export function updateMix(p: ProjectState, mix: Mix, body: MixUpdate): void {
 export function deleteMix(mixes: Mix[], mixId: string): Mix {
   if (mixId === MAIN_MIX_ID) throw new Error("The main mix cannot be deleted.");
   const i = mixes.findIndex((m) => m.id === mixId);
-  if (i < 0) throw new Error(`mix ${mixId} not found`);
+  if (i < 0) throw new NotFoundError(`mix ${mixId} not found`);
   return mixes.splice(i, 1)[0];
 }
 
@@ -228,7 +229,7 @@ function link(edits: PlanEdit[], a: PlanEdit, ids: string[]): void {
   for (const other of ids) {
     if (other === a.id) continue;
     const b = edits.find((e) => e.id === other);
-    if (!b) throw new Error(`linked edit ${other} not found`);
+    if (!b) throw new NotFoundError(`linked edit ${other} not found`);
     a.linkedTo = [...new Set([...(a.linkedTo ?? []), other])];
     b.linkedTo = [...new Set([...(b.linkedTo ?? []), a.id])];
   }
@@ -351,7 +352,7 @@ export function patchEdit(p: ProjectState, mix: Mix, editId: string, patch: Edit
 /** Edits reviewed together: the given ids plus everything linked to them, transitively. */
 export function linkedClosure(edits: PlanEdit[], ids: string[]): Set<string> {
   const known = new Set(edits.map((e) => e.id));
-  for (const id of ids) if (!known.has(id)) throw new Error(`edit ${id} not found`);
+  for (const id of ids) if (!known.has(id)) throw new NotFoundError(`edit ${id} not found`);
   const out = new Set<string>();
   const queue = [...ids];
   while (queue.length) {
@@ -828,7 +829,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   const { value: marker, leftover } = await withLock(path.join(root, ".prune.lock"),
     { busy: "The render cache is busy. Try again in a moment." }, async () => {
       const cache = await renderCache(root, mediaKey.slice(0, 16));
-      args.push("--cache", cache);
+      args.push("--cache", cache, "--analysis-cache", path.join(root, "analysis"));
       const file = path.join(cache, `in-use-${randomUUID()}`);
       await writeNew(file, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
       return file;
@@ -843,8 +844,12 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   }
   signal.throwIfAborted();
   let qa: QAReport | undefined;
+  let rememberQA: ((sha256: string) => void) | undefined;
   if (final) {
-    qa = await checkFinal(ctx, p, out, job, doc.source, layout);
+    const layoutHash = await sha256File(layout);
+    const measured = await checkFinal(ctx, p, out, job, doc.source, layout);
+    rememberQA = sha256 => rememberFinalQA(ctx, p, sha256, layoutHash, measured, out, doc.source);
+    qa = measured;
     for (const skip of res.skipped) {
       if (required.some((edit) => edit.id === skip.id)) problems.push(`Skipped ${skip.kind} ${skip.id}: ${skip.reason}`);
     }
@@ -870,7 +875,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
     }
     signal.throwIfAborted();
   }
-  return { res, qa, media, problems, revision, assertCurrent, checkInputs };
+  return { res, qa, media, problems, revision, assertCurrent, checkInputs, rememberQA };
 }
 
 export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
@@ -890,7 +895,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
   const layout = layoutPathFor(out);
   let exportFile: string | undefined;
   try {
-    const { res, qa, media, problems, revision, assertCurrent, checkInputs } = await composePlan(ctx, p, mix, job, opts, work, out, wav);
+    const { res, qa, media, problems, revision, assertCurrent, checkInputs, rememberQA } = await composePlan(ctx, p, mix, job, opts, work, out, wav);
     let filePath = out;
     let url = renderUrl(ctx, id, out);
     let versionId: string | undefined;
@@ -923,6 +928,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
         editsAt: editStarts(res), ...(qa ? { qa, nextStep: nextStep(qa) } : {}),
         ...(res.captionTiming ? { captionTiming: res.captionTiming } : {}),
       };
+      if (m.lastRender.sha256) rememberQA?.(m.lastRender.sha256);
       recordRenderIssues(m, res);
     };
     if (saveVersion) {
@@ -945,7 +951,10 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
       const old = renderFileFromUrl(ctx, id, previous.url);
       if (old) await fs.rm(old, { force: true }).catch(() => undefined);
     }
+    const omittedProposed = opts.includeProposed ? 0 : mix.plan.edits.filter(e => e.status === "proposed").length;
     const result = {
+      omittedProposed,
+      ...(omittedProposed ? { proposalNotice: `${omittedProposed} proposed ${omittedProposed === 1 ? "edit was" : "edits were"} not rendered. Keep the edits or pass includeProposed.` } : {}),
       mixId: mix.id, mode: opts.mode, media, url, path: filePath, versionId: versionId ?? null,
       wavPath: wav, wavUrl: wav ? renderUrl(ctx, id, wav) : null,
       width: res.width, height: res.height, fps: res.fps, frames: res.frames, durationSec: res.videoDurationSec,
@@ -996,7 +1005,8 @@ export async function previewEdit(
     const res = await runEngine<{ afterRange: [number, number]; beforeRange: [number, number]; skipped: ComposeResult["skipped"] }>(
       ctx.paths, "compose",
       ["preview-edit", await writeDoc(work, doc), "--edit", editId, "--before", before, "--after", after,
-        "--pad", String(opts.padSec), "--preview", String(opts.previewHeight), "--cache", path.join(rendersDir(ctx, id), "cache")],
+        "--pad", String(opts.padSec), "--preview", String(opts.previewHeight), "--cache", path.join(rendersDir(ctx, id), "cache"),
+        "--analysis-cache", path.join(rendersDir(ctx, id), "cache", "analysis")],
       engineLogger(job, 0, 95), {}, job.signal,
     );
     job.signal.throwIfAborted();

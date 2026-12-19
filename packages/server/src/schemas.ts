@@ -56,7 +56,7 @@ export const projectConfigPatch = requestObject({
   joinFadeMs: z.number().min(1).max(25),
   useAuphonicIfConfigured: z.boolean(),
   preferredEngine: renderEngine,
-  preferredAgent: agentRuntimeId,
+  preferredAgent: z.union([agentRuntimeId, z.literal("auto")]),
   activeStyleId: z.string(),
   spokenMarkers: z.array(z.string()),
 }).partial();
@@ -179,6 +179,8 @@ export const cutWords = requestObject({
   phrase: z.string().min(1).max(400).optional(),
   occurrence: z.number().int().min(1).optional(),
   nearSec: z.number().min(0).optional(),
+  /** Which copies of the phrase count: all in the recording (default) or only those still in the cut. */
+  occurrenceIn: z.enum(["recording", "kept"]).optional(),
   startWord: z.number().int().min(0).optional(),
   endWord: z.number().int().min(0).optional(),
   keep: z.boolean().optional(),

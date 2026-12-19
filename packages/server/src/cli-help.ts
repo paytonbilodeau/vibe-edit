@@ -5,7 +5,7 @@ import { commandFlags } from "./cli-flags.js";
 export const BUILTIN_USAGE = `
 Usage
   vibe-edit [serve] [--port 4173] [--host 127.0.0.1] [--no-open]   start Studio and open the browser
-  vibe-edit mcp                                                      MCP server on stdio (for Claude, Codex, Antigravity, Cursor, Grok...)
+  vibe-edit mcp                                                      MCP server on stdio (for any AI app that speaks MCP)
   vibe-edit export <projectId> [--preset review|phone] [--source active|plan]
                                                                      save MP4, mono review copy or phone copy under 30 MB
   vibe-edit tools [--json]                                           list every MCP tool callable via CLI

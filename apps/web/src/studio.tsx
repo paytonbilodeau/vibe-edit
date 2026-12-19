@@ -2,15 +2,26 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { timingKeys, type CaptionTiming } from "./finish";
-import { activeJobs, indexJob } from "./jobIndex";
+import { jobNotice } from "./friendly";
+import { activeJobs, indexJob, requestStop } from "./jobIndex";
+import { mergeFresh, mergeProject } from "./projects";
 
 export type Tab = ProjectState["currentTab"];
+/** A refused request: the service's own message and the HTTP status it answered with. */
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 export async function api<T>(
   path: string,
   method = "GET",
@@ -24,10 +35,11 @@ export async function api<T>(
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data)
-    throw new Error(
+    throw new ApiError(
       typeof data?.error === "string"
         ? data.error
         : "Local service returned " + response.status + " for " + path,
+      response.status,
     );
   return data;
 }
@@ -93,12 +105,28 @@ function useStudioState() {
   const currentId = useRef(id);
   currentId.current = id;
   const project = projects.find((p) => p.id === id);
+  /** Projects in the middle of a several-request edit, with the newest update that arrived meanwhile. */
+  const held = useRef(new Map<string, ProjectState | null>());
   function merge(p: ProjectState) {
-    setProjects((old) => {
-      const prev = old.find((x) => x.id === p.id);
-      if (prev && prev.updatedAt > p.updatedAt) return old;
-      return [p, ...old.filter((x) => x.id !== p.id)];
-    });
+    if (held.current.has(p.id)) {
+      const waiting = held.current.get(p.id);
+      if (!waiting || waiting.updatedAt <= p.updatedAt) held.current.set(p.id, p);
+      return;
+    }
+    setProjects((old) => mergeProject(old, p));
+  }
+  /**
+   * Keep the screen on its current copy of a project while one action sends several requests, so
+   * the steps in between never show. Call the returned function when the action ends.
+   */
+  function hold(projectId: string) {
+    if (held.current.has(projectId)) return () => undefined;
+    held.current.set(projectId, null);
+    return () => {
+      const waiting = held.current.get(projectId);
+      if (!held.current.delete(projectId)) return;
+      if (waiting) merge(waiting);
+    };
   }
   function drop(projectId: string) {
     setProjects((old) => old.filter((x) => x.id !== projectId));
@@ -164,6 +192,7 @@ function useStudioState() {
         .catch(() => undefined);
     }
     let socket: WebSocket, retry: ReturnType<typeof setTimeout>;
+    let reconnect = false;
     function connect() {
       socket = new WebSocket(
         (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -178,6 +207,17 @@ function useStudioState() {
             if (active) for (const j of list) track(j);
           })
           .catch(() => undefined);
+        // Edits made while the socket was away were never announced here. Load them too.
+        if (reconnect)
+          api<{ projects: ProjectState[] }>("projects")
+            .then(({ projects: list }) => {
+              if (!active) return;
+              const waiting = list.filter((p) => held.current.has(p.id));
+              for (const p of waiting) merge(p);
+              setProjects((old) => mergeFresh(old, list.filter((p) => !waiting.includes(p))));
+            })
+            .catch(() => undefined);
+        reconnect = true;
       };
       socket.onmessage = (e) => {
         try {
@@ -229,10 +269,26 @@ function useStudioState() {
     };
   }, [activeIds]);
   // Act once when a job ends: refresh its project, show its error, open the next step.
+  const jobTabs = useRef(new Map<string, Tab>());
+  const [notice, setNotice] = useState<{ projectId: string; text: string }>();
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(undefined), 7000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const settled = useRef(new Set<string>());
   useEffect(() => {
     for (const j of Object.values(jobs)) {
-      if (jobActive(j) || settled.current.has(j.id)) continue;
+      if (jobActive(j)) {
+        if (!jobTabs.current.has(j.id)) jobTabs.current.set(j.id, tab);
+        continue;
+      }
+      if (settled.current.has(j.id)) continue;
+      const origin = jobTabs.current.get(j.id);
+      jobTabs.current.delete(j.id);
+      if (origin && origin !== tab && j.projectId === id && ["succeeded", "failed"].includes(j.status)) {
+        setNotice({ projectId: id, text: jobNotice(j.kind, j.status) });
+      }
       settled.current.add(j.id);
       remember(jobKey(j), null);
       if (j.status === "failed" && (jobKey(j) === currentId.current || jobKey(j) === SETUP_JOB))
@@ -259,12 +315,12 @@ function useStudioState() {
           .then(({ project: p }) => {
             merge(p);
             if (currentId.current === p.id && ["first_cut", "master_audio_color"].includes(j.kind))
-              setTab(j.kind === "first_cut" ? "review" : "motion");
+              setTab(current => current === origin ? (j.kind === "first_cut" ? "review" : "motion") : current);
           })
           .catch(() => undefined);
       }
     }
-  }, [jobs]);
+  }, [jobs, tab, id]);
   const endpoint = (suffix: string) =>
     "projects/" + encodeURIComponent(id) + "/" + suffix;
   async function patch(suffix: string, body: unknown) {
@@ -286,11 +342,9 @@ function useStudioState() {
   /** Ask the service to stop a job. The bar says "Stopping" until the service reports it stopped. */
   async function cancelJob(target: JobStatus | undefined = job) {
     if (!target?.id) return;
-    setStopping((s) => ({ ...s, [target.id]: true }));
-    const { job: j } = await api<{ job: JobStatus }>(
-      "jobs/" + encodeURIComponent(target.id) + "/cancel",
-      "POST",
-      {},
+    const { job: j } = await requestStop(
+      () => api<{ job: JobStatus }>("jobs/" + encodeURIComponent(target.id) + "/cancel", "POST", {}),
+      value => setStopping(s => ({ ...s, [target.id]: value })),
     );
     track(j);
   }
@@ -303,7 +357,7 @@ function useStudioState() {
     for (const k of timingKeys(key)) if (forProject[k]) return forProject[k];
     return undefined;
   };
-  return {
+  return useMemo(() => ({
     projects,
     project,
     id,
@@ -311,6 +365,7 @@ function useStudioState() {
     setTab,
     select,
     merge,
+    hold,
     drop,
     run,
     patch,
@@ -324,12 +379,13 @@ function useStudioState() {
     job,
     setupJob,
     jobs,
+    notice: notice?.projectId === id ? notice.text : undefined,
     running: activeJobs(jobsById),
     stopping,
     captionTiming,
     previewingId,
     setPreviewingId,
-  };
+  }), [projects, id, tab, busy, setupBusy, error, jobs, jobsById, stopping, timings, previewingId, notice]);
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState> | null>(
   null,

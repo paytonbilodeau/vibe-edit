@@ -36,7 +36,7 @@ test("the transcript read keeps a word whose midpoint a trim removed when 80 ms 
       { id: "b", srcStart: 1, srcEnd: 3, duration: 2, kept: true, recStart: 0 },
     ];
   });
-  const { words } = await read.handler(api, { projectId }) as { words: { word: string; sourceIndex: number; start: number }[] };
+  const { words } = await read.handler(api, { format: "words", projectId }) as { words: { word: string; sourceIndex: number; start: number }[] };
   assert.deepEqual(words.map(w => w.word), ["hello", "world"]);
   assert.equal(words[0].sourceIndex, 1);
   assert.equal(words[0].start, 0);

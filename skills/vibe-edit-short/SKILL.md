@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-short
-description: Make a vertical 9:16 short in Vibe Edit that stands on its own. One question answered fully, a hook on the first frame, tight on-camera cuts with no breaths, the voice locked and mastered first, then one-line captions over the whole short, punch-ins that hold, a hook card, simple beat graphics and a licensed music bed on a 9:16 mix, with loudness and QA checked on the final file.
+description: Turn one idea into a standalone vertical short with a hook, captions and a finished mix.
 ---
 
 # Vibe Edit: Make a Short (9:16)
@@ -26,10 +26,10 @@ Use `vibe_call` with `vibe_detect_faces { projectId, atSec }` on a frame where t
 ### 1. Cut tight
 
 1. Start with `vibe_run_first_cut { projectId, cutLevel: "tight" }`. Check pauses of 0.15 s or more and breaths between phrases. Keep whole words even when a join needs more air.
-2. Find the moment: `vibe_get_transcript { projectId, scope: "all" }`. To pull a cold-open line from later in the video, `vibe_call` with `vibe_find_hooks { projectId }`.
-3. Keep only the short: `vibe_cut_span { projectId, srcStart, srcEnd, kept: false, snap: "words" }` for everything outside it, and `vibe_cut_words { projectId, phrase }` for lines inside it that do not move the answer.
+2. Find the moment: `vibe_get_transcript { projectId, scope: "all" }`, passing each `nextOffset` as `offset` until it is null. To pull a cold-open line from later in the video, `vibe_call` with `vibe_find_hooks { projectId }`.
+3. Preview the outer trims and any internal cuts together with `vibe_cut_batch { projectId, cuts, dryRun: true }`. Give source spans with `snap: "words"` or exact phrases. Check each join and save the verified cuts with `dryRun: false`.
 4. **Trim the body, keep the close.** Make the part before the call to action get to the point faster; do not shorten the call to action itself. For a target length, `vibe_call` with `vibe_fit_length { projectId, targetSec, keepLast, apply: false }` previews whole sentences to drop. It keeps every step of a closing call to action; when the close is longer than that, raise `keepLast` to cover it. Read each proposed drop before you apply it. A take proposal that would remove part of the close is usually wrong: keep the close and close the proposal with `vibe_call` and `vibe_reject_take { projectId, groupId }`.
-5. Run `vibe_review_cut { projectId }`. If there is no quiet frame, try keeping or dropping the next whole word. Listen across the join. Dismiss only a join that sounds clean: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, using the item's `atSec` and a reason that describes what you heard. Check again for open `fix` items. Keep the speaker's clean asides and flag doubtful ones. Render the changes with `vibe_apply_cut_feedback { projectId }`.
+5. Run `vibe_review_cut { projectId }`. Adjust edges that clip speech and keep deliberate repeats. Render pending changes with `vibe_apply_cut_feedback`, then wait with `vibe_job { action: "wait", jobId }`. Check disputed joins in cut seconds with `vibe_hear { projectId, atSec, includeAudio: true }` if audio is supported. Otherwise report `vibe_audit_joins` levels and ask the creator to check those times on the dialogue review MP4. Only use `vibe_dismiss_review_item` after confirming the actual sound.
 6. For a phone review of the Short, make the vertical copy in step 4 after rendering the mix.
 
 ### 2. Lock the voice
@@ -66,4 +66,4 @@ Use `vibe_call` with `vibe_detect_faces { projectId, atSec }` on a frame where t
 
 Run `vibe-edit-final-review` on the final 9:16 file. Check breaths, hook, captions and safe zones closely.
 
-Export the Short with `vibe_export_deliverable { projectId, format: "mp4", mixId }` using the same vertical mix ID. Keep `mixId` for `preset: "review"` or `preset: "phone"`. Omitting it can export the wide master. Check the returned file is vertical and plays with sound.
+Export the Short with `vibe_export_deliverable { projectId, format: "mp4", mixId }` using the same vertical mix ID. Keep `mixId` for `preset: "review"` or `preset: "phone"`. Omitting it can export the wide master. Confirm the vertical shape in the render details and check the audio metrics with `vibe-edit qa <file>`. Ask the creator to check motion and sound on the vertical review copy.

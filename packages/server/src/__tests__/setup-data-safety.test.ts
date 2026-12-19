@@ -11,6 +11,7 @@ import { resolvePaths, type Paths } from "../paths.js";
 import { connectClient, connectClients, repairClients } from "../setup-clients.js";
 import { parseToml } from "../setup-toml.js";
 import { installSkillSet, sameTree } from "../skills-install.js";
+import { prepareSkillUpgrade } from "./skill-upgrade-fixture.js";
 import * as SW from "../wf-setup.js";
 
 /**
@@ -99,13 +100,11 @@ function pythonAccepts(text: string): boolean {
 }
 
 describe("overlapping skill upgrades", () => {
-  test("two upgrades of one edited skill at the same moment keep the edits in a backup that exists", async () => {
+  test("two simultaneous upgrades keep a verified backup of the previous edition", async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".claude", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const mine = path.join(dir, "vibe-edit-captions", "SKILL.md");
-    writeFileSync(mine, "my notes");
-    // Both upgrades get the same backup time and pause right before saving the edited copy.
+    await prepareSkillUpgrade(p, dir, "vibe-edit-captions", "my notes");
+    // Both upgrades get the same backup time and pause right before saving the previous edition.
     await patched({
       cp: (async (src: unknown, dest: unknown, opts?: unknown) => {
         if (String(src) === path.join(dir, "vibe-edit-captions")) await sleep(150);
@@ -116,7 +115,7 @@ describe("overlapping skill upgrades", () => {
       for (const r of runs) assert.equal(r.status, "fulfilled", r.status === "rejected" ? String(r.reason) : "");
       const results = runs.map((r) => (r as PromiseFulfilledResult<Awaited<ReturnType<typeof installSkillSet>>>).value);
       const backups = results.flatMap((r) => r.backups);
-      assert.ok(backups.length >= 1, "the edited copy was backed up");
+      assert.ok(backups.length >= 1, "the old copy was backed up");
       for (const b of backups) {
         assert.ok(existsSync(path.join(b, "SKILL.md")), `${b} exists`);
         assert.equal(readFileSync(path.join(b, "SKILL.md"), "utf8"), "my notes");
@@ -130,9 +129,7 @@ describe("overlapping skill upgrades", () => {
   test("an upgrade waits while another live process holds that skill's lock", { skip: !posix && "POSIX processes" }, async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".agents", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const mine = path.join(dir, "vibe-edit", "SKILL.md");
-    writeFileSync(mine, "edited");
+    const mine = await prepareSkillUpgrade(p, dir, "vibe-edit", "edited");
     const other = liveProcess();
     const lock = write(path.join(dir, ".vibe-edit.vibe-edit-lock"), JSON.stringify({ pid: other.pid, token: "other", host: os.hostname() }));
     try {
@@ -151,9 +148,7 @@ describe("overlapping skill upgrades", () => {
   test("the old copy is deleted only after a backup matches the files that were replaced", async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".cursor", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const skill = path.join(dir, "vibe-edit-feedback");
-    writeFileSync(path.join(skill, "SKILL.md"), "first edit");
+    const skill = path.dirname(await prepareSkillUpgrade(p, dir, "vibe-edit-feedback", "first edit"));
     // The user saves again after the backup was made, right before the old copy is moved aside.
     await patched({
       rename: (async (a: unknown, b: unknown) => {
@@ -162,7 +157,9 @@ describe("overlapping skill upgrades", () => {
       }) as unknown,
     }, async () => {
       const res = await installSkillSet(p, dir, { set: "core" });
-      assert.deepEqual(res.updated, ["vibe-edit-feedback"]);
+      assert.deepEqual(res.updated, []);
+      assert.deepEqual(res.kept, ["vibe-edit-feedback"]);
+      assert.equal(readFileSync(path.join(skill, "SKILL.md"), "utf8"), "late edit");
       assert.equal(readFileSync(path.join(res.backups[0], "SKILL.md"), "utf8"), "late edit", "the backup holds the copy that was replaced");
       assert.match(res.warnings?.join(" ") ?? "", /changed while it was being saved/);
     });
