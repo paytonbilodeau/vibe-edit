@@ -673,7 +673,10 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
         known = json.loads(store.read_text()) if store.is_file() else {}
     except (OSError, ValueError):
         known = {}
-    if key not in known:
+    cached = known.get(key, "missing")
+    # Older caches stored only the anchor. Look again so the crop can keep the face box.
+    stale = isinstance(cached, list) and len(cached) == 2
+    if cached == "missing" or stale:
         try:
             det = inspect_media.detect_faces(ctx.media, max(0.0, at))
         except EngineError as exc:
@@ -685,17 +688,94 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
             seen["failed"] += 1
             seen["error"] = seen["error"] or det.get("detectorError") or det.get("detectorProblem")
             return None
-        known[key] = [det["recommendedAnchor"]["x"], det["recommendedAnchor"]["eyeLineY"]] \
-            if det.get("facesDetected") else None
+        known[key] = _stored_face(det)
         try:
             store.write_text(json.dumps(known))
         except OSError:
             pass
     value = known.get(key)
-    if not value:
+    anchor = _cached_anchor(value)
+    if anchor is None:
         return None
     seen["found"] += 1
-    return float(value[0]), float(value[1])
+    return anchor
+
+
+def _stored_face(det: dict[str, Any]) -> dict[str, Any] | None:
+    """Cache the anchor, and the primary face box when the detector returned one."""
+    if not det.get("facesDetected"):
+        return None
+    anchor = det["recommendedAnchor"]
+    stored: dict[str, Any] = {"x": float(anchor["x"]), "eye": float(anchor["eyeLineY"]), "box": None}
+    faces = det.get("faces") or []
+    primary = faces[0] if faces and isinstance(faces[0], dict) else None
+    if primary and all(k in primary for k in ("x", "y", "w", "h")):
+        stored["box"] = [float(primary[k]) for k in ("x", "y", "w", "h")]
+    return stored
+
+
+def _cached_anchor(value: Any) -> tuple[float, float] | None:
+    if isinstance(value, dict) and "x" in value and "eye" in value:
+        return float(value["x"]), float(value["eye"])
+    if isinstance(value, list) and len(value) >= 2:
+        return float(value[0]), float(value[1])
+    return None
+
+
+def _face_box(ctx: Ctx, at: float) -> tuple[float, float, float, float] | None:
+    """Normalized face box at media time ``at``, or None when only an anchor is known."""
+    tag = inspect_media.face_detector_tag()
+    if tag is None:
+        return None
+    key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
+    store = ctx.cache / "faces.json"
+    try:
+        known = json.loads(store.read_text()) if store.is_file() else {}
+    except (OSError, ValueError):
+        return None
+    value = known.get(key)
+    box = value.get("box") if isinstance(value, dict) else (value[2:6] if isinstance(value, list) and len(value) >= 6 else None)
+    if not isinstance(box, list) or len(box) < 4:
+        return None
+    return float(box[0]), float(box[1]), float(box[2]), float(box[3])
+
+
+def crop_origin_for_face(face_cx: float, face_eye: float, box: tuple[float, float, float, float] | None,
+                         scaled_w: float, scaled_h: float, out_w: float, out_h: float
+                         ) -> tuple[float, float, bool]:
+    """Crop origin in scaled pixels. ``clipped`` is True when the face box cannot fit in the window."""
+    span_x, span_y = max(0.0, scaled_w - out_w), max(0.0, scaled_h - out_h)
+    x = min(max(face_cx * scaled_w - out_w / 2.0, 0.0), span_x)
+    y = min(max(face_eye * scaled_h - EYE_LINE * out_h, 0.0), span_y)
+    if not box:
+        return x, y, False
+    bx, by, bw, bh = box
+    left, right = bx * scaled_w, (bx + bw) * scaled_w
+    top, bottom = by * scaled_h, (by + bh) * scaled_h
+    clipped = (right - left) > out_w + 0.5 or (bottom - top) > out_h + 0.5
+    if not clipped:
+        if left < x:
+            x = left
+        if right > x + out_w:
+            x = right - out_w
+        if top < y:
+            y = top
+        if bottom > y + out_h:
+            y = bottom - out_h
+        x = min(max(x, 0.0), span_x)
+        y = min(max(y, 0.0), span_y)
+        clipped = left < x - 0.5 or right > x + out_w + 0.5 or top < y - 0.5 or bottom > y + out_h + 0.5
+    return x, y, clipped
+
+
+def face_clip_note(times: list[float]) -> str | None:
+    """A render note when a sampled face is larger than the crop window."""
+    if not times:
+        return None
+    shown = ", ".join(f"{t:.3f}s" for t in times[:6])
+    extra = f" and {len(times) - 6} more" if len(times) > 6 else ""
+    return (f"The face at {shown}{extra} is larger than the crop, so part of it is cut. "
+            'Use reframe "fit" on this mix to keep the whole picture.')
 
 
 def face_problem_note(ctx: Any) -> str | None:
@@ -775,8 +855,12 @@ def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | N
                 local = dur * (i + 0.5) / count
                 found = _faces(ctx, p.media0 + local)
                 if found:
-                    x = min(max(found[0] * cw - ctx.width / 2.0, 0.0), float(span_x))
-                    y = min(max(found[1] * ch - EYE_LINE * ctx.height, 0.0), float(span_y))
+                    x, y, clipped = crop_origin_for_face(
+                        found[0], found[1], _face_box(ctx, p.media0 + local),
+                        float(cw), float(ch), float(ctx.width), float(ctx.height))
+                    if clipped:
+                        clips = ctx.__dict__.setdefault("_face_clips", [])
+                        clips.append(round(p.media0 + local, 3))
                     targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
                                     tl.sec(p.out0) if hard and i == 0 else None))
     if not targets:
@@ -2390,6 +2474,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
     face_note = face_problem_note(ctx)
     if face_note and all(n.get("note") != face_note for n in plan.notes):
         plan.notes.append({"id": None, "note": face_note})
+    clip_note = face_clip_note(list(dict.fromkeys(ctx.__dict__.get("_face_clips") or [])))
+    if clip_note and all(n.get("note") != clip_note for n in plan.notes):
+        plan.notes.append({"id": None, "note": clip_note})
     return {
         "outputPath": str(out), "wavPath": str(wav) if wav else None,
         "width": W, "height": H, "fps": round(fps, 6), "fpsRational": rate,

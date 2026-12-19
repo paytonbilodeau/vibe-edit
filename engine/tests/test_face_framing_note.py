@@ -77,7 +77,8 @@ class DetectorProblemIsReported(unittest.TestCase):
 class FaceCacheFollowsTheDetector(unittest.TestCase):
     """Stored face answers are reused only from the same working detector, and a failed look is never stored."""
 
-    FACE = {"method": "opencv_haar", "facesDetected": 1, "recommendedAnchor": {"x": 0.6, "eyeLineY": 0.3}}
+    FACE = {"method": "opencv_haar", "facesDetected": 1, "recommendedAnchor": {"x": 0.6, "eyeLineY": 0.3},
+            "faces": [{"x": 0.5, "y": 0.16, "w": 0.2, "h": 0.28, "centerX": 0.6, "eyeLineY": 0.3}]}
     NONE = {"method": "opencv_haar", "facesDetected": 0, "recommendedAnchor": {"x": 0.5, "eyeLineY": 0.32}}
     FAILED = {"method": "fallback", "facesDetected": 0, "recommendedAnchor": {"x": 0.5, "eyeLineY": 0.32},
               "detectorProblem": "Face detection failed on this frame (RuntimeError: detector stopped)",
@@ -123,6 +124,7 @@ class FaceCacheFollowsTheDetector(unittest.TestCase):
         (self.ctx.cache / "faces.json").write_text(json.dumps({old: None}))
         with self.faces(self.FACE):
             self.assertEqual(compose._faces(self.ctx, 1.0), (0.6, 0.3))
+            self.assertEqual(compose._face_box(self.ctx, 1.0), (0.5, 0.16, 0.2, 0.28))
 
     def test_a_new_detector_looks_again(self):
         with self.faces(self.NONE, self.FACE) as det:
