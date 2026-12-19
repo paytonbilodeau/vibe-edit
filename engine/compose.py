@@ -48,7 +48,7 @@ from typing import Any
 from engine import captions, color_grade, common, inspect_media, motion_render
 from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter_message, filters, log,
                            measure_loudness, missing_filter, probe, progress, require_filter, video_encoder_args)
-from engine.cut_engine import drop_subframe_keeps
+from engine.cut_engine import _ffmpeg_major, drop_subframe_keeps
 
 SR = 48000
 KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "music", "sfx", "move",
@@ -1945,12 +1945,12 @@ def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, w
         return _render(plan, out, wav, range_sec, quiet, layout_out, target_lufs)
 
 
-def _measure_mix(g: Graph, label: str, script: Path) -> tuple[float, float]:
+def _measure_mix(g: Graph, label: str, script: Path, graph_flag: str) -> tuple[float, float]:
     """Run just the sound branches. No video stream is mapped or decoded."""
     meter = f"[{label}]loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json[meter]"
     script.write_text(";\n".join([*g.audio, meter]))
     args = [arg for inp in g.inputs for arg in inp]
-    proc = ffmpeg([*args, "-/filter_complex", str(script), "-map", "[meter]", "-f", "null", "-"])
+    proc = ffmpeg([*args, graph_flag, str(script), "-map", "[meter]", "-f", "null", "-"])
     match = re.search(r'\{[^{}]*"input_i"[^{}]*\}', proc.stderr or "")
     if not match:
         raise EngineError("Could not measure the audio mix. Check the audio tracks and try again.")
@@ -2478,9 +2478,10 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         total_frames = r1 - r0
     copy_picture = target_lufs is not None and not rf and _copy_picture(plan)
     g.add(f"[{v}]format=yuv420p[vout]")
+    graph_flag = "-/filter_complex" if _ffmpeg_major() >= 7 else "-filter_complex_script"
     gain, passes = 0.0, 0
     if target_lufs is not None:
-        before, peak = _measure_mix(g, a, ctx.tmp / "mix.txt")
+        before, peak = _measure_mix(g, a, ctx.tmp / "mix.txt", graph_flag)
         if math.isfinite(before) and before > -69 and (abs(before - target_lufs) > 0.5 or peak > -1.5):
             gain, passes = target_lufs - before, 1
             g.sound(f"[{a}]volume={gain:.3f}dB,{FINAL_TP_LIMIT}[corrected]")
@@ -2499,7 +2500,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         args: list[str] = []
         for inp in g.inputs:
             args += inp
-        args += ["-/filter_complex", str(script)]
+        args += [graph_flag, str(script)]
         if copy_picture:
             args += ["-map", "0:v:0", "-c:v", "copy"]
         else:

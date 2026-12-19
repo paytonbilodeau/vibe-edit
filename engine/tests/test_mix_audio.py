@@ -99,6 +99,18 @@ class MixAudioTests(unittest.TestCase):
         self.assertEqual(len(writes), 1)
         self.assertIn("[vout]", writes[0])
 
+    def test_graph_script_flag_for_prepass_and_render(self) -> None:
+        # FFmpeg 9 removed the legacy spelling. Translate only after recording the requested option.
+        local_flag = "-/filter_complex" if compose._ffmpeg_major() >= 7 else "-filter_complex_script"
+        def local(args):
+            return ffmpeg([local_flag if arg in ("-/filter_complex", "-filter_complex_script") else arg for arg in args])
+
+        for major, flag in ((5, "-filter_complex_script"), (6, "-filter_complex_script"), (7, "-/filter_complex")):
+            with self.subTest(major=major), patch.object(compose, "_ffmpeg_major", return_value=major), \
+                    patch.object(compose, "ffmpeg", side_effect=local) as run:
+                self.render("flags", {"source": str(self.talk), "edits": []}, target_lufs=-16)
+                self.assertEqual(sum(flag in c.args[0] for c in run.call_args_list), 2)
+
     def test_fps_override_is_noted(self) -> None:
         res = self.render("fps", {"source": str(self.talk), "fps": 24, "edits": []})
         self.assertTrue(any("source is" in str(n.get("note")) for n in res["notes"]), res["notes"])
