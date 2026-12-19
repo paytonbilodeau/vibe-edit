@@ -1,7 +1,7 @@
 import { JOB_HINT, readJob } from "./tools-job.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
+import { language, createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
 import { interruptedJobsNote, keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
@@ -116,6 +116,7 @@ function summary(p: ProjectState) {
     openNotes: p.notes.filter((n) => !n.resolvedInVersion).length,
     beats: p.beats.length,
     config: p.config,
+    language: p.language, languageDetected: p.languageDetected,
     updatedAt: p.updatedAt,
   };
 }
@@ -136,6 +137,7 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Create a project from a video file already on this computer. Nothing is copied or uploaded.",
     inputSchema: {
       name: z.string().min(1).max(120),
+      language: language.optional(),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
       cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
       micProfile: micProfile.optional(),
@@ -147,6 +149,7 @@ const CORE_TOOLS: ToolDef[] = [
     detail: ["cutLevel", "micProfile", "autoRetakes", "removeFillers", "keepRepeats"],
     handler: async (api, a) => {
       const config = compact({
+        language: a.language,
         cutLevel: a.cutLevel,
         micProfile: a.micProfile,
         aspectRatio: a.aspectRatio,
@@ -516,6 +519,7 @@ const CORE_TOOLS: ToolDef[] = [
       joinFadeMs: z.number().min(1).max(25).optional().describe("Audio fade at each join in milliseconds"),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
       preferredEngine: renderEngine.optional(),
+      language: language.optional(),
       spokenMarkers: z.array(z.string()).optional(),
     },
     annotations: write("Update project config", true),

@@ -48,6 +48,9 @@ interface CutResult {
   removedSpans: { atOriginalSec: number; removedSec: number; outputSec: number }[];
   outputPath: string;
   outputWavPath?: string;
+  language?: string;
+  languageDetected?: boolean;
+  notes?: string[];
   transcriber?: string;
   transcriptCached?: boolean;
   transcriberReason?: string;
@@ -194,7 +197,11 @@ async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: st
     source,
     stem,
     onCommit: async (project) => {
-      if (fresh) project.sourceIdentity = fresh;
+      if (fresh) {
+        project.sourceIdentity = fresh;
+        project.language = res.language;
+        project.languageDetected = res.languageDetected;
+      }
       if (await sourceChanged(project)) throw new Error(SOURCE_CHANGED);
       if (fresh) {
         const info = await probeMedia(project.sourceVideoPath);
@@ -226,7 +233,7 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   await using scratch = await versionWork(ctx, id, "first-cut");
   const out = scratch.dir;
   job.log(`Cut level: ${p.config.cutLevel}`);
-  const extraFlags: string[] = [];
+  const extraFlags: string[] = ["--language", p.config.language ?? "auto"];
   if (p.config.autoRetakes === false) extraFlags.push("--no-auto-retakes");
   // Fillers are removed only when asked; otherwise the pace decides (listed for review, or kept as said).
   if (p.config.removeFillers === true) extraFlags.push("--remove-fillers");
@@ -244,7 +251,8 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts${takes ? `; ${takes} take group(s)` : ""}`);
   job.signal.throwIfAborted();
   await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", [], identity);
-  job.job.result = { transcriber: res.transcriber, transcriptCached: res.transcriptCached, transcriberReason: res.transcriberReason };
+  job.job.result = { language: res.language, languageDetected: res.languageDetected, notes: res.notes,
+    transcriber: res.transcriber, transcriptCached: res.transcriptCached, transcriberReason: res.transcriberReason };
   job.progress(100, "First cut ready");
 }
 

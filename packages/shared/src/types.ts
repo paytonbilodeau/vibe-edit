@@ -289,6 +289,7 @@ export interface VersionRecord {
 }
 
 export interface ProjectConfig {
+  language?: string;
   micProfile: MicProfile;
   cutLevel: CutLevel;
   colorGrade: ColorGradeLevel;
@@ -312,6 +313,8 @@ export interface ProjectConfig {
 }
 
 export interface ProjectState {
+  language?: string;
+  languageDetected?: boolean;
   schemaVersion?: number;
   ownedUpload?: string;
   sourceIdentity?: { size: number; mtimeMs: number };

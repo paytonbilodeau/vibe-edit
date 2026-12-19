@@ -40,7 +40,10 @@ export const colorLook = requestObject({
   highlightTint: z.tuple([z.number(), z.number(), z.number()]),
 }).partial();
 
+export const language = z.string().regex(/^(auto|[a-z]{2,3})$/);
+
 export const projectConfigPatch = requestObject({
+  language,
   micProfile,
   cutLevel,
   colorGrade: colorGradeLevel,

@@ -19,9 +19,12 @@ import bisect
 import math
 import re
 import string
+from contextvars import ContextVar
 from typing import Any, Iterable
 
 from engine import sounddet
+
+english_rules = ContextVar("english_rules", default=True)
 
 _PUNCT = string.punctuation + "“”‘’…—–"
 GHOST_WORD_SEC = 0.025          # a word shorter than this carries no acoustic evidence
@@ -70,6 +73,8 @@ STEP_LEAD_INS = {"next", "then", "now", "so", "just", "and", "also", "first", "f
 
 def leading_verb(tokens: list[str]) -> str:
     """The first word of a step after any lead-in words, lowercased and stripped of punctuation."""
+    if not english_rules.get():
+        return ""
     for tok in tokens:
         word = tok.lower().strip(".,!?;:\"'")
         if word and word not in STEP_LEAD_INS:
@@ -79,6 +84,8 @@ def leading_verb(tokens: list[str]) -> str:
 
 def is_call_to_action(text: str) -> bool:
     """True for a line that asks the viewer to do something: search it up, check it out, tell it to."""
+    if not english_rules.get():
+        return False
     low = text.lower().replace("’", "'")
     return any(re.search(pat, low) for pat in _CALL_TO_ACTION)
 
@@ -88,6 +95,8 @@ def ends_sentence(word: str) -> bool:
 
 
 def syllables(word: str) -> int:
+    if not english_rules.get():
+        return 1
     t = re.sub(r"[^a-z0-9]", "", word.lower())
     digits = len(re.findall(r"[0-9]", t))
     letters = re.sub(r"[^a-z]", "", t)
@@ -126,6 +135,8 @@ def _sound_overlap(sounds: list[dict[str, Any]], t0: float, t1: float) -> float:
 # --------------------------------------------------------------------------- transcript hygiene
 
 def _silence_phrase(text: str) -> bool:
+    if not english_rules.get():
+        return False
     phrase = " ".join(re.findall(r"[^\W_]+", text.casefold()))
     return (not phrase or phrase in {"you", "please subscribe", "like and subscribe", "see you next time"}
             or bool(re.fullmatch(r"(?:thanks|thank you)(?: (?:very much|so much|for watching|for viewing|for listening))?",
@@ -486,7 +497,7 @@ def restart_after_pause(a_toks: list[str], b_toks: list[str], gap: float) -> boo
     are complete, so the older test for false starts misses it. The pause before B matters:
     speakers reset before a new take, while rhetorical repetition flows on without one.
     """
-    if gap < 1.2 or len(a_toks) < 4 or len(b_toks) < 4:
+    if not english_rules.get() or gap < 1.2 or len(a_toks) < 4 or len(b_toks) < 4:
         return False
     prefix = 0
     while prefix < min(len(a_toks), len(b_toks)) and a_toks[prefix] == b_toks[prefix]:

@@ -24,6 +24,7 @@ export function nextStep(qa?: QAReport): string | undefined {
 }
 
 export const DEFAULT_CONFIG: ProjectConfig = {
+  language: "auto",
   micProfile: "no_mic",
   cutLevel: "balanced",
   colorGrade: "light",
