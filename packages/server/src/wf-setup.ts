@@ -371,7 +371,9 @@ export function speechModelCache(env: NodeJS.ProcessEnv = process.env, platform:
   const snaps = path.join(dir, "snapshots");
   const complete = !partial && existsSync(snaps) && readdirSync(snaps).some((d) => {
     try {
-      return readdirSync(path.join(snaps, d)).length > 0;
+      const folder = path.join(snaps, d);
+      return existsSync(path.join(folder, "config.json")) && readdirSync(folder).some((file) =>
+        /\.(bin|safetensors|npz)$/.test(file) && statSync(path.join(folder, file)).size > 0);
     } catch {
       return false;
     }
@@ -571,13 +573,15 @@ export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: Se
   rep.progress(98, "Checking the result");
   const report = await setupReport(paths);
   out.summary = report.summary;
-  out.engineReady = Boolean(report.summary.ready);
-  if (!report.summary.ready || failures.length) out.ok = false;
+  const soundOnly = out.sample?.ok && out.sample.transcriber === "acoustic" && speechModelCache() !== null;
+  out.engineReady = Boolean(report.summary.ready && !soundOnly);
+  if (!out.engineReady || failures.length) out.ok = false;
   const fixLater = failures.length ? ` ${failures.join(" ")}` : "";
   const next = report.summary.nextFix;
   const fix = out.installs?.userCommand?.split("\n")[0] ?? next?.command ?? next?.url
-    ?? (failures.length ? "vibe-edit setup-mcp" : out.sample && !out.sample.ok ? "vibe-edit sample" : "vibe-edit doctor");
+    ?? (soundOnly ? "vibe-edit sample" : failures.length ? "vibe-edit setup-mcp" : out.sample && !out.sample.ok ? "vibe-edit sample" : "vibe-edit doctor");
   const issue = !report.summary.ready ? `Not ready yet: ${next?.message ?? "Check the required tools."}`
+    : soundOnly ? "The sample used sound only. Check your connection and retry the speech model download."
     : failures.length ? "The editing engine is ready, but setup did not finish for every AI app."
     : out.sample && !out.sample.ok ? "The sample cut did not finish." : "Core setup did not finish.";
   out.message = out.ok ? "Vibe Edit is ready. Open your AI app and ask it to edit a video."

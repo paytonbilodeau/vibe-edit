@@ -217,7 +217,11 @@ function printPlan(plan: SW.FullSetupPlan): void {
   }
   if (plan.sample) {
     console.log(`  4. Make a sample project named "${SW.SAMPLE_PROJECT_NAME}" and run a real first cut on it to prove the whole chain works.`);
-    console.log("       The first cut downloads the speech model once (about 0.5 to 1.6 GB). On a slow connection this can take 10 minutes or more.");
+    const model = SW.speechModelCache();
+    if (model && !model.complete) {
+      const size = model.approxMb ? ` (about ${model.approxMb} MB)` : "";
+      console.log(`       The sample downloads the speech model${size}. To wait until the first cut, use --skip-sample.`);
+    }
   }
   console.log("Everything it installs is free. Nothing is installed into your own Python virtual environment.");
 }

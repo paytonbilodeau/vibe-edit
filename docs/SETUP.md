@@ -19,6 +19,7 @@ Vibe Edit checks, installs and connects everything an AI needs to edit video on 
    ```
    It installs the free core set (an FFmpeg that can draw captions and titles, a managed Python 3.12 or 3.11, the speech model for this computer and OpenCV for face framing), connects every AI app it finds, installs the core skills, and runs a first cut on a sample project. Installs show one progress number.
 3. **Dry run.** The last step of setup makes a project named **Setup check** from the bundled sample and runs a real first cut on it. It proves FFmpeg, Python and speech work together, and the project shows up in the Studio and in `vibe_list_projects`. The first cut downloads the speech model once (about 1.6 GB on Apple Silicon, about 0.5 GB elsewhere); setup shows the megabytes as they arrive, and on a slow connection this can take 10 minutes or more. Run the sample again any time with `vibe-edit sample`.
+   To put off the model download, run `vibe-edit setup --skip-sample`. This installs the speech software but skips the test cut. Run `vibe-edit sample` later to download and test the same model with progress before you edit. Otherwise the first real cut needs a connection to fetch it.
 4. **First real job.** Ask your AI to edit one of your recordings.
 
 `vibe-edit setup-prompt` prints these steps as a prompt for any AI that has a terminal.
