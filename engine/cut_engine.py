@@ -1175,7 +1175,8 @@ def _merge(intervals: list[list[float]], gap: float = 0.0) -> list[list[float]]:
 def _words_in(words: list[dict[str, Any]], s: float, e: float, pad: float = 5.0) -> list[dict[str, Any]]:
     lo = bisect.bisect_left(_starts(words), s - pad)
     out = []
-    for w in words[lo:]:
+    for index in range(lo, len(words)):
+        w = words[index]
         if w["start"] >= e:
             break
         if w["end"] > s:
@@ -1269,12 +1270,19 @@ def classify_breaths(sounds: list[dict[str, Any]], words: list[dict[str, Any]] |
     return breaths
 
 
-def unexplained_sounds(sounds, words, breaths, uncertain):
+def unexplained_sounds(sounds: list[dict[str, Any]], words: list[dict[str, Any]],
+                       breaths: list[dict[str, Any]], uncertain: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Sound islands without a transcript or an existing breath decision."""
     known = {(s["start"], s["end"]) for s in breaths + uncertain}
     return [s for s in sounds if s["end"] - s["start"] >= 0.08
             and (s["start"], s["end"]) not in known
             and not _words_in(words, s["start"] - 0.05, s["end"] + 0.05)]
+
+
+def _unheard_note(snd: dict[str, Any]) -> dict[str, Any]:
+    return {"atSec": round(snd["start"], 3), "kind": "unheard_sound", "severity": "check",
+            "message": f"Kept a {snd['end'] - snd['start']:.2f} s sound missing from the transcript. "
+                       "Listen for missed speech."}
 
 
 def protected_media(sounds: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> list[list[float]]:
@@ -1984,7 +1992,8 @@ def _snap_word_to_sound(s: float, e: float, sounds: list[dict[str, Any]], full_d
 def _sounds_between(sounds: list[dict[str, Any]], s: float, e: float) -> list[dict[str, Any]]:
     i = max(0, bisect.bisect_right(_starts(sounds), s) - 1)
     out = []
-    for x in sounds[i:]:
+    for index in range(i, len(sounds)):
+        x = sounds[index]
         if x["start"] >= e:
             break
         if x["end"] > s:
@@ -2096,9 +2105,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     missing = unexplained_sounds(sounds, aligned_words, breaths, uncertain) if aligned_words else []
     for snd in missing:
         units.append([snd["start"], snd["end"], False])
-        notes.append({"atSec": round(snd["start"], 3), "kind": "unheard_sound", "severity": "check",
-                      "message": f"Kept a {snd['end'] - snd['start']:.2f} s sound missing from the transcript. "
-                                 "Listen for missed speech."})
+        notes.append(_unheard_note(snd))
     units += [[p0, p1, False] for p0, p1 in protected]
     units = [u for u in units if not any(lab["start"] - 1e-6 <= u[0] and u[1] <= lab["end"] + 1e-6 for lab in labels)]
     units.sort()
@@ -2456,6 +2463,13 @@ def review_ranges(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
     full_db, hf_db, win, levels, duration = _analysis(src)
     res = dialogue.review_cut(ranges, words, full_db, win, levels["roomToneP99Dbfs"], levels["soundLineDbfs"], duration)
     items = res["items"]
+    if words:
+        uncertain = []
+        breaths = classify_breaths(levels["sounds"], words, full_db, hf_db, win, uncertain)
+        kept = _merged_kept(ranges)
+        for snd in unexplained_sounds(levels["sounds"], words, breaths, uncertain):
+            if any(_overlap(a, b, snd["start"], snd["end"]) > 0 for a, b in kept):
+                items.append(_unheard_note(snd))
     for j in join_edges(full_db, hf_db, win, levels, ranges, words)["joins"]:
         if not j["edgeContact"]:
             continue

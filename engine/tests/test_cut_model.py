@@ -430,6 +430,25 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(len(short), 1)
         self.assertIn("no words", short[0]["message"])
 
+    def test_review_keeps_the_warning_until_the_speech_is_transcribed_or_removed(self):
+        from unittest.mock import patch
+        full, hf = envelope(7.5, SPANS + [(7.0, 7.3)], [BREATH])
+        words = [W(t, a, b) for (a, b), t in zip(SPANS, TEXT)]
+        levels = sounddet.analyze_levels(full, WIN)
+        ranges = cut_engine.plan(levels, full, hf, words, 7.5, 30, "tight", [])["cutRanges"]
+        def flags():
+            with patch.object(cut_engine, "_analysis", return_value=(full, hf, WIN, levels, 7.5)):
+                review = cut_engine.review_ranges(Path("source.wav"), ranges, words)
+            return [i["atSec"] for i in review["items"] if i["kind"] == "unheard_sound"]
+        self.assertEqual(flags(), [7.0])
+        words.append(W("Bye.", 7.0, 7.3))
+        self.assertEqual(flags(), [])
+        words.pop()
+        for r in ranges:
+            if r["srcStart"] < 7.15 < r["srcEnd"]:
+                r["kept"] = False
+        self.assertEqual(flags(), [])
+
     def test_cut_sound_with_no_words_is_flagged(self):
         full, hf = envelope(7.5, SPANS + [(7.0, 7.3)], [BREATH])
         words = [W(t, a, b) for (a, b), t in zip(SPANS, TEXT)]
