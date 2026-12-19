@@ -217,7 +217,7 @@ def extract_analysis(src: Path, workdir: Path) -> tuple[Path, Path]:
     """
     full, high = workdir / "analysis.wav", workdir / "analysis_hf.wav"
     ffmpeg(["-i", str(src), "-filter_complex",
-            "[0:a:0]aformat=channel_layouts=mono,aresample=24000,asplit=2[a][b];"
+            "[0:a:0]aformat=channel_layouts=mono,aresample=24000:async=1:first_pts=0,asplit=2[a][b];"
             "[b]highpass=f=5000,highpass=f=5000[h]",
             "-map", "[a]", "-c:a", "pcm_s16le", str(full),
             "-map", "[h]", "-c:a", "pcm_s16le", str(high)])
@@ -1682,7 +1682,7 @@ def _analysis_levels(src: Path, workdir: Path, wavs: tuple[Path, Path] | None = 
                      ) -> tuple[list[float], list[float], float, dict[str, Any]]:
     """Keep the measured bands, recomputing the sound line for each requested threshold."""
     win = sounddet.WINDOW_MS / 1000.0
-    cache = _cache_file(src, "levels-v1", sys.byteorder, str(win))
+    cache = _cache_file(src, "levels-v2", sys.byteorder, str(win))
     bands = _cached_bands(cache)
     if bands is None:
         full, high = wavs or extract_analysis(src, workdir)
@@ -2330,7 +2330,7 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     info = probe(src)
     if not info["hasAudio"]:
         raise EngineError("source has no audio stream to cut on")
-    transcript = _cache_file(src, "words-v1", os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto"),
+    transcript = _cache_file(src, "words-v2", os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto"),
                              os.environ.get("VIBE_WHISPER_MODEL", ""), os.environ.get("VIBE_WHISPER_CPP_MODEL", ""),
                              str(line_offset))
     cached = _read_transcript(transcript)

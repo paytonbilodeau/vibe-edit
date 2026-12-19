@@ -113,3 +113,14 @@ class CacheTests(unittest.TestCase):
             os.utime(self.src, (23456, 23456))
             cut.audit_joins(self.src, ranges, words)
             self.assertEqual(extract.call_count, 3)
+
+    def test_delayed_audio_uses_the_video_clock(self):
+        src = self.root / "late.mkv"
+        cut.ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=2",
+                    "-itsoffset", "0.7", "-f", "lavfi", "-i", "sine=f=6000:d=1",
+                    "-c:a", "pcm_s16le", "-c:v", "ffv1", str(src)])
+        full, high, win, levels = cut._analysis_levels(src, self.root)
+        for band in (full, high):
+            self.assertLess(max(band[:120]), -80)
+            self.assertGreater(max(band[150:170]), -40)
+        self.assertAlmostEqual(levels["sounds"][0]["start"], 0.7, delta=win + 1e-9)
