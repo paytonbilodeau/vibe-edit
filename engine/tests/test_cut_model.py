@@ -208,6 +208,10 @@ class TakeTest(unittest.TestCase):
         self.assertEqual(groups[0]["selectedTake"], 2)
         self.assertEqual(groups[0]["selectedIndex"], 2)
 
+    def test_parallel_clauses_survive_a_pause(self):
+        words = words_from("It works on Mac, it works on Windows and Linux too.", gaps={4: 0.5})
+        self.assertEqual(self.detect(words), ([], []))
+
     def test_false_start_is_removed(self):
         words = words_from("Today we are Today we are building the editor.", gaps={3: 0.8})
         words[2]["word"] = "are"

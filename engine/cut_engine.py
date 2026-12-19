@@ -756,6 +756,9 @@ def _competing_takes(a_idx: list[int], b_idx: list[int], words: list[dict[str, A
     prefix = 0
     while prefix < min(len(a), len(b)) and a[prefix] == b[prefix]:
         prefix += 1
+    # Parallel clauses can share a lead-in but name different things after it.
+    if prefix >= 2 and prefix < min(len(a), len(b)) and words[a_idx[-1]]["word"].rstrip().endswith(","):
+        return False, "", sim
     # A finished line said again word for word right away is emphasis ("No. No." or a chant), not a take
     if a_done and a == b and gap < 1.5 and (len(a) <= 4 or keep_repeats):
         return False, "", sim
