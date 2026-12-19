@@ -1911,18 +1911,15 @@ FEATURE_FOR_FILTER = {"ass": "Captions", "subtitles": "Captions", "drawtext": "T
 
 
 def _ffmpeg_with_fallback(build: Any) -> None:
-    args = build(True)
+    """Run the render. ffmpeg() itself runs it once more on the software encoder when a hardware encoder refuses."""
     try:
-        ffmpeg(args)
+        ffmpeg(build(True))
     except EngineError as exc:
         name = missing_filter(str(exc))
         if name:
-            # A missing filter is not an encoder problem: the CPU encoder cannot help.
+            # A missing filter is not an encoder problem: the software encoder cannot help.
             raise EngineError(filter_message(name, FEATURE_FOR_FILTER.get(name, "This edit"))) from exc
-        if "h264_videotoolbox" not in args:
-            raise
-        log(f"hardware video encode failed ({exc}); retrying on the CPU encoder")
-        ffmpeg(build(False))
+        raise
 
 
 def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, wav: Path | None = None,

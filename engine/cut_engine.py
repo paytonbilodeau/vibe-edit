@@ -2308,7 +2308,8 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
     if has_a and wav_out:
         graph = graph.replace("[aout]", "[acat]") + ";\n[acat]asplit=2[aout][awav]"
 
-    args = [*(encode_choice.decoder_args(src, info) if has_v else []), "-i", str(src)]
+    decode = encode_choice.decoder_args(src, info) if has_v else []
+    args = [*decode, "-i", str(src)]
     if len(graph) > 100_000:
         script = out_path.with_suffix(".filtergraph.txt")
         script.write_text(graph)
@@ -2316,9 +2317,11 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
     else:
         args += ["-filter_complex", graph]
     if has_v:
-        # This render only trims and joins, so the encoder sets its speed: use the fastest one measured here.
+        # This render only trims and joins, so the encoder sets its speed: use the fastest one measured
+        # on this recording.
         args += ["-map", "[vout]", *video_encoder_args(info.get("width", 1920), info.get("height", 1080),
-                                                         info.get("fps", 30.0), workload="cut"),
+                                                         info.get("fps", 30.0), workload="cut",
+                                                         src=src, info=info, decode=decode),
                  "-r", info.get("fpsRational", "30/1")]
     if has_a:
         args += ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", "48000"]

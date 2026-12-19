@@ -90,22 +90,24 @@ def run(cmd: list[str], *, capture: bool = True, check: bool = True,
 
 
 def ffmpeg(args: list[str], **kw: Any) -> subprocess.CompletedProcess:
-    """Run FFmpeg. A render that a hardware encoder refuses is run once more on the software encoder."""
+    """Run FFmpeg. A render that a hardware encoder refuses is run once more on the software encoder.
+
+    Only an encoder failure earns the second run. A missing file, a full disk, a filter error or a
+    cancelled job fails once, with its own message.
+    """
     try:
         return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *args], **kw)
     except EngineError as exc:
-        if not str(exc).startswith("command failed"):
-            raise
         from engine import encode_choice
-        retry = encode_choice.software_fallback(args)
+        retry = encode_choice.retry_args(args, str(exc))
         if retry is None:
             raise
-        encode_choice.note_failure(args)
-        log("the hardware video encoder failed; running this render again on the software encoder")
+        log("the hardware video encoder refused this render; running it again on the software encoder")
         try:
             return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *retry], **kw)
-        except EngineError:
-            raise exc  # the first failure names the real cause when both fail
+        except EngineError as second:
+            raise EngineError(f"{second}\nThe first attempt, on the hardware encoder, failed with:\n"
+                              f"{str(exc)[-600:]}") from exc
 
 
 def which(name: str) -> str | None:
@@ -230,14 +232,18 @@ def missing_filter(text: str) -> str | None:
 
 
 def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True,
-                       workload: str = "filtered") -> list[str]:
+                       workload: str = "filtered", src: str | Path | None = None,
+                       info: dict[str, Any] | None = None, decode: list[str] | None = None) -> list[str]:
     """H.264 settings for this computer. The encoder is chosen by a short test encode: see encode_choice.
 
     workload "cut" is a render whose speed the encoder sets (trim and join only); "filtered" is one
     with a filter graph, where the software encoder is used only when it wins the test by more.
+    Pass the recording being rendered as `src` (with its probe `info` and the `decode` input options
+    when they are at hand) so the test runs on that footage.
     """
     from engine import encode_choice
-    return encode_choice.encoder_args(width, height, fps, prefer_hw=prefer_hw, workload=workload)
+    return encode_choice.encoder_args(width, height, fps, prefer_hw=prefer_hw, workload=workload,
+                                      src=src, info=info, decode=decode)
 
 
 def audio_encoder_args(bitrate: str = "320k") -> list[str]:

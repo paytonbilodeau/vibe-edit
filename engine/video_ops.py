@@ -200,7 +200,8 @@ def reframe_punch_in(src: Path, out: Path, *, aspect: str | None = None, zoom: f
         args += ["-map", "0:v:0"]
     if info["hasAudio"]:
         args += ["-map", "0:a:0", "-c:a", "copy"]
-    args += [*video_encoder_args(tw, th, fps), "-r", info.get("fpsRational", "30/1"), "-movflags", "+faststart", str(out)]
+    args += [*video_encoder_args(tw, th, fps, src=src, info=info), "-r", info.get("fpsRational", "30/1"),
+             "-movflags", "+faststart", str(out)]
     progress(45, "Reframing & applying punch-in")
     ffmpeg(args)
     progress(100, "Reframe ready")
@@ -710,7 +711,7 @@ def extract_clips(src: Path, out_dir: Path, *, cut_data: dict[str, Any] | None =
             tmp = Path(tmpd)
             raw_slice = tmp / "slice.mp4"
             ffmpeg(["-ss", f"{c['start']:.3f}", "-t", f"{c['end'] - c['start']:.3f}", "-i", str(src),
-                    *video_encoder_args(info["width"], info["height"], info["fps"]),
+                    *video_encoder_args(info["width"], info["height"], info["fps"], src=src, info=info),
                     *(audio_encoder_args("320k") if info["hasAudio"] else ["-an"]), str(raw_slice)])
             reframed = out_dir / f"clip_{idx:02d}.mp4"
             reframe_punch_in(raw_slice, reframed, aspect=aspect, zoom=1.0, auto_face=True)

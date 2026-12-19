@@ -775,7 +775,7 @@ def estimate(duration: float, width: int, height: int, fps: float, *, source: Pa
     ww, wh = _fit(width, height, 2160)
     add("web_upload", "Web upload (H.264 at recommended upload rates)", ww, wh, _web_rate(ww, wh, fps) * 1000,
         audio_kbps, "rate table")
-    master_kbps = _master_kbps(encode_choice.expected(width, height), width, height, fps)
+    master_kbps = _master_kbps(encode_choice.expected(width, height, src=source), width, height, fps)
     method = "typical rate for this encoder"
     if sample and source and source.exists():
         args = [a for a in video_encoder_args(width, height, fps)]

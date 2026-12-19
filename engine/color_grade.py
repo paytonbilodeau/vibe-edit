@@ -765,7 +765,7 @@ def _encode(src: Path, out: Path, vf: str, info: dict[str, Any], intermediate: b
         ffmpeg(["-i", str(src), "-map", "0", "-c", "copy", *flags, str(out)])
         return
     ffmpeg(["-i", str(src), "-map", "0:v:0", "-map", "0:a?", "-vf", f"{vf},format=yuv420p",
-            *video_encoder_args(info["width"], info["height"], info["fps"]),
+            *video_encoder_args(info["width"], info["height"], info["fps"], src=src, info=info),
             "-fps_mode", "passthrough", "-c:a", "copy",
             "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
             *flags, str(out)])
