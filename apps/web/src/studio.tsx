@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { timingKeys, type CaptionTiming } from "./finish";
-import { activeJobs, indexJob } from "./jobIndex";
+import { activeJobs, indexJob, requestStop } from "./jobIndex";
 
 export type Tab = ProjectState["currentTab"];
 export async function api<T>(
@@ -287,11 +287,9 @@ function useStudioState() {
   /** Ask the service to stop a job. The bar says "Stopping" until the service reports it stopped. */
   async function cancelJob(target: JobStatus | undefined = job) {
     if (!target?.id) return;
-    setStopping((s) => ({ ...s, [target.id]: true }));
-    const { job: j } = await api<{ job: JobStatus }>(
-      "jobs/" + encodeURIComponent(target.id) + "/cancel",
-      "POST",
-      {},
+    const { job: j } = await requestStop(
+      () => api<{ job: JobStatus }>("jobs/" + encodeURIComponent(target.id) + "/cancel", "POST", {}),
+      value => setStopping(s => ({ ...s, [target.id]: value })),
     );
     track(j);
   }

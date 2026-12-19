@@ -77,3 +77,14 @@ export function installRequest(running: string[] | null, accepted: RestartWarnin
     unchecked: running === null || accepted?.checked === false,
   };
 }
+
+/** A rejected request must leave Cancel available. Acknowledgement still waits for job status. */
+export async function requestStop<T>(send: () => Promise<T>, mark: (stopping: boolean) => void) {
+  mark(true);
+  try {
+    return await send();
+  } catch (error) {
+    mark(false);
+    throw error;
+  }
+}
