@@ -6,7 +6,7 @@ const rounded = (n: number) => Number(n.toFixed(6));
 
 export const TIME_TOOLS: ToolDef[] = [{
   name: "vibe_map_time",
-  description: "Map one source or current cut time, including pending cuts. Removed moments have no cut time. A join maps to the next kept frame. Excludes plan effects. With cutsPending true the cut time is not the rendered version's: render before using it in vibe_hear.",
+  description: "Map one source or current cut time, including pending cuts. Removed moments have no cut time. A join maps to the next kept frame. Excludes plan effects. With cutsPending true the cut time is not the rendered version's: use it in vibe_hear with source \"pending\", or render first.",
   inputSchema: {
     projectId: z.string().min(1),
     sourceSec: z.number().nonnegative().optional().describe("Seconds in the original recording. Omit cutSec."),
@@ -22,7 +22,7 @@ export const TIME_TOOLS: ToolDef[] = [{
     // Pending cuts move the cut clock away from the rendered version that vibe_hear and frames play.
     const pending = Boolean(p.cutsPending);
     const clock = { cutsPending: pending, ...(pending ? {
-      note: "Cuts are pending, so cutSec is a time in the unrendered cut. vibe_hear and frame tools play the rendered version, where this time is another moment. Render with vibe_apply_cut_feedback first, or listen with sourceSec and versionId \"source\".",
+      note: "Cuts are pending, so cutSec is a time in the unrendered cut. vibe_hear and frame tools play the rendered version, where this time is another moment. Render with vibe_apply_cut_feedback first, listen now with vibe_hear and source \"pending\", or use sourceSec with versionId \"source\".",
     } : {}) };
     const source = a.sourceSec !== undefined;
     const t = Number(a.sourceSec ?? a.cutSec);
