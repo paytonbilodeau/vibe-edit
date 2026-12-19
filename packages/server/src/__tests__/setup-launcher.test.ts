@@ -244,7 +244,7 @@ describe("repair", () => {
 });
 
 describe("skills", () => {
-  test("core set by default, every skill with all, and an edited copy is saved before it is replaced", async () => {
+  test("core set by default, every skill with all, and an edited copy stays in place", async () => {
     const home = path.join(tmp, "home-skills");
     const p = { ...paths, home: path.join(tmp, "lib-skills"), userHome: home };
     // Linux layout so apps installed on the machine running the tests are not detected.
@@ -269,11 +269,12 @@ describe("skills", () => {
     const mine = path.join(home, ".claude", "skills", "vibe-edit-captions", "SKILL.md");
     writeFileSync(mine, "my notes");
     const again = await installSkillSet(p, path.join(home, ".claude", "skills"), { set: "core" });
-    assert.deepEqual(again.updated, ["vibe-edit-captions"]);
+    assert.deepEqual(again.updated, []);
     assert.equal(again.unchanged.length, CORE_SKILLS.length - 1);
-    assert.equal(readFileSync(again.backups[0] + "/SKILL.md", "utf8"), "my notes");
-    assert.ok(again.backups[0].startsWith(path.join(p.home, "backups", "skills")));
-    assert.notEqual(readFileSync(mine, "utf8"), "my notes");
+    assert.deepEqual(again.kept, ["vibe-edit-captions"]);
+    assert.equal(again.changed, false);
+    assert.deepEqual(again.backups, []);
+    assert.equal(readFileSync(mine, "utf8"), "my notes");
 
     const one = await installClientSkills(p, { env, target: "claude-desktop" });
     assert.equal(one.ok, false);

@@ -11,6 +11,7 @@ import { resolvePaths, type Paths } from "../paths.js";
 import { connectClient, listClients, repairClients } from "../setup-clients.js";
 import { upsertTomlTable } from "../setup-config-edit.js";
 import { CORE_SKILLS, installSkillSet } from "../skills-install.js";
+import { prepareSkillUpgrade } from "./skill-upgrade-fixture.js";
 import * as SW from "../wf-setup.js";
 
 /**
@@ -413,9 +414,7 @@ describe("skill upgrades", () => {
   test("a failed copy keeps the installed skill and the error names the backup", async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".claude", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const mine = path.join(dir, "vibe-edit-captions", "SKILL.md");
-    writeFileSync(mine, "my notes");
+    const mine = await prepareSkillUpgrade(p, dir, "vibe-edit-captions", "my notes");
     const real = fsp.cp;
     await patched("cp", (async (src: unknown, dest: unknown, opts?: unknown) => {
       if (String(src).startsWith(p.skillsDir) && String(dest).startsWith(dir)) throw errno("ENOSPC");
@@ -436,9 +435,7 @@ describe("skill upgrades", () => {
   test("a failed swap puts the installed skill back", async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".agents", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const mine = path.join(dir, "vibe-edit", "SKILL.md");
-    writeFileSync(mine, "edited");
+    const mine = await prepareSkillUpgrade(p, dir, "vibe-edit", "edited");
     const real = fsp.rename;
     await patched("rename", (async (a: unknown, b: unknown) => {
       if (String(b) === path.join(dir, "vibe-edit") && path.basename(String(a)).includes("new")) throw errno("EXDEV");

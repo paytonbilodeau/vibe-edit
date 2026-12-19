@@ -13,6 +13,7 @@ import { resolvePaths, type Paths } from "../paths.js";
 import { connectClient, repairClients } from "../setup-clients.js";
 import { acquireLock, releaseLock } from "../setup-files.js";
 import { installSkillSet } from "../skills-install.js";
+import { prepareSkillUpgrade } from "./skill-upgrade-fixture.js";
 
 /**
  * Who may write a file, and what is kept when two programs write at once: new files and lock files that never replace
@@ -481,15 +482,14 @@ describe("skill backups keep links", () => {
   test("a relative link stays relative in the backup, and a link changed right before the swap is kept", { skip: !posix && "POSIX symlinks" }, async () => {
     const p = sandbox();
     const dir = path.join(p.userHome, ".claude", "skills");
-    await installSkillSet(p, dir, { set: "core" });
-    const skill = path.join(dir, "vibe-edit-captions");
-    writeFileSync(path.join(skill, "a.md"), "first");
-    writeFileSync(path.join(skill, "b.md"), "second");
-    symlinkSync("a.md", path.join(skill, "notes.md"));
+    const skill = path.dirname(await prepareSkillUpgrade(p, dir, "vibe-edit-captions", "previous"));
     await patched({
       rename: (async (a: unknown, b: unknown) => {
         // The user points the link somewhere else right before the edited copy is moved aside.
         if (String(a) === skill && path.basename(String(b)).includes("-old-")) {
+          writeFileSync(path.join(skill, "a.md"), "first");
+          writeFileSync(path.join(skill, "b.md"), "second");
+          symlinkSync("a.md", path.join(skill, "notes.md"));
           rmSync(path.join(skill, "notes.md"));
           symlinkSync("b.md", path.join(skill, "notes.md"));
         }
@@ -497,7 +497,9 @@ describe("skill backups keep links", () => {
       }) as unknown,
     }, async () => {
       const res = await installSkillSet(p, dir, { set: "core" });
-      assert.deepEqual(res.updated, ["vibe-edit-captions"]);
+      assert.deepEqual(res.updated, []);
+      assert.deepEqual(res.kept, ["vibe-edit-captions"]);
+      assert.equal(readlinkSync(path.join(skill, "notes.md")), "b.md");
       const backup = res.backups[0];
       const link = path.join(backup, "notes.md");
       assert.ok(lstatSync(link).isSymbolicLink(), "the backup holds a link, not a copy");

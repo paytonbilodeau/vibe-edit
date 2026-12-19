@@ -1,19 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type { Paths } from "./paths.js";
 import { serialize, withLock } from "./setup-files.js";
 
-/**
- * Skills install. The core set covers one full edit: the main skill (pipeline, colour, master, export) plus the
- * five recipes most edits use: the dialogue pass, audio cleanup, captions, applying notes, and the check before
- * export. `all` installs every bundled skill. A copy someone edited by hand is saved to
- * <Vibe Edit home>/backups/skills/<time>/ before it is replaced, so nothing is lost. A new copy is made and checked
- * beside the old one first, then swapped in; if anything fails, the installed copy stays or is put back. Upgrades of
- * one skill folder run one at a time, each into its own backup folder, and the old copy is deleted only after its
- * backup is confirmed to match it.
- */
-
+/** Upgrade recognized copies only. Unknown contents, links and extra files stay in place. */
 /** Setup stopped by the user. `completed` names the changes that finished before the stop. */
 export class SetupCancelled extends Error {
   constructor(readonly completed: string[] = []) {
@@ -113,6 +104,8 @@ export interface SkillDirResult {
   installed: string[];
   updated: string[];
   unchanged: string[];
+  kept: string[];
+  retired: string[];
   /** Where replaced copies went, one entry per skill. */
   backups: string[];
   /** Problems after finished changes, such as a lock file that could not be removed. */
@@ -175,27 +168,91 @@ async function saveBackup(from: string, home: string, when: string, label: strin
   }
 }
 
-type SkillOutcome = { kind: "installed" } | { kind: "unchanged" } | { kind: "updated"; backup: string; note?: string };
+type SkillOutcome = {
+  kind: "installed" | "unchanged" | "kept" | "updated" | "retired" | "absent";
+  backup?: string;
+  note?: string;
+};
+
+type History = { previous: Record<string, string[]>; retired: Record<string, string[]> };
+
+async function readHistory(dir: string): Promise<History> {
+  const file = path.join(dir, "retired.json");
+  if (!existsSync(file)) return { previous: {}, retired: {} };
+  const history: History = JSON.parse(await fs.readFile(file, "utf8"));
+  for (const entries of [history.previous, history.retired]) {
+    for (const [name, hashes] of Object.entries(entries)) {
+      if (!/^vibe-edit(?:-[a-z0-9-]+)?$/.test(name) || !Array.isArray(hashes) ||
+          !hashes.every(h => typeof h === "string" && /^[a-f0-9]{64}$/.test(h))) {
+        throw new Error("Invalid skill history. Check skills/retired.json before installing.");
+      }
+    }
+  }
+  return history;
+}
+
+const sha = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
+
+// Only a plain, single-file skill can match a published or previously installed copy.
+async function digest(dir: string): Promise<string | undefined> {
+  if (!(await fs.lstat(dir)).isDirectory()) return;
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  if (entries.length !== 1 || entries[0].name !== "SKILL.md" || !entries[0].isFile()) return;
+  return sha(await fs.readFile(path.join(dir, "SKILL.md")));
+}
+
+type Policy = { retire: boolean; hashes: string[]; receipt: string };
+
+async function inspectSkill(src: string, dest: string, policy: Policy): Promise<SkillOutcome> {
+  const stat = await fs.lstat(dest).catch(err => {
+    if (err.code !== "ENOENT") throw err;
+  });
+  if (!stat) return { kind: policy.retire ? "absent" : "installed" };
+  if (!stat.isDirectory()) return { kind: "kept" };
+  if (!policy.retire && await sameTree(src, dest)) return { kind: "unchanged" };
+  const hash = await digest(dest);
+  if (!hash) return { kind: "kept" };
+  const last = await fs.readFile(policy.receipt, "utf8").catch(err => err.code === "ENOENT" ? undefined : "");
+  if (last !== undefined && last !== hash) return { kind: "kept" };
+  if (policy.retire) return { kind: policy.hashes.includes(hash) ? "retired" : "kept" };
+  return { kind: last === hash || policy.hashes.includes(hash) ? "updated" : "kept" };
+}
 
 /**
  * Install or upgrade one skill. Runs one at a time per destination: in this process by its real path, and across
  * processes with a lock file beside it that only its owner removes.
  */
 async function installOne(
-  paths: Pick<Paths, "skillsDir" | "home">, dir: string, s: string, when: string, stop: () => void,
+  paths: Pick<Paths, "skillsDir" | "home">, dir: string, s: string, when: string, stop: () => void, policy: Policy,
 ): Promise<{ outcome: SkillOutcome; leftover?: string }> {
   const real = await fs.realpath(dir).catch(() => path.resolve(dir));
   const busy = `Another Vibe Edit process is updating the ${s} skill in ${dir}. Try again in a moment.`;
   return serialize(`skill:${path.join(real, s)}`, async () => {
-    const locked = await withLock(path.join(dir, `.${s}.vibe-edit-lock`), { busy }, () => upgradeOne(paths, dir, s, when, stop));
+    const locked = await withLock(path.join(dir, `.${s}.vibe-edit-lock`), { busy }, async () => {
+      const outcome = await upgradeOne(paths, dir, s, when, stop, policy);
+      if (outcome.kind === "installed" || outcome.kind === "updated") {
+        try {
+          // Record the bundle, never bytes from a destination someone may already be editing.
+          const hash = await digest(path.join(paths.skillsDir, s));
+          if (hash) {
+            await fs.mkdir(path.dirname(policy.receipt), { recursive: true });
+            await fs.writeFile(policy.receipt, hash);
+          }
+        } catch {
+          outcome.note = `Could not record the installed version of ${s}. Future upgrades may keep this copy.`;
+        }
+      }
+      return outcome;
+    });
     return { outcome: locked.value, ...(locked.leftover ? { leftover: locked.leftover } : {}) };
   });
 }
 
-async function upgradeOne(paths: Pick<Paths, "skillsDir" | "home">, dir: string, s: string, when: string, stop: () => void): Promise<SkillOutcome> {
+async function upgradeOne(paths: Pick<Paths, "skillsDir" | "home">, dir: string, s: string, when: string, stop: () => void, policy: Policy): Promise<SkillOutcome> {
   const src = path.join(paths.skillsDir, s);
   const dest = path.join(dir, s);
-  if (!existsSync(dest)) {
+  const plan = await inspectSkill(src, dest, policy);
+  if (plan.kind === "installed") {
     let tmp: string;
     try {
       tmp = await stageCopy(src, dir, s);
@@ -212,7 +269,7 @@ async function upgradeOne(paths: Pick<Paths, "skillsDir" | "home">, dir: string,
     }
     return { kind: "installed" };
   }
-  if (await sameTree(src, dest)) return { kind: "unchanged" };
+  if (plan.kind !== "updated" && plan.kind !== "retired") return plan;
   const label = dir.replace(/[\\/:]+/g, "_").replace(/^_+/, "").slice(0, 80);
   let backup: string;
   try {
@@ -221,52 +278,50 @@ async function upgradeOne(paths: Pick<Paths, "skillsDir" | "home">, dir: string,
     throw new Error(`Could not save a copy of the ${s} skill in ${dir} before updating it (${errText(err)}). Nothing was changed.`);
   }
   const kept = `The previous copy is also saved at ${backup}.`;
-  let tmp: string;
-  try {
-    tmp = await stageCopy(src, dir, s);
-  } catch (err) {
-    throw new Error(`Could not update the ${s} skill in ${dir} (${errText(err)}). The installed copy was left in place. ${kept}`);
-  }
+  // Check the actual backup as well as the moved folder. A save can race either operation.
+  if ((await inspectSkill(src, backup, policy)).kind !== plan.kind) return { kind: "kept", backup };
+  let tmp: string | undefined;
   const old = sibling(dir, s, "old");
+  let moved = false;
   try {
+    if (!policy.retire) tmp = await stageCopy(src, dir, s);
     stop();
     await fs.rename(dest, old);
+    moved = true;
+    if (!(await sameTree(old, backup)) || !(await fs.lstat(old)).isDirectory()) {
+      await fs.rename(old, dest);
+      moved = false;
+      const latest = await saveBackup(dest, paths.home, when, label, s).catch(() => backup);
+      return { kind: "kept", backup: latest, note: `The ${s} skill changed while it was being saved. Kept it in place.` };
+    }
+    if (tmp) await fs.rename(tmp, dest);
   } catch (err) {
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+    let back = "The installed copy was left in place.";
+    if (moved) {
+      try {
+        await fs.rename(old, dest);
+        back = "The installed copy was put back.";
+      } catch {
+        back = `The installed copy could not be put back. It is at ${old}.`;
+      }
+    }
     if (err instanceof SetupCancelled) {
       await fs.rm(backup, { recursive: true, force: true }).catch(() => undefined);
       throw err;
     }
-    throw new Error(`Could not update the ${s} skill in ${dir} (${errText(err)}). The installed copy was left in place. ${kept}`);
-  }
-  try {
-    await fs.rename(tmp, dest);
-  } catch (err) {
-    let back = "The installed copy was put back.";
-    try {
-      await fs.rename(old, dest);
-    } catch {
-      back = `The installed copy could not be put back; it is at ${old}.`;
-    }
-    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
     throw new Error(`Could not update the ${s} skill in ${dir} (${errText(err)}). ${back} ${kept}`);
+  } finally {
+    if (tmp) await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
   }
-  // The old copy is deleted only once a backup holds exactly the files that were replaced.
   if (await sameTree(old, backup)) {
     await fs.rm(old, { recursive: true, force: true }).catch(() => undefined);
-    return { kind: "updated", backup };
+    return { ...plan, backup };
   }
-  try {
-    const again = await saveBackup(old, paths.home, when, label, s);
-    await fs.rm(old, { recursive: true, force: true }).catch(() => undefined);
-    return { kind: "updated", backup: again, note: `The ${s} skill changed while it was being saved; the copy that was replaced is at ${again}.` };
-  } catch {
-    return { kind: "updated", backup: old, note: `The ${s} skill changed while it was being saved; the copy that was replaced is kept at ${old}.` };
-  }
+  return { ...plan, backup, note: `The previous ${s} copy changed after the swap. Check the additional copy at ${old}.` };
 }
 
 /**
- * Install one set of skills into one folder. Idempotent; a changed copy is backed up before it is replaced.
+ * Install one set of skills into one folder. Idempotent; back up recognized copies before replacement or retirement.
  * With a signal, it stops before the next skill and right before a swap, and SetupCancelled names what finished.
  */
 export async function installSkillSet(
@@ -277,12 +332,14 @@ export async function installSkillSet(
   const set = opts.set ?? "core";
   const dryRun = Boolean(opts.dryRun);
   const skills = await skillNames(paths, set);
+  const history = await readHistory(paths.skillsDir);
+  const retired = set === "all" ? Object.keys(history.retired).filter(name => !skills.includes(name)) : [];
   const res: SkillDirResult = {
-    dir, set, skills, installed: [], updated: [], unchanged: [], backups: [], changed: false, dryRun, count: skills.length,
+    dir, set, skills, installed: [], updated: [], unchanged: [], kept: [], retired: [], backups: [], changed: false, dryRun, count: skills.length,
   };
   const when = opts.backupStamp ?? stamp();
   const finished = () => {
-    const done = [...res.installed, ...res.updated];
+    const done = [...res.installed, ...res.updated, ...res.retired];
     return done.length ? [`skills in ${dir}: ${done.join(", ")}`] : [];
   };
   const stop = () => {
@@ -291,38 +348,39 @@ export async function installSkillSet(
   stop();
   if (!dryRun && skills.length) await fs.mkdir(dir, { recursive: true });
   const warnings: string[] = [];
-  for (const s of skills) {
+  for (const s of [...skills, ...retired]) {
     stop();
-    const src = path.join(paths.skillsDir, s);
     const dest = path.join(dir, s);
-    if (dryRun) {
-      if (!existsSync(dest)) res.installed.push(s);
-      else if (await sameTree(src, dest)) res.unchanged.push(s);
-      else res.updated.push(s);
-      continue;
-    }
-    const { outcome, leftover } = await installOne(paths, dir, s, when, stop);
+    const retire = retired.includes(s);
+    if (retire && !existsSync(dir)) continue;
+    const policy = {
+      retire, hashes: (retire ? history.retired : history.previous)[s] ?? [],
+      receipt: path.join(paths.home, "skill-versions", sha(path.resolve(dest))),
+    };
+    const { outcome, leftover } = dryRun
+      ? { outcome: await inspectSkill(path.join(paths.skillsDir, s), dest, policy), leftover: undefined }
+      : await installOne(paths, dir, s, when, stop, policy);
     if (leftover) warnings.push(leftover);
-    if (outcome.kind === "installed") res.installed.push(s);
-    else if (outcome.kind === "unchanged") res.unchanged.push(s);
-    else {
-      res.updated.push(s);
-      res.backups.push(outcome.backup);
-      if (outcome.note) warnings.push(outcome.note);
-    }
+    if (outcome.kind !== "absent") res[outcome.kind].push(s);
+    if (outcome.backup) res.backups.push(outcome.backup);
+    if (outcome.note) warnings.push(outcome.note);
   }
+  if (res.kept.length) warnings.push(`${dryRun ? "Would keep" : "Kept"} local skills in ${dir}: ${res.kept.join(", ")}.`);
+  if (res.retired.length) warnings.push(`${dryRun ? "Would retire" : "Retired"} in ${dir}: ${res.retired.join(", ")}.`);
   if (warnings.length) res.warnings = warnings;
-  res.changed = res.installed.length + res.updated.length > 0;
+  res.changed = res.installed.length + res.updated.length + res.retired.length > 0;
   return res;
 }
 
 /** One line for a folder result. */
 export function describeSkillDir(r: SkillDirResult): string {
-  const verb = r.dryRun ? "Would install" : "Installed";
+  const verb = r.kept.length ? (r.dryRun ? "Would check" : "Checked") : r.dryRun ? "Would install" : "Installed";
   const parts: string[] = [];
   if (r.installed.length) parts.push(`${r.installed.length} new`);
   if (r.updated.length) parts.push(`${r.updated.length} updated`);
   if (r.unchanged.length) parts.push(`${r.unchanged.length} already current`);
+  if (r.kept.length) parts.push(`${r.kept.length} kept locally`);
+  if (r.retired.length) parts.push(`${r.retired.length} retired`);
   const what = r.set === "core" ? "core skills" : "skills";
   return `${verb} ${r.skills.length} ${what} in ${r.dir}${parts.length ? ` (${parts.join(", ")})` : ""}.`;
 }

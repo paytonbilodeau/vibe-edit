@@ -1281,15 +1281,18 @@ export async function installClientSkills(
     if (desk?.note) notes.push(desk.note);
   }
   const count = results[0]?.skills.length ?? 0;
+  const preserved = results.some((r) => r.kept.length || r.retired.length);
   const backups = results.flatMap((r) => r.backups);
   const failText = [...failed, ...results.flatMap((r) => r.warnings ?? [])].map((m) => ` ${m}`).join("");
   return {
     ok: results.length > 0 && count > 0 && !failed.length,
     target, set, dryRun, results,
-    installedCount: count,
+    installedCount: new Set(results.flatMap((r) => [...r.installed, ...r.updated, ...r.unchanged])).size,
     paths: results.map((r) => r.dir),
     notes,
-    message: count
+    message: preserved
+      ? results.map(describeSkillDir).join(" ") + failText
+      : count
       ? `${dryRun ? "Would install" : "Installed"} ${count} ${set === "core" ? "core " : ""}Vibe Edit skills in ${results.length} folder${results.length === 1 ? "" : "s"}: ${results.map((r) => r.dir).join(", ")}.${backups.length ? ` Previous copies were saved to ${path.dirname(path.dirname(backups[0]))}.` : ""}${set === "core" ? " Every skill: vibe-edit install-skills all." : ""}${failText}`
       : failed.length ? `No skills were installed.${failText}` : "No bundled skills found in skills/.",
   };

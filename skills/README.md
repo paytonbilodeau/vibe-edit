@@ -11,6 +11,12 @@ Each folder holds one plain Markdown `SKILL.md`. A skill tells your AI how to do
 
 Every recipe ends with `vibe-edit-final-review`, the check before export.
 
+## Updating safely
+
+Run `vibe-edit install-skills all --target agents --dry-run` to preview changes in the shared skills folder. Omit `--dry-run` to apply them. Edited or unrecognized copies, linked folders and folders with extra files stay in place. The result names the local copies kept. Backups of replaced copies go under the library's `backups/skills/` folder.
+
+The installer checks the last installed SHA-256 for each destination. For older installs without a receipt, `retired.json` lists known SKILL.md hashes by folder under `previous`. When retiring a skill, list its released hashes under `retired`. Only an exact match for an explicitly retired name can be removed during an all-skills install.
+
 ## Core skills
 
 Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they cover one full edit.
