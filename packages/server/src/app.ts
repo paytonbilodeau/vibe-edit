@@ -272,15 +272,18 @@ export function createApp(ctx: AppContext): Hono {
     // A project also stores private state, logs and intermediate exports.
     // Only expose media explicitly referenced by this project.
     const url = prefix + rest;
-    if (rest !== "source" &&
-        !p.versions.some(v => v.videoUrl === url) &&
+    const version = p.versions.find((v) => v.videoUrl === url);
+    if (rest !== "source" && !version &&
         !p.beats.some(b => b.previewStillUrl === url) &&
         !p.notes.some(n => n.annotatedFrameUrl === url)) {
       throw new HTTPException(403, { message: "Not a published project preview" });
     }
     const file = rest === "source" ? p.sourceVideoPath : await safeJoinReal(store.dir(p.id), rest);
     if (!file) throw new HTTPException(403, { message: "path outside project" });
-    return serveFile(file, c.req.header("range"));
+    return serveFile(file, c.req.header("range"), version ? {
+      ETag: `"${version.sha256}"`,
+      "Cache-Control": "private, max-age=31536000, immutable",
+    } : {}, c.req.raw.headers);
   });
 
   app.get("/api/projects/:id/waveform", async (c) => {

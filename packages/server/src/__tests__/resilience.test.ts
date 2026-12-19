@@ -114,3 +114,27 @@ test("replacing the source blocks stale work but preserves playback until a fres
   const wave = await app.request(url + "/waveform");
   assert.equal((await wave.json() as { durationSec: number }).durationSec, 2);
 });
+
+test("render validators revalidate and guard range requests", async (t) => {
+  const { create, app, sourceVideoPath, store } = fixture(t);
+  const p = await create();
+  const { version } = await store.addVersion(p.id, { filePath: sourceVideoPath, stage: "raw", title: "Original" });
+  const get = (headers: Record<string, string>) => app.request(version.videoUrl, { headers });
+  const first = await get({});
+  const tag = `"${version.sha256}"`;
+  assert.equal(first.headers.get("etag"), tag);
+  assert.match(first.headers.get("cache-control")!, /immutable/);
+  const size = (await first.arrayBuffer()).byteLength;
+  const hit = await get({ "if-none-match": `"old", W/${tag}`, range: "bytes=0-5" });
+  assert.equal(hit.status, 304);
+  assert.equal(hit.body, null);
+  const part = await get({ range: "bytes=0-5", "if-range": tag });
+  assert.equal(part.status, 206);
+  assert.equal((await part.arrayBuffer()).byteLength, 6);
+  const stale = await get({ range: "bytes=0-5", "if-range": "W/" + tag });
+  assert.equal(stale.status, 200);
+  assert.equal((await stale.arrayBuffer()).byteLength, size);
+  const source = await app.request(p.sourceVideoUrl);
+  assert.doesNotMatch(source.headers.get("cache-control")!, /immutable/);
+  await source.arrayBuffer();
+});

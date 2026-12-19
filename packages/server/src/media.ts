@@ -11,6 +11,17 @@ const MIME: Record<string, string> = {
   ".mov": "video/quicktime",
   ".webm": "video/webm",
   ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".mxf": "application/mxf",
+  ".mts": "video/mp2t",
+  ".m2ts": "video/mp2t",
+  ".mpg": "video/mpeg",
+  ".mpeg": "video/mpeg",
+  ".ogv": "video/ogg",
+  ".aac": "audio/aac",
+  ".flac": "audio/flac",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
   ".m4a": "audio/mp4",
   ".wav": "audio/wav",
   ".mp3": "audio/mpeg",
@@ -78,7 +89,7 @@ export async function safeJoinReal(root: string, rel: string): Promise<string | 
 }
 
 /** Serve a file with byte-range support (206 Partial Content) for instant scrubbing. */
-export async function serveFile(filePath: string, rangeHeader?: string | null, extraHeaders: Record<string, string> = {}): Promise<Response> {
+export async function serveFile(filePath: string, rangeHeader?: string | null, extraHeaders: Record<string, string> = {}, request?: Headers): Promise<Response> {
   let stat;
   try {
     stat = await fs.stat(filePath);
@@ -93,6 +104,19 @@ export async function serveFile(filePath: string, rangeHeader?: string | null, e
     "Last-Modified": stat.mtime.toUTCString(),
     ...extraHeaders,
   };
+  if (request) {
+    const tag = headers.ETag ?? `W/"${stat.ino}-${size}-${stat.mtimeMs}"`;
+    headers.ETag = tag;
+    headers["Cache-Control"] ??= "private, no-cache";
+    const matches = request.get("if-none-match")?.split(",").map((s) => s.trim().replace(/^W\//, ""));
+    if (matches?.some((s) => s === "*" || s === tag.replace(/^W\//, ""))) {
+      return new Response(null, { status: 304, headers });
+    }
+    const validator = request.get("if-range");
+    if (validator && validator !== headers["Last-Modified"] && (tag.startsWith("W/") || validator !== tag)) {
+      rangeHeader = null;
+    }
+  }
   const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
   if (rangeHeader && !m) {
     return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
