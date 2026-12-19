@@ -205,6 +205,22 @@ describe("TOML repair", () => {
     assert.equal(readFileSync(codex, "utf8"), `[mcp_servers]\nvibe-edit.command = "${CELLAR}"\n`);
   });
 
+  test("codex setup adds missing timeouts once and respects custom limits", async () => {
+    const p = sandbox();
+    const opts = { skills: false, env: LINUX, launcher: false };
+    const file = path.join(p.userHome, ".codex", "config.toml");
+    assert.equal((await connectClient("codex", p, opts)).ok, true);
+    const fresh = readFileSync(file, "utf8");
+    assert.match(fresh, /tool_timeout_sec = 300/);
+    assert.match(fresh, /startup_timeout_sec = 60/);
+    const custom = fresh.replace("= 300", "= 450 # custom").replace("= 60", "= 90");
+    writeFileSync(file, custom);
+    assert.equal((await connectClient("codex", p, opts)).ok, true);
+    assert.equal(readFileSync(file, "utf8"), custom);
+    assert.equal((await connectClient("grok", p, opts)).ok, true);
+    assert.doesNotMatch(readFileSync(path.join(p.userHome, ".grok", "config.toml"), "utf8"), /timeout_sec/);
+  });
+
   test("a codex repair keeps every unrelated key", async () => {
     const p = sandbox();
     const text = `# mine\nmodel = "x"\n\n[mcp_servers.vibe-edit]\n"command" = "${CELLAR}"\nargs = [\n  "${p.cliPath}", # cli\n  "mcp",\n]\nstartup_timeout_sec = 30\n\n[mcp_servers.vibe-edit.env]\nKEY = "v"\n\n[profiles.fast]\nmodel = "mini"\n`;
@@ -213,7 +229,7 @@ describe("TOML repair", () => {
     assert.equal(res.ok, true, res.message);
     const parsed = tomlParse(readFileSync(codex, "utf8"));
     const launcher = launcherEntry(p);
-    assert.deepEqual((parsed.mcp_servers as Record<string, unknown>)["vibe-edit"], { ...launcher, startup_timeout_sec: 30, env: { KEY: "v" } });
+    assert.deepEqual((parsed.mcp_servers as Record<string, unknown>)["vibe-edit"], { ...launcher, startup_timeout_sec: 30, tool_timeout_sec: 300, env: { KEY: "v" } });
     assert.deepEqual(parsed.profiles, { fast: { model: "mini" } });
     assert.equal(parsed.model, "x");
   });
