@@ -16,6 +16,18 @@ const short = (res: unknown) => {
 
 export const DIALOGUE_TOOLS: ToolDef[] = [
   {
+    name: "vibe_cut_batch",
+    description: "Preview up to 100 removals in order. Each cut takes {phrase, occurrence? or nearSec?}, {startWord, endWord?} or {srcStart, srcEnd, snap?}. Times are source seconds. Set dryRun false to save valid cuts together. Check failed indices before rendering.",
+    inputSchema: {
+      projectId: id,
+      cuts: z.array(z.record(z.string(), z.unknown())).min(1).max(100)
+        .describe("Zero-based word indices, one-based occurrence. Span snap is none (default) or words."),
+      dryRun: z.boolean().default(true).describe("Preview only. False saves successful cuts as pending edits."),
+    },
+    annotations: write("Preview or save multiple cuts"),
+    handler: (api, a) => api.request("POST", post(a.projectId, "cuts/remove"), { cuts: a.cuts, dryRun: a.dryRun }),
+  },
+  {
     name: "vibe_cut_words",
     description:
       "Cut (or keep) exact words, even inside one kept range: give the phrase as spoken, or startWord and endWord numbers from vibe_get_transcript (scope all). Each edge goes on the quietest frame between the words, measured in the sound, and the rest of the range keeps its state. When the labels are off and no frame between them is quiet, an edge may move up to 0.15 s outside to the quiet the sound shows (past no more than 0.1 s of sound), never past the middle of a word it must cover; when no quiet is found the edge stays between the labels and is listed as edge_in_sound. The cut always takes the middle of every word it names; a word that would still count as kept is listed as a word_still_kept fix item to play. A kept piece of 1 s or less that the cut leaves between two cuts with no voice in it is cut too when it holds no words, and listed as a silent_piece fix item when it does; longer pieces are not checked. A phrase said more than once needs occurrence (1 = first) or nearSec (SOURCE seconds). Replies with the frame-exact span, how quiet each edge is, the spans that changed, the new length, problems near the cut and the next step (vibe_get_project shows the whole project). Saved as a pending cut edit; render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
