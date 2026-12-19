@@ -12,12 +12,13 @@ import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from engine import compose  # noqa: E402
-from engine.common import EngineError, ffmpeg, probe  # noqa: E402
+from engine.common import EngineError, encoders, ffmpeg, probe  # noqa: E402
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 W, H, FPS = 320, 180, 30
@@ -222,6 +223,56 @@ class ComposeRenderTests(unittest.TestCase):
         for n in (29, 30, 59, 60):
             data, width, _ = frame(out, n, "rgb24")
             self.assertEqual(data[(width * 10 + 10) * 3] > 160, 30 <= n < 60, n)
+
+    def test_animated_image_overlays_play_and_hold(self) -> None:
+        # Two frames, red then blue, a quarter second each, looping: the overlay alternates for its window.
+        two = "color=c=red:s=64x64:r=4:d=0.5,drawbox=color=blue:t=fill:enable='eq(n,1)'"
+        clips = {"loop.gif": ["-loop", "0"], "once.gif": ["-loop", "-1"]}
+        if "libwebp_anim" in encoders():
+            clips["loop.webp"] = ["-c:v", "libwebp_anim", "-lossless", "1", "-loop", "0"]
+        for name, args in clips.items():
+            with self.subTest(name=name):
+                anim = self.tmp / name
+                ffmpeg(["-f", "lavfi", "-i", two, *args, str(anim)])
+                if probe(anim)["raw"]["format"]["format_name"] not in compose.ANIMATED_FORMATS:
+                    self.skipTest("this FFmpeg reads animated WebP as a still image")
+                doc = {"source": str(self.black), "edits": [
+                    edit("o", "overlay", 1, 2, path=str(anim), mode="pip", position="corner_tl",
+                         scale=0.25, margin=0, fadeSec=0)]}
+                res = self.render("anim_" + name.replace(".", "_"), doc)
+                self.assertIn("o", res["rendered"])
+                self.assertEqual(res["skipped"], [])
+                out = Path(res["outputPath"])
+                seen = set()
+                for n in (29, 31, 38, 45, 52, 58, 60):
+                    data, width, _ = frame(out, n, "rgb24")
+                    r, g, b = data[(width * 10 + 10) * 3:(width * 10 + 10) * 3 + 3]
+                    colour = "red" if r > 160 and b < 90 else "blue" if b > 160 and r < 90 else "none"
+                    if 30 <= n < 60:
+                        seen.add(colour)
+                    else:
+                        self.assertEqual(colour, "none", n)
+                    if n == 58 and name.startswith("once"):
+                        self.assertEqual(colour, "blue")  # played once, then holds its last frame
+                self.assertEqual(seen, {"red", "blue"})
+
+    def test_animated_webp_without_its_demuxer_is_skipped_not_looped(self) -> None:
+        if "libwebp_anim" not in encoders():
+            self.skipTest("this FFmpeg cannot write animated WebP")
+        anim = self.tmp / "older.webp"
+        ffmpeg(["-f", "lavfi", "-i", "color=c=red:s=64x64:r=4:d=0.5,drawbox=color=blue:t=fill:enable='eq(n,1)'",
+                "-c:v", "libwebp_anim", "-loop", "0", str(anim)])
+        still = self.tmp / "still.webp"
+        ffmpeg(["-f", "lavfi", "-i", "color=c=red:s=64x64:r=4:d=0.5", "-frames:v", "1", str(still)])
+        self.assertTrue(compose._animated_webp(anim))
+        self.assertFalse(compose._animated_webp(still))
+        self.assertFalse(compose._animated_webp(self.red))
+        # FFmpeg before 8 opens every WebP as a still image and loops an animated one forever.
+        with patch.object(compose, "_asset_dims", return_value=(64, 64, False, 0.0, "webp_pipe")):
+            res = self.render("older_webp", {"source": str(self.black), "edits": [
+                edit("o", "overlay", 1, 2, path=str(anim), mode="pip", position="corner_tl", scale=0.25)]})
+        self.assertEqual([s["id"] for s in res["skipped"]], ["o"])
+        self.assertIn("animated WebP", res["skipped"][0]["reason"])
 
     def test_overlay_lands_at_output_time_after_cuts(self) -> None:
         doc = {"source": str(self.black), "cutRanges": cuts((0, 1, True), (1, 2, False), (2, 4, True)),

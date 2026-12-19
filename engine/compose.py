@@ -1340,11 +1340,26 @@ def _speaker_inset(ctx: Ctx, params: dict[str, Any]) -> tuple[int, int, int, int
     return iw, ih, x, y, min(r_px, min(iw, ih) / 2), note
 
 
-def _asset_dims(path: Path) -> tuple[int, int, bool, float]:
+# Animated GIF and WebP open in their own demuxers: no -loop or -framerate, and they loop on request.
+ANIMATED_FORMATS = {"gif", "webp_anim"}
+
+
+def _animated_webp(path: Path) -> bool:
+    """A WebP whose extended header sets the animation flag."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(21)
+    except OSError:
+        return False
+    return len(head) == 21 and head[:4] == b"RIFF" and head[8:16] == b"WEBPVP8X" and bool(head[20] & 0x02)
+
+
+def _asset_dims(path: Path) -> tuple[int, int, bool, float, str]:
     info = probe(path)
     if not info["hasVideo"]:
         raise EngineError("the overlay file has no picture")
-    return int(info["width"]), int(info["height"]), bool(info["hasAudio"]), float(info.get("durationSec") or 0.0)
+    fmt = str(((info.get("raw") or {}).get("format") or {}).get("format_name") or "")
+    return int(info["width"]), int(info["height"]), bool(info["hasAudio"]), float(info.get("durationSec") or 0.0), fmt
 
 
 def _graphic_asset(ctx: Ctx, params: dict[str, Any], frames: int) -> Path:
@@ -2225,10 +2240,17 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 if e["kind"] == "overlay" and (not params.get("path") or not path.is_file()):
                     raise EngineError(f"overlay file not found: {path.name if params.get('path') else '(none)'}")
                 is_image = path.suffix.lower() in IMAGE_EXT
-                sw, sh, s_audio, s_dur = _asset_dims(path)
+                sw, sh, s_audio, s_dur, s_fmt = _asset_dims(path)
                 in_sec = max(0.0, _num(params.get("inSec"), 0.0))
-                still = is_image and not s_dur and path.suffix.lower() not in (".gif", ".webp")
-                if is_image:
+                animated = is_image and s_fmt in ANIMATED_FORMATS
+                if not animated and path.suffix.lower() == ".webp" and _animated_webp(path):
+                    raise EngineError("this FFmpeg plays animated WebP as a still image. Update FFmpeg to 8 or later, "
+                                      "or convert the file to GIF or MP4.")
+                still = is_image and not s_dur and not animated and path.suffix.lower() not in (".gif", ".webp")
+                if animated:
+                    # Play the file's own loop; one that stops holds its last frame below.
+                    k = g.add_input(["-ignore_loop", "0", "-i", str(path)])
+                elif is_image:
                     loop = [] if still else ["-loop", "1"]
                     k = g.add_input([*loop, "-framerate", rate, "-i", str(path)])
                 else:
@@ -2240,7 +2262,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 else:
                     chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh}")
                 chain += ["setsar=1", "format=yuva420p"]
-                if still:
+                if still or animated:
                     chain.append(f"tpad=stop_mode=clone:stop={frames}")
                 chain.append(f"trim=end_frame={frames}")
                 if not is_image and e["kind"] == "overlay" and params.get("hold", True):
