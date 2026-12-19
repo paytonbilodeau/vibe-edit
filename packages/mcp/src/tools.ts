@@ -504,10 +504,13 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_transcript",
-    description: "Return timed words and spoken text. Each word keeps its sourceIndex through cuts and time filters. Use that value as index in vibe_fix_transcript.",
+    description: "Timed phrases with source word indices. | marks a cut join. Pass nextOffset as offset for more. Use format words for exact timings and sourceIndex.",
     inputSchema: {
       projectId: id,
-      scope: z.enum(["kept", "all"]).default("kept").describe("kept maps words onto current output timeline; all returns source words"),
+      scope: z.enum(["kept", "all"]).default("kept").describe("kept uses cut seconds, all uses source seconds"),
+      format: z.enum(["phrases", "words"]).default("phrases"),
+      offset: z.number().int().nonnegative().default(0).describe("Phrases or words to skip after filtering"),
+      limit: z.number().int().min(1).max(500).optional().describe("Page size, default 60 phrases or all word objects"),
       startSec: z.number().min(0).optional(),
       endSec: z.number().min(0).optional(),
     },
@@ -520,19 +523,44 @@ const CORE_TOOLS: ToolDef[] = [
       if (typeof a.startSec === "number" && a.startSec > duration) throw new Error("startSec is past the end of this transcript.");
       if (typeof a.endSec === "number" && a.endSec > duration) throw new Error("endSec is past the end of this transcript.");
       if (typeof a.endSec === "number" && a.endSec <= Number(a.startSec ?? 0)) throw new Error("endSec must be later than startSec.");
+      const joins = new Set<number>();
       let words = (project.words ?? []).map((w, sourceIndex) => ({ ...w, sourceIndex }));
       if (a.scope !== "all" && project.cutRanges.length) {
         const kept = project.cutRanges.filter((r) => r.kept);
+        let prior: typeof kept[number] | undefined;
         words = words.flatMap((w) => {
           const r = keptRangeForWord(kept, w);
           if (!r) return [];
+          if (prior && prior !== r && r.srcStart > prior.srcEnd + 1e-6) joins.add(w.sourceIndex);
+          prior = r;
           const shift = r.recStart - r.srcStart;
           return [{ ...w, start: Number(Math.max(r.recStart, w.start + shift).toFixed(3)), end: Number(Math.min(r.recStart + r.duration, w.end + shift).toFixed(3)) }];
         });
       }
       if (typeof a.startSec === "number") words = words.filter((w) => w.end >= (a.startSec as number));
       if (typeof a.endSec === "number") words = words.filter((w) => w.start <= (a.endSec as number));
-      return { wordCount: words.length, text: words.map((w) => w.word).join(" "), words };
+      const offset = Number(a.offset);
+      const page = <T>(items: T[], size: number) => ({
+        offset, nextOffset: offset + size < items.length ? offset + size : null,
+        wordCount: words.length, items: items.slice(offset, offset + size),
+      });
+      if (a.format === "words") {
+        const { items, ...meta } = page(words, Number(a.limit ?? words.length));
+        return { ...meta, words: items };
+      }
+      const lines: string[] = [];
+      for (let start = 0; start < words.length;) {
+        let end = start + 1;
+        while (end < words.length && end - start < 16 && !joins.has(words[end].sourceIndex)
+            && words[end].sourceIndex === words[end - 1].sourceIndex + 1
+            && words[end].start - words[end - 1].end < 0.6 && !/[.!?]$/.test(words[end - 1].word)) end++;
+        const first = words[start], last = words[end - 1];
+        const ids = first === last ? first.sourceIndex : `${first.sourceIndex}-${last.sourceIndex}`;
+        lines.push(`${joins.has(first.sourceIndex) ? "| " : ""}${first.start}-${last.end}s [${ids}] ${words.slice(start, end).map(w => w.word).join(" ")}`);
+        start = end;
+      }
+      const { items, ...meta } = page(lines, Number(a.limit ?? 60));
+      return { ...meta, scope: a.scope, lines: items };
     },
   },
   {

@@ -15,7 +15,7 @@ const pictures = new Set(["vibe_extract_frame", "vibe_contact_sheet", "vibe_soun
 
 /** Keep file attachments out of CLI and HTTP responses. Never open an arbitrary returned path. */
 export async function toolContent(api: VibeApi, name: string, args: Record<string, unknown>, result: unknown) {
-  const text = (value: unknown) => ({ type: "text" as const, text: JSON.stringify(value, null, 2) });
+  const text = (value: unknown) => ({ type: "text" as const, text: JSON.stringify(value) });
   if (name === "vibe_call") {
     name = String(args.name);
     args = (args.arguments ?? {}) as Record<string, unknown>;

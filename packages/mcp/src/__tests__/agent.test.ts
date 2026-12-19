@@ -46,3 +46,19 @@ test("media scans allow longer waits, accept a job and never replay a timeout", 
   await assert.rejects(tool("vibe_audit_joins").handler(api, { projectId: "p" }), /still be running.*vibe_job/);
   assert.equal(attempts, 2);
 });
+
+test("transcript pages preserve join marks and source indices without duplicate prose", async () => {
+  const api: VibeApi = { async request<T>() {
+    return { project: { words: ["one", "two", "gone", "three"].map((word, i) => ({ word, start: i, end: i + 0.6 })),
+      cutRanges: [{ srcStart: 0, srcEnd: 2, kept: true, recStart: 0, duration: 2 },
+        { srcStart: 3, srcEnd: 4, kept: true, recStart: 2, duration: 1 }] } } as T;
+  } };
+  const read = (override = {}) => tool("vibe_get_transcript").handler(api, { projectId: "p", limit: 1, ...override });
+  const page = await read() as { nextOffset: number; lines: string[] };
+  assert.deepEqual(page.lines, ["0-1.6s [0-1] one two"]);
+  assert.equal(page.nextOffset, 1);
+  assert.deepEqual(await read({ offset: page.nextOffset }), { scope: "kept", offset: 1, nextOffset: null, wordCount: 3, lines: ["| 2-2.6s [3] three"] });
+  const detailed = await read({ format: "words", offset: 2 }) as { words: { sourceIndex: number }[] };
+  assert.equal(detailed.words[0].sourceIndex, 3);
+  assert.ok(!("text" in detailed));
+});
