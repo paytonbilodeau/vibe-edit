@@ -720,6 +720,14 @@ const CASES = [
     const r = await call("vibe_asset_remove", { projectId: M(), assetId: state.asset ?? skip("no asset") });
     return JSON.stringify(r).slice(0, 60);
   }],
+  ["vibe_make", async () => {
+    // A level the main project does not use, so the road starts its own project from the same recording.
+    const r = await call("vibe_make", { sourceVideoPath: clip, level: "tight", out: path.join(media, "made.mp4") });
+    const res = r.finished.result;
+    if (r.projectId === M() || res.stages.length !== 4) throw new Error(`unexpected road: ${JSON.stringify(res.stages).slice(0, 200)}`);
+    fileOk(path.join(media, "made.mp4"));
+    return `${fileOk(res.outputPath)}, ${res.durationSec.toFixed(1)}s, QA ${res.qa.passed ? "passed" : "failed"}`;
+  }],
   ["vibe_delete_project", async () => {
     const preview = await call("vibe_delete_project", { projectId: S() });
     if (!preview.dryRun || preview.id !== S()) throw new Error("Missing deletion preview");

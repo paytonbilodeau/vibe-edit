@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **122-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **123-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -112,8 +112,8 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
-## 9. MCP Tool Index (122 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 122 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (123 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 123 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ### Agent calls
 
@@ -126,6 +126,7 @@ Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 122 MCP tools
 - `vibe_hear` saves a WAV of up to ten seconds. Give `atSec` and optional `windowSec` around a join or a range with `startSec` and `endSec`. The clock belongs to the selected rendered version. While cuts are pending the reply adds `cutsPending: true` and a `note`, because a `cutSec` from `vibe_map_time` is then a different moment. Set `includeAudio: true` only for clients that accept audio blocks.
 - `vibe_delete_project` previews deletion. Only `confirm: true` deletes the project directory. The direct HTTP DELETE route is unchanged.
 - `vibe_render_plan` jobs report `omittedProposed`. Keep the edits or set `includeProposed: true` to render proposals.
+- `vibe_make { sourceVideoPath, level?, micProfile?, out? }` runs the whole road from a recording to a finished MP4 as one job (`POST /api/make`) and returns `{ job: { id }, projectId, reused }`. Call it through `vibe_call`, wait with `vibe_job`, then read `result.outputPath`, `result.qa` and what is left to check (`proposals`, `reviewNotes`).
 
 ### Word cuts
 `vibe_cut_words` calls `POST /api/projects/:id/cuts/words` with `{ phrase, occurrence?, nearSec?, occurrenceIn?, keep? }` or `{ startWord, endWord?, keep? }`. `occurrence` and `occurrenceIn` count as in the batch below. The reply's `span` gives `startWord`, `endWord`, `text`, `srcStart`, `srcEnd` and `cutSec` for the copy that was cut or put back.
