@@ -124,8 +124,10 @@ def _machine_key() -> str:
 
 
 def cache_file() -> Path:
-    folder = os.environ.get("VIBE_EDIT_HOME") or common.app_data_path(common._PLATFORM, str(Path.home()), os.environ)
-    return Path(folder) / CACHE_NAME
+    home = os.environ.get("VIBE_EDIT_HOME")
+    if home:
+        return Path(home) / "cache" / CACHE_NAME
+    return Path(common.app_data_path(common._PLATFORM, str(Path.home()), os.environ)) / CACHE_NAME
 
 
 def _read_cache() -> dict[str, Any]:
