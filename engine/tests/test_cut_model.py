@@ -108,6 +108,19 @@ class PacingModesTest(unittest.TestCase):
         self.assertLess(kept_total(tight) + 1.0, kept_total(balanced))
         self.assertLess(kept_total(balanced) + 0.5, kept_total(conservative))
 
+    def test_breath_attached_to_next_word(self):
+        spans = [(0.3, 1.0), (2.0, 2.6)]
+        full, hf = envelope(3, spans, [(1.65, 1.97)])
+        words = [W("Look.", *spans[0]), W("Here.", *spans[1])]
+        def run(level):
+            return cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 3, 30, level, [])
+        tight = run("tight")
+        self.assertAlmostEqual(kept_air(tight, 1.65, 1.97), 0, delta=0.005)
+        self.assertAlmostEqual(kept_air(tight, 2, 2.6), 0.6)
+        self.assertAlmostEqual(kept_air(run("conservative"), 1.65, 1.97), 0.32)
+        hf[330:394] = full[330:394]
+        self.assertAlmostEqual(kept_air(run("tight"), 1.65, 1.97), 0.32)
+
     def test_breaths_per_mode(self):
         tight, balanced, conservative = (plan_level(x) for x in ("tight", "balanced", "conservative"))
         self.assertEqual([(b["start"], b["end"]) for b in tight["breaths"]], [BREATH])

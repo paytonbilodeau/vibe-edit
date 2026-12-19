@@ -1119,6 +1119,31 @@ def _hf_ratio(full_db: list[float], hf_db: list[float], win: float, t0: float, t
     return min(1.0, 10 ** ((high - full) / 10.0))
 
 
+def attached_breaths(sounds, words, full_db, hf_db, win, line):
+    """Look inside merged speech runs for a quiet inhale beside a voiced word."""
+    breaths = []
+    for s in sounds:
+        if s["end"] - s["start"] < BREATH_MIN_SEC + 0.08 or not _words_in(words, s["start"], s["end"]):
+            continue
+        start = round(s["start"] / win)
+        parts = sounddet.find_sounds(full_db[start:round(s["end"] / win)], line, win, merge_gap_sec=0.01)
+        for i, part in enumerate(parts):
+            a, b = (round(s["start"] + part[k], 4) for k in ("start", "end"))
+            if not BREATH_MIN_SEC <= b - a <= 0.8 or _words_in(words, a, b):
+                continue
+            if _hf_ratio(full_db, hf_db, win, a, b) > BREATH_RATIO:
+                continue
+            for j in (i - 1, i + 1):
+                if not 0 <= j < len(parts):
+                    continue
+                adj = parts[j]
+                if adj["peakDbfs"] - part["peakDbfs"] >= 20 and _words_in(
+                        words, s["start"] + adj["start"], s["start"] + adj["end"]):
+                    breaths.append({"start": a, "end": b})
+                    break
+    return breaths
+
+
 def classify_breaths(sounds: list[dict[str, Any]], words: list[dict[str, Any]] | None, full_db: list[float],
                      hf_db: list[float], win: float, uncertain: list[dict[str, Any]] | None = None
                      ) -> list[dict[str, float]]:
@@ -1884,6 +1909,8 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
             lab["end"] = max(lab["end"], end)
     uncertain: list[dict[str, Any]] = []
     breaths = classify_breaths(sounds, aligned_words, full_db, hf_db, win, uncertain)
+    if aligned_words and cfg["breaths"] == "remove":
+        breaths.extend(attached_breaths(sounds, aligned_words, full_db, hf_db, win, line))
     protected = protected_media(sounds, aligned_words)
 
     def soft(word: str) -> bool:
@@ -1977,7 +2004,8 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
                                    keep_air=cfg["pause_keep"])
 
     # keep markers, mistakes, retakes, and removed fillers strictly out even after padding
-    for lab in labels:
+    exclusions = labels + (removed_breaths if cfg["breaths"] == "remove" else [])
+    for lab in exclusions:
         trimmed = []
         for s, e in kept:
             if lab["end"] <= s or lab["start"] >= e:
@@ -1989,11 +2017,11 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
                 trimmed.append([lab["end"], e])
         kept = trimmed
 
-    fences = [(lab["start"], lab["end"]) for lab in labels]
+    fences = [(lab["start"], lab["end"]) for lab in exclusions]
     kept = dialogue.snap_to_valleys(kept, fences, full_db, win)
     kept = [k for k in kept if k[1] - k[0] > 0.0]
     kept, fixed, residual = check_edges(kept, full_db, hf_db, win, line, duration, fences)
-    gap_fences = fences + [(b["start"], b["end"]) for b in removed_breaths]
+    gap_fences = list(set(fences) | {(b["start"], b["end"]) for b in removed_breaths})
     kept, merged_gaps = dialogue.merge_small_gaps(kept, cfg["min_cut"], gap_fences)
     proposal_spans = [(p["start"], p["end"]) for p in proposals]
     proposal_spans.extend((s["start"], s["end"]) for s in missing)
