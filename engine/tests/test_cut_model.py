@@ -366,6 +366,48 @@ class UnlabelledSoundTest(unittest.TestCase):
         self.assertAlmostEqual(kept, 1.2, delta=0.01)
         self.assertIn("unheard_sound", note_kinds(res))
 
+    def test_tight_keeps_short_mixed_band_speech_and_threshold_length_sound(self):
+        res = self.two_lines("tight", (2.2, 2.35, -20, -34), (3.1, 3.3, -20, -60))
+        self.assertAlmostEqual(kept_air(res, 2.2, 2.35), 0.15, delta=0.01)
+        self.assertAlmostEqual(kept_air(res, 3.1, 3.3), 0.20, delta=0.01)
+
+    def test_short_loud_knock_goes_at_tight_pace_only(self):
+        # a knock and a click as loud as the speech, both shorter than a spoken word that stands alone
+        for level in cut_engine.LEVELS:
+            res = self.two_lines(level, (2.2, 2.35, -20, -60), (3.0, 3.1, -20, -24))
+            with self.subTest(level=level):
+                if level == "tight":
+                    self.assertLess(kept_air(res, 2.15, 3.15), 0.01)
+                    self.assertNotIn("unheard_sound", note_kinds(res))
+                else:
+                    self.assertAlmostEqual(kept_air(res, 2.2, 2.35), 0.15, delta=0.01)
+                    self.assertAlmostEqual(kept_air(res, 3.0, 3.1), 0.1, delta=0.01)
+                    self.assertIn("unheard_sound", note_kinds(res))
+
+    def test_many_sounds_fold_into_one_note(self):
+        from unittest.mock import patch
+        spots = [2.0, 3.2, 4.4, 5.6, 6.8, 8.0]
+
+        def notes_for(count):
+            full, hf = envelope(11, [(0.5, 1.0), (10.0, 10.5)])
+            for t in spots[:count]:
+                paint(full, hf, t, t + 0.4, -20, -60)
+            words = [W("First.", 0.5, 1.0), W("Second.", 10.0, 10.5)]
+            levels = sounddet.analyze_levels(full, WIN)
+            res = cut_engine.plan(levels, full, hf, words, 11, 30, "balanced", [])
+            with patch.object(cut_engine, "_analysis", return_value=(full, hf, WIN, levels, 11)):
+                review = cut_engine.review_ranges(Path("source.wav"), res["cutRanges"], words)
+            return [[i for i in items if i["kind"] == "unheard_sound"]
+                    for items in (res["review"]["items"], review["items"])]
+
+        for notes in notes_for(3):
+            self.assertEqual([n["atSec"] for n in notes], spots[:3])
+        for notes in notes_for(6):
+            self.assertEqual(len(notes), 1)
+            self.assertEqual((notes[0]["atSec"], notes[0]["count"], notes[0]["timesSec"]), (2.0, 6, spots[:3]))
+            self.assertIn("6 sounds", notes[0]["message"])
+            self.assertIn("2.00 s, 3.20 s and 4.40 s", notes[0]["message"])
+
 
 class MarkerTest(unittest.TestCase):
     def markers(self, words):

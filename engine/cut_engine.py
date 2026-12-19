@@ -131,6 +131,10 @@ BREATH_BELOW_SPEECH_DB = 10.0  # and a breath sits at least this far under the w
 BREATH_MIN_SEC = 0.12
 UNHEARD_BELOW_SPEECH_DB = 20.0  # a sound with no words this far under the speech is room noise, not missed speech
 UNHEARD_AFTER_MARKER_SEC = 1.0  # after a spoken marker, a wordless sound shorter than this is the speaker resetting
+UNHEARD_MIN_SEC = 0.08               # a shorter sound with no words is never held as possible speech
+UNHEARD_MIN_TIGHT_SEC = 0.20   # check shorter sounds for knocks and clicks at tight pace
+KNOCK_HIGH_SHARE = 0.001       # under 0.1% of the energy above 5 kHz
+UNHEARD_NOTES_MAX = 3                # more notes than this fold into one
 MAX_EDGE_EXTEND = 0.40
 STOP_CLOSURE_LOOKAHEAD = 0.15  # a release burst may start this long after the speech run ends
 STOP_BURST_MAX = 0.12          # and last this long
@@ -1596,8 +1600,9 @@ def unexplained_sounds(sounds: list[dict[str, Any]], words: list[dict[str, Any]]
                        markers: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Sound islands without a transcript or an existing breath decision that may be missed speech.
 
-    Two kinds of sound are left out, so they go with the pause they sit in:
+    Three kinds of sound are left out, so they go with the pause they sit in:
     - one far under the level of the speech (a tick, a rustle, room noise);
+    - one shorter than the minimum duration for missed speech;
     - a short one between a spoken marker (`markers`) and the next word, where the speaker is
       resetting. A long one there may be the start of the redo, and stays.
     """
@@ -1609,7 +1614,7 @@ def unexplained_sounds(sounds: list[dict[str, Any]], words: list[dict[str, Any]]
     missing = []
     for snd in sounds:
         start, end = snd["start"], snd["end"]
-        if end - start < 0.08 or (start, end) in known:
+        if end - start + 1e-6 < UNHEARD_MIN_SEC or (start, end) in known:
             continue
         spoken = _words_in(words, start, end)
         if not spoken:
@@ -1637,6 +1642,19 @@ def _unheard_note(snd: dict[str, Any]) -> dict[str, Any]:
     return {"atSec": round(snd["start"], 3), "kind": "unheard_sound", "severity": "check",
             "message": f"Kept a {snd['end'] - snd['start']:.2f} s sound missing from the transcript. "
                        "Listen for missed speech."}
+
+
+def _unheard_notes(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One note for each kept sound with no words, or one note for all of them when there are many."""
+    if len(found) <= UNHEARD_NOTES_MAX:
+        return [_unheard_note(snd) for snd in found]
+    found = sorted(found, key=lambda snd: snd["start"])
+    times = [round(snd["start"], 3) for snd in found[:UNHEARD_NOTES_MAX]]
+    total = sum(snd["end"] - snd["start"] for snd in found)
+    first = [f"{t:.2f} s" for t in times]
+    return [{"atSec": times[0], "kind": "unheard_sound", "severity": "check", "count": len(found), "timesSec": times,
+             "message": f"Kept {len(found)} sounds missing from the transcript, {total:.1f} s in all. "
+                        f"The first are at {', '.join(first[:-1])} and {first[-1]}. Listen for missed speech."}]
 
 
 def protected_media(sounds: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> list[list[float]]:
@@ -2473,9 +2491,13 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     spoken_markers = [m for m in marker_labels if m["reason"] == "retake"]
     missing = unexplained_sounds(sounds, aligned_words or [], breaths, uncertain, spoken_markers) \
         if words is not None else []
-    for snd in missing:
-        units.append([snd["start"], snd["end"], False])
-        notes.append(_unheard_note(snd))
+    if level == "tight":
+        # Keep short sounds with a mix of low and high frequencies. A dull
+        # knock or a bright click in a pause has little energy in one band.
+        missing = [s for s in missing if s["end"] - s["start"] + 1e-6 >= UNHEARD_MIN_TIGHT_SEC
+                   or KNOCK_HIGH_SHARE < _hf_ratio(full_db, hf_db, win, s["start"], s["end"]) < CONSONANT_RATIO]
+    units += [[snd["start"], snd["end"], False] for snd in missing]
+    notes += _unheard_notes(missing)
     units += [[p0, p1, False] for p0, p1 in protected]
     units = [u for u in units if not any(lab["start"] - 1e-6 <= u[0] and u[1] <= lab["end"] + 1e-6 for lab in labels)]
     units.sort()
@@ -2840,9 +2862,8 @@ def review_ranges(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
         uncertain = []
         breaths = classify_breaths(levels["sounds"], words, full_db, hf_db, win, uncertain)
         kept = _merged_kept(ranges)
-        for snd in unexplained_sounds(levels["sounds"], words, breaths, uncertain):
-            if any(_overlap(a, b, snd["start"], snd["end"]) > 0 for a, b in kept):
-                items.append(_unheard_note(snd))
+        items += _unheard_notes([snd for snd in unexplained_sounds(levels["sounds"], words, breaths, uncertain)
+                                 if any(_overlap(a, b, snd["start"], snd["end"]) > 0 for a, b in kept)])
     for j in join_edges(full_db, hf_db, win, levels, ranges, words)["joins"]:
         if not j["edgeContact"]:
             continue
