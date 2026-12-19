@@ -10,6 +10,7 @@ import {
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { timingKeys, type CaptionTiming } from "./finish";
 import { activeJobs, indexJob, requestStop } from "./jobIndex";
+import { mergeFresh, mergeProject } from "./projects";
 
 export type Tab = ProjectState["currentTab"];
 /** A refused request: the service's own message and the HTTP status it answered with. */
@@ -111,11 +112,7 @@ function useStudioState() {
       if (!waiting || waiting.updatedAt <= p.updatedAt) held.current.set(p.id, p);
       return;
     }
-    setProjects((old) => {
-      const prev = old.find((x) => x.id === p.id);
-      if (prev && prev.updatedAt > p.updatedAt) return old;
-      return [p, ...old.filter((x) => x.id !== p.id)];
-    });
+    setProjects((old) => mergeProject(old, p));
   }
   /**
    * Keep the screen on its current copy of a project while one action sends several requests, so
@@ -194,6 +191,7 @@ function useStudioState() {
         .catch(() => undefined);
     }
     let socket: WebSocket, retry: ReturnType<typeof setTimeout>;
+    let reconnect = false;
     function connect() {
       socket = new WebSocket(
         (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -208,6 +206,17 @@ function useStudioState() {
             if (active) for (const j of list) track(j);
           })
           .catch(() => undefined);
+        // Edits made while the socket was away were never announced here. Load them too.
+        if (reconnect)
+          api<{ projects: ProjectState[] }>("projects")
+            .then(({ projects: list }) => {
+              if (!active) return;
+              const waiting = list.filter((p) => held.current.has(p.id));
+              for (const p of waiting) merge(p);
+              setProjects((old) => mergeFresh(old, list.filter((p) => !waiting.includes(p))));
+            })
+            .catch(() => undefined);
+        reconnect = true;
       };
       socket.onmessage = (e) => {
         try {
