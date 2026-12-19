@@ -57,9 +57,18 @@ test("transcript pages preserve join marks and source indices without duplicate 
   assert.deepEqual(page.lines, ["0-1.6s [0-1] one two"]);
   assert.equal(page.nextOffset, 1);
   assert.deepEqual(await read({ offset: page.nextOffset }), { scope: "kept", offset: 1, nextOffset: null, wordCount: 3, lines: ["| 2-2.6s [3] three"] });
-  const detailed = await read({ format: "words", offset: 2 }) as { words: { sourceIndex: number }[] };
+  assert.ok(!("text" in page));
+  const detailed = await read({ format: "words", offset: 2 }) as { text: string; words: { sourceIndex: number }[] };
   assert.equal(detailed.words[0].sourceIndex, 3);
-  assert.ok(!("text" in detailed));
+  // Callers written against the earlier reply read the spoken text beside the word objects.
+  assert.equal(detailed.text, "three");
+  const all = await read({ format: "words", limit: undefined }) as { text: string; wordCount: number; nextOffset: number | null };
+  assert.deepEqual([all.text, all.wordCount, all.nextOffset], ["one two three", 3, null]);
+});
+
+test("the transcript fix tool points at the word format for its index", () => {
+  assert.match(tool("vibe_fix_transcript").description, /format: "words"/);
+  assert.match(tool("vibe_get_transcript").description, /nextOffset.*until.*null/);
 });
 
 test("all JSON schemas use homogeneous items and still accept fixed arrays", async () => {

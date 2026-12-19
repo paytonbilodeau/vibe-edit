@@ -514,7 +514,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_transcript",
-    description: "Timed phrases with source word indices. | marks a cut join. Pass nextOffset as offset for more. Use format words for exact timings and sourceIndex.",
+    description: "Timed phrases with source word indices. | marks a cut join. One reply is one page: pass nextOffset as offset until it is null. format: \"words\" gives each word's timing and sourceIndex, plus text.",
     inputSchema: {
       projectId: id,
       scope: z.enum(["kept", "all"]).default("kept").describe("kept uses cut seconds, all uses source seconds"),
@@ -556,7 +556,8 @@ const CORE_TOOLS: ToolDef[] = [
       });
       if (a.format === "words") {
         const { items, ...meta } = page(words, Number(a.limit ?? words.length));
-        return { ...meta, words: items };
+        // The spoken text of this page, as replies before paging carried it.
+        return { ...meta, text: items.map((w) => w.word).join(" "), words: items };
       }
       const lines: string[] = [];
       for (let start = 0; start < words.length;) {
@@ -606,7 +607,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_fix_transcript",
-    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Use sourceIndex from vibe_get_transcript as index, even for a filtered read. Read again after edits. Find requires replace. An empty string deletes matches. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
+    description: "Fix the transcript before captions: replace a word (by index or find), delete words, insert a missing word, merge a split word, or split a two-word token. Use sourceIndex from vibe_get_transcript { format: \"words\" } as index, even for a filtered read; do not count words inside a phrase line. Read again after edits. Find requires replace. An empty string deletes matches. Hidden characters are removed on save and cut-range text is refreshed. Check first with vibe_check_transcript.",
     inputSchema: {
       projectId: id,
       replacements: z.array(
@@ -615,7 +616,7 @@ const CORE_TOOLS: ToolDef[] = [
             .describe("Replace (default), delete, insert, merge, split, or dismiss one verified issue by index and kind."),
           kind: transcriptIssueKind.optional().describe("For dismiss, copy the kind from vibe_check_transcript. A silent_word or cut_edge_word dismissal holds until the cut next to the word changes."),
           reason: z.string().trim().min(1).max(500).optional().describe("Why this word is correct."),
-          index: z.number().int().min(0).optional().describe("sourceIndex from the latest transcript read"),
+          index: z.number().int().min(0).optional().describe("sourceIndex from the latest vibe_get_transcript read with format words"),
           find: z.string().min(1).optional(),
           replace: z.string().optional().describe("New text. Empty deletes the word; text with spaces splits it into timed words."),
           replacement: z.string().optional().describe("Alias for replace"),

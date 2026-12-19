@@ -83,6 +83,22 @@ test("arguments written inline in a skill are accepted by the tool", () => {
   assert.deepEqual(wrong, [], wrong.join("\n"));
 });
 
+test("a skill that reads a whole transcript says to follow nextOffset", () => {
+  const partial: string[] = [];
+  for (const name of skills) {
+    const text = skillText(name);
+    for (const line of text.split("\n")) {
+      if (line.startsWith("Core tools:")) continue;
+      for (const [, body] of line.matchAll(/`vibe_get_transcript(?: \{([^`]*)\})?`/g)) {
+        // A time window or the word format (every word unless limit is set) is one reply.
+        if (body && objectKeys(body).keys.some((k) => ["startSec", "endSec", "format", "offset"].includes(k))) continue;
+        if (!text.includes("nextOffset")) partial.push(`${name}: reads the transcript without paging`);
+      }
+    }
+  }
+  assert.deepEqual([...new Set(partial)], []);
+});
+
 test("the main skill names every tool in the default list", () => {
   const main = skillText("vibe-edit");
   const absent = [...LEAN_TOOLS].filter((name) => !main.includes(`\`${name}\``));

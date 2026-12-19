@@ -9,7 +9,7 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
 
 ## 1. Protect the opening
 
-Once step 2 has produced a transcript and before choosing takes, find the hook, the reason it matters and its payoff in `vibe_get_transcript { projectId, scope: "all" }`. Write down their source times. Confirm all three survive every later cut.
+Once step 2 has produced a transcript and before choosing takes, find the hook, the reason it matters and its payoff in `vibe_get_transcript { projectId, scope: "all" }`. Follow each `nextOffset` as `offset` until it is null: one reply is one page of 60 phrases. Write down their source times. Confirm all three survive every later cut.
 
 ## 2. First cut
 
@@ -25,7 +25,7 @@ Once step 2 has produced a transcript and before choosing takes, find the hook, 
 
 ## 4. Second pass inside every phrase
 
-Most of a careful edit is small cuts inside phrases and across joins, not long silences. Read every kept phrase in `vibe_get_transcript { projectId }` and:
+Most of a careful edit is small cuts inside phrases and across joins, not long silences. Read every kept phrase in `vibe_get_transcript { projectId }`, page by page until `nextOffset` is null, and:
 
 - Cut false words and restarts the first pass missed with `vibe_cut_words { projectId, phrase }`.
 - Give every quiet stretch over about 2 s a reason (an action, a result, reading time) or cut it with `vibe_cut_span { projectId, srcStart, srcEnd, kept: false, snap: "words" }`.
