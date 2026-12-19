@@ -36,6 +36,7 @@ import os
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -669,10 +670,11 @@ def render(scenes_doc: dict[str, Any], out: Path) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="vibe-slices-") as tmpd:
         tmp = Path(tmpd)
         parts = []
-        for i, sl in enumerate(slices):
+
+        def render_slice(i: int) -> tuple[Path, dict[str, Any]]:
+            sl = slices[i]
             frames = sl["f1"] - sl["f0"]
             part = tmp / f"slice_{i:04d}.mp4"
-            progress(5 + 80 * i / max(1, len(slices)), f"Slice {i + 1}/{len(slices)} ({sl['kind']})")
             used = sl["kind"]
             if sl["kind"] == "a_roll":
                 if base:
@@ -692,10 +694,28 @@ def render(scenes_doc: dict[str, Any], out: Path) -> dict[str, Any]:
                 else:
                     canvas_card(sc, style, w, h, fps, frames, part)
                     used = "canvas" if engine == "canvas" else f"canvas (fallback from {engine})"
+            return part, {"index": i, "kind": sl["kind"], "engine": used, "startSec": round(sl["f0"] / fps, 6),
+                          "endSec": round(sl["f1"] / fps, 6), "frames": frames, "sceneId": sl.get("scene", {}).get("id")}
+
+        def collect(result: tuple[Path, dict[str, Any]]) -> None:
+            part, row = result
             parts.append(part)
-            report.append({"index": i, "kind": sl["kind"], "engine": used, "startSec": round(sl["f0"] / fps, 6),
-                           "endSec": round(sl["f1"] / fps, 6), "frames": frames,
-                           "sceneId": sl.get("scene", {}).get("id")})
+            report.append(row)
+            progress(5 + 80 * len(parts) / len(slices), f"Slice {len(parts)}/{len(slices)} ({row['kind']})")
+
+        # External renderers can share project state. Hardware sessions compete for the same encoder.
+        parallel = (len(slices) > 1 and w * h <= 1920 * 1080 and (os.cpu_count() or 1) >= 4
+                    and all(s.get("scene", {}).get("engine", "canvas") == "canvas" for s in slices)
+                    and "libx264" in video_encoder_args(w, h, fps))
+        if parallel:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                # Submit only one pair at a time so cancellation never starts a backlog of encodes.
+                for i in range(0, len(slices), 2):
+                    for result in pool.map(render_slice, range(i, min(i + 2, len(slices)))):
+                        collect(result)
+        else:
+            for i in range(len(slices)):
+                collect(render_slice(i))
         listing = tmp / "concat.txt"
         listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts))
         progress(90, "Joining slices over the global audio stem")

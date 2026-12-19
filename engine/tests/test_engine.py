@@ -515,6 +515,16 @@ class QATests(EngineTestBase):
 
 
 class MotionRenderTests(EngineTestBase):
+    def test_software_slices_keep_order_and_sync(self) -> None:
+        doc = {"width": 320, "height": 180, "fps": 30, "base": str(self.mp4),
+               "scenes": [{"id": "second", "start": 3, "end": 4}, {"id": "first", "start": 1, "end": 2}]}
+        with patch.dict(os.environ, VIBE_NO_HW="1"), patch.object(motion_render.os, "cpu_count", return_value=4):
+            result = motion_render.render(doc, self.tmp / "ordered.mp4")
+        self.assertEqual([s["sceneId"] for s in result["slices"]], [None, "first", None, "second", None])
+        info = probe(result["outputPath"])
+        self.assertAlmostEqual(info["videoDuration"], DURATION, delta=1/30)
+        self.assertLess(abs(info["audioDuration"] - info["videoDuration"]), 1/30)
+
     def test_hybrid_slices_over_one_audio_stem(self) -> None:
         doc = {"width": 180, "height": 320, "fps": 30, "base": str(self.mp4),
                "scenes": [{"id": "b1", "start": 1.0, "end": 2.0, "engine": "canvas", "text": "3x", "subtext": "faster"},
