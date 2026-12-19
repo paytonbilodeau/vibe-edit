@@ -156,6 +156,35 @@ class PacingModesTest(unittest.TestCase):
         hf[330:394] = full[330:394]
         self.assertAlmostEqual(kept_air(run("tight"), 1.65, 1.97), 0.32)
 
+    def test_soft_last_syllable_is_not_a_breath(self):
+        # "button.": a loud syllable, a 50 ms closure, then a soft voiced syllable 23 dB down with almost
+        # no highs. The word label ends at the closure, as decoder labels often do.
+        full, hf = envelope(2.8, [(0.3, 0.55), (1.6, 2.2)])
+        rnd = random.Random(3)
+        for i in range(120, 156):
+            full[i], hf[i] = -45 + rnd.uniform(-1, 1), -68 + rnd.uniform(-1, 1)
+        words = [W("button.", 0.3, 0.57), W("Next", 1.6, 2.2)]
+        for level in cut_engine.LEVELS:
+            res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 2.8, 30, level, [])
+            with self.subTest(level=level):
+                self.assertAlmostEqual(kept_air(res, 0.6, 0.78), 0.18, delta=0.001)
+                self.assertEqual(res["breaths"], [])
+                self.assertFalse([r for r in res["cutRanges"] if r["reason"] == "breath"])
+
+    def test_inhale_between_two_words_with_no_pause_stays(self):
+        # one run of sound: word, a quiet low stretch, word. It may be an inhale or the first word's
+        # soft ending, so it is never cut out of running speech.
+        full, hf = envelope(3, [(0.3, 1.0), (1.34, 2.0)], [(1.02, 1.32)])
+        words = [W("Look", 0.3, 1.0), W("here.", 1.34, 2.0)]
+        res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 3, 30, "tight", [])
+        self.assertAlmostEqual(kept_air(res, 1.02, 1.32), 0.3, delta=0.001)
+        self.assertEqual(res["breaths"], [])
+        # ... and a person is asked to listen
+        self.assertEqual([(u["start"], u["end"], u["afterWord"]) for u in res["uncertainBreaths"]], [(1.02, 1.32, True)])
+        notes = [i["message"] for i in res["review"]["items"] if i["kind"] == "breath_or_consonant"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("the end of a word", notes[0])
+
     def test_breaths_per_mode(self):
         tight, balanced, conservative = (plan_level(x) for x in ("tight", "balanced", "conservative"))
         self.assertEqual([(b["start"], b["end"]) for b in tight["breaths"]], [BREATH])

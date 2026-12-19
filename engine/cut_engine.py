@@ -1256,28 +1256,44 @@ def _hf_ratio(full_db: list[float], hf_db: list[float], win: float, t0: float, t
     return min(1.0, 10 ** ((high - full) / 10.0))
 
 
-def attached_breaths(sounds, words, full_db, hf_db, win, line):
-    """Look inside merged speech runs for a quiet inhale beside a voiced word."""
+def attached_breaths(sounds, words, full_db, hf_db, win, line, unsure=None):
+    """Look inside merged speech runs for a quiet inhale that leads into a voiced word.
+
+    A quiet, dull stretch straight after a word can be that word's soft last syllable, and word labels
+    often end early. It is never removed: it is kept and, when `unsure` is given, listed there so a
+    person can listen.
+    """
     breaths = []
+    order = {id(w): i for i, w in enumerate(words)}
     for s in sounds:
-        if s["end"] - s["start"] < BREATH_MIN_SEC + 0.08 or not _words_in(words, s["start"], s["end"]):
+        inside = _words_in(words, s["start"], s["end"])
+        if s["end"] - s["start"] < BREATH_MIN_SEC + 0.08 or not inside:
             continue
+        # each word with the rest of its sound after an early label end
+        heard = [(w["start"], _grow_to_sound(words, order[id(w)], sounds)[1]) for w in inside]
         start = round(s["start"] / win)
         parts = sounddet.find_sounds(full_db[start:round(s["end"] / win)], line, win, merge_gap_sec=0.01)
+
+        def spoken(j: int) -> bool:
+            return 0 <= j < len(parts) and bool(
+                _words_in(words, s["start"] + parts[j]["start"], s["start"] + parts[j]["end"]))
+
         for i, part in enumerate(parts):
             a, b = (round(s["start"] + part[k], 4) for k in ("start", "end"))
             if not BREATH_MIN_SEC <= b - a <= 0.8 or _words_in(words, a, b):
                 continue
-            if _hf_ratio(full_db, hf_db, win, a, b) > BREATH_RATIO:
+            high = _hf_ratio(full_db, hf_db, win, a, b)
+            if high > BREATH_RATIO:
                 continue
-            for j in (i - 1, i + 1):
-                if not 0 <= j < len(parts):
-                    continue
-                adj = parts[j]
-                if adj["peakDbfs"] - part["peakDbfs"] >= 20 and _words_in(
-                        words, s["start"] + adj["start"], s["start"] + adj["end"]):
-                    breaths.append({"start": a, "end": b})
-                    break
+            below = max((parts[j]["peakDbfs"] - part["peakDbfs"] for j in (i - 1, i + 1) if spoken(j)), default=0.0)
+            if below < 20:
+                continue
+            if spoken(i - 1) or any(_overlap(a, b, w0, w1) > 0.02 for w0, w1 in heard):
+                if unsure is not None:
+                    unsure.append({"start": a, "end": b, "highShare": round(high, 3),
+                                   "belowSpeechDb": round(below, 1), "afterWord": True})
+                continue
+            breaths.append({"start": a, "end": b})
     return breaths
 
 
@@ -2122,7 +2138,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     uncertain: list[dict[str, Any]] = []
     breaths = classify_breaths(sounds, aligned_words, full_db, hf_db, win, uncertain)
     if aligned_words and cfg["breaths"] == "remove":
-        breaths.extend(attached_breaths(sounds, aligned_words, full_db, hf_db, win, line))
+        breaths.extend(attached_breaths(sounds, aligned_words, full_db, hf_db, win, line, uncertain))
     protected = protected_media(sounds, aligned_words)
 
     def soft(word: str) -> bool:
@@ -2291,8 +2307,9 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     metrics["sliversMerged"] = slivers
     metrics["proposals"] = len(proposals)
     for u in uncertain:
+        what = "the end of a word" if u.get("afterWord") else "a consonant"
         notes.append({"atSec": round(u["start"], 3), "kind": "breath_or_consonant", "severity": "check",
-                      "message": f"Kept a {u['end'] - u['start']:.2f} s sound that may be a breath or a consonant. "
+                      "message": f"Kept a {u['end'] - u['start']:.2f} s sound that may be a breath or {what}. "
                                  "Listen and cut it if it is a breath."})
     review = dialogue.review_cut(ranges, aligned_words, full_db, win, room_p99, line, duration, extra=notes)
     return {
