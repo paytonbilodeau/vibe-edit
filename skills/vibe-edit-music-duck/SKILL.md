@@ -24,9 +24,11 @@ Use this after the cut is locked and the voice is mastered (`vibe_lock_cut_and_m
 5. **Keep and render:** `vibe_edit_review { projectId, mixId, editIds, decision: "keep" }`, then `vibe_render_plan { projectId, mixId, mode: "preview" }` to preview, and `mode: "final"` for delivery. The final job reports the loudness it measured and corrected, and the QA result.
 6. Check the entrance, loudest line and fade. If the mix job returned a saved version and your AI app accepts audio, use `vibe_hear { projectId, versionId, atSec, includeAudio: true }`. Otherwise read final QA and ask the creator to check the mix review MP4 at those times.
 
-## One-shot file (no mix)
+## One-shot file with precise duck timing
 
-`vibe_call` with `vibe_duck_music { projectId, musicPath }` mixes a bed under a rendered version by file gain (`musicGainDb`, default -14) and dips it under speech (`depthDb`, default -18). It writes a file to the project's exports folder, does not measure against the voice and does not correct the final loudness. Ask the creator to check that file by ear and measure it with `vibe-edit qa <file>` in a terminal. Prefer the mix route above.
+Start with `vibe_duck_music { projectId, musicPath, depthDb: -18, fadeDownSec: 0.3, fadeUpSec: 0.8, minGapSec: 2 }`. This drops the music about 18 dB from its own level. Set the bed's starting level separately. Aim to finish the 0.3 s descent as the first word starts, then rise over 0.8 s only in pauses of at least 2 s. Listen for pumping only if your app can play the export. Otherwise ask the creator to check the first word after each swell. These timing controls belong to the separate file route.
+
+The job writes a separate export. It does not correct final loudness. Check that file with `vibe-edit qa <file>`. Use the mix route for a measured final render.
 
 ## Before you call it done
 
