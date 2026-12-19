@@ -1559,7 +1559,7 @@ html[data-keyboard="true"] *::before {
 .transcript-words { line-height: 2; }
 .transcript-words button { background: none; border: 0; padding: 3px; font-weight: 500; }
 .transcript-words button[data-match="true"], .transcript-words button:hover { background: var(--selected); color: var(--accent); }
-.transcript-words button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: 4px; }
+.transcript-words button[aria-current="true"] { text-decoration: underline; text-underline-offset: 4px; }
 @media (max-width: 900px) {
   .review-grid, .submit-grid { grid-template-columns: minmax(0,1fr); }
   .review-grid .audit { max-height: 420px; }
