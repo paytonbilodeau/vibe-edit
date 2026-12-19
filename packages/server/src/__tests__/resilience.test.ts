@@ -8,6 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket } from "ws";
 import { startServer } from "../server.js";
 import { createApp, createContext } from "../app.js";
+import { mimeOf } from "../media.js";
+import mediaExtensions from "../media-extensions.json" with { type: "json" };
 import { resolvePaths } from "../paths.js";
 
 function fixture(t: TestContext, mockEngine = false) {
@@ -242,4 +244,8 @@ test("deleting a project removes only its own unchanged upload", async (t) => {
   await store.create({ name: "Reference", sourceVideoPath: shared.sourceVideoPath });
   await store.delete(shared.id);
   assert.ok(existsSync(shared.sourceVideoPath));
+});
+
+test("every accepted desktop and upload extension has a media type", () => {
+  for (const ext of mediaExtensions) assert.notEqual(mimeOf("file." + ext), "application/octet-stream", ext);
 });

@@ -12,6 +12,7 @@ import { exportNotes, importFeedback } from "./feedback.js";
 import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
+import mediaExtensions from "./media-extensions.json" with { type: "json" };
 import { extractWaveform, probeMedia, safeJoinReal, serveFile, waveformWindow } from "./media.js";
 import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
@@ -135,7 +136,7 @@ export function createApp(ctx: AppContext): Hono {
   async function importStream(input: unknown, stream: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
     const { filename, size, name, config } = S.uploadMeta.parse(input);
     const ext = path.extname(filename).toLowerCase();
-    if (!stream || !/^\.(mp4|m4v|mov|mkv|webm|avi|mxf|mts|m2ts|mpg|mpeg|ogv|wav|m4a|mp3|aac|flac|ogg|opus)$/.test(ext))
+    if (!stream || !mediaExtensions.includes(ext.slice(1)))
       throw new HTTPException(400, { message: "Choose a video or audio file, such as MP4, MOV, WebM or WAV." });
     const uploads = path.join(paths.home, "uploads");
     await fs.mkdir(uploads, { recursive: true });

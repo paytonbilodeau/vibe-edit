@@ -5,6 +5,7 @@ import { createReadStream, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { CutRange, FeedbackNote, ProjectConfig, ProjectState, QAReport, VersionRecord } from "@vibe-edit/shared";
+import mediaExtensions from "./media-extensions.json" with { type: "json" };
 import { probeMedia } from "./media.js";
 import { pruneJoinDismissals } from "./review-dismiss.js";
 import type { Paths } from "./paths.js";
@@ -313,7 +314,9 @@ export class ProjectStore extends EventEmitter {
     const identity = await sourceIdentity(source);
     const info = await probeMedia(source);
     if (!info.hasAudio && !info.hasVideo) throw new Error("source has no audio or video streams");
-    const name = (input.name || path.basename(source)).replace(/\.(mp4|m4v|mov|mkv|webm|avi|mxf|mts|m2ts|mpg|mpeg|ogv|wav|m4a|mp3|aac|flac|ogg|opus)$/i, "") || "Project";
+    const label = input.name || path.basename(source);
+    const ext = path.extname(label);
+    const name = (mediaExtensions.includes(ext.slice(1).toLowerCase()) ? label.slice(0, -ext.length) : label) || "Project";
     const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "project"}-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const project: ProjectState = {

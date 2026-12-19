@@ -111,12 +111,15 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 /// setup engine uses this time to stop the installers it started in their own sessions.
 const WORKER_GRACE: Duration = Duration::from_secs(6);
 
-const VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "mkv", "mxf", "webm"];
+static MEDIA_EXTS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../packages/server/src/media-extensions.json"))
+        .expect("invalid media extension list")
+});
 
 fn is_video_file(p: &Path) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
-        .map(|ext| VIDEO_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+        .map(|ext| MEDIA_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
 }
 
@@ -619,14 +622,7 @@ pub fn run() {
             }
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 if let Some(video_path) = paths.iter().find(|p| is_video_file(p)) {
-                    if let Ok(json_path) = serde_json::to_string(&video_path.to_string_lossy()) {
-                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
-                            let script = format!(
-                                "window.dispatchEvent(new CustomEvent('vibe:native-drop', {{ detail: {{ path: {json_path} }} }}));"
-                            );
-                            let _ = wv.eval(&script);
-                        }
-                    }
+                    menu::dispatch(window.app_handle(), "open_video", &video_path.to_string_lossy());
                 }
             }
         })
@@ -668,6 +664,14 @@ mod tests {
         assert!(!warning.contains("analysis"));
         assert!(quit_warning(None).is_some());
         assert!(quit_warning(Some(&serde_json::json!({"jobs": []}))).is_none());
+    }
+
+    #[test]
+    fn drops_accept_video_and_audio_but_not_documents() {
+        for name in ["clip.MTS", "clip.avi", "clip.mxf", "sound.FLAC", "sound.opus"] {
+            assert!(is_video_file(Path::new(name)));
+        }
+        assert!(!is_video_file(Path::new("notes.json")));
     }
 
     #[test]
