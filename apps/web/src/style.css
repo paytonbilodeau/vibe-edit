@@ -1410,6 +1410,8 @@ html[data-keyboard="true"] *::before {
   gap: 8px;
   min-width: 0;
 }
+.export-actions { flex-wrap: wrap; }
+.export-estimate { display: block; padding-top: 0; }
 .export-meta code {
   overflow: hidden;
   text-overflow: ellipsis;

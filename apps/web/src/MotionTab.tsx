@@ -8,6 +8,7 @@ import {
   MoveUpRight,
   MapPin,
   Download,
+  FolderOpen,
   Copy,
   Check,
   Palette,
@@ -18,13 +19,14 @@ import {
 } from "lucide-react";
 import type {
   FrameMark,
+  JobStatus,
   NormalizedPoint,
   ProjectState,
   VersionRecord,
 } from "@vibe-edit/shared";
 import { api, useStudio } from "./studio";
 import { Player } from "./Player";
-import { Choices, Empty } from "./components";
+import { Choices, Empty, useElapsed } from "./components";
 import { Library } from "./Library";
 import { StyleLab } from "./StyleLab";
 import { Feedback, useNotes, type DraftMarks } from "./Feedback";
@@ -37,6 +39,7 @@ import {
   asksExportSource,
   captionTimingText,
   exportRequest,
+  exportRemaining,
   hexGrid,
   qaFix,
   type ExportSource,
@@ -179,6 +182,33 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
+const reveal = (window as Window & {
+  __TAURI__?: { core?: { invoke: (command: string, args: { path: string }) => Promise<unknown> } };
+}).__TAURI__?.core?.invoke;
+
+function ExportEstimate({ url, job }: { url: string; job?: JobStatus }) {
+  const [bytes, setBytes] = useState(0);
+  const elapsed = useElapsed(job);
+  const eta = job && exportRemaining(elapsed, job.progressPct);
+  useEffect(() => {
+    // Standard MP4 exports copy the active file. Read its length without downloading the video.
+    const controller = new AbortController();
+    setBytes(0);
+    fetch(url, { method: "HEAD", signal: controller.signal })
+      .then(response => {
+        const size = Number(response.headers.get("Content-Length"));
+        if (!controller.signal.aborted && response.ok && size > 0) setBytes(size);
+      })
+      .catch(() => {}); // Estimates are optional when the file is unavailable.
+    return () => controller.abort();
+  }, [url]);
+  if (!bytes && !eta) return null;
+  return <small className="inset export-estimate">
+    {bytes > 0 && <>Estimated MP4 size for this version: {formatBytes(bytes)}</>}
+    {eta && <>{bytes > 0 && " · "}{eta}</>}
+  </small>;
+}
+
 function MotionStage({
   p,
   version,
@@ -200,6 +230,7 @@ function MotionStage({
     [playing, setPlaying] = useState(false),
     [format, setFormat] = useState("premiere_xml"),
     [exportsList, setExportsList] = useState<ExportItem[]>([]),
+    [canReveal, setCanReveal] = useState(!!reveal),
     [copiedPath, setCopiedPath] = useState(""),
     [scopeData, setScopeData] = useState<{
       timeSec: number;
@@ -584,6 +615,10 @@ function MotionStage({
             {chosen.action}
           </button>
         </div>
+        <ExportEstimate
+          url={version.videoUrl}
+          job={job?.kind === "export_nle" && job.status === "running" ? job : undefined}
+        />
         {askSource && (
           <div className="inset export-source" role="group" aria-labelledby="export-source-title">
             <p id="export-source-title">
@@ -653,6 +688,18 @@ function MotionStage({
                   <small>{formatBytes(item.sizeBytes)}</small>
                 </div>
                 <div className="export-actions">
+                  {canReveal && reveal && (
+                    <button type="button" onClick={async () => {
+                      try {
+                        await reveal("show_in_folder", { path: item.filePath });
+                      } catch {
+                        setCanReveal(false);
+                        setError("Couldn’t open the export folder. Choose Copy path to find the file.");
+                      }
+                    }}>
+                      <FolderOpen size={12} /> Show in folder
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={async () => {
