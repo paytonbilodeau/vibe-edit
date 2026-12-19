@@ -5,31 +5,22 @@ description: Choose a cold open or shorten a cut to a requested duration while p
 
 # Vibe Edit: Hook and Fit to Length
 
-Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
+## Recommend one opening
 
-## The opening
+Read all of `vibe_get_transcript`, passing each `nextOffset` as `offset`. Write down the promise, the setup the viewer needs and where the video delivers. Protect those source spans and any required closing lines.
 
-- The first frame carries the first word of the hook with its full start. No blank frame and no leading "So" or "And".
-- The spoken hook, any on-screen text and the first picture promise the same thing.
-- Before cutting anything, write down the source times of the hook, the reason it matters and its payoff. Check after every change that all three are still in the cut.
+1. Compare `vibe_find_hooks { projectId, count: 3 }` with the current opening. Choose a specific line that works without prior context and leaves a reason to stay. Prefer the existing opening if it already does that job. Quote one recommendation with its source time and explain why the runner-up lost. Respect a moment the creator already chose.
+2. Use `vibe_hear { projectId, versionId: "source", startSec, endSec, includeAudio: true }` for up to 10 s when your AI app accepts audio. Check the first consonant, energy and clean finish. If images are supported, inspect the result or reaction in `vibe_extract_frame` on the same source. Otherwise compare the timed words and join levels, then ask the creator to check the opening on the mix preview.
+3. To try a later line, propose one 3 to 6 s `move` with `vibe_edit_add`, the original `srcStart` and `srcEnd`, and `params: { mode: "copy", to: "start" }`. Preview with `vibe_render_plan` and `includeProposed: true`. Keep the original occurrence unless asked to move it.
 
-## Cold-open hook
+## Reach the requested length
 
-1. `vibe_call` with `vibe_find_hooks { projectId }` returns short, standalone, specific lines from later in the video, scored with reasons. Lines that lean on earlier context score lower.
-2. Listen to the top two with `vibe_call` and `vibe_extract_audio_clip { projectId, startSec, endSec }`. Pick the one the video actually pays off. Never promise what the video does not deliver.
-3. Place it at the start as a 3 to 6 second tease, then cut to the original opening. Keep the line in its own place too, unless hearing it twice feels repetitive. Use `vibe_edit_add` with a `move` edit (`params: { mode: "copy", to: "start" }`) so the tease follows later cut changes.
-
-## Fit to length
-
-1. `vibe_call` with `vibe_fit_length { projectId, targetSec }` previews which sentences to drop: hedges, restatements, short connectives and long low-value lines go first. The first two sentences and the last one are protected (`keepFirst`, `keepLast`).
-2. Read every proposed drop. If one sets up a later line, protect more lines or drop a different sentence by hand with `vibe_cut_words { projectId, phrase }`.
-3. Apply with `apply: true`. The drops become pending cut edits, so they render or reset like hand edits.
-4. `vibe_review_cut { projectId }` and fix every `fix` item. Render with `vibe_apply_cut_feedback { projectId }`.
-
-## The close
-
-End on the word that completes the point. Close on something the viewer can do next, or end clean; no ask to follow or comment unless the user wants one.
+1. Budget for any copied opening. `vibe_fit_length { projectId, targetSec, keepFirst, keepLast, apply: false }` previews dialogue drops only. The protection counts are sentences. Check each proposed loss against your protected spans.
+2. Cut in order of least harm. Remove unrelated asides, then the weaker example when two prove the same point, repeated summaries, and build-ups that delay an obvious answer. Shorten pauses last.
+3. Read across each new join. If “the second reason” has lost the first, restore the missing context or trim the stranded reference. Protect questions with their answers and conditions with their conclusions.
+4. Use `apply: true` only if the whole preview works. For a different list, use `vibe_cut_batch { projectId, cuts, dryRun: true }` instead. Check every result before saving with `dryRun: false`. Render pending changes with `vibe_apply_cut_feedback`, wait with `vibe_job { action: "wait", jobId }` and recheck `vibe_review_cut`.
+5. Stop once the rendered duration meets the request. A strict limit includes the teaser. If the next cut would cost the payoff, report the remaining seconds and what would be lost.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review`, lines 4 (opening), 5 (ending) and 12 (length) at least, on the final file.
+Run `vibe-edit-final-review` on the final version, including both sides of the opening, the close and actual duration.
