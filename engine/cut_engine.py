@@ -1330,16 +1330,27 @@ def drop_subframe_keeps(ranges: list[dict[str, Any]], fps: float) -> tuple[list[
     return out, dropped
 
 
-def snap_to_frames(kept: list[list[float]], fps: float, duration: float) -> list[list[float]]:
+def snap_to_frames(kept: list[list[float]], fps: float, duration: float,
+                   fences: list[tuple[float, float]] | None = None) -> list[list[float]]:
     if fps <= 0:
         return kept
-    # Stored times have six decimal places. Undo rounding before expanding to frame edges.
+    # Round inward at exclusions. In plain pauses allow padding to protect articulation.
+    # Undo six-decimal serialization error before rounding an already aligned edge.
     tolerance = fps * 0.0000005 + 1e-9
     full_frames = math.floor(duration * fps + tolerance)
     out = []
     for s, e in kept:
         first = math.floor(s * fps + tolerance)
         stop = math.ceil(e * fps - tolerance)
+        if fences is None:
+            first = math.ceil(s * fps - tolerance)
+            stop = math.floor(e * fps + tolerance)
+        else:
+            for a, b in fences:
+                if b <= s + 1e-6:
+                    first = max(first, math.ceil(b * fps - tolerance))
+                if a >= e - 1e-6:
+                    stop = min(stop, math.floor(a * fps + tolerance))
         if min(stop, full_frames) > first:
             out.append([round(first / fps, 6), round(min(duration, stop / fps), 6)])
     return _merge(out)
@@ -2018,7 +2029,8 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         kept = trimmed
 
     fences = [(lab["start"], lab["end"]) for lab in exclusions]
-    kept = dialogue.snap_to_valleys(kept, fences, full_db, win)
+    valleys = dialogue.snap_to_valleys(kept, fences, full_db, win)
+    kept = [[max(s, vs), min(e, ve)] for (s, e), (vs, ve) in zip(kept, valleys)]
     kept = [k for k in kept if k[1] - k[0] > 0.0]
     kept, fixed, residual = check_edges(kept, full_db, hf_db, win, line, duration, fences)
     gap_fences = list(set(fences) | {(b["start"], b["end"]) for b in removed_breaths})
@@ -2032,7 +2044,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         last = kept[-1]
         limit = min([duration] + [f0 for f0, _ in fences if f0 >= last[1] - 1e-6])
         last[1] = min(limit, max(last[1], last[1] - cfg["tail"] + cfg["end_air"]))
-    kept = snap_to_frames(kept, fps, duration)
+    kept = snap_to_frames(kept, fps, duration, gap_fences)
 
     # every take and proposal gets a kept range of its own, cut at the quiet between words
     marks: list[dict[str, Any]] = []

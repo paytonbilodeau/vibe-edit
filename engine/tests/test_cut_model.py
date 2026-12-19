@@ -19,6 +19,13 @@ WIN = 0.005
 
 
 class FrameEdges(unittest.TestCase):
+    def test_snapping_cannot_restore_removed_sound(self):
+        left, right = cut_engine.snap_to_frames([[0, 1.01], [1.99, 3]], 24, 3)
+        self.assertEqual([left, right], cut_engine.snap_to_frames(
+            [[0, 1.01], [1.99, 3]], 24, 3, [(1.01, 1.99)]))
+        self.assertLessEqual(left[1], 1.01)
+        self.assertGreaterEqual(right[0], 1.99)
+
     def test_single_frames_survive_snapping_and_serialization(self):
         for fps in (24, 30, 30000 / 1001, 60):
             for i in range(int(3 * fps)):
