@@ -325,7 +325,7 @@ def extract_analysis(src: Path, workdir: Path) -> tuple[Path, Path]:
     """
     full, high = workdir / "analysis.wav", workdir / "analysis_hf.wav"
     ffmpeg(["-i", str(src), "-filter_complex",
-            "[0:a:0]aformat=channel_layouts=mono,aresample=24000:async=1:first_pts=0,asplit=2[a][b];"
+            "[0:a:0]aformat=channel_layouts=mono,aresample=24000:async=1:min_hard_comp=0.01:first_pts=0,asplit=2[a][b];"
             "[b]highpass=f=5000,highpass=f=5000[h]",
             "-map", "[a]", "-c:a", "pcm_s16le", str(full),
             "-map", "[h]", "-c:a", "pcm_s16le", str(high)])
@@ -2980,7 +2980,7 @@ def _edge_bands(src: Path, spans: list[tuple[int, int]], win: float) -> list[lis
         for a, b in spans:
             args.extend(["-ss", f"{a * win:.6f}", "-t", f"{max(0.05, (b - a) * win):.6f}", "-i", str(src)])
         for i, path in enumerate(paths):
-            args.extend(["-map", f"{i}:a:0", "-ac", "1", "-af", "aresample=24000:async=1:first_pts=0",
+            args.extend(["-map", f"{i}:a:0", "-ac", "1", "-af", "aresample=24000:async=1:min_hard_comp=0.01:first_pts=0",
                          "-c:a", "pcm_s16le", str(path)])
         ffmpeg(args)
         return [sounddet.wav_levels(path)[0] for path in paths]
