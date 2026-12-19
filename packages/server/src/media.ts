@@ -178,15 +178,21 @@ export async function probeMedia(file: string): Promise<MediaInfo> {
   const out = await run(mediaTool("ffprobe"), [
     "-v", "error", "-print_format", "json", "-show_format", "-show_streams", file,
   ]);
-  const data = JSON.parse(out) as { format?: { duration?: string }; streams?: Array<Record<string, string | number>> };
+  const data = JSON.parse(out) as { format?: { duration?: string }; streams?: Array<{
+    codec_type: string; width?: number; height?: number; r_frame_rate?: string; avg_frame_rate?: string;
+    side_data_list?: { rotation?: number }[]; tags?: { rotate?: string };
+  }> };
   const streams = data.streams ?? [];
   const v = streams.find((s) => s.codec_type === "video");
   const a = streams.find((s) => s.codec_type === "audio");
+  // FFmpeg autorotates on decode. Prefer the display matrix over legacy container tags.
+  const rotation = v?.side_data_list?.find((s) => s.rotation !== undefined)?.rotation ?? Number(v?.tags?.rotate);
+  const swap = Math.abs(rotation % 180) === 90;
   return {
     durationSec: Number(data.format?.duration ?? 0),
     fps: v ? timelineRate(String(v.r_frame_rate), String(v.avg_frame_rate)) : 0,
-    width: v ? Number(v.width) : 0,
-    height: v ? Number(v.height) : 0,
+    width: (swap ? v?.height : v?.width) ?? 0,
+    height: (swap ? v?.width : v?.height) ?? 0,
     hasVideo: Boolean(v),
     hasAudio: Boolean(a),
   };

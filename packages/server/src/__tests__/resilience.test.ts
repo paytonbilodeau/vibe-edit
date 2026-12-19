@@ -52,3 +52,19 @@ test("a duplicate write returns the running id before it can change settings", a
   await Promise.all([jobs.wait(first.id), jobs.wait(read.id)]);
   assert.equal(jobs.activeWrite(p.id, "first_cut"), undefined);
 });
+
+test("a phone display matrix sets the imported dimensions and Main mix", async (t) => {
+  const { home, store, sourceVideoPath, app } = fixture(t);
+  for (const angle of [90, 270]) {
+    const rotated = path.join(home, `portrait-${angle}.mp4`);
+    const modern = execFileSync("ffmpeg", ["-hide_banner", "-h", "full"], { maxBuffer: 8_000_000 }).includes("-display_rotation");
+    const input = modern ? ["-display_rotation", String(angle), "-i", sourceVideoPath]
+      : ["-i", sourceVideoPath, "-metadata:s:v:0", `rotate=${angle}`];
+    execFileSync("ffmpeg", ["-v", "error", ...input, "-c", "copy", rotated]);
+    const p = await store.create({ name: "Phone", sourceVideoPath: rotated });
+    const res = await app.request(`/api/projects/${p.id}/mixes`);
+    const { mixes } = await res.json() as { mixes: { aspect: string }[] };
+    assert.equal(mixes[0].aspect, "9:16");
+    assert.deepEqual([p.sourceWidth, p.sourceHeight], [90, 160]);
+  }
+});
