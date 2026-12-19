@@ -26,7 +26,7 @@ Use `toolId: "recommended"` for the core set (FFmpeg, Node.js, the managed Pytho
 
 ## 3. Prove a renderer works
 
-`vibe_scaffold_starter { template }` (`html`, `threejs`, `blender`, `hyperframes`, `remotion`), then `vibe_render_starter { dir, projectId }`. The job renders a 3 second ProRes 4444 alpha plate and checks it with ffprobe. With `projectId` the plate is copied into that project's exports.
+Choose the renderer your project needs, such as Blender, Three.js or Remotion. Use `vibe_scaffold_starter { template }` (`html`, `threejs`, `blender`, `hyperframes`, `remotion`), then `vibe_render_starter { dir, projectId }`. The job renders a 3 second ProRes 4444 alpha plate and checks it with ffprobe. With `projectId` the plate is copied into that project's exports.
 
 ## 4. Connect an AI client
 
