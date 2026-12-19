@@ -42,8 +42,8 @@ const colorLook = z
     shadows: z.number().min(-1).max(1).optional(),
     highlights: z.number().min(-1).max(1).optional(),
     fade: z.number().min(0).max(0.25).optional(),
-    shadowTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
-    highlightTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
+    shadowTint: z.array(z.number()).length(3).optional(),
+    highlightTint: z.array(z.number()).length(3).optional(),
   })
   .describe("Parametric color look controls");
 const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
@@ -393,7 +393,7 @@ const CORE_TOOLS: ToolDef[] = [
           maxConsecutiveAnimations: z.number().int().min(1),
           minHoldSec: z.number().min(0),
           maxSfxPer30s: z.number().min(0),
-          sfxLevelLuUnderVoice: z.tuple([z.number(), z.number()]),
+          sfxLevelLuUnderVoice: z.array(z.number()).length(2),
         }),
       }),
     },
@@ -794,7 +794,7 @@ const CORE_TOOLS: ToolDef[] = [
       atSec: z.number().min(0).optional(),
       versionId: z.string().optional(),
       sourcePath: z.string().optional(),
-      area: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional().describe("Sample area [left, top, right, bottom] in percent (0-100)"),
+      area: z.array(z.number()).length(4).optional().describe("Sample area [left, top, right, bottom] in percent (0-100)"),
       scopes: z.boolean().default(true),
       skin: z.boolean().default(true),
     },
@@ -887,7 +887,7 @@ const CORE_TOOLS: ToolDef[] = [
       projectId: id,
       ...pictureOptions,
       atSec: z.number().min(0),
-      crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
+      crop: z.array(z.number()).length(4).optional(),
       maxWidth: z.number().int().min(160).max(3840).optional().describe("Saved width cap, 1280 by default or 3840 with fullSize"),
       versionId: z.string().optional(),
       mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),

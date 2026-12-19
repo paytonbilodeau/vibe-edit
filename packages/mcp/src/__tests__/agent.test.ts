@@ -62,3 +62,17 @@ test("transcript pages preserve join marks and source indices without duplicate 
   assert.equal(detailed.words[0].sourceIndex, 3);
   assert.ok(!("text" in detailed));
 });
+
+import { advertised } from "../catalog.js";
+
+test("all JSON schemas use homogeneous items and still accept fixed arrays", async () => {
+  const full = advertised(TOOLS, "full");
+  assert.doesNotMatch(JSON.stringify(full), /"items":\[|"prefixItems"/);
+  const api: VibeApi = { async request<T>(_method: string, _path: string, body?: unknown) { return body as T; } };
+  const frame = tool("vibe_extract_frame");
+  const args = { projectId: "p", atSec: 0, crop: [0, 10, 90, 100] };
+  assert.deepEqual(await frame.handler(api, args), { atSec: 0, crop: args.crop, includeBase64: false });
+  await assert.rejects(frame.handler(api, { ...args, crop: [1, 2] }));
+  assert.match(JSON.stringify(full.find(t => t.name === frame.name)), /"minItems":4/);
+  assert.match(JSON.stringify(full.find(t => t.name === frame.name)), /"maxItems":4/);
+});
