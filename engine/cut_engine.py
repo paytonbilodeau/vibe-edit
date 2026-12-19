@@ -100,7 +100,7 @@ RETAKE_MODES = ("auto", "propose", "remove", "off")
 FILLER_MODES = ("remove", "propose", "keep")
 
 DEFAULT_MARKERS = ["cut cut", "full stop restart"]
-# Cues a speaker uses to restart. They act only when said alone between pauses and followed by a redo.
+# When enabled, conversational cues require stronger evidence than a custom marker.
 RESTART_CUES = ["cut", "again", "let me redo that", "let me do that again", "let me start over",
                 "let me try that again", "let me say that again"]
 MARKER_MAX_DROP_SEC = 6.0      # a marker never removes more speech than this without a review note
@@ -470,9 +470,12 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
     spans: list[dict[str, Any]] = []
     used = [False] * len(words)
 
-    # command ... command: an instruction to the editor, never part of the cut
+    configured = [[_norm(p) for p in m.split()] for m in markers if m.strip()]
+    if not configured:
+        return []
+    # Paired instructions require an explicit "command" marker.
     i = 0
-    while i < len(toks):
+    while ["command"] in configured and i < len(toks):
         if toks[i] == "command":
             j = next((k for k in range(i + 1, len(toks)) if toks[k] == "command"
                       and words[k]["start"] - words[i]["end"] <= 30.0), None)
@@ -487,14 +490,9 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
         i += 1
 
     # retake markers: drop the marker and the failed attempt before it, keep the redo
-    configured = [[_norm(p) for p in m.split()] for m in markers if m.strip() and "command" not in m.lower()]
-    configured = [p for p in configured if p]
-    if ["cut", "cut"] in configured:
-        # recognizers hear a doubled "cut" as "cut to cut" or "cut cut cut"
-        configured += [["cut", "to", "cut"], ["cut", "cut", "cut"]]
-    cues = [[_norm(p) for p in m.split()] for m in RESTART_CUES]
-    candidates = sorted(((p, True) for p in configured), key=lambda x: -len(x[0])) + \
-        sorted(((p, False) for p in cues if p not in configured), key=lambda x: -len(x[0]))
+    candidates = sorted(((phrase, " ".join(phrase) not in RESTART_CUES)
+                         for phrase in configured if phrase != ["command"] and all(phrase)),
+                        key=lambda x: -len(x[0]))
     last_end_idx = -1
     i = 0
     while i < len(toks):
@@ -541,7 +539,7 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
     """Where the failed attempt before a marker starts, and a review note when the removal was held back.
 
     A marker acts only when it stands alone (a pause or a clause break before it, a pause or a full stop
-    after it). A cue word that is not a configured marker ("cut", "again", "let me redo that") also needs a
+    after it). A configured conversational cue ("cut", "again", "let me redo that") also needs a
     redo after it: the next line says the failed attempt again, or the attempt broke off mid-sentence and
     the next line picks up its words. Otherwise it is content and stays.
     """

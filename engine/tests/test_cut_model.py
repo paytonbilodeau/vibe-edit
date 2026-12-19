@@ -150,7 +150,14 @@ class PacingModesTest(unittest.TestCase):
 
 class MarkerTest(unittest.TestCase):
     def markers(self, words):
-        return cut_engine.find_markers(words, ["cut cut", "full stop restart"])
+        return cut_engine.find_markers(words, ["cut", "cut cut", "cut to cut", "full stop restart"])
+
+    def test_only_configured_phrases_fire(self):
+        for text in ("Press Command C, then Command V", "Cut. Welcome back.", "Cut to cut. Try this.",
+                     "Again. Now listen."):
+            for markers in ([], cut_engine.DEFAULT_MARKERS):
+                with self.subTest(text=text, markers=markers):
+                    self.assertEqual(cut_engine.find_markers(words_from(text), markers), [])
 
     def test_content_mention_stays(self):
         self.assertEqual(self.markers(words_from("So we cut the video here and move on.")), [])

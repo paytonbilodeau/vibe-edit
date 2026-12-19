@@ -201,7 +201,8 @@ class CutEngineTests(EngineTestBase):
                  w("is", 3.75, 3.85), w("right.", 3.9, 4.3), w("command", 4.8, 5.2), w("zoom", 5.25, 5.5),
                  w("in", 5.55, 5.65), w("here", 5.7, 5.9), w("command", 6.0, 6.4), w("Done.", 7.0, 7.4),
                  w("full", 8.0, 8.2), w("stop", 8.25, 8.45), w("restart", 8.5, 8.9), w("Done.", 9.5, 9.9)]
-        spans = cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+        markers = [*cut_engine.DEFAULT_MARKERS, "command"]
+        spans = cut_engine.find_markers(words, markers)
         reasons = [(s["reason"], round(s["start"], 2)) for s in spans]
         self.assertIn(("mistake", 1.5), reasons)
         self.assertIn(("retake", 2.4), reasons)
@@ -218,7 +219,7 @@ class CutEngineTests(EngineTestBase):
             for i in range(int(x["start"] / win), int(x["end"] / win)):
                 full_db[i] = -18.0
         levels = sounddet.analyze_levels(full_db, win)
-        res = cut_engine.plan(levels, full_db, [-90.0] * n, words, dur, 30.0, "balanced", cut_engine.DEFAULT_MARKERS)
+        res = cut_engine.plan(levels, full_db, [-90.0] * n, words, dur, 30.0, "balanced", markers)
         ranges = res["cutRanges"]
 
         def at(t):
