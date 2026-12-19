@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
@@ -12,7 +12,7 @@ import { exportNotes, importFeedback } from "./feedback.js";
 import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
-import { extractWaveform, probeMedia, safeJoinReal, serveFile } from "./media.js";
+import { extractWaveform, probeMedia, safeJoinReal, serveFile, waveformWindow } from "./media.js";
 import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
@@ -294,24 +294,31 @@ export function createApp(ctx: AppContext): Hono {
     if (versionId && versionId !== "source" && !v) throw new HTTPException(404, { message: "Version not found." });
     const file = v?.videoPath ?? p.sourceVideoPath;
     const key = v?.sha256 ?? (p.sourceIdentity ? `source:${p.sourceIdentity.size}:${p.sourceIdentity.mtimeMs}` : "source");
-    const cache = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
-    if (cache[key]) return c.json(cache[key]);
+    const duration = v?.durationSec ?? p.sourceDurationSec;
+    const { from, to, points } = z.object({
+      from: z.coerce.number().min(0).default(0),
+      to: z.coerce.number().positive().max(duration).default(duration),
+      points: z.coerce.number().int().min(1).max(10000).default(1000),
+    }).parse(c.req.query());
+    if (from >= to) throw new HTTPException(400, { message: "Choose a waveform start before the end." });
     const flightKey = `${p.id}:${key}`;
     let pending = waveformInFlight.get(flightKey);
     if (!pending) {
-      pending = extractWaveform(file, 1000)
-        .then(async (wave) => {
-          const latest = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
-          latest[key] = wave;
-          await store.writeSide(p.id, "waveforms.json", latest);
-          return wave;
-        })
-        .finally(() => {
-          waveformInFlight.delete(flightKey);
-        });
+      const name = `waveforms/${createHash("sha256").update(key).digest("hex")}.json`;
+      pending = (async () => {
+        const cached = await store.readSide<Awaited<ReturnType<typeof extractWaveform>> | null>(p.id, name, null);
+        if (cached?.peaks?.length && cached.durationSec > 0) return cached;
+        // Aim for 10 ms per peak. Bound memory on multi-hour recordings.
+        const wave = await extractWaveform(file, Math.max(1000, Math.min(2_000_000, Math.ceil(duration * 100))));
+        await store.writeSide(p.id, name, wave);
+        return wave;
+      })().finally(() => waveformInFlight.delete(flightKey));
       waveformInFlight.set(flightKey, pending);
     }
-    return c.json(await pending);
+    const wave = await pending;
+    const result = waveformWindow(wave, from, to, points);
+    return c.json(c.req.query("from") === undefined && c.req.query("to") === undefined
+      ? { ...wave, peaks: result.peaks } : result);
   });
 
   // ------------------------------------------------------------------ cutting, review, mastering

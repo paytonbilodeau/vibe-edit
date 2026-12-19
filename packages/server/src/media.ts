@@ -233,7 +233,7 @@ export async function extractWaveform(file: string, buckets = 1000): Promise<Wav
   const info = await probeMedia(file);
   const sampleRate = 8000;
   const total = Math.max(1, Math.ceil(info.durationSec * sampleRate));
-  const perBucket = Math.max(1, Math.ceil(total / buckets));
+  const perBucket = total / buckets;
   const peaks = new Array<number>(buckets).fill(0);
   await new Promise<void>((resolve, reject) => {
     const child = spawn(mediaTool("ffmpeg"), [
@@ -271,6 +271,20 @@ export async function extractWaveform(file: string, buckets = 1000): Promise<Wav
       else reject(new Error(`ffmpeg waveform exited ${code}`));
     });
   });
-  const max = Math.max(...peaks, 1e-6);
+  const max = peaks.reduce((a, b) => Math.max(a, b), 1e-6);
   return { peaks: peaks.map((p) => Math.round((p / max) * 1000) / 1000), durationSec: info.durationSec, sampleRate };
+}
+
+/** Pool the cached envelope by maximum so a single transient survives a zoom out. */
+export function waveformWindow(wave: Waveform, from: number, to: number, points: number) {
+  const scale = wave.peaks.length / wave.durationSec;
+  const step = (to - from) / points;
+  const peaks = Array.from({ length: points }, (_, i) => {
+    const first = Math.floor((from + i * step) * scale);
+    const end = Math.min(wave.peaks.length, Math.ceil((from + (i + 1) * step) * scale));
+    let peak = 0;
+    for (let j = first; j < end; j++) peak = Math.max(peak, wave.peaks[j]);
+    return peak;
+  });
+  return { ...wave, from, to, peaks };
 }

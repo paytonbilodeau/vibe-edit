@@ -200,3 +200,20 @@ test("only typed missing resources produce a 404", async (t) => {
   t.mock.method(store, "get", () => { throw new Error("Decoder not found. Check the installation."); });
   assert.equal((await app.request(`/api/projects/${p.id}`)).status, 400);
 });
+
+test("waveform windows share cached peaks and preserve the default shape", async (t) => {
+  const { app, create, store } = fixture(t);
+  const p = await create();
+  const url = `/api/projects/${p.id}/waveform`;
+  const writes = t.mock.method(store, "writeSide");
+  const full = await (await app.request(url)).json() as { peaks: number[] };
+  assert.equal(full.peaks.length, 1000);
+  assert.ok(!("from" in full));
+  const window = await (await app.request(url + "?from=0.2&to=0.4&points=20")).json() as { peaks: number[] };
+  assert.equal(window.peaks.length, 20);
+  assert.ok(window.peaks.some((peak) => peak > 0));
+  assert.equal(writes.mock.callCount(), 1);
+  for (const query of ["from=1&to=0", "points=10001", "from=-1", "to=2"]) {
+    assert.equal((await app.request(url + "?" + query)).status, 400);
+  }
+});
