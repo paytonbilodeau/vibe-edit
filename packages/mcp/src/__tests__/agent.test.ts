@@ -99,3 +99,8 @@ test("local read routing rejects writes, external calls and nesting, catalog sup
   assert.equal(brief.lines.length, 2);
   assert.match(brief.lines[0], /\[read\]/);
 });
+
+test("default listing stays below the original size and full edit help appears once", () => {
+  assert.ok(JSON.stringify(advertised(TOOLS, undefined)).length < 30275);
+  assert.equal(JSON.stringify(advertised(TOOLS, "full")).split("Params by kind.").length, 2);
+});

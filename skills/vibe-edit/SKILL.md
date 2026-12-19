@@ -9,11 +9,11 @@ Use this skill to edit a recording on the user's computer with the `vibe-edit` M
 
 ## Calling tools
 
-- **Default tool list.** The MCP server lists the core tools below plus `vibe_list_tools` and `vibe_call`. Call core tools directly.
+- **Default tool list.** The MCP server lists the core tools below plus `vibe_list_tools`, `vibe_job`, `vibe_read` and `vibe_call`. Call core tools directly. Prefer `vibe_read { name, arguments }` for local read-only tools.
 - **Every other tool.** Call it with `vibe_call { name, arguments }`. Read its inputs first with `vibe_list_tools { name }`. When the user starts the server with `VIBE_EDIT_MCP=full`, every tool is listed and can be called directly. In this skill, a tool that is not core is written `vibe_call` plus its name.
 - **Unknown inputs fail.** Inputs are checked strictly. A misspelled or extra key returns an error that lists the accepted keys. Fix the key and call again.
 - **Terminal.** Any tool also runs as `vibe-edit tool <name> '<json>'`.
-- **Background jobs.** Tools that render return `{ job: { id } }` at once. Check with `vibe_get_project { projectId, jobId }` every 10 to 30 seconds. A finished job has `status: "succeeded"` and `result.outputPath`; a failed one has `error` and the last log lines.
+- **Background jobs.** Tools that render return `{ job: { id } }` at once. Use `vibe_job { action: "wait", jobId }` and repeat if still running. A finished job has `status: "succeeded"` and `result.outputPath`; a failed one has `error` and the last log lines.
 
 Core tools: `vibe_status`, `vibe_list_projects`, `vibe_create_project`, `vibe_get_project`, `vibe_run_first_cut`, `vibe_get_transcript`, `vibe_cut_words`, `vibe_cut_span`, `vibe_select_take`, `vibe_review_cut`, `vibe_open_studio`, `vibe_import_feedback`, `vibe_apply_cut_feedback`, `vibe_lock_cut_and_master`, `vibe_plan_get`, `vibe_edit_add`, `vibe_edit_review`, `vibe_render_plan`, `vibe_run_qa`, `vibe_export_deliverable`.
 

@@ -58,14 +58,14 @@ const editShape = z.strictObject({
   atWord: wordAnchorShape.optional(),
   label: z.string().max(120).optional().describe("Short name shown in review"),
   reason: z.string().max(2000).optional().describe("Why this edit helps, shown to the reviewer"),
-  params: z.record(z.string(), z.unknown()).default({}).describe(PARAMS_HELP),
+  params: z.record(z.string(), z.unknown()).default({}).describe("By kind, e.g. zoom {scale}, captions {size,position}, overlay {path}, music {path,luUnderVoice}. See vibe_edit_update params for all options."),
   status: z.enum(["proposed", "kept"]).optional().describe("Default proposed; use kept only when the user already approved it"),
   linkedTo: z.array(z.string()).optional().describe("Edit ids reviewed together with this one"),
   needsReview: z.boolean().optional(),
 });
 
 const timeBase = z.enum(["source", "output"]).optional()
-  .describe("source (default): seconds of the original recording. output: seconds of the current cut, mapped back through the kept ranges.");
+  .describe("Seconds in the source (default) or current cut.");
 
 const planPath = (projectId: unknown, rest = "") => `/api/projects/${enc(String(projectId))}/plan${rest}`;
 
@@ -79,7 +79,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_edit_add",
-    description: "Add one or more reviewable edits to a mix's plan. Use it instead of rendering separate files for zooms, B-roll, graphics, captions, titles, transitions, speed, music, sound and grades. Place edits by srcStart or on spoken words with atWord. Set luUnderVoice in music or sfx params for levels relative to speech. Times anchor to the recording through cut changes. Review proposed edits with vibe_edit_review before vibe_render_plan. Set link true to review a B-roll and its camera move as one.",
+    description: "Use srcStart or atWord to propose edits. Set luUnderVoice for music or sfx. Keep proposals with vibe_edit_review before rendering.",
     inputSchema: {
       projectId: id,
       mixId,
@@ -106,7 +106,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       srcStart: z.number().min(0).optional(),
       srcEnd: z.number().min(0).nullable().optional().describe("null removes the end time"),
       params: z.record(z.string(), z.unknown()).optional().describe(PARAMS_HELP),
-      replaceParams: z.boolean().optional(),
+      replaceParams: z.boolean().optional().describe("Replace all params instead of merging"),
       linkedTo: z.array(z.string()).optional(),
       needsReview: z.boolean().optional(),
       reviewNote: z.string().max(2000).nullable().optional(),
@@ -149,7 +149,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_render_plan",
-    description: "Render a mix's plan in one pass: every kept edit composed into one MP4 (final also writes a WAV mix). Use preview at 540p or 720p, optionally for an output range like 12-20, while reviewing; use final for delivery. A full final render of the main mix over a locked cut is saved as a new version. Returns a job.",
+    description: "Use preview for review and final for delivery. Renders kept edits and reports omitted proposals. A full main final over a locked cut saves a version.",
     inputSchema: {
       projectId: id,
       mixId,
@@ -157,7 +157,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       range: z.string().regex(/^\s*\d+(\.\d+)?\s*-\s*\d+(\.\d+)?\s*$/).optional().describe("Output seconds a-b, for example 12.5-20"),
       includeProposed: z.boolean().optional().describe("Also render proposed edits (default: kept only)"),
       previewHeight: z.union([z.literal(360), z.literal(540), z.literal(720)]).optional(),
-      saveVersion: z.boolean().optional(),
+      saveVersion: z.boolean().optional().describe("Only for a full render over a locked cut"),
       channels: z.enum(["mono", "stereo"]).optional().describe("Leave out to keep the input channel layout."),
     },
     annotations: write("Render the edit plan"),

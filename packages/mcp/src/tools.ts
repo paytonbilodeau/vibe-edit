@@ -128,7 +128,7 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       name: z.string().min(1).max(120),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
       micProfile: micProfile.optional(),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
       autoRetakes: z.boolean().optional().describe("Find repeated takes (default true). False starts are removed; a complete line said twice is listed for you to pick"),
@@ -151,7 +151,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_project",
-    description: "Read one project. Returns a compact summary plus the parts you ask for (cutRanges, takeGroups, words, notes, beats, versions, rules). Pass jobId to read a background job's progress, result, and logs.",
+    description: "Read a project summary and selected details. With jobId alone, only job progress and results are returned.",
     inputSchema: {
       projectId: id,
       include: z.array(z.enum(PROJECT_PARTS)).optional().describe("Extra parts to return, e.g. [\"cutRanges\",\"takeGroups\",\"notes\"]"),
@@ -169,15 +169,15 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_run_first_cut",
-    description: "Start the first cut: transcription (or acoustic fallback), pause and breath removal at the chosen pace without clipping words, spoken markers, false starts removed, repeated takes and fillers listed for review, and a single-pass render.",
+    description: "Transcribe, trim silence and false starts, then render. Review repeated takes and fillers.",
     inputSchema: {
       projectId: id,
-      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pace. tight: shorts, cuts every pause of 0.15 s or more and every breath between phrases. balanced: longer videos, pauses under 0.3 s stay and longer ones become a short beat. conservative: mistakes only, keeps pauses under 1 s and every breath"),
+      cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
       spokenMarkers: z.array(z.string()).optional(),
       autoRetakes: z.boolean().optional(),
       removeFillers: z.boolean().optional(),
       keepRepeats: z.boolean().optional(),
-      joinFadeMs: z.number().min(1).max(25).optional(),
+      joinFadeMs: z.number().min(1).max(25).optional().describe("Audio fade at each join in milliseconds"),
     },
     annotations: write("Run first cut"),
     handler: async (api, a) => {
@@ -205,7 +205,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_lock_cut_and_master",
-    description: "Lock the approved cut and run one mastering pass: mic-profile audio with hum notch to target LUFS (limiter at -2 dBFS, mono 48 kHz), auto-Log/HDR colour grade with optional Look preset or .cube LUT, and delivery QA.",
+    description: "Lock the approved cut, master audio, grade color and run delivery QA.",
     inputSchema: {
       projectId: id,
       micProfile: micProfile.optional(),
@@ -213,8 +213,8 @@ const CORE_TOOLS: ToolDef[] = [
       colorPreset: colorPreset.nullable().optional(),
       colorLook: colorLook.nullable().optional(),
       fromLog: z.string().nullable().optional(),
-      customLutPath: z.string().optional(),
-      targetLufs: z.number().min(-30).max(-6).optional(),
+      customLutPath: z.string().optional().describe("Absolute path to a local .cube LUT"),
+      targetLufs: z.number().min(-30).max(-6).optional().describe("Integrated loudness target, usually -16"),
       declick: z.boolean().optional(),
       dereverb: z.boolean().optional(),
     },
@@ -422,7 +422,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_deliverable",
-    description: "Export MP4 with QA. For a Short, pass mixId to copy its latest full final. Without mixId, use the active version or main plan. Other formats include FCPXML, OTIO, CMX 3600 EDL, SRT/WebVTT captions, mastered 48kHz WAV stem, or ProRes 4444 alpha plates. The finished job's result has outputPath, sizeBytes and, for MP4, the QA result. MP4 and WAV keep the input channels unless specified. MP4 presets make mono copies. QA covers the original before compression.",
+    description: "Export a file and return outputPath in the job result. MP4 checks QA before compression. Review and phone presets use mono.",
     inputSchema: {
       projectId: id,
       format: exportBody.shape.format,
@@ -496,11 +496,11 @@ const CORE_TOOLS: ToolDef[] = [
       colorLook: colorLook.nullable().optional(),
       fromLog: z.string().nullable().optional(),
       customLutPath: z.string().nullable().optional(),
-      targetLufs: z.number().min(-30).max(-6).optional(),
+      targetLufs: z.number().min(-30).max(-6).optional().describe("Integrated loudness target, usually -16"),
       autoRetakes: z.boolean().optional(),
       removeFillers: z.boolean().optional(),
       keepRepeats: z.boolean().optional(),
-      joinFadeMs: z.number().min(1).max(25).optional(),
+      joinFadeMs: z.number().min(1).max(25).optional().describe("Audio fade at each join in milliseconds"),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
       preferredEngine: renderEngine.optional(),
       spokenMarkers: z.array(z.string()).optional(),
@@ -882,7 +882,7 @@ const CORE_TOOLS: ToolDef[] = [
       columns: z.number().int().min(1).max(6).default(3),
       versionId: z.string().optional(),
       mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
-      includeBase64: z.boolean().default(false),
+      includeBase64: z.boolean().default(false).describe("Legacy CLI encoding. MCP uses includeImage."),
     },
     annotations: read("Render contact sheet"),
     handler: async (api, a) => {
@@ -897,11 +897,11 @@ const CORE_TOOLS: ToolDef[] = [
       projectId: id,
       ...pictureOptions,
       atSec: z.number().min(0),
-      crop: z.array(z.number()).length(4).optional(),
+      crop: z.array(z.number()).length(4).optional().describe("Percent [left, top, right, bottom], 0 to 100"),
       maxWidth: z.number().int().min(160).max(3840).optional().describe("Saved width cap, 1280 by default or 3840 with fullSize"),
       versionId: z.string().optional(),
       mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
-      includeBase64: z.boolean().default(false),
+      includeBase64: z.boolean().default(false).describe("Legacy CLI encoding. MCP uses includeImage."),
     },
     annotations: read("Extract frame"),
     handler: async (api, a) => {
@@ -969,7 +969,7 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Video Ops, Captions & Repurposing
   {
     name: "vibe_reframe_punch_in",
-    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes. Leave zoom out for 1.05x on a close frame and 1.12x on a wide one. A timed punch-in on the current cut starts and ends on a cut or a phrase edge, never mid-phrase. 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face, and 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
+    description: "One-shot punch-in or reframe of a rendered version: the zoom pivots on the eyes. Leave zoom out for 1.05x on a close frame and 1.12x on a wide one. A timed punch-in on the current cut starts and ends on a cut or a phrase edge, never mid-phrase. 16:9, 9:16, 1:1, 4:5 or WxH reframes follow the face. On a locked cut the result is saved as the next version, so vibe_burn_captions picks it up. For a short with captions, music and graphics, the mix route is better: vibe_mix_create (9:16), vibe_edit_add, vibe_render_plan.",
     inputSchema: {
       projectId: id,
       aspect: z.string().optional().describe("Target aspect like 9:16, 1:1, 4:5, 16:9, or WxH"),
