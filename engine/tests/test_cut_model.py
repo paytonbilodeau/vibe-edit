@@ -85,6 +85,14 @@ def kept_air(res, left, right):
 
 
 class PacingModesTest(unittest.TestCase):
+    def test_missing_speech_stays_for_review(self):
+        full, hf = envelope(7, [(0.4, 1), (4, 5.2), (6, 6.6)])
+        for level in cut_engine.LEVELS:
+            res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf,
+                                  [W("Now", 0.4, 1), W("done.", 6, 6.6)], 7, 24, level, [])
+            self.assertAlmostEqual(kept_air(res, 4, 5.2), 1.2)
+            self.assertIn("unheard_sound", [i["kind"] for i in res["review"]["items"]])
+
     def test_pause_floor_per_mode(self):
         tight, balanced, conservative = (plan_level(x) for x in ("tight", "balanced", "conservative"))
         # 0.2 s pause: cut in Tight (floor 0.15), kept in Balanced and Conservative

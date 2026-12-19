@@ -1154,6 +1154,14 @@ def classify_breaths(sounds: list[dict[str, Any]], words: list[dict[str, Any]] |
     return breaths
 
 
+def unexplained_sounds(sounds, words, breaths, uncertain):
+    """Sound islands without a transcript or an existing breath decision."""
+    known = {(s["start"], s["end"]) for s in breaths + uncertain}
+    return [s for s in sounds if s["end"] - s["start"] >= 0.08
+            and (s["start"], s["end"]) not in known
+            and not _words_in(words, s["start"] - 0.05, s["end"] + 0.05)]
+
+
 def protected_media(sounds: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> list[list[float]]:
     """Long sustained sounds with almost no transcribed words (music, screen audio, playback)."""
     if words is None:
@@ -1930,6 +1938,12 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     elif not aligned_words and cfg["breaths"] != "keep":
         units = [u for u in units if not any(abs(u[0] - b["start"]) < 1e-6 for b in breaths)]
     units += [[u["start"], u["end"], False] for u in uncertain if aligned_words]
+    missing = unexplained_sounds(sounds, aligned_words, breaths, uncertain) if aligned_words else []
+    for snd in missing:
+        units.append([snd["start"], snd["end"], False])
+        notes.append({"atSec": round(snd["start"], 3), "kind": "unheard_sound", "severity": "check",
+                      "message": f"Kept a {snd['end'] - snd['start']:.2f} s sound missing from the transcript. "
+                                 "Listen for missed speech."})
     units += [[p0, p1, False] for p0, p1 in protected]
     units = [u for u in units if not any(lab["start"] - 1e-6 <= u[0] and u[1] <= lab["end"] + 1e-6 for lab in labels)]
     units.sort()
@@ -1982,6 +1996,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     gap_fences = fences + [(b["start"], b["end"]) for b in removed_breaths]
     kept, merged_gaps = dialogue.merge_small_gaps(kept, cfg["min_cut"], gap_fences)
     proposal_spans = [(p["start"], p["end"]) for p in proposals]
+    proposal_spans.extend((s["start"], s["end"]) for s in missing)
     kept, slivers = no_slivers(kept, MIN_PIECE_FRAMES / (fps if fps and fps > 1 else 30.0), gap_fences,
                                aligned_words, proposal_spans)
     if kept:
@@ -2034,20 +2049,6 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     metrics["jumpCutsAvoided"] = merged_gaps
     metrics["sliversMerged"] = slivers
     metrics["proposals"] = len(proposals)
-    if aligned_words:
-        # a sound the transcript has no words for, cut with the silence around it: the recognizer may
-        # have missed speech
-        known = [(b["start"], b["end"]) for b in breaths] + [(u["start"], u["end"]) for u in uncertain]
-        for snd in sounds:
-            if snd["end"] - snd["start"] < 0.08 or any(_overlap(snd["start"], snd["end"], a, b) > 0 for a, b in known):
-                continue
-            if _words_in(aligned_words, snd["start"] - 0.05, snd["end"] + 0.05):
-                continue
-            if any(r["kept"] and _overlap(snd["start"], snd["end"], r["srcStart"], r["srcEnd"]) > 0 for r in ranges):
-                continue
-            notes.append({"atSec": round(snd["start"], 3), "kind": "unheard_sound", "severity": "check",
-                          "message": f"Cut a {snd['end'] - snd['start']:.2f} s sound with no words in the transcript. "
-                                     "Play it in case it is speech."})
     for u in uncertain:
         notes.append({"atSec": round(u["start"], 3), "kind": "breath_or_consonant", "severity": "check",
                       "message": f"Kept a {u['end'] - u['start']:.2f} s sound that may be a breath or a consonant. "
