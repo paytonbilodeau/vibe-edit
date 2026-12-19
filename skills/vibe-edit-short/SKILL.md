@@ -66,4 +66,4 @@ Use `vibe_call` with `vibe_detect_faces { projectId, atSec }` on a frame where t
 
 Run `vibe-edit-final-review` on the final 9:16 file. Check breaths, hook, captions and safe zones closely.
 
-Export the Short with `vibe_export_deliverable { projectId, format: "mp4", mixId }` using the same vertical mix ID. Keep `mixId` for `preset: "review"` or `preset: "phone"`. Omitting it can export the wide master. Verify the dimensions and audio stream with `vibe-edit qa <file>`. Ask the creator to check motion and sound on the vertical review copy.
+Export the Short with `vibe_export_deliverable { projectId, format: "mp4", mixId }` using the same vertical mix ID. Keep `mixId` for `preset: "review"` or `preset: "phone"`. Omitting it can export the wide master. Confirm the vertical shape in the render details and check the audio metrics with `vibe-edit qa <file>`. Ask the creator to check motion and sound on the vertical review copy.

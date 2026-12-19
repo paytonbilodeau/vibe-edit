@@ -21,7 +21,7 @@ Aim for 15 to 17 characters per second or slower. Divide visible characters, inc
 
 Break at a natural pause. Never split a name, a number from its unit or an article from its noun. End the caption with its sentence. Begin the next sentence in a fresh cue. If a cue rushes by, regroup the words or use spare silence without covering the next line. Preserve the spoken wording.
 
-Check exported SRT cues separately from burned text. If automatic breaks fail, adjust a local SRT and use `vibe_burn_captions { projectId, srtPath }` for a separate file. Verify that file directly. Timing QA alone cannot judge reading effort.
+Check exported SRT cues separately from burned text. If automatic breaks fail, adjust a local SRT and use `vibe_burn_captions { projectId, srtPath }` on the desired input. Check the returned file and any new active version. Timing QA alone cannot judge reading effort.
 
 ## 2. Burn captions on a mix (recommended)
 

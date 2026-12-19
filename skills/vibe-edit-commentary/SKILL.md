@@ -8,9 +8,9 @@ description: Edit a reaction video so viewers can follow the original clip and t
 Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
 1. **Trim dead watching time**: run `vibe_run_first_cut` (`balanced`) while keeping genuine reaction beats (`vibe_toggle_cut_range` to restore laughs or expressions).
-2. **Choreograph PiP vs full-screen**: composite creator camera over the watched clip using `vibe_compose_pip` (`corner_br` or `split_lr`), cutting to full-screen creator for key commentary points.
-3. **Balance both audio tracks**: master the creator's voice once with `vibe_lock_cut_and_master` (-16 LUFS, true peak at or below -1 dBTP), and keep the watched clip under the voice whenever the creator speaks.
-4. **Verify framing**: check the exported video with `vibe-edit contact-sheet <file> --out sheet.jpg` if images are supported, or ask the creator to check the export, so the PiP inset never hides subtitles or faces in the watched video.
+2. **Prepare the reaction.** Check the clip times against the kept words. Lock approved dialogue with `vibe_lock_cut_and_master`. Keep the creator full screen when the clip adds nothing.
+3. **Place the clip.** Add an `overlay` with `vibe_edit_add` over the matching source range. Use `mode: "full"` and `speakerInset: true`. Keep the clip muted during commentary or choose `audio: "mix"` and lower `gainDb` if the original sound matters. Preview with `vibe_render_plan` and `includeProposed: true`.
+4. **Verify the mix.** Inspect `vibe_contact_sheet` with the preview `mixId` if images are supported. Ask the creator to check the preview MP4 for obscured subtitles, reactions and competing voices. Keep approved edits with `vibe_edit_review` and render the final mix.
 
 ## Before you call it done
 

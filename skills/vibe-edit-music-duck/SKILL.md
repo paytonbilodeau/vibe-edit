@@ -26,7 +26,7 @@ Use this after the cut is locked and the voice is mastered (`vibe_lock_cut_and_m
 
 ## One-shot file with precise duck timing
 
-Start with `vibe_duck_music { projectId, musicPath, depthDb: -18, fadeDownSec: 0.3, fadeUpSec: 0.8, minGapSec: 2 }`. This drops the music about 18 dB from its own level. Set the bed's starting level separately. Aim to finish the 0.3 s descent as the first word starts, then rise over 0.8 s only in pauses of at least 2 s. Listen for pumping only if your app can play the export. Otherwise ask the creator to check the first word after each swell. These timing controls belong to the separate file route.
+Start with `vibe_duck_music { projectId, musicPath, depthDb: -18, fadeDownSec: 0.3, fadeUpSec: 0.8, minGapSec: 2 }`. This drops the music about 18 dB from its own level. Set the bed's starting level separately. Aim to finish the 0.3 s descent as the first word starts, then rise over 0.8 s only in pauses of at least 2 s. Ask the creator to check the first word after each swell for masking or pumping on the returned MP4. These timing controls belong to the separate file route.
 
 The job writes a separate export. It does not correct final loudness. Check that file with `vibe-edit qa <file>`. Use the mix route for a measured final render.
 

@@ -26,7 +26,7 @@ When speech is already clean and even, leave it alone. If only delivery loudness
 ## Steps
 
 1. **Measure.** `vibe_call` with `vibe_analyze_loudness { projectId }`: integrated loudness, true peak, loudness range, room tone, signal to noise, and the loudest and quietest moments.
-2. **Check phrase levels.** A spread (`rangeP10P90Db`) above 2 dB may merit a separate `vibe_even_levels` export. Follow `vibe-edit-even-levels` for that file. Locking the project uses its own cut, so do not assume it includes a separate export.
+2. **Check phrase levels.** A spread (`rangeP10P90Db`) above 2 dB may merit `vibe_even_levels` on the current first cut. Follow `vibe-edit-even-levels` and confirm the returned version is active before mastering.
 3. **Pick the mic profile** from what was used:
    - `no_mic`: phone or laptop microphone. Strongest cleanup and phrase leveling.
    - `wireless`: clip-on microphone. De-ess and de-click on.
