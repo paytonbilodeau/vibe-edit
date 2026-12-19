@@ -39,6 +39,7 @@ import re
 import string
 import sys
 import tempfile
+import time
 import wave
 from array import array
 from pathlib import Path
@@ -205,6 +206,84 @@ def _save_cache(path: Path, data: bytes) -> None:
         log(f"Could not cache cut data: {exc}")
 
 
+CACHE_UNUSED_DAYS = 30.0          # an entry no cut, review or render has read for this long is removed
+# One minute of source costs about 0.2 MB (levels 3.2 KB a second, words about 0.2 KB a second), so the
+# cap holds the words and levels of roughly twenty hours of recordings.
+CACHE_MAX_BYTES = 256 * 1024 * 1024
+CACHE_IN_USE_SEC = 3600.0         # an entry read or written in the last hour is never removed for size
+CACHE_STALE_WORK_SEC = 86400.0    # a work folder a stopped job left behind is removed after a day
+_CACHE_ENTRY = re.compile(r"(words|levels)-v\d+-[0-9a-f]{64}")
+_CACHE_WORK = re.compile(r"tmp[A-Za-z0-9_]{6,12}")
+
+
+def _mark_used(path: Path) -> None:
+    """Reuse counts as use: pruning goes by this time."""
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+
+
+def _prune_folder(folder: Path, now: float, max_bytes: int) -> dict[str, int]:
+    removed = 0
+    entries: list[tuple[float, int, str]] = []
+    with os.scandir(folder) as listing:
+        found = list(listing)
+    for item in found:
+        if item.is_symlink():
+            continue
+        info = item.stat(follow_symlinks=False)
+        if item.is_file(follow_symlinks=False) and _CACHE_ENTRY.fullmatch(item.name):
+            entries.append((info.st_mtime, info.st_size, item.path))
+        elif item.is_dir(follow_symlinks=False) and _CACHE_WORK.fullmatch(item.name) \
+                and now - info.st_mtime > CACHE_STALE_WORK_SEC:
+            # a half-written entry: the folder holds at most the one file this module puts there
+            with os.scandir(item.path) as inside:
+                names = [(child.name, child.is_file(follow_symlinks=False)) for child in inside]
+            if all(name == "entry" and plain for name, plain in names):
+                for name, _ in names:
+                    os.unlink(os.path.join(item.path, name))
+                os.rmdir(item.path)
+                removed += 1
+    entries.sort()
+    total = sum(size for _, size, _ in entries)
+    for used, size, path in entries:
+        unused = now - used > CACHE_UNUSED_DAYS * 86400.0
+        if not unused and (total <= max_bytes or now - used < CACHE_IN_USE_SEC):
+            continue
+        try:
+            os.unlink(path)
+        except FileNotFoundError:  # another cut removed it first
+            pass
+        total -= size
+        removed += 1
+    return {"removed": removed, "bytes": total}
+
+
+def prune_cache(home: Path | str | None = None, now: float | None = None,
+                max_bytes: int = CACHE_MAX_BYTES) -> dict[str, int]:
+    """Remove saved words and levels nothing has used for a month, then the oldest until under the cap.
+
+    Only files this module names itself are removed (`words-v2-<hash>`, `levels-v2-<hash>` and the
+    work folders of stopped jobs). Links are never followed or removed. A failure is logged and never
+    raised: upkeep must not fail a cut.
+    """
+    result = {"removed": 0, "bytes": 0}
+    try:
+        home = home or os.environ.get("VIBE_EDIT_HOME")
+        if not home:
+            return result
+        folder = Path(home) / "cache" / "cuts"
+        if folder.is_symlink() or not folder.is_dir():
+            return result
+        result = _prune_folder(folder, time.time() if now is None else now, max_bytes)
+        if result["removed"]:
+            log(f"Cut cache tidied: {result['removed']} removed, {result['bytes'] / 1e6:.1f} MB kept")
+    except Exception as exc:  # noqa: BLE001 - upkeep never fails a cut
+        log(f"Could not tidy the cut cache: {exc}")
+    return result
+
+
 def _read_transcript(path: Path | None, backend: str):
     """Saved words for this source, when `backend` (the one this machine would use now) made them."""
     if path:
@@ -214,6 +293,7 @@ def _read_transcript(path: Path | None, backend: str):
                     and isinstance(data["words"], list):
                 words = _clean_words(data["words"])
                 if words and len(words) == len(data["words"]):
+                    _mark_used(path)
                     return words, data["backend"]
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -1959,6 +2039,7 @@ def _cached_bands(cache: Path | None) -> tuple[list[float], list[float]] | None:
         return None
     values = payload.cast("d")
     mid = len(values) // 2
+    _mark_used(cache)
     return values[:mid].tolist(), values[mid:].tolist()
 
 
@@ -2655,6 +2736,7 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         # this once must not become the transcript for every later cut of this file
         if words and transcript and backend == wanted:
             _save_cache(transcript, json.dumps({"backend": backend, "model": model, "words": words}).encode())
+    prune_cache()
     for wav in wavs or ():
         wav.unlink(missing_ok=True)
     progress(65, f"Planning {level} cut")
