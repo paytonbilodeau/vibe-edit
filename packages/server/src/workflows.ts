@@ -66,18 +66,34 @@ function joinDismissalKey(p: Pick<ProjectState, "reviewDismissals" | "cutRanges"
 
 /**
  * The cached verdict includes a join audit on the source, transcript and cut, and the joins a
- * person dismissed with their reasons: a dismiss, an undo or a new reason checks again.
+ * person dismissed with their reasons: a dismiss, an undo or a new reason checks again. It also
+ * names the media the blank and silence checks compared against (`--source`).
  */
-function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string, layoutHash?: string): string {
+function qaSettings(p: ProjectState, profile: string | undefined, denoiser: string, layoutHash: string | undefined, source: string): string {
   const joinMarks = (p.reviewDismissals ?? []).filter((d) => d.kind === "join").map((d) => [d.srcOutSec, d.srcInSec, d.reason]);
   return createHash("sha256").update(JSON.stringify([
-    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash, joinMarks,
+    profile, denoiser, ...qaTarget(p), p.sourceVideoPath, p.words, p.cutRanges, layoutHash, joinMarks, source,
   ])).digest("hex");
 }
 
+/**
+ * The media a delivery check compares a blank picture or silence against: the locked master for a
+ * file made on it, as a final render does, otherwise the recording. The lock, final and export
+ * checks agree on it, so an export only reuses a report from the check it would run itself.
+ */
+export function qaSourceFor(p: ProjectState, sha256: string): string {
+  let master: ReturnType<typeof lockedMaster> | undefined;
+  try {
+    master = lockedMaster(p);
+  } catch {
+    master = undefined;
+  }
+  return master && master.sha256 !== sha256 ? master.videoPath : p.sourceVideoPath;
+}
+
 /** Cache only the measured report. Each export folds in its own plan problems. */
-export function rememberFinalQA(ctx: Ctx, p: ProjectState, sha256: string, layoutHash: string, report: QAReport, file: string) {
-  const settings = qaSettings(p, p.audioMetrics?.profile ?? p.config.micProfile, p.audioMetrics?.denoiser ?? "bypass", layoutHash);
+export function rememberFinalQA(ctx: Ctx, p: ProjectState, sha256: string, layoutHash: string, report: QAReport, file: string, source: string) {
+  const settings = qaSettings(p, p.audioMetrics?.profile ?? p.config.micProfile, p.audioMetrics?.denoiser ?? "bypass", layoutHash, source);
   lastQA.set(ctx.store, { sha256, settings, report, filename: path.basename(file) });
 }
 
@@ -480,7 +496,9 @@ export async function lockCut(
   job.progress(82, "Joining picture and mastered sound");
   await runEngine(ctx.paths, "audio_master", [track, "--mux-only", "--video", graded, "--out", final], undefined, {}, job.signal);
   job.progress(88, "Delivery QA");
-  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser, ...qaTarget(p)], undefined, {}, job.signal);
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [
+    final, "--source", p.sourceVideoPath, "--mic", p.config.micProfile, "--denoiser", audio.denoiser, ...qaTarget(p),
+  ], undefined, {}, job.signal);
   foldJoinContacts(qa, await joinContacts(ctx, p, job.signal));
   const audioMetrics: AudioMetrics = {
     integratedLufs: qa.audioMetrics?.integratedLufs ?? audio.integratedLufs,
@@ -520,7 +538,8 @@ export async function lockCut(
     move: true,
   });
   lastQA.set(ctx.store, {
-    sha256: version.sha256, settings: qaSettings(p, p.config.micProfile, audio.denoiser), report: qa, filename: path.basename(final),
+    sha256: version.sha256, settings: qaSettings(p, p.config.micProfile, audio.denoiser, undefined, p.sourceVideoPath),
+    report: qa, filename: path.basename(final),
   });
   job.log(`Master ${audioMetrics.integratedLufs} LUFS / ${audioMetrics.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
   job.progress(100, "Cut locked and mastered");
@@ -937,14 +956,17 @@ export async function exportDeliverable(
       const profile = p.audioMetrics?.profile ?? (hooked?.layout ? p.config.micProfile : undefined);
       const denoiser = p.audioMetrics?.denoiser ?? "bypass";
       const layout = hooked?.layout;
-      const settings = qaSettings(p, profile, denoiser, layout ? await sha256File(layout) : undefined);
+      // The version decides the comparison, so a copy with other channels compares like the version.
+      const qaSource = qaSourceFor(p, video.sha256);
+      const settings = qaSettings(p, profile, denoiser, layout ? await sha256File(layout) : undefined, qaSource);
       let checked = lastQA.get(ctx.store);
       if (checked?.sha256 === sha256 && checked.settings === settings) {
         job.log("Reused QA for identical MP4, audio settings, words and cuts");
       } else {
         job.progress(60, "Checking picture and sound");
         const report = await runEngine<QAReport>(ctx.paths, "qa_checks", [
-          output, ...(layout ? ["--layout", layout] : []), ...(profile ? ["--mic", profile, "--denoiser", denoiser, ...qaTarget(p)] : ["--skip-loudness"]),
+          output, "--source", qaSource, ...(layout ? ["--layout", layout] : []),
+          ...(profile ? ["--mic", profile, "--denoiser", denoiser, ...qaTarget(p)] : ["--skip-loudness"]),
         ], undefined, {}, signal);
         foldJoinContacts(report, await joinContacts(ctx, p, signal));
         checked = { sha256, settings, report, filename: path.basename(output) };
