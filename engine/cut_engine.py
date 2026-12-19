@@ -188,22 +188,12 @@ def _read_transcript(path: Path | None):
 
 def analysis_gain_db(wav: Path) -> float:
     """Gain that brings quiet speech up to the level the detectors expect. 0 for normal footage."""
-    raw, sr = sounddet.read_wav_int16(wav)
-    dbs = sounddet.window_db(raw, sr)
+    dbs, _, peak = sounddet.wav_levels(wav, measure_peak=True)
     if not dbs:
         return 0.0
     speech = sounddet.percentile(dbs, 85)
     if speech >= ANALYSIS_QUIET_BELOW_DBFS or speech <= sounddet.FLOOR_DB + 1:
         return 0.0
-    if sounddet._np is not None:
-        peak = int(sounddet._np.abs(sounddet._np.frombuffer(raw, dtype="<i2").astype(sounddet._np.int32)).max(initial=0))
-    else:
-        from array import array
-        samples = array("h")
-        samples.frombytes(raw)
-        if sys.byteorder == "big":
-            samples.byteswap()
-        peak = max(max(samples, default=0), -min(samples, default=0))
     peak_db = 20 * math.log10(peak / 32768.0) if peak else sounddet.FLOOR_DB
     gain = min(ANALYSIS_SPEECH_DBFS - speech, ANALYSIS_MAX_GAIN_DB, ANALYSIS_PEAK_CEILING_DBFS - peak_db)
     return round(gain, 2) if gain >= 1.0 else 0.0
@@ -1687,8 +1677,8 @@ def _analysis_levels(src: Path, workdir: Path, wavs: tuple[Path, Path] | None = 
     if bands is None:
         full, high = wavs or extract_analysis(src, workdir)
         try:
-            full_db = sounddet.window_db(*sounddet.read_wav_int16(full))
-            hf_db = sounddet.window_db(*sounddet.read_wav_int16(high))
+            full_db = sounddet.wav_levels(full)[0]
+            hf_db = sounddet.wav_levels(high)[0]
         finally:
             if not wavs:
                 full.unlink(missing_ok=True)
@@ -2577,8 +2567,7 @@ def _window_levels(src: Path, t0: float, t1: float) -> list[float]:
         wav = Path(tmpd) / "edge.wav"
         ffmpeg(["-ss", f"{max(0.0, t0):.6f}", "-t", f"{max(0.05, t1 - t0):.6f}", "-i", str(src), "-vn",
                 "-map", "0:a:0", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(wav)])
-        raw, sr = sounddet.read_wav_int16(wav)
-    return sounddet.window_db(raw, sr)
+        return sounddet.wav_levels(wav)[0]
 
 
 def _edge_window(e: dict[str, Any], dur: float) -> tuple[float, float, float]:

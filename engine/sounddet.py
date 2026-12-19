@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import sys
 import tempfile
 import wave
 from array import array
@@ -38,13 +39,43 @@ SILENCE_DBFS = -90.0                    # a clip whose loudest window is under t
 LOWEST_LINE_DBFS = -70.0                # the no-pause line never drops below this
 
 
+WINDOWS_PER_BLOCK = 1024
+
+
+def _sample_rate(wf: wave.Wave_read) -> int:
+    if wf.getsampwidth() != 2:
+        raise ValueError("sounddet expects 16-bit PCM WAV")
+    if wf.getnchannels() != 1:
+        raise ValueError("sounddet expects mono WAV")
+    return wf.getframerate()
+
+
 def read_wav_int16(path: str | Path) -> tuple[bytes, int]:
     with wave.open(str(path), "rb") as wf:
-        if wf.getsampwidth() != 2:
-            raise ValueError("sounddet expects 16-bit PCM WAV")
-        if wf.getnchannels() != 1:
-            raise ValueError("sounddet expects mono WAV")
-        return wf.readframes(wf.getnframes()), wf.getframerate()
+        sr = _sample_rate(wf)
+        return wf.readframes(wf.getnframes()), sr
+
+
+def wav_levels(path: str | Path, win_ms: float = WINDOW_MS, *, measure_peak: bool = False
+               ) -> tuple[list[float], int, int]:
+    """Read whole windows in bounded blocks. Only the compact RMS envelope survives."""
+    levels = []
+    peak = 0
+    with wave.open(str(path), "rb") as wf:
+        sr = _sample_rate(wf)
+        block = max(1, round(sr * win_ms / 1000)) * WINDOWS_PER_BLOCK
+        while raw := wf.readframes(block):
+            levels.extend(window_db(raw, sr, win_ms))
+            if measure_peak:
+                if _np is not None:
+                    samples = _np.frombuffer(raw, dtype="<i2")
+                    peak = max(peak, int(samples.max()), -int(samples.min()))
+                else:
+                    samples = array("h", raw)
+                    if sys.byteorder == "big":
+                        samples.byteswap()
+                    peak = max(peak, max(samples), -min(samples))
+    return levels, sr, peak
 
 
 def window_db(raw: bytes, sr: int, win_ms: float = WINDOW_MS, use_numpy: bool | None = None) -> list[float]:
@@ -53,16 +84,20 @@ def window_db(raw: bytes, sr: int, win_ms: float = WINDOW_MS, use_numpy: bool | 
     if use_numpy is None:
         use_numpy = _np is not None
     if use_numpy and _np is not None:
-        x = _np.frombuffer(raw, dtype="<i2").astype(_np.float64) / 32768.0
-        n = len(x) // win
-        if n == 0:
-            return []
-        frames = x[: n * win].reshape(n, win)
-        rms = _np.sqrt((frames * frames).mean(axis=1))
-        db = 20.0 * _np.log10(_np.maximum(rms, 1e-6))
-        return [max(FLOOR_DB, float(v)) for v in db]
+        samples = _np.frombuffer(raw, dtype="<i2")
+        block = win * WINDOWS_PER_BLOCK
+        out = []
+        for i in range(0, len(samples) - win + 1, block):
+            n = min(block, len(samples) - i) // win
+            frames = samples[i:i + n * win].reshape(n, win).astype(_np.float64)
+            _np.square(frames, out=frames)
+            power = frames.mean(axis=1) / (32768.0 ** 2)
+            out.extend((10 * _np.log10(_np.maximum(power, 1e-12))).tolist())
+        return out
     samples = array("h")
     samples.frombytes(raw)
+    if sys.byteorder == "big":
+        samples.byteswap()
     out: list[float] = []
     scale = 1.0 / (32768.0 * 32768.0 * win)
     for i in range(0, len(samples) - win + 1, win):
@@ -210,8 +245,7 @@ def analyze_levels(dbs: list[float], win_sec: float, line_offset_db: float = DEF
 
 def detect_wav(path: str | Path, line_offset_db: float = DEFAULT_LINE_OFFSET_DB, win_ms: float = WINDOW_MS,
                **kw: Any) -> tuple[dict[str, Any], list[float]]:
-    raw, sr = read_wav_int16(path)
-    dbs = window_db(raw, sr, win_ms)
+    dbs, sr, _ = wav_levels(path, win_ms)
     result = analyze_levels(dbs, win_ms / 1000.0, line_offset_db, **kw)
     result["sampleRate"] = sr
     return result, dbs
