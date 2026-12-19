@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectState } from "@vibe-edit/shared";
 import { api, timecode } from "./studio";
-import type { Playhead } from "./playhead";
+import { reportsTime, type Playhead } from "./playhead";
 type Wave = { peaks: number[]; durationSec: number };
 export type Span = { start: number; end: number };
 /** Pixels the pointer must travel before a press becomes a span selection. */
@@ -89,6 +89,7 @@ export function Waveform({
   const viewDur = totalDur / zoom;
   const [center, setCenter] = useState(0);
   const marker = useRef<HTMLDivElement>(null), counter = useRef<HTMLElement>(null);
+  const lastHead = useRef<number | undefined>(undefined);
   const viewStart =
     zoom === 1
       ? 0
@@ -101,8 +102,11 @@ export function Waveform({
     if (marker.current) marker.current.style.left = pos * 100 + "%";
     const text = timecode(t);
     if (counter.current && counter.current.textContent !== text) counter.current.textContent = text;
-    ref.current?.setAttribute("aria-valuenow", t.toFixed(3));
-    ref.current?.setAttribute("aria-valuetext", timecode(t) + " of " + timecode(totalDur));
+    if (reportsTime(lastHead.current, t, head.playing)) {
+      ref.current?.setAttribute("aria-valuenow", t.toFixed(3));
+      ref.current?.setAttribute("aria-valuetext", text + " of " + timecode(totalDur));
+    }
+    lastHead.current = t;
   }), [head, viewStart, viewEnd, viewDur, zoom, wave, totalDur]);
 
   useEffect(() => {

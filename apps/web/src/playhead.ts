@@ -19,3 +19,14 @@ export function createPlayhead() {
   return head;
 }
 export type Playhead = ReturnType<typeof createPlayhead>;
+
+/** Playback moves the time forward a little at a time. A larger step, or any step back, is a seek. */
+const SEEK_STEP_SEC = 1.5;
+
+/**
+ * A slider value that changes on every frame floods a screen reader.
+ * Report the time while paused, and after a seek while playing.
+ */
+export function reportsTime(previous: number | undefined, source: number, playing: boolean): boolean {
+  return !playing || previous === undefined || source < previous || source - previous > SEEK_STEP_SEC;
+}
