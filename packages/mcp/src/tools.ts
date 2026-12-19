@@ -23,7 +23,7 @@ export interface ToolDef {
   description: string;
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
-  /** Inputs the default listing shows as {}, with the schema left to vibe_list_tools. Dot paths; "edits.id" is id in each item of edits. */
+  /** Inputs the default listing shows by shape only (types and names), with the full schema left to vibe_list_tools. Dot paths; "edits.id" is id in each item of edits. */
   detail?: string[];
   /** For a read tool that leaves this computer only on request: true when these arguments make it do so. */
   openWorldWhen?: (args: Record<string, unknown>) => boolean;

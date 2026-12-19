@@ -159,17 +159,18 @@ test("default listing stays below the original size and full edit help appears o
   assert.equal(JSON.stringify(advertised(TOOLS, "full")).split("Params by kind.").length, 2);
 });
 
-test("the default listing fits in 18 KB, still names every input and leaves the full schema to vibe_list_tools", async () => {
-  type Schema = { properties?: Record<string, Schema>; required?: string[]; items?: Schema; enum?: unknown[]; type?: unknown; description?: string };
+test("the default listing fits in 19 KB, names and types every input and leaves the full schema to vibe_list_tools", async () => {
+  type Schema = { properties?: Record<string, Schema>; required?: string[]; items?: Schema; enum?: unknown[]; type?: unknown; description?: string; anyOf?: unknown; oneOf?: unknown };
   const lean = advertised(TOOLS, undefined);
   const bytes = Buffer.byteLength(JSON.stringify(lean));
-  assert.ok(bytes < 18_000, `the default listing is ${bytes} bytes`);
+  assert.ok(bytes < 19_000, `the default listing is ${bytes} bytes`);
   assert.equal(lean.length, 24);
   const calls: unknown[] = [];
   const api: VibeApi = { async request<T>(_method: string, _path: string, body?: unknown) { calls.push(body); return { job: { id: "j", status: "queued" } } as T; } };
-  // Inputs shown as {}: named, with the type and help one call away.
+  // Inputs listed by shape only: named and typed, with the help and choices one call away.
+  const typed = (s: Schema) => s.type !== undefined || s.anyOf !== undefined || s.oneOf !== undefined || s.enum !== undefined;
   const untyped = (schema: Schema, at = ""): string[] => Object.entries(schema.properties ?? {}).flatMap(([key, value]) =>
-    Object.keys(value).length === 0 ? [at + key] : [...untyped(value, `${at}${key}.`), ...untyped(value.items ?? {}, `${at}${key}.`)]);
+    [...(typed(value) ? [] : [at + key]), ...untyped(value, `${at}${key}.`), ...untyped(value.items ?? {}, `${at}${key}.`)]);
   const node = (schema: Schema, at: string) => at.split(".").reduce((s, key) => (s.properties ?? s.items?.properties ?? {})[key], schema);
   const shortened: string[] = [];
   for (const brief of lean) {
@@ -177,11 +178,14 @@ test("the default listing fits in 18 KB, still names every input and leaves the 
     const whole = (await tool("vibe_list_tools").handler(api, { name: brief.name }) as { inputSchema: Schema; description: string }).inputSchema;
     assert.deepEqual(Object.keys(short.properties ?? {}), Object.keys(whole.properties ?? {}), brief.name);
     assert.deepEqual(short.required ?? [], whole.required ?? [], brief.name);
-    const hidden = untyped(short);
+    const hidden = tool(brief.name).detail ?? [];
     for (const at of hidden) {
       assert.ok(!(short.required ?? []).includes(at), `${brief.name} hides the required input ${at}`);
       assert.ok(Object.keys(node(whole, at)).length > 0, `${brief.name} ${at} has no full schema`);
+      assert.ok(!("description" in node(short, at)) && !("enum" in node(short, at)), `${brief.name} ${at} is listed in full`);
     }
+    // Some AI apps refuse or mistype an input that has no type: only an input that takes any value may lack one.
+    assert.deepEqual(untyped(short).filter(at => typed(node(whole, at))), [], brief.name);
     if (hidden.length) shortened.push(brief.name);
     // A hint left out is the protocol default, and a read-only tool needs no destructive hint.
     const real = tool(brief.name).annotations;
@@ -190,14 +194,14 @@ test("the default listing fits in 18 KB, still names every input and leaves the 
     assert.ok(!("$schema" in short), brief.name);
   }
   assert.ok(shortened.includes("vibe_edit_add") && shortened.includes("vibe_lock_cut_and_master"));
-  // The listing and the server instructions both say where an input shown as {} is described.
-  assert.match(lean.find(t => t.name === "vibe_list_tools")!.description, /name or names.*shown as \{\}/);
-  assert.match(INSTRUCTIONS, /vibe_list_tools \{ names \}.*shown as \{\}/);
+  // The listing and the server instructions both say where an input listed by shape is described.
+  assert.match(lean.find(t => t.name === "vibe_list_tools")!.description, /name or names.*only a type/);
+  assert.match(INSTRUCTIONS, /vibe_list_tools \{ names \}.*only a type/);
   // A first cut, a review, a lock and an export need no second call for the inputs that choose the result.
   const props = (name: string) => (lean.find(t => t.name === name)!.inputSchema as Schema).properties!;
-  assert.deepEqual(untyped({ properties: props("vibe_cut_words") }), []);
-  assert.deepEqual(untyped({ properties: props("vibe_export_deliverable") }), []);
-  assert.deepEqual(untyped({ properties: props("vibe_review_cut") }), []);
+  for (const name of ["vibe_cut_words", "vibe_export_deliverable", "vibe_review_cut"]) assert.equal(tool(name).detail, undefined, name);
+  assert.deepEqual((props("vibe_lock_cut_and_master").colorLook.anyOf as Schema[])[0].properties!.exposure, { type: "number" });
+  assert.equal(props("vibe_edit_add").edits.items!.properties!.status.type, "string");
   assert.equal(props("vibe_create_project").sourceVideoPath.type, "string");
   assert.deepEqual(props("vibe_run_first_cut").cutLevel.enum, ["tight", "balanced", "conservative"]);
   assert.ok(props("vibe_lock_cut_and_master").micProfile.enum?.includes("wireless"));
@@ -208,7 +212,7 @@ test("the default listing fits in 18 KB, still names every input and leaves the 
   assert.ok(edit.kind.enum?.includes("captions"));
   for (const key of ["srcStart", "srcEnd", "params"]) assert.ok(edit[key].type, key);
   assert.equal(edit.atWord.properties!.phrase.type, "string");
-  // An input shown as {} is still checked by its full schema when it is sent.
+  // An input listed by shape is still checked by its full schema when it is sent.
   calls.length = 0;
   await tool("vibe_lock_cut_and_master").handler(api, { projectId: "p", colorLook: { exposure: 0.2 }, declick: true });
   assert.deepEqual(calls.at(-1), { colorLook: { exposure: 0.2 }, declick: true });

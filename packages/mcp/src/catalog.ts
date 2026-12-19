@@ -88,10 +88,24 @@ function slim(node: unknown, input?: string): unknown {
   return out;
 }
 
+/** An input's shape with the help, choices and limits left out. An input that takes any value stays {}. */
+function shape(node: unknown): Json {
+  if (!node || typeof node !== "object" || Array.isArray(node)) return {};
+  const src = node as Json;
+  const out: Json = {};
+  if (src.type !== undefined) out.type = src.type;
+  for (const key of ["anyOf", "oneOf", "allOf"]) if (Array.isArray(src[key])) out[key] = (src[key] as unknown[]).map(shape);
+  if (src.items !== undefined) out.items = shape(src.items);
+  if (src.properties) out.properties = Object.fromEntries(Object.entries(src.properties as Json).map(([name, prop]) => [name, shape(prop)]));
+  if (src.additionalProperties && typeof src.additionalProperties === "object") out.additionalProperties = shape(src.additionalProperties);
+  return out;
+}
+
 /**
  * The default listing's entry for a tool. Every input is still named and required inputs keep their schema.
- * The inputs a tool lists in `detail` are shown as {}; vibe_list_tools { name } returns the full schema, as its
- * description and the server instructions say, and the handler checks every call against it. A hint is sent only when it differs from the protocol default
+ * The inputs a tool lists in `detail` keep only their shape (types, array items and property names), so clients
+ * that require a type on every input still accept the listing; vibe_list_tools { name } returns the full schema,
+ * as its description and the server instructions say, and the handler checks every call against it. A hint is sent only when it differs from the protocol default
  * (read-only false, destructive true, idempotent false, open world true); a read-only tool needs no destructive hint.
  */
 function brief(tool: ToolDef) {
@@ -103,7 +117,7 @@ function brief(tool: ToolDef) {
     const inside = (node: Json | undefined) => (node?.properties ?? (node?.items as Json | undefined)?.properties) as Record<string, Json> | undefined;
     const owner = inside(keys.reduce<Json | undefined>((node, key) => inside(node)?.[key], schema));
     if (!owner?.[last]) throw new Error(`${name} has no input ${at}`);
-    owner[last] = {};
+    owner[last] = shape(owner[last]);
   }
   const annotations = { title: a.title, ...(a.readOnlyHint ? { readOnlyHint: true } : a.destructiveHint ? {} : { destructiveHint: false }),
     ...(a.idempotentHint ? { idempotentHint: true } : {}), ...(a.openWorldHint ? {} : { openWorldHint: false }) };
@@ -148,7 +162,7 @@ export function catalog(tools: ToolDef[]): ToolDef[] {
   }
   const all: ToolDef[] = [...tools, router(false), router(true), {
     name: "vibe_list_tools",
-    description: "List tools. Give name or names for full input schemas, with the type and help of any input shown as {} in this listing, or brief for one line per tool.",
+    description: "List tools. Give name or names for full input schemas, with the help and choices of any input listed with only a type, or brief for one line per tool.",
     inputSchema: { name: z.string().min(1).optional(), names: z.array(z.string().min(1)).min(1).max(20).optional(), brief: z.boolean().optional() },
     annotations: { title: "List tools", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler: async (_, args) => {
