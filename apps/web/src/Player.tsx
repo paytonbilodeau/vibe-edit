@@ -24,6 +24,7 @@ import { guideWindow, versionTitle } from "./format";
 import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
 
+import { createScrubber, frameStep } from "./scrub";
 import type { PreviewClock } from "./preview";
 
 type GuideMode = "off" | "9:16" | "16:9";
@@ -146,6 +147,20 @@ export function Player({
     };
   }, [preview, showRaw, fps, video]);
 
+  const scrubber = useRef<ReturnType<typeof createScrubber> | null>(null);
+  const slider = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    const queue = createScrubber(v, fps);
+    scrubber.current = queue;
+    v.addEventListener("play", queue.flush);
+    return () => {
+      v.removeEventListener("play", queue.flush);
+      queue.cancel();
+    };
+  }, [video, fps, preview, showRaw]);
+
   function toMedia(t: number) {
     return !showRaw && preview ? preview.toSource(t) : t;
   }
@@ -153,8 +168,9 @@ export function Player({
     const v = video.current;
     if (v) {
       v.pause();
+      scrubber.current?.flush();
       const t = preview && !showRaw ? preview.toEdit(v.currentTime) : v.currentTime;
-      v.currentTime = toMedia(Math.min(duration, Math.max(0, t + frames / fps)));
+      v.currentTime = toMedia(frameStep(t, frames, fps, duration));
     }
   }
   function toggle() {
@@ -311,6 +327,9 @@ export function Player({
   }
 
   const displayTime = showRaw ? rawTime : preview ? preview.toEdit(rawTime) : time;
+  useLayoutEffect(() => {
+    if (slider.current && !scrubber.current?.pending()) slider.current.value = String(displayTime);
+  }, [displayTime, duration]);
   const frameW = (sourceMedia ? p.sourceWidth : version?.width) || p.sourceWidth || version?.width || 16;
   const frameH = (sourceMedia ? p.sourceHeight : version?.height) || p.sourceHeight || version?.height || 9;
   // On wide footage the 9:16 guide shows the window the engine would crop, centered on the face.
@@ -478,17 +497,11 @@ export function Player({
             min="0"
             max={duration || 1}
             step={1 / fps}
-            value={Math.min(duration || 1, displayTime)}
+            ref={slider}
+            defaultValue={0}
             onChange={(e) => {
-              const v = video.current;
-              if (v) {
-                v.pause();
-                v.currentTime = toMedia(Number(e.target.value));
-                const mapped =
-                  sourceMedia && version ? recordTime(v.currentTime, version) : v.currentTime;
-                onTime(mapped);
-                onPause?.(mapped);
-              }
+              video.current?.pause();
+              scrubber.current?.seek(toMedia(Number(e.currentTarget.value)));
             }}
           />
           {!sourceMedia && duration > 0 && activeNotes.length > 0 && (
