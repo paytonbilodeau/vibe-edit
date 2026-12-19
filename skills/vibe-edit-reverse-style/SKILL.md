@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-reverse-style
-description: Reverse-engineer the structural motion, palette, typography, card geometry, and pacing rhythm of any reference video into a reusable Vibe Edit style-tokens.json and portable SKILL.md using free local tools and your existing AI subscription.
+description: Study a reference clip to design an original set of colors, type and pacing rules.
 ---
 
 # Vibe Edit: Turn a Reference Video Into a Style
@@ -76,4 +76,8 @@ Return strict JSON matching the Vibe Edit `StyleTokens` schema so the user can d
 ```
 
 ## Step 4: Verify Across 3 Templates Before Locking
-Load the JSON in Vibe Edit **Style Lab**, inspect 3 distinct templates (`opening-statement`, `bar-study`, `split-verdict`) at `t = 0.0s`, `t = 1.5s`, and `t = 3.5s`, confirm contrast and safe zones, and click **Lock Style into Portable SKILL.md**.
+Use `vibe_list_motion_library` to choose three available templates. Ask the creator to check the opening, midpoint and last hold in Style Lab when images are unavailable. Save the approved tokens with `vibe_save_style_pack { style }`.
+
+## Before you call it done
+
+Run `vibe-edit-final-review` when the style is used in an edit. For a study alone, label measured values and estimates separately.

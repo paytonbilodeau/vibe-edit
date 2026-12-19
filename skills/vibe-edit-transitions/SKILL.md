@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-transitions
-description: Apply restrained, purposeful video and audio transitions between clips in Vibe Edit.
+description: Choose a transition for a change of scene, time or subject between clips.
 ---
 
 # Vibe Edit: Transitions
@@ -14,6 +14,8 @@ Use straight cuts for routine pacing. Reserve transitions for real shifts in cha
 - `whip` / `zoom` (0.25-0.4s): energetic topic pivot or montage hit.
 - `slide` / `push` / `wipe` (0.3-0.5s): card/screen transitions.
 - `blur` (0.35-0.55s): dreamy or reflective cutaway.
+
+For mix edits use `params.type`, with `dip_black` or `dip_white` for a dip. Reserve `blur` for the two-file tool.
 
 Keep one transition style per video. Full-frame wipes are punctuation: about one a minute at most, never on back-to-back layout changes.
 
