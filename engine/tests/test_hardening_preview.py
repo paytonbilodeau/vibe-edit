@@ -230,6 +230,26 @@ class HtmlPreviewTests(unittest.TestCase):
                                                      duration_sec=1.0, check_times=[0.2])
             self.assertTrue(any("clipped" in x and "#escapes" in x for x in bad["issues"]), bad["issues"])
 
+            placeholder = tmp / "placeholder.html"
+            placeholder.write_text(
+                "<!doctype html><html><body style='margin:0;width:640px;height:360px;overflow:hidden'>"
+                "<h1 id='k' style='position:absolute;left:40px;top:40px;color:#fff;font:700 24px sans-serif'>{{kicker}}<br><span>Sub</span></h1>"
+                "</body></html>"
+            )
+            ph = motion_render.preview_html_graphic(placeholder, tmp / "out3", width=640, height=360, fps=30.0,
+                                                    duration_sec=1.0, check_times=[0.2])
+            self.assertFalse(ph["ok"])
+            self.assertTrue(any("unfilled placeholder" in x and "{{kicker}}" in x for x in ph["issues"]), ph["issues"])
+
+    def test_layer_gain_rejects_conflicting_gain_and_lu_under_voice(self) -> None:
+        from engine import compose
+        with self.assertRaisesRegex(common.EngineError, "luUnderVoice or gainDb"):
+            compose._layer_gain(None, {"gainDb": -10, "luUnderVoice": 24}, Path("dummy.wav"), -18.0)  # type: ignore[arg-type]
+
+    def test_html_driver_disables_disk_cache_and_handles_crash(self) -> None:
+        self.assertIn("--disk-cache-size=0", motion_render._HTML_CAPTURE_DRIVER)
+        self.assertIn("page.on('crash'", motion_render._HTML_CAPTURE_DRIVER)
+
 
 if __name__ == "__main__":
     unittest.main()

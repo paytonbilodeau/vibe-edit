@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isTextEntry, shouldIgnoreShortcut } from "../src/keys.ts";
+import { isTextEntry, playerAction, shouldIgnoreShortcut } from "../src/keys.ts";
 
 const none = {};
 
@@ -47,4 +47,20 @@ test("modifier keys and open dialogs block shortcuts", () => {
   assert.equal(shouldIgnoreShortcut("s", { ctrl: true }, null), true);
   assert.equal(shouldIgnoreShortcut(" ", none, { tag: "BUTTON", inDialog: true }), true);
   assert.equal(shouldIgnoreShortcut(" ", none, null), false);
+});
+
+test("playerAction maps QWERTY and non-Latin keyboard layouts via physical key codes", () => {
+  assert.equal(playerAction({ key: " ", code: "Space" }), "toggle");
+  assert.equal(playerAction({ key: "j", code: "KeyJ" }), "backSec");
+  assert.equal(playerAction({ key: "k", code: "KeyK" }), "pause");
+  assert.equal(playerAction({ key: "l", code: "KeyL" }), "play");
+  assert.equal(playerAction({ key: "\\", code: "Backslash" }), "flipRaw");
+  // Russian keyboard layout produces Cyrillic characters for KeyJ/KeyK/KeyL.
+  assert.equal(playerAction({ key: "о", code: "KeyJ" }), "backSec");
+  assert.equal(playerAction({ key: "л", code: "KeyK" }), "pause");
+  assert.equal(playerAction({ key: "д", code: "KeyL" }), "play");
+  // Alternate Latin layouts (e.g. BÉPO 's' on KeyK, Shift+\ '|') keep their own character instead of firing physical QWERTY codes.
+  assert.equal(playerAction({ key: "s", code: "KeyK" }), null);
+  assert.equal(playerAction({ key: "|", code: "Backslash" }), null);
+  assert.equal(playerAction({ key: "a", code: "KeyA" }), null);
 });

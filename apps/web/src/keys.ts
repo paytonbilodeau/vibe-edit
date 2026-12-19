@@ -94,6 +94,38 @@ export function ignoreShortcut(e: KeyboardEvent): boolean {
   return shouldIgnoreShortcut(e.key, { meta: e.metaKey, ctrl: e.ctrlKey, alt: e.altKey }, keyTarget(e.target));
 }
 
+export type PlayerAction = "toggle" | "prevFrame" | "nextFrame" | "backSec" | "pause" | "play" | "flipRaw";
+
+const PLAYER_CODES: Record<string, PlayerAction> = {
+  Space: "toggle",
+  ArrowLeft: "prevFrame",
+  ArrowRight: "nextFrame",
+  KeyJ: "backSec",
+  KeyK: "pause",
+  KeyL: "play",
+  Backslash: "flipRaw",
+};
+
+const PLAYER_KEYS: Record<string, PlayerAction> = {
+  " ": "toggle",
+  ArrowLeft: "prevFrame",
+  ArrowRight: "nextFrame",
+  j: "backSec",
+  J: "backSec",
+  k: "pause",
+  K: "pause",
+  l: "play",
+  L: "play",
+  "\\": "flipRaw",
+};
+
+/** Resolve a player shortcut, falling back to physical key codes only for non-ASCII keyboard layouts. */
+export function playerAction(e: Pick<KeyboardEvent, "key" | "code">): PlayerAction | null {
+  if (e.key in PLAYER_KEYS) return PLAYER_KEYS[e.key];
+  if (e.code && !/^[\x20-\x7e]$/.test(e.key)) return PLAYER_CODES[e.code] ?? null;
+  return null;
+}
+
 /**
  * After a mouse click on a button, link, checkbox or slider, hand focus back to the page so
  * the next Space or J goes to the player instead of clicking the same control again.

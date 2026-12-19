@@ -54,6 +54,12 @@ const lastQA = new WeakMap<ProjectStore, {
   sha256: string; settings: string; report: QAReport; filename: string;
 }>();
 
+function joinDismissalKey(p: Pick<ProjectState, "reviewDismissals" | "cutRanges">): string {
+  return JSON.stringify(
+    liveJoinDismissals(p, p.cutRanges).map((d) => [d.srcOutSec, d.srcInSec, d.reason]),
+  );
+}
+
 /**
  * The cached verdict includes a join audit on the source, transcript and cut, and the joins a
  * person dismissed with their reasons: a dismiss, an undo or a new reason checks again.
@@ -785,6 +791,7 @@ export async function exportDeliverable(
   const p = await mustGet(ctx, id);
   if (p.cutsPending) throw new Error("Render or reset the pending cut changes before exporting.");
   if (opts.mixId !== undefined && (format !== "mp4" || opts.source || !opts.mixId)) throw new Error("Choose MP4 and omit source to export a mix.");
+  const initialJoinDismissals = joinDismissalKey(p);
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   const dir = path.join(ctx.store.dir(id), "exports");
   await ensureDiskSpace(dir);
@@ -898,6 +905,9 @@ export async function exportDeliverable(
     channelCount ??= qaReport?.audioMetrics?.channels;
     await ctx.store.withProjectLock(id, async (current) => {
       assertEditCurrent(current, p);
+      if (format === "mp4" && joinDismissalKey(current) !== initialJoinDismissals) {
+        throw new Error("Review dismissals changed while this export was running. Export again.");
+      }
       await hooked?.assertCurrent?.(current);
       signal.throwIfAborted();
       await fs.rename(output, dest);

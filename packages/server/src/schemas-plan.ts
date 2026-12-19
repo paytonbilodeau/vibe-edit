@@ -160,14 +160,16 @@ export const musicParams = requestObject({
   ratio: z.number().min(1.5).max(20),
   loop: z.boolean(),
   inSec: seconds,
-}).partial().required({ path: true });
+}).partial().required({ path: true })
+  .refine((p) => p.gainDb === undefined || p.luUnderVoice === undefined, { message: "Set either luUnderVoice or gainDb, not both." });
 
 export const sfxParams = requestObject({
   path: filePath,
   gainDb,
   luUnderVoice,
   durationSec: z.number().min(0.02).max(600),
-}).partial().required({ path: true });
+}).partial().required({ path: true })
+  .refine((p) => p.gainDb === undefined || p.luUnderVoice === undefined, { message: "Set either luUnderVoice or gainDb, not both." });
 
 export const moveParams = requestObject({
   mode: z.enum(["move", "copy"]),
@@ -208,19 +210,35 @@ export const PARAMS_BY_KIND: Record<PlanEditKind, z.ZodType> = {
 const editId = z.string().regex(/^[\w-]{1,64}$/, "ids use letters, digits, - and _");
 const status = z.enum(["proposed", "kept", "rejected"]);
 
+/** Place an edit directly on spoken words from the transcript instead of typing source seconds. */
+export const wordAnchor = requestObject({
+  phrase: z.string().min(1).max(400).optional(),
+  occurrence: z.number().int().min(1).optional(),
+  nearSec: seconds.optional(),
+  startWord: z.number().int().min(0).optional(),
+  endWord: z.number().int().min(0).optional(),
+  /** True to set srcEnd to the end of the matched words as well as srcStart to their start. */
+  span: z.boolean().optional(),
+}).refine((w) => w.phrase !== undefined || w.startWord !== undefined, {
+  message: "Give a spoken phrase or startWord (and optional endWord) from the transcript.",
+});
+
 export const planEditInput = requestObject({
   id: editId.optional(),
   kind: z.enum(PLAN_KINDS),
   label: z.string().max(120).optional(),
   reason: z.string().max(2000).optional(),
-  srcStart: seconds,
+  srcStart: seconds.optional(),
   srcEnd: seconds.optional(),
+  atWord: wordAnchor.optional(),
   params: z.record(z.string(), z.unknown()).default({}),
   status: status.optional(),
   linkedTo: z.array(editId).max(50).optional(),
   needsReview: z.boolean().optional(),
   reviewNote: z.string().max(2000).optional(),
   createdBy: z.enum(["engine", "agent", "user"]).optional(),
+}).refine((e) => (e.srcStart !== undefined) !== (e.atWord !== undefined), {
+  message: "Give either srcStart or atWord, not both.",
 });
 
 const timeBase = z.enum(["source", "output"]).default("source")

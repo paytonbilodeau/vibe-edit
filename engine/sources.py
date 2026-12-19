@@ -663,11 +663,12 @@ const pw = require(pwDir);
 const timeout = Number(timeoutStr);
 (async () => {
   let browser;
+  const launchOpts = { headless: true, args: ['--disk-cache-size=0', '--disable-gpu-shader-disk-cache'] };
   try {
-    browser = await pw.chromium.launch({ headless: true });
+    browser = await pw.chromium.launch(launchOpts);
   } catch (err) {
     if (!chromePath) throw err;
-    browser = await pw.chromium.launch({ headless: true, executablePath: chromePath });
+    browser = await pw.chromium.launch({ ...launchOpts, executablePath: chromePath });
   }
   try {
     const context = await browser.newContext({
@@ -716,7 +717,8 @@ def _capture_with_chrome(chrome: str, url: str, out: Path, width: int, height: i
     progress(10, "Opening the page in headless Chrome")
     with tempfile.TemporaryDirectory(prefix="vibe-capture-") as profile:
         cmd = [chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-               "--no-default-browser-check", f"--user-data-dir={profile}", f"--window-size={int(width)},{int(height)}",
+               "--no-default-browser-check", "--disk-cache-size=0", "--disable-gpu-shader-disk-cache",
+               f"--user-data-dir={profile}", f"--window-size={int(width)},{int(height)}",
                f"--force-device-scale-factor={scale}", f"--virtual-time-budget={max(500, int(wait_ms))}",
                f"--screenshot={out}", url]
         try:

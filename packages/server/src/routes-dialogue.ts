@@ -56,9 +56,10 @@ async function savePending(deps: RouteDeps, id: string, ranges: CutRange[], note
     }
     if (!ranges.some((r) => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
     if (!proj.cutsPending) {
-      await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+      await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
     }
     proj.cutRanges = ranges;
+    delete proj.joinMetrics;
     proj.cutsPending = true;
     proj.cutLocked = false;
   });
@@ -175,11 +176,12 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
       restored = next.restored;
       changed = !sameCut(next.cutRanges, proj.cutRanges);
       if (changed && !proj.cutsPending) {
-        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
       }
       proj.cutRanges = next.cutRanges;
       proj.takeGroups = next.takeGroups;
       if (changed) {
+        delete proj.joinMetrics;
         proj.cutsPending = true;
         proj.cutLocked = false;
       }

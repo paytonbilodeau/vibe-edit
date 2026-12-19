@@ -33,18 +33,28 @@ const PARAMS_HELP = [
   "title: text, subtext, style lower_third|card, position left|center|right, color, accent, bg, fontSize, durationSec.",
   "transition (at a cut join near srcStart): type dissolve|dip_black|dip_white|push|slide|wipe|zoom|whip, durationSec, direction left|right|up|down.",
   "speed (needs srcEnd): speed 0.1-16, audio pitch|mute.",
-  "music: path, luUnderVoice (22 to 24 LU below the voice for phones, quiet default 27), gainDb, fadeInSec, fadeOutSec, duck words|sidechain|none, duckDb, attackSec, releaseSec.",
-  "sfx: path from vibe_list_sfx or a local file, luUnderVoice (18 to 22 for phones, quiet default 27), gainDb, durationSec.",
+  "music: path, luUnderVoice (22 to 24 LU below the voice for phones, quiet default 27) or gainDb (not both), fadeInSec, fadeOutSec, duck words|sidechain|none, duckDb, attackSec, releaseSec.",
+  "sfx: path from vibe_list_sfx or a local file, luUnderVoice (18 to 22 for phones, quiet default 27) or gainDb (not both), durationSec.",
   "move (needs srcEnd): mode move|copy, to start|end|before, toSrc (source seconds, with to before).",
   "grade: preset, look, lutPath (.cube) or level light|normal|heavy; srcEnd limits it to a range.",
   "audio_fx (needs srcEnd): gainDb or mute, rampSec.",
 ].join(" ");
 
+const wordAnchorShape = z.strictObject({
+  phrase: z.string().min(1).max(400).optional().describe("Spoken words from vibe_get_transcript to anchor this edit on"),
+  occurrence: z.number().int().min(1).optional().describe("Which saying of phrase (1 = first) when it repeats"),
+  nearSec: z.number().min(0).optional().describe("Source seconds near the intended saying when phrase repeats"),
+  startWord: z.number().int().min(0).optional().describe("Word number from vibe_get_transcript"),
+  endWord: z.number().int().min(0).optional().describe("Optional ending word number to also set srcEnd"),
+  span: z.boolean().optional().describe("Set true to also set srcEnd to the end of the matched words"),
+}).describe("Place this edit on spoken words instead of typing srcStart. Fails if those words are cut.");
+
 const editShape = z.strictObject({
   id: z.string().regex(/^[\w-]{1,64}$/).optional().describe("Optional stable id, useful for linking in the same call"),
   kind: z.enum(KINDS),
-  srcStart: z.number().min(0).describe("Start in seconds (source time unless timeBase is output)"),
+  srcStart: z.number().min(0).optional().describe("Start in seconds (source time unless timeBase is output). Omit when using atWord."),
   srcEnd: z.number().min(0).optional().describe("End in seconds; omit for a moment (title, sfx, transition)"),
+  atWord: wordAnchorShape.optional(),
   label: z.string().max(120).optional().describe("Short name shown in review"),
   reason: z.string().max(2000).optional().describe("Why this edit helps, shown to the reviewer"),
   params: z.record(z.string(), z.unknown()).default({}).describe(PARAMS_HELP),
@@ -68,7 +78,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_edit_add",
-    description: "Add one or more reviewable edits to a mix's plan. Use it instead of rendering separate files for zooms, B-roll, graphics, captions, titles, transitions, speed, music, sound and grades. Set luUnderVoice in music or sfx params for levels relative to speech. Times anchor to the recording through cut changes. Review proposed edits with vibe_edit_review before vibe_render_plan. Set link true to review a B-roll and its camera move as one.",
+    description: "Add one or more reviewable edits to a mix's plan. Use it instead of rendering separate files for zooms, B-roll, graphics, captions, titles, transitions, speed, music, sound and grades. Place edits by srcStart or on spoken words with atWord. Set luUnderVoice in music or sfx params for levels relative to speech. Times anchor to the recording through cut changes. Review proposed edits with vibe_edit_review before vibe_render_plan. Set link true to review a B-roll and its camera move as one.",
     inputSchema: {
       projectId: id,
       mixId,

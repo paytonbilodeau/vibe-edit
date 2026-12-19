@@ -80,7 +80,12 @@ export function assignDecisions(ranges: CutRange[]): CutRange[] {
 const norm = (w: string) => w.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{N}']+/gu, "");
 
 function quietEdge(left: WordTiming, right: WordTiming): number {
-  if (left.end > right.start) throw new Error("Word times overlap here. Review the cut and set the boundary by time.");
+  if (left.end > right.start) {
+    throw new Error(
+      `Word times overlap ("${left.word}" ${left.start.toFixed(3)}-${left.end.toFixed(3)} s and ` +
+      `"${right.word}" ${right.start.toFixed(3)}-${right.end.toFixed(3)} s). Review the cut and set the boundary by time.`,
+    );
+  }
   return (left.end + right.start) / 2;
 }
 
@@ -112,13 +117,13 @@ export function snapSpanToWords(span: { srcStart: number; srcEnd: number }, word
 }
 
 /**
- * Find the words a cut or keep should cover: by word numbers (as vibe_get_transcript lists them) or
- * by a phrase. A phrase said more than once needs occurrence (1 = first) or nearSec.
+ * Resolve word indices (startWord, endWord, text) by word numbers or phrase without computing
+ * cut boundaries, so plan anchors do not fail on adjacent overlapping Whisper labels.
  */
-export function wordSpanFor(
+export function wordIndicesFor(
   words: WordTiming[],
   q: { phrase?: string; occurrence?: number; nearSec?: number; startWord?: number; endWord?: number },
-): { startWord: number; endWord: number; srcStart: number; srcEnd: number; text: string } {
+): { startWord: number; endWord: number; text: string } {
   if (!words.length) throw new Error("This project has no transcript yet. Make the first cut first.");
   let a: number;
   let b: number;
@@ -154,9 +159,25 @@ export function wordSpanFor(
   return {
     startWord: a,
     endWord: b,
+    text: words.slice(a, b + 1).map((w) => w.word).join(" ").trim(),
+  };
+}
+
+/**
+ * Find the words a cut or keep should cover: by word numbers (as vibe_get_transcript lists them) or
+ * by a phrase. A phrase said more than once needs occurrence (1 = first) or nearSec.
+ */
+export function wordSpanFor(
+  words: WordTiming[],
+  q: { phrase?: string; occurrence?: number; nearSec?: number; startWord?: number; endWord?: number },
+): { startWord: number; endWord: number; srcStart: number; srcEnd: number; text: string } {
+  const { startWord: a, endWord: b, text } = wordIndicesFor(words, q);
+  return {
+    startWord: a,
+    endWord: b,
     srcStart: Number(edgeBefore(words, a).toFixed(6)),
     srcEnd: Number(edgeAfter(words, b).toFixed(6)),
-    text: words.slice(a, b + 1).map((w) => w.word).join(" ").trim(),
+    text,
   };
 }
 

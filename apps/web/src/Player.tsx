@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { api, timecode } from "./studio";
-import { ignoreShortcut } from "./keys";
+import { ignoreShortcut, playerAction } from "./keys";
 import { guideWindow, versionTitle } from "./format";
 import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
@@ -216,20 +216,18 @@ export function Player({
       if (ignoreShortcut(e)) return;
       const v = video.current;
       if (!v) return;
-      if (
-        [" ", "ArrowLeft", "ArrowRight", "j", "k", "l", "\\"].includes(e.key)
-      ) {
-        e.preventDefault();
-        if (e.key === " ") toggle();
-        if (e.key === "ArrowLeft") step(-1);
-        if (e.key === "ArrowRight") step(1);
-        if (e.key === "k") v.pause();
-        if (e.key === "j") step(-fps);
-        if (e.key === "l") void v.play().catch(() => {});
-        if (e.key === "\\") {
-          setOriginal(null);
-          flipRaw();
-        }
+      const action = playerAction(e);
+      if (!action) return;
+      e.preventDefault();
+      if (action === "toggle") toggle();
+      else if (action === "prevFrame") step(-1);
+      else if (action === "nextFrame") step(1);
+      else if (action === "pause") v.pause();
+      else if (action === "backSec") step(-fps);
+      else if (action === "play") void v.play().catch(() => {});
+      else if (action === "flipRaw") {
+        setOriginal(null);
+        flipRaw();
       }
     }
     window.addEventListener("keydown", key);
@@ -472,7 +470,7 @@ export function Player({
       </div>
       <div className="toolbar">
         <div className="segments" aria-label="Playback speed">
-          {[1, 1.5, 2, 3].map((n) => (
+          {[0.25, 0.5, 1, 1.5, 2, 3].map((n) => (
             <button
               key={n}
               aria-pressed={n === speed}
