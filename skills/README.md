@@ -75,4 +75,4 @@ Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they 
 | --- | --- | --- |
 | [`vibe-edit-creative-stack`](vibe-edit-creative-stack/SKILL.md) | Check, install and repair the local tools, prove a renderer works, and connect an AI app. | |
 
-Want a browser page for review notes instead? [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) exports the vibe-note files the `vibe-edit-feedback` skill reads.
+Any AI can build the [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) review page from its repository. Export a vibe-note file from the page and load it with `vibe-edit-feedback`.

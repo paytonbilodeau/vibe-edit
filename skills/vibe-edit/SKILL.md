@@ -93,7 +93,7 @@ Rules for fixing:
 
 - To review the cut before adding a mix, use `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }` (1080p or 720p, the original frame rate, mono). Use `preset: "phone"` for a copy under 30 MB. To review a Short, render the vertical mix first and include its `mixId` with either preset.
 - To watch and mark the cut: `vibe_open_studio { projectId }`.
-- Notes from Vibe Feedback or another reviewer arrive as a vibe-note JSON file: `vibe_import_feedback { projectId, path }` places each note on the active cut: at its time when the notes match this cut, and at the words it quotes after a recut. Then follow the `vibe-edit-feedback` skill.
+- Any AI can build the [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) page from its repository. For a vibe-note JSON file, `vibe_import_feedback { projectId, path }` places each note on the active cut: at its time when the notes match this cut, and at the words it quotes after a recut. Then follow the `vibe-edit-feedback` skill.
 
 ### 7. Lock and master
 

@@ -5,7 +5,7 @@ description: Apply review notes to a cut or mix and verify each correction befor
 
 # Vibe Edit: Apply Review Notes
 
-Use this when the user hands back notes: a vibe-note JSON file from [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback), notes left in the Studio, or a pasted list. Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
+Use this when the user hands back notes: a vibe-note JSON file from [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback), notes left in the Studio, or a pasted list. Any AI can build the review page from that repository. Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
 ## 1. Bring the notes in
 
