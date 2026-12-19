@@ -350,3 +350,44 @@ test("matching media keeps the marked frame and a recut follows the quote", asyn
     assert.ok(Math.abs(n.endTimestampSec! - (same ? 0.7 : 0.4)) < 1e-9);
   }
 });
+
+test("batch export checks each mix final, keeps successes and lists all failures", async () => {
+  const id = await project();
+  const post = (route: string, body: object) => app.request(`/api/projects/${id}/${route}`, { method: "POST", body: JSON.stringify(body) });
+  const run = async (route: string, body: object) => {
+    const res = await post(route, body);
+    assert.equal(res.status, 202, await res.clone().text());
+    return jobs.wait((await res.json() as { job: { id: string } }).job.id);
+  };
+  const mixIds = ["square", "tall"];
+  for (const options of [{ mixId: "tall" }, { source: "plan" }, { format: "srt" }, { mixIds: [] }, { mixIds: ["tall", "tall"] }]) {
+    assert.equal((await post("export", { format: "mp4", mixIds, ...options })).status, 400);
+  }
+  for (const name of mixIds) {
+    const res = await post("mixes", { name, aspect: name === "square" ? "1:1" : "9:16", width: 360, reframe: "center" });
+    assert.equal(res.status, 201, await res.clone().text());
+  }
+  const batch = async () => {
+    const job = await run("export", { format: "mp4", mixIds });
+    const result = job.result as { files: { mixId: string; outputPath: string; qaLine: string }[]; errors: { mixId: string; error: string }[] };
+    return { ...result, status: job.status, error: job.error };
+  };
+  const none = await batch();
+  assert.equal(none.status, "failed");
+  assert.deepEqual(none.errors.map(e => e.mixId), mixIds);
+  assert.match(none.error!, /square.*tall/s);
+  const finals = new Map<string, string>();
+  for (const mixId of ["tall", "square"]) {
+    const job = await run("plan/render", { mode: "final", mixId });
+    assert.equal(job.status, "succeeded", job.error);
+    finals.set(mixId, (job.result as { path: string }).path);
+    const result = await batch();
+    assert.equal(result.status, "succeeded", result.error);
+    assert.deepEqual(result.errors.map(e => e.mixId), mixId === "tall" ? ["square"] : []);
+    assert.deepEqual(result.files.map(f => f.mixId), mixId === "tall" ? ["tall"] : mixIds);
+    for (const file of result.files) {
+      assert.match(file.qaLine, /QA (passed|flagged)/);
+      assert.deepEqual(readFileSync(file.outputPath), readFileSync(finals.get(file.mixId)!));
+    }
+  }
+});

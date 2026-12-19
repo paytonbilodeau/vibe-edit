@@ -3,7 +3,8 @@ import path from "node:path";
 import { liveJoinDismissals } from "./review-dismiss.js";
 import { keptRangeForWord, type CutRange, type ProjectState } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
-import { exportPath, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
+import type { JobContext } from "./jobs.js";
+import { exportDeliverable, exportPath, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
 
 /**
  * Checks on a cut that is not rendered yet. Each one works from the recording and the cut ranges,
@@ -158,4 +159,35 @@ export async function versionDiff(ctx: Ctx, id: string, opts: { from?: string; t
     ({ id, from: old.get(id) ?? null, to: current.get(id) ?? null })).filter(g => g.from !== g.to);
   return { from, to, removedSec, restoredSec, removed, restored, takes,
     summary: `${removedSec} s removed, ${restoredSec} s restored, ${takes.length} take choices changed.` };
+}
+
+/** Each mix gets the single export's staging, final checks and QA, with one shared cancellation signal. */
+export async function exportMixes(ctx: Ctx, id: string, job: JobContext, mixIds: string[],
+  opts: { channels?: "mono" | "stereo"; preset?: "review" | "phone" }) {
+  const files: { mixId: string; outputPath: string; qaLine: string }[] = [];
+  const errors: { mixId: string; error: string }[] = [];
+  job.job.result = { files, errors };
+  for (const [i, mixId] of mixIds.entries()) {
+    job.signal.throwIfAborted();
+    const item: JobContext = {
+      ...job, job: { ...job.job, result: undefined, exportWarning: undefined },
+      progress: (pct, label) => job.progress((i * 100 + pct) / mixIds.length, `${mixId}: ${label ?? "Exporting"}`),
+    };
+    try {
+      const outputPath = await exportDeliverable(ctx, id, item, "mp4", { ...opts, mixId });
+      const result = item.job.result as { qa?: { passed: boolean }; qaScope?: string };
+      const verdict = !result.qa ? "unavailable" : result.qa.passed ? "passed" : "flagged";
+      const scope = result.qaScope === "original" ? " on the original" : "";
+      const warning = item.job.exportWarning;
+      files.push({ mixId, outputPath, qaLine: `QA ${verdict}${scope}${warning ? ": " + warning : ""}` });
+    } catch (err) {
+      job.signal.throwIfAborted();
+      const error = err instanceof Error ? err.message : String(err);
+      errors.push({ mixId, error });
+      job.log(`${mixId}: ${error}`);
+    }
+  }
+  if (!files.length) throw new Error(errors.map(e => `${e.mixId}: ${e.error}`).join("\n"));
+  if (errors.length) job.job.exportWarning = `${errors.length} of ${mixIds.length} mixes failed. Check the errors in the result.`;
+  job.progress(100, `Saved ${files.length} of ${mixIds.length} mixes`);
 }

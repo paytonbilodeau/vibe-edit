@@ -156,14 +156,17 @@ export const lockCut = requestObject({
 /** Which result an MP4 export uses when both the plan and the active version changed. */
 export const exportSource = z.enum(["active", "plan"]);
 
+const exportMixId = z.string().regex(/^[\w-]{1,64}$/);
 export const exportBody = requestObject({
-  mixId: z.string().regex(/^[\w-]{1,64}$/).optional(),
+  mixId: exportMixId.optional(),
+  mixIds: z.array(exportMixId).min(1).refine(ids => new Set(ids).size === ids.length, "List each mix once.").optional(),
   format: z.enum(["mp4", "prores_alpha_plates", "fcpxml", "otio", "edl", "srt", "vtt", "wav_stem"]),
   /** Audio channels for MP4 and WAV exports. Leave out to keep the version's own (mono for single-mic speech). */
   channels: z.enum(["mono", "stereo"]).optional(),
   preset: z.enum(["review", "phone"]).optional(),
 }).refine(a => !a.preset || a.format === "mp4", "Choose MP4 for a review or phone copy.")
-  .refine(a => !a.mixId || a.format === "mp4", "Choose MP4 to export a mix.")
+  .refine(a => !a.mixIds || !a.mixId, "Choose either mixId or mixIds.")
+  .refine(a => !(a.mixId || a.mixIds) || a.format === "mp4", "Choose MP4 to export a mix.")
   .refine(a => !a.preset || a.channels !== "stereo", "Review and phone copies use mono. Omit channels or choose mono.");
 
 export const cutSpan = requestObject({

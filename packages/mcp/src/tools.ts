@@ -435,6 +435,7 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       projectId: id,
       format: exportBody.shape.format,
+      mixIds: exportBody.shape.mixIds.describe("MP4 only. Export several full finals in one job. Omit mixId and source."),
       mixId: exportBody.shape.mixId.describe("MP4 only. Use the latest full final from vibe_render_plan for this mix, including review and phone copies. Omit source."),
       channels: exportBody.shape.channels.describe("Audio channels for mp4 and wav_stem. Omit to keep the original."),
       preset: exportBody.shape.preset.describe("MP4 only. Review copy: 1080p or 720p H.264 at the original frame rate. Phone copy: under 30 MB, 540p or audio only."),
@@ -442,7 +443,7 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: write("Export deliverable"),
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`,
-      { format: a.format, ...(a.mixId ? { mixId: a.mixId } : {}), ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
+      { format: a.format, ...(a.mixIds ? { mixIds: a.mixIds } : {}), ...(a.mixId ? { mixId: a.mixId } : {}), ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
   },
 
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform

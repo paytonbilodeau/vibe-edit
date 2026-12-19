@@ -365,6 +365,10 @@ test("MP4 export can name the result to use when both the plan and the active ve
   const response = await client.callTool({ name: "vibe_export_deliverable", arguments: { projectId: "p1", ...mix } });
   assert.ok(!response.isError, text(response));
   assert.deepEqual(api.calls.at(-1)?.body, mix);
+  const batch = { format: "mp4", mixIds: ["portrait", "wide"] };
+  const exported = await client.callTool({ name: "vibe_export_deliverable", arguments: { projectId: "p1", ...batch } });
+  assert.ok(!exported.isError, text(exported));
+  assert.deepEqual(api.calls.at(-1)?.body, batch);
   const calls = api.calls.length;
   const bad = await client.callTool({ name: "vibe_export_deliverable", arguments: { projectId: "p1", format: "mp4", source: "newest" } });
   assert.ok(bad.isError);
