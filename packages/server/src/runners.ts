@@ -491,8 +491,10 @@ export async function runAgent(agent: AgentRuntimeId, prompt: string, paths: Pat
   let final = "";
   let buf = "";
   let err = "";
-  child.stdout.on("data", (d: Buffer) => {
-    buf += d.toString();
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (d: string) => {
+    buf += d;
     const lines = buf.split(/\r?\n/);
     buf = lines.pop() ?? "";
     for (const line of lines) {
@@ -506,7 +508,7 @@ export async function runAgent(agent: AgentRuntimeId, prompt: string, paths: Pat
       }
     }
   });
-  child.stderr.on("data", (d: Buffer) => (err = (err + d.toString()).slice(-2000)));
+  child.stderr.on("data", (d: string) => (err = (err + d).slice(-2000)));
   const code = await closed;
   if (buf.trim()) {
     try {
@@ -541,9 +543,11 @@ function runAcp(rc: RunnerCommand, prompt: string, opts: RunOptions): Promise<st
         pending.set(id, { res, rej });
         send({ id, method, params });
       });
-    child.stderr.on("data", (d: Buffer) => (stderrTail = (stderrTail + d.toString()).slice(-1000)));
-    child.stdout.on("data", (d: Buffer) => {
-      buf += d.toString();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (d: string) => (stderrTail = (stderrTail + d).slice(-1000)));
+    child.stdout.on("data", (d: string) => {
+      buf += d;
       const lines = buf.split(/\r?\n/);
       buf = lines.pop() ?? "";
       for (const line of lines) {

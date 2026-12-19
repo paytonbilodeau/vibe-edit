@@ -142,8 +142,10 @@ function run(cmd: string, args: string[], timeoutMs = 30_000): Promise<string> {
       setTimeout(() => child.kill("SIGKILL"), 2000).unref();
     }, timeoutMs);
     timer.unref();
-    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    child.stderr.on("data", (d: Buffer) => (err = (err + d.toString()).slice(-4000)));
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d: string) => (out += d));
+    child.stderr.on("data", (d: string) => (err = (err + d).slice(-4000)));
     child.on("error", (e) => {
       clearTimeout(timer);
       reject(e);
