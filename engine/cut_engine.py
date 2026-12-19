@@ -344,8 +344,7 @@ def _faster_whisper_transcribe(wav: Path, model_name: str) -> list[dict[str, Any
     for device, compute_type in attempts:
         try:
             fw = WhisperModel(model_name, device=device, compute_type=compute_type)
-            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False,
-                                        condition_on_previous_text=False)
+            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False)
             words = [{"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
                      for seg in segments for w in (seg.words or [])]
             return _clean_words(words)
@@ -368,7 +367,7 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
 
     def run_once(extra: list[str]) -> list[dict[str, Any]]:
         json_out.unlink(missing_ok=True)
-        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", "-mc", "0", *extra, "-of", str(base)])
+        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", *extra, "-of", str(base)])
         data = json.loads(json_out.read_text())
         words = [{"word": t["text"], "start": t["offsets"]["from"] / 1000.0, "end": t["offsets"]["to"] / 1000.0}
                  for t in data.get("transcription", []) if t.get("text", "").strip()]
@@ -380,6 +379,18 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
         log(f"whisper-cli failed ({type(exc).__name__}); retrying single-threaded")
         json_out.unlink(missing_ok=True)
         return run_once(["-t", "1"])
+
+
+# Decoder settings that change the words, shared by every backend. They are part of the transcript
+# cache key, so words made with other settings are never reused. Each window is decoded with the text
+# before it as context: without it the decoder drops commas and full stops unevenly, and the marker
+# and take rules read them. A decoder with context can loop on a phrase; clean_transcript drops the
+# sayings with no sound under them and loop_notes lists the rest. Temperature is left to each
+# backend's own fallback steps. No backend skips "silence before a possible hallucination": a
+# marker said alone after a pause looks like one to that check, and it took the marker and the
+# first words of the redo out of the transcript. Words with no sound under them are dropped by
+# clean_transcript instead, which measures the recording.
+TRANSCRIBE_OPTIONS = "context=on;temperature=fallback;silence-skip=off"
 
 
 def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> tuple[list[dict[str, Any]] | None, str]:
@@ -398,12 +409,8 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> t
     if choice in ("auto", "mlx-whisper"):
         try:
             import mlx_whisper  # type: ignore
-            import inspect
-            options = {}
-            if "hallucination_silence_threshold" in inspect.signature(mlx_whisper.transcribe).parameters:
-                options["hallucination_silence_threshold"] = 1.0
             res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or "mlx-community/whisper-large-v3-turbo",
-                                         word_timestamps=True, condition_on_previous_text=False, **options)
+                                         word_timestamps=True)
             words = [w for seg in res.get("segments", []) for w in seg.get("words", [])]
             return _clean_words(words), "mlx-whisper"
         except Exception as exc:  # backend missing or failed: fall through
@@ -2042,6 +2049,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
             notes.append({"atSec": 0.0, "kind": "piled_words", "severity": "info",
                           "message": f"The transcript had words with no length: {repaired} re-timed, {dropped} dropped."})
         aligned_words = align_words_to_sound(words, sounds) if words else None
+        notes.extend(dialogue.loop_notes(aligned_words or []))
     marker_labels = find_markers(aligned_words, markers) if aligned_words else []
     found, take_groups = (
         detect_retakes_and_mistakes(aligned_words, full_db, win, marker_labels, sounds=sounds,
@@ -2346,7 +2354,7 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         raise EngineError("source has no audio stream to cut on")
     transcript = _cache_file(src, "words-v2", os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto"),
                              os.environ.get("VIBE_WHISPER_MODEL", ""), os.environ.get("VIBE_WHISPER_CPP_MODEL", ""),
-                             str(line_offset))
+                             str(line_offset), TRANSCRIBE_OPTIONS)
     cached = _read_transcript(transcript)
     progress(12, "Reading source levels")
     disabled = os.environ.get("VIBE_EDIT_TRANSCRIBER", "").lower() in ("none", "off", "acoustic")

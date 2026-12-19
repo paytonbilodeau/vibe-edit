@@ -42,6 +42,58 @@ class CleanTranscriptTest(unittest.TestCase):
         self.assertEqual(dropped, [])
 
 
+class DecoderLoopTest(unittest.TestCase):
+    """A decoder that carries earlier text can get stuck saying one phrase again and again."""
+
+    def loop(self, phrase, t0, times, dur=0.3, gap=0.1):
+        out, t = [], t0
+        for _ in range(times):
+            for tok in phrase.split():
+                out.append(W(tok, round(t, 3), round(t + dur, 3)))
+                t += dur
+            t += gap
+        return out
+
+    def test_looped_phrase_with_no_sound_under_it_is_dropped(self):
+        real = [W("Here", 0.5, 0.8), W("we", 0.8, 1.0), W("go.", 1.0, 1.4)]
+        after = [W("Done", 11.0, 11.3), W("now.", 11.3, 11.7)]
+        sounds = [{"start": 0.45, "end": 1.45}, {"start": 10.95, "end": 11.75}]
+        for phrase in ("Okay then.", "so on and", "Right."):
+            with self.subTest(phrase=phrase):
+                words = real + self.loop(phrase, 2.0, 12 if len(phrase.split()) < 3 else 8) + after
+                kept, dropped = dialogue.clean_transcript(words, sounds, 12.0)
+                self.assertEqual([w["word"] for w in kept], ["Here", "we", "go.", "Done", "now."])
+                self.assertTrue(dropped)
+                self.assertEqual(dialogue.repeated_phrases(kept), [])
+
+    def test_loop_keeps_the_saying_the_speaker_really_said(self):
+        # the first "Okay then." is spoken; the decoder then repeats it over room tone
+        words = self.loop("Okay then.", 0.5, 10)
+        sounds = [{"start": 0.45, "end": 1.15}]
+        kept, dropped = dialogue.clean_transcript(words, sounds, 9.0)
+        self.assertEqual([w["word"] for w in kept], ["Okay", "then."])
+        self.assertEqual(dropped[0]["reason"], "repeated phrase with no speech under it")
+        # the last saying is also the repeated ending the echo rule already drops
+        self.assertEqual(sum(d.get("count", 1) for d in dropped), 9)
+
+    def test_loop_over_real_speech_stays_and_is_flagged_for_review(self):
+        words = [W("Start", 0.2, 0.6), W("here.", 0.6, 1.0)] + self.loop("Okay then.", 1.5, 8, gap=0.0)
+        full = paint(flat_db(8.0, -72.0), 0.2, 1.0, -22.0)
+        paint(full, 1.5, 6.3, -22.0)
+        levels = cut_engine.sounddet.analyze_levels(full, 0.005)
+        kept, dropped = dialogue.clean_transcript(words, levels["sounds"], 8.0)
+        self.assertEqual((len(kept), dropped), (len(words), []))
+        res = cut_engine.plan(levels, full, [-95.0] * len(full), words, 8.0, 30.0, "balanced", [])
+        notes = [i for i in res["review"]["items"] if i["kind"] == "transcript_loop"]
+        self.assertEqual(len(notes), 1, res["review"]["items"])
+        self.assertIn("8 times", notes[0]["message"])
+        self.assertEqual(notes[0]["severity"], "check")
+
+    def test_short_chant_is_not_a_loop(self):
+        words = self.loop("Do it.", 0.5, 3) + [W("Then", 3.0, 3.3), W("rest.", 3.3, 3.7)]
+        self.assertEqual(dialogue.loop_notes(words), [])
+
+
 class RestartTest(unittest.TestCase):
     A = "if you're entering the game of ai video editing you need this".split()
     B = "if you're trying to get into the ai video editing game start here".split()

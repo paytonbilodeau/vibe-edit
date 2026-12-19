@@ -16,13 +16,22 @@ def word(text, a, b):
 
 
 class TranscriptTests(unittest.TestCase):
-    def test_decoder_can_retry_without_carrying_text(self):
-        decode = Mock(return_value={"segments": []})
+    def test_decoder_carries_earlier_text_can_retry_and_skips_nothing(self):
+        seen = {}
+
+        def decode(path, *, path_or_hf_repo, word_timestamps, condition_on_previous_text=True,
+                   temperature=(0.0, 0.2), hallucination_silence_threshold=None):
+            seen.update(context=condition_on_previous_text, temperature=temperature,
+                        skip=hallucination_silence_threshold)
+            return {"segments": []}
+
         with patch.dict(sys.modules, mlx_whisper=SimpleNamespace(transcribe=decode)), \
                 patch.dict(os.environ, VIBE_EDIT_TRANSCRIBER="mlx-whisper"):
             self.assertEqual(cut.transcribe(Path("voice.wav"), Path(".")), ([], "mlx-whisper"))
-        self.assertIs(decode.call_args.kwargs.get("condition_on_previous_text"), False)
-        self.assertNotIn("temperature", decode.call_args.kwargs)
+        # Earlier text keeps commas and full stops steady, and the marker rules read them. A marker
+        # said alone after a pause must not be skipped as a possible hallucination.
+        self.assertEqual(seen, {"context": True, "temperature": (0.0, 0.2), "skip": None})
+        self.assertEqual(cut.TRANSCRIBE_OPTIONS, "context=on;temperature=fallback;silence-skip=off")
 
     def test_unsupported_tail_and_silence_phrases(self):
         line = [word("Total", 0, 0.3), word("five.", 0.3, 0.6)]
@@ -84,6 +93,10 @@ class CacheTests(unittest.TestCase):
             os.utime(self.src, (12345, 12345))
             self.run_cut()
             self.assertEqual(read.call_count, 3)
+            # words decoded with other options are never reused
+            with patch.object(cut, "TRANSCRIBE_OPTIONS", "context=off"):
+                self.run_cut()
+            self.assertEqual(read.call_count, 4)
 
     def test_failure_reason_is_visible_and_failure_is_not_cached(self):
         with patch.object(cut, "_faster_whisper_transcribe", side_effect=RuntimeError("model missing")) as read, \
