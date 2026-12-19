@@ -12,6 +12,14 @@ import { timingKeys, type CaptionTiming } from "./finish";
 import { activeJobs, indexJob, requestStop } from "./jobIndex";
 
 export type Tab = ProjectState["currentTab"];
+/** A refused request: the service's own message and the HTTP status it answered with. */
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 export async function api<T>(
   path: string,
   method = "GET",
@@ -25,10 +33,11 @@ export async function api<T>(
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data)
-    throw new Error(
+    throw new ApiError(
       typeof data?.error === "string"
         ? data.error
         : "Local service returned " + response.status + " for " + path,
+      response.status,
     );
   return data;
 }
@@ -94,12 +103,32 @@ function useStudioState() {
   const currentId = useRef(id);
   currentId.current = id;
   const project = projects.find((p) => p.id === id);
+  /** Projects in the middle of a several-request edit, with the newest update that arrived meanwhile. */
+  const held = useRef(new Map<string, ProjectState | null>());
   function merge(p: ProjectState) {
+    if (held.current.has(p.id)) {
+      const waiting = held.current.get(p.id);
+      if (!waiting || waiting.updatedAt <= p.updatedAt) held.current.set(p.id, p);
+      return;
+    }
     setProjects((old) => {
       const prev = old.find((x) => x.id === p.id);
       if (prev && prev.updatedAt > p.updatedAt) return old;
       return [p, ...old.filter((x) => x.id !== p.id)];
     });
+  }
+  /**
+   * Keep the screen on its current copy of a project while one action sends several requests, so
+   * the steps in between never show. Call the returned function when the action ends.
+   */
+  function hold(projectId: string) {
+    if (held.current.has(projectId)) return () => undefined;
+    held.current.set(projectId, null);
+    return () => {
+      const waiting = held.current.get(projectId);
+      if (!held.current.delete(projectId)) return;
+      if (waiting) merge(waiting);
+    };
   }
   function drop(projectId: string) {
     setProjects((old) => old.filter((x) => x.id !== projectId));
@@ -327,6 +356,7 @@ function useStudioState() {
     setTab,
     select,
     merge,
+    hold,
     drop,
     run,
     patch,

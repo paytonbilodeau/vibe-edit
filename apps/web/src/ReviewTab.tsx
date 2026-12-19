@@ -12,7 +12,7 @@ import { Empty } from "./components";
 import { createPlayhead } from "./playhead";
 import { recordTime, sourceTime } from "./timeline";
 import { previewClock } from "./preview";
-import { cutRequest, moveHistory, rememberEdit, signature, type Change, type Edit, type History } from "./cutHistory";
+import { applyEdit, signature, type Change, type CutClient, type Edit, type History } from "./cutHistory";
 import { ignoreShortcut, typingIn } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
 import { frameTimecode, levelText, versionTitle } from "./format";
@@ -66,7 +66,7 @@ const histories = new Map<string, History>();
 const places = new Map<string, Map<string, number>>();
 
 function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
-  const { launch, endpoint, run, busy, merge, captionTiming, setPreviewingId } = useStudio(),
+  const { launch, endpoint, run, busy, merge, hold, captionTiming, setPreviewingId } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
   const [before, setBefore] = useState(false),
     [anchor, setAnchor] = useState(0),
@@ -80,7 +80,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     [span, setSpan] = useState<Span | null>(null),
     [command, setCommand] = useState<PlayerCommand>();
   const takeGroups = p.takeGroups ?? [];
-  const groups = useMemo(() => groupCuts(p.cutRanges, { showKept: all }), [p.cutRanges, all]);
+  const groups = useMemo(() => groupCuts(p.cutRanges, { showKept: all, words: p.words }), [p.cutRanges, p.words, all]);
   const [selected, setSelected] = useState(() => groups.find((g) => !g.kept)?.id ?? "");
   const shown = (previewId && p.versions.find((v) => v.id === previewId)) || version;
   const head = useMemo(() => {
@@ -183,31 +183,25 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const writing = useRef(false);
   function edit(change: Change | "undo" | "redo") {
     if (busy || previewing || writing.current) return;
-    const redo = change === "redo";
-    const action = typeof change !== "string" ? change
-      : redo ? available?.future.at(-1)?.redo : available?.past.at(-1)?.undo;
-    if (!action) return;
+    if (typeof change === "string" && !(change === "redo" ? available?.future.length : available?.past.length)) return;
     writing.current = true;
+    const client: CutClient<ProjectState> = {
+      load: async () => (await api<{ project: ProjectState }>("projects/" + encodeURIComponent(p.id))).project,
+      send: (route, body) => api<{ project: ProjectState; unchanged?: boolean }>(endpoint(route), "POST", body),
+    };
     void run(async () => {
+      // An undo can take several requests. Show only where it ends.
+      const release = hold(p.id);
       try {
-        if (typeof change === "string") {
-          const { project } = await api<{ project: ProjectState }>("projects/" + encodeURIComponent(p.id));
-          if (signature(project) !== key) {
-            histories.delete(p.id);
-            merge(project);
-            throw new Error("The cut changed elsewhere. Review the latest cut before editing.");
-          }
-        }
-        const { route, body } = cutRequest(action);
-        const { project, unchanged } = await api<{ project: ProjectState; unchanged?: boolean }>(endpoint(route), "POST", body);
-        if (!unchanged) {
-          const next = typeof change === "string" ? moveHistory(available!, project, redo)
-            : rememberEdit(available, p, project, change);
-          histories.set(p.id, next);
-        }
-        merge(project);
+        const out = await applyEdit(client, p, available, change);
+        if (out.history) histories.set(p.id, out.history);
+        else histories.delete(p.id);
+        release();
+        merge(out.project);
+        if (out.message) throw new Error(out.message);
         setSpan(null);
       } finally {
+        release();
         writing.current = false;
       }
     });
@@ -596,7 +590,8 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                 <button disabled={busy || previewing} onClick={() => toggleGroup(chosen)}>
                   {chosen.kept ? "Cut" : "Put it back"}
                 </button>
-                <EdgeNudge move={item => edit({ edits: [item] })} p={p} group={chosen} fps={fps} disabled={busy || previewing} />
+                {/* A kept row has no cut to move. Its edges belong to the cuts beside it. */}
+                {!chosen.kept && <EdgeNudge move={item => edit({ edits: [item] })} p={p} group={chosen} fps={fps} disabled={busy || previewing} />}
               </div>
             )
           )}
