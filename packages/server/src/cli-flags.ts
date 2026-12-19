@@ -45,12 +45,13 @@ const flags: Record<string, string> = {
   "captions-export": "project format start end track / no-rebase", "captions-parse": "offset",
   "premiere-xml": "project cut out name", chapters: "project words out-dir min-sec min-count max-count",
   "export-estimate": "project version / sample", "lut-convert": "out", "lut-import": "project name",
+  make: "out level mic name / no-master open",
 };
 
 // These commands hand local files straight to the engine. Check access before stat or a media probe.
 const singleMedia = new Set([
   "cut", "audit", "master", "grade", "color-analyze", "color-match", "beats", "loudness", "contact-sheet",
-  "frame", "punch-in", "speed-ramp", "captions", "clips", "qa", "levels", "even-levels", "asset-add", "export-estimate",
+  "frame", "punch-in", "speed-ramp", "captions", "clips", "qa", "levels", "even-levels", "asset-add", "export-estimate", "make",
 ]);
 const multipleMedia = new Set(["sync", "duck", "pip", "transition", "split-edit", "multicam"]);
 

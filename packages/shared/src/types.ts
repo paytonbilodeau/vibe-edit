@@ -547,7 +547,8 @@ export interface JobStatus {
     | "render_plan"
     | "import_media"
     | "generate_media"
-    | "analysis";
+    | "analysis"
+    | "make";
   status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   progressPct: number;
   stageLabel: string;
