@@ -34,6 +34,8 @@ import os
 import re
 import string
 import sys
+import tempfile
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -385,6 +387,57 @@ def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, s
         except Exception as exc:
             log(f"whisper-cli failed: {type(exc).__name__}")
     return None, "acoustic"
+
+
+def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str, Any]],
+                  duration: float) -> list[dict[str, Any]]:
+    """Give unexplained speech one more read, with padding inside each word gap."""
+    if not sounds:
+        return words
+    speech = sounddet.percentile([s["peakDbfs"] for s in sounds], 75)
+    holes = []
+    cursor = 0.0
+    for w in [*words, {"start": duration, "end": duration}]:
+        end = min(duration, w["start"])
+        if end - cursor >= 1:
+            runs = [(max(cursor, s["start"]), min(end, s["end"])) for s in _sounds_between(sounds, cursor, end)
+                    if s["peakDbfs"] >= speech - 15]
+            lengths = [b - a for a, b in runs]
+            if sum(lengths) >= 0.4 and max(lengths) >= 0.25:
+                holes.extend(_merge([[max(cursor, a - 0.3), min(end, b + 0.3)] for a, b in runs]))
+        cursor = max(cursor, w["end"])
+    if not holes:
+        return words
+
+    # Decode the short excerpts together so the model is loaded only once for this pass.
+    offsets = []
+    with tempfile.TemporaryDirectory(dir=wav.parent) as folder:
+        clip = Path(folder) / "gaps.wav"
+        with wave.open(str(wav), "rb") as src, wave.open(str(clip), "wb") as dst:
+            dst.setparams(src.getparams())
+            rate = src.getframerate()
+            for a, b in holes:
+                if offsets:
+                    dst.writeframesraw(bytes(rate * 2))  # one second of mono PCM silence
+                start = dst.tell() / rate
+                src.setpos(round(a * rate))
+                dst.writeframesraw(src.readframes(round(b * rate) - round(a * rate)))
+                offsets.append((start, dst.tell() / rate, a))
+        decoded, _ = transcribe(clip, Path(folder))
+    added = []
+    index = 0
+    for w in decoded or []:
+        while index < len(offsets) and offsets[index][1] <= w["start"]:
+            index += 1
+        if index == len(offsets):
+            break
+        lo, hi, a = offsets[index]
+        if not lo <= w["start"] < w["end"] <= hi or re.fullmatch(r"\[.*\]|\(.*\)", w["word"]):
+            continue
+        start, end = round(a + w["start"] - lo, 3), round(a + w["end"] - lo, 3)
+        if _sounds_between(sounds, start, end):
+            added.append({**w, "start": start, "end": end})
+    return sorted(words + added, key=lambda w: w["start"])
 
 
 # --------------------------------------------------------------------------- planning helpers
@@ -2225,6 +2278,8 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         words, ghost_lines = dialogue.clean_transcript(words, levels["sounds"], duration)
         for g in ghost_lines:
             log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
+    if words is not None:
+        words = recover_words(full_wav, words, levels["sounds"], duration)
     progress(65, f"Planning {level} cut")
     result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
                   markers if markers is not None else DEFAULT_MARKERS,
