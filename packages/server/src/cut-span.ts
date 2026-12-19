@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import type { CutRange, ProjectState, TakeGroup, WordTiming } from "@vibe-edit/shared";
 
 /** The shortest span when the frame rate is unknown: a little under one frame at 60 fps. */
@@ -591,7 +592,7 @@ export function spanEdgeWindow(words: WordTiming[], t: number, side: "start" | "
 export function rejectTakeInState(p: ProjectState, groupId: string): { cutRanges: CutRange[]; takeGroups: TakeGroup[]; restored: number } {
   const groups = (p.takeGroups ?? []).map((g) => ({ ...g, takes: g.takes.map((t) => ({ ...t })) }));
   const group = groups.find((g) => g.id === groupId);
-  if (!group) throw new Error(`take group ${groupId} not found. List groups with vibe_get_project { include: ["takeGroups"] }.`);
+  if (!group) throw new NotFoundError(`take group ${groupId} not found. List groups with vibe_get_project { include: ["takeGroups"] }.`);
   if (group.rejected) throw new Error(`take group ${groupId} is already rejected: every take is in the cut.`);
   let restored = 0;
   const ranges = p.cutRanges.map((r) => ({ ...r }));

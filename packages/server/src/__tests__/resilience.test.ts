@@ -191,3 +191,12 @@ test("a hand trim snaps both neighbors to the same frame and protects kept speec
   assert.equal(b.srcStart, 12 / 25);
   assert.equal(a.srcEnd, b.srcStart);
 });
+
+test("only typed missing resources produce a 404", async (t) => {
+  const { app, create, store } = fixture(t);
+  const p = await create();
+  const missing = await app.request(`/api/projects/${p.id}/cuts/nope`, { method: "PATCH", body: '{"kept":true}' });
+  assert.equal(missing.status, 404);
+  t.mock.method(store, "get", () => { throw new Error("Decoder not found. Check the installation."); });
+  assert.equal((await app.request(`/api/projects/${p.id}`)).status, 400);
+});

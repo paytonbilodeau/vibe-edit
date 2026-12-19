@@ -166,13 +166,7 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
       if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
         throw new HTTPException(409, { message: "Wait for the current job before changing takes." });
       }
-      let next;
-      try {
-        next = rejectTakeInState(proj, groupId);
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        throw new HTTPException(/not found/.test(message) ? 404 : 400, { message });
-      }
+      const next = rejectTakeInState(proj, groupId);
       restored = next.restored;
       changed = !sameCut(next.cutRanges, proj.cutRanges);
       if (changed && !proj.cutsPending) {

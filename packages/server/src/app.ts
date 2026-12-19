@@ -6,6 +6,7 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { z, ZodError } from "zod";
 import type { JobStatus, ProjectConfig, WordTiming } from "@vibe-edit/shared";
+import { NotFoundError } from "./errors.js";
 import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
 import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
@@ -100,7 +101,7 @@ export function createApp(ctx: AppContext): Hono {
     if (err instanceof ZodError) return c.json({ error: S.invalidRequestMessage(err.issues), issues: err.issues }, 400);
     const msg = err instanceof Error ? err.message : String(err);
     if (msg === CLOSING_MESSAGE) return c.json({ error: msg }, 503);
-    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+    return c.json({ error: msg }, err instanceof NotFoundError ? 404 : 400);
   });
 
   const project = async (id: string) => {

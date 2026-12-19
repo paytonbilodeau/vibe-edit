@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import type { ProjectState } from "@vibe-edit/shared";
 
 interface Times {
@@ -22,6 +23,6 @@ export function checkTimes(times: Times, duration: number) {
 export function checkProjectTimes(p: ProjectState, opts: Times & { versionId?: string }) {
   const id = opts.versionId ?? p.activeVersionId;
   const version = p.versions.find(v => v.id === id);
-  if (id && id !== "source" && !version) throw new Error(`Version ${id} not found.`);
+  if (id && id !== "source" && !version) throw new NotFoundError(`Version ${id} not found.`);
   checkTimes(opts, version?.durationSec ?? p.sourceDurationSec);
 }

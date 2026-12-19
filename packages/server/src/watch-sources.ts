@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { WatchFolderConfig } from "@vibe-edit/shared";
@@ -204,7 +205,7 @@ async function scanFolder(wf: Ctx, id: string, s: Live): Promise<string[]> {
 
 async function watchStatus(wf: Ctx, id: string, s: Live | undefined, intervalMs: number, running: boolean): Promise<WatchStatus> {
   const p = await wf.store.get(id);
-  if (!p) throw new Error(`project ${id} not found`);
+  if (!p) throw new NotFoundError(`project ${id} not found`);
   const cfg = p.watchFolder ?? null;
   const side = cfg ? await readSide(wf, id, cfg.path) : { path: "", files: {} };
   const recent = Object.entries(side.files)

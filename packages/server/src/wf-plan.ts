@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -99,13 +100,13 @@ function ensureMixes(p: ProjectState): Mix[] {
 export function findMix(mixes: Mix[], mixId?: string): Mix {
   const id = mixId || MAIN_MIX_ID;
   const mix = mixes.find((m) => m.id === id);
-  if (!mix) throw new Error(`mix ${id} not found`);
+  if (!mix) throw new NotFoundError(`mix ${id} not found`);
   return mix;
 }
 
 export function findEdit(mix: Mix, editId: string): PlanEdit {
   const edit = mix.plan.edits.find((e) => e.id === editId);
-  if (!edit) throw new Error(`edit ${editId} not found in mix ${mix.id}`);
+  if (!edit) throw new NotFoundError(`edit ${editId} not found in mix ${mix.id}`);
   return edit;
 }
 
@@ -164,7 +165,7 @@ export function updateMix(p: ProjectState, mix: Mix, body: MixUpdate): void {
 export function deleteMix(mixes: Mix[], mixId: string): Mix {
   if (mixId === MAIN_MIX_ID) throw new Error("The main mix cannot be deleted.");
   const i = mixes.findIndex((m) => m.id === mixId);
-  if (i < 0) throw new Error(`mix ${mixId} not found`);
+  if (i < 0) throw new NotFoundError(`mix ${mixId} not found`);
   return mixes.splice(i, 1)[0];
 }
 
@@ -228,7 +229,7 @@ function link(edits: PlanEdit[], a: PlanEdit, ids: string[]): void {
   for (const other of ids) {
     if (other === a.id) continue;
     const b = edits.find((e) => e.id === other);
-    if (!b) throw new Error(`linked edit ${other} not found`);
+    if (!b) throw new NotFoundError(`linked edit ${other} not found`);
     a.linkedTo = [...new Set([...(a.linkedTo ?? []), other])];
     b.linkedTo = [...new Set([...(b.linkedTo ?? []), a.id])];
   }
@@ -351,7 +352,7 @@ export function patchEdit(p: ProjectState, mix: Mix, editId: string, patch: Edit
 /** Edits reviewed together: the given ids plus everything linked to them, transitively. */
 export function linkedClosure(edits: PlanEdit[], ids: string[]): Set<string> {
   const known = new Set(edits.map((e) => e.id));
-  for (const id of ids) if (!known.has(id)) throw new Error(`edit ${id} not found`);
+  for (const id of ids) if (!known.has(id)) throw new NotFoundError(`edit ${id} not found`);
   const out = new Set<string>();
   const queue = [...ids];
   while (queue.length) {

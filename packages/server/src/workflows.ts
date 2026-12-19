@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import { createHash } from "node:crypto";
 import { probeMedia } from "./media.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
@@ -112,7 +113,7 @@ export function engineLogger(job: JobContext, from = 0, to = 100) {
 
 export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
   const p = await ctx.store.get(id);
-  if (!p) throw new Error(`project ${id} not found`);
+  if (!p) throw new NotFoundError(`project ${id} not found`);
   return p;
 }
 
@@ -175,9 +176,9 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
 export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: number): { cutRanges: CutRange[]; takeGroups: TakeGroup[] } {
   const groups = (p.takeGroups ?? []).map((g) => ({ ...g, takes: g.takes.map((t) => ({ ...t })) }));
   const group = groups.find((g) => g.id === groupId);
-  if (!group) throw new Error(`take group ${groupId} not found`);
+  if (!group) throw new NotFoundError(`take group ${groupId} not found`);
   const chosen = group.takes.find((t) => t.takeIndex === takeIndex);
-  if (!chosen) throw new Error(`take ${takeIndex} not found in group ${groupId}`);
+  if (!chosen) throw new NotFoundError(`take ${takeIndex} not found in group ${groupId}`);
 
   group.selectedIndex = takeIndex;
   group.selectedTake = takeIndex;
@@ -225,7 +226,7 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
   const parsed = cutPatch.parse(patch);
   const list = ranges.map((r) => ({ ...r }));
   const i = list.findIndex((r) => r.id === rangeId);
-  if (i < 0) throw new Error(`range ${rangeId} not found`);
+  if (i < 0) throw new NotFoundError(`range ${rangeId} not found`);
   const r = list[i];
   if ((!i && parsed.srcStart !== undefined && parsed.srcStart !== r.srcStart) ||
       (i === list.length - 1 && parsed.srcEnd !== undefined && parsed.srcEnd !== r.srcEnd))
@@ -964,7 +965,7 @@ export function targetVideoPath(p: ProjectState, versionId?: string): string {
   if (versionId === "source") return p.sourceVideoPath;
   if (versionId) {
     const v = p.versions.find((x) => x.id === versionId);
-    if (!v) throw new Error(`version ${versionId} not found`);
+    if (!v) throw new NotFoundError(`version ${versionId} not found`);
     return v.videoPath;
   }
   const active = p.versions.find((x) => x.id === p.activeVersionId);
@@ -1157,7 +1158,7 @@ async function reviewVideoPath(p: ProjectState, opts: Parameters<typeof checkPro
   }
   if (opts.versionId !== undefined) throw new Error("Choose either mixId or versionId.");
   const mix = p.mixes?.find(m => m.id === opts.mixId);
-  if (!mix) throw new Error("Mix not found. Choose a mix from vibe_mix_list.");
+  if (!mix) throw new NotFoundError("Mix not found. Choose a mix from vibe_mix_list.");
   const file = mix.lastRender?.path;
   if (!file || !existsSync(file)) throw new Error("No render found for this mix. Run vibe_render_plan first.");
   checkTimes(opts, (await probeMedia(file)).durationSec);

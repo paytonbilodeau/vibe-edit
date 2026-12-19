@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createReadStream, existsSync, promises as fs } from "node:fs";
@@ -267,7 +268,7 @@ export class ProjectStore extends EventEmitter {
     const prev = this.locks.get(id) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () => {
       const p = structuredClone(await this.get(id));
-      if (!p) throw new Error(`project ${id} not found`);
+      if (!p) throw new NotFoundError(`project ${id} not found`);
       return fn(p);
     });
     this.locks.set(id, next);
@@ -476,7 +477,7 @@ export class ProjectStore extends EventEmitter {
   async restore(id: string, versionId: string): Promise<ProjectState> {
     const p = await this.get(id);
     const v = p?.versions.find((x) => x.id === versionId);
-    if (!p || !v) throw new Error(`version ${versionId} not found`);
+    if (!p || !v) throw new NotFoundError(`version ${versionId} not found`);
     const sha = await sha256File(v.videoPath);
     if (sha !== v.sha256) throw new Error(`checksum mismatch for ${versionId}; object was modified`);
     const project = await this.update(id, async (proj) => {

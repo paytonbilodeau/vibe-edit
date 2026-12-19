@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import { randomUUID } from "node:crypto";
 import { constants as FS, promises as fs } from "node:fs";
 import path from "node:path";
@@ -117,7 +118,7 @@ export async function addAsset(ctx: Ctx, id: string, input: AddAssetInput): Prom
   const p = await mustGet(ctx, id);
   const abs = path.resolve(input.path);
   const stat = await fs.stat(abs).catch(() => null);
-  if (!stat?.isFile()) throw new Error(`File not found: ${abs}`);
+  if (!stat?.isFile()) throw new NotFoundError(`File not found: ${abs}`);
   const mode = input.mode ?? "copy";
   if (mode !== "move") {
     const dup = (p.assets ?? []).find((a) => a.originalPath === abs && a.bytes === stat.size && a.meta?.mtimeMs === stat.mtimeMs);
@@ -200,7 +201,7 @@ export async function removeAsset(ctx: Ctx, id: string, assetId: string, deleteF
   let source = "";
   await ctx.store.update(id, (p) => {
     const i = (p.assets ?? []).findIndex((a) => a.id === assetId);
-    if (i < 0) throw new Error(`asset ${assetId} not found`);
+    if (i < 0) throw new NotFoundError(`asset ${assetId} not found`);
     source = p.sourceVideoPath;
     if (deleteFile && path.resolve(p.assets![i].path) === path.resolve(source)) {
       throw new Error("This file is the project's source recording. Remove it without deleteFile.");
@@ -467,7 +468,7 @@ export async function generateNarration(
     let script: string;
     if (opts.scriptPath) {
       script = path.resolve(opts.scriptPath);
-      if (!(await fs.stat(script).catch(() => null))?.isFile()) throw new Error(`Script not found: ${script}`);
+      if (!(await fs.stat(script).catch(() => null))?.isFile()) throw new NotFoundError(`Script not found: ${script}`);
     } else {
       script = path.join(dir, "script.txt");
       await fs.writeFile(script, opts.text ?? "", "utf8");
@@ -555,7 +556,7 @@ export async function exportCaptionsRange(
   let source = "transcript";
   const hasWords = p.words.some((w) => w.word.trim());
   const track = opts.trackId ? (p.captionTracks ?? []).find((t) => t.id === opts.trackId) : hasWords ? undefined : latestTrack(p);
-  if (opts.trackId && !track) throw new Error(`caption track ${opts.trackId} not found`);
+  if (opts.trackId && !track) throw new NotFoundError(`caption track ${opts.trackId} not found`);
   if (track) {
     doc.cues = track.cues;
     source = `track ${track.id}`;
@@ -626,7 +627,7 @@ function deliverableShape(p: ProjectState, versionId?: string) {
   const v = versionId && versionId !== "source"
     ? p.versions.find((x) => x.id === versionId)
     : versionId === "source" ? undefined : p.versions.find((x) => x.id === p.activeVersionId);
-  if (versionId && versionId !== "source" && !v) throw new Error(`version ${versionId} not found`);
+  if (versionId && versionId !== "source" && !v) throw new NotFoundError(`version ${versionId} not found`);
   const kept = p.cutRanges.filter((r) => r.kept).reduce((s, r) => s + r.duration, 0);
   const duration = p.cutsPending && kept > 0 ? kept : v?.durationSec ?? p.sourceDurationSec;
   return {
