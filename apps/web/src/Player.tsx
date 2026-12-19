@@ -138,8 +138,8 @@ export function Player({
       const target = sourceMedia ? sourceTime(prev.currentTime, version) : recordTime(prev.currentTime, version);
       pendingSeek.current ??= { time: preview ? preview.resume(target) : target, play: !prev.paused };
       prev.pause();
-    } else if (!prev && preview) {
-      pendingSeek.current = { time: preview.resume(sourceTime(time, version)), play: false };
+    } else if (!prev && head && (preview || head.record > 0)) {
+      pendingSeek.current = { time: preview ? preview.resume(head.source) : head.record, play: false };
     }
     previousMedia.current = v;
     applySeek(v);

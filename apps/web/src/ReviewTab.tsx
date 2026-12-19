@@ -10,7 +10,7 @@ import { TranscriptPanel } from "./TranscriptPanel";
 import { CutChecks } from "./CutChecks";
 import { Empty } from "./components";
 import { createPlayhead } from "./playhead";
-import { recordTime } from "./timeline";
+import { recordTime, sourceTime } from "./timeline";
 import { previewClock } from "./preview";
 import { ignoreShortcut } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
@@ -60,11 +60,13 @@ function takeTitle(group: TakeGroup) {
   return phrase ? `“${phrase.length > 48 ? phrase.slice(0, 47) + "…" : phrase}”` : "Repeated line";
 }
 
+// Session-only source positions survive tab switches and map into a newly rendered cut.
+const places = new Map<string, Map<string, number>>();
+
 function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const { patch, launch, endpoint, run, busy, merge, captionTiming, setPreviewingId } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
-  const [head] = useState(createPlayhead),
-    [before, setBefore] = useState(false),
+  const [before, setBefore] = useState(false),
     [anchor, setAnchor] = useState(0),
     [all, setAll] = useState(false),
     [sideMode, setSideMode] = useState<"audit" | "takes" | "transcript" | "checks">("audit"),
@@ -78,7 +80,25 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const groups = useMemo(() => groupCuts(p.cutRanges, { showKept: all }), [p.cutRanges, all]);
   const [selected, setSelected] = useState(() => groups.find((g) => !g.kept)?.id ?? "");
   const shown = (previewId && p.versions.find((v) => v.id === previewId)) || version;
+  const head = useMemo(() => {
+    const position = places.get(p.id);
+    const source = position?.get(shown.id) ?? position?.get("") ?? sourceTime(0, shown);
+    const next = createPlayhead();
+    next.update(source, recordTime(source, shown), false);
+    return next;
+  }, [p.id, shown.id]);
+  useEffect(() => {
+    const position = places.get(p.id) ?? new Map<string, number>();
+    places.set(p.id, position);
+    setAnchor(head.record);
+    return head.subscribe(() => {
+      position.set(shown.id, head.source);
+      position.set("", head.source);
+    });
+  }, [p.id, shown.id, head]);
   const previewing = shown.id !== version.id;
+  // Original auditions belong to the player that started them.
+  useEffect(() => { setCommand(undefined); }, [command]);
   // The Studio knows an older version is on screen, so dropped notes can say where they would go.
   useEffect(() => {
     setPreviewingId(previewing ? shown.id : null);
