@@ -410,3 +410,5 @@ word = {"text": "hello", "start": 0.32, "end": 0.61, "confidence": 0.93}
 words = [word] if duration >= word["end"] else []
 print(json.dumps({"language": "en" if language == "auto" else language, "words": words}))
 ```
+
+To check raw recognition without a cut, run `vibe-edit transcribe recording.mp4 --language es --out words.json`. It prints JSON and optionally saves it to a new file. Each entry in `words` has `word`, `start`, `end` and `confidence`. Recordings longer than 20 minutes use overlapping blocks of about five minutes. Rerun the same command to reuse finished blocks.

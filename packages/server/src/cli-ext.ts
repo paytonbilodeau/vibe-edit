@@ -1,3 +1,4 @@
+import { SPEECH_COMMANDS } from "./cli-speech.js";
 import { DIALOGUE_COMMANDS } from "./cli-dialogue.js";
 import type { JobStatus } from "@vibe-edit/shared";
 import { PLAN_COMMANDS } from "./cli-plan.js";
@@ -67,6 +68,7 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...MAKE_COMMANDS,
   ...BENCH_COMMANDS,
   ...WATCH_COMMANDS,
+  ...SPEECH_COMMANDS,
 };
 
 export function extensionHelp(): string {
