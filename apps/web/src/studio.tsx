@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -303,7 +304,7 @@ function useStudioState() {
     for (const k of timingKeys(key)) if (forProject[k]) return forProject[k];
     return undefined;
   };
-  return {
+  return useMemo(() => ({
     projects,
     project,
     id,
@@ -329,7 +330,7 @@ function useStudioState() {
     captionTiming,
     previewingId,
     setPreviewingId,
-  };
+  }), [projects, id, tab, busy, setupBusy, error, jobs, jobsById, stopping, timings, previewingId]);
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState> | null>(
   null,

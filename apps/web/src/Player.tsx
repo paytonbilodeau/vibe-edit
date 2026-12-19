@@ -25,6 +25,7 @@ import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
 
 import { createScrubber, frameStep } from "./scrub";
+import type { Playhead } from "./playhead";
 import type { PreviewClock } from "./preview";
 
 type GuideMode = "off" | "9:16" | "16:9";
@@ -44,6 +45,7 @@ export function Player({
   video,
   time,
   onTime,
+  head,
   overlay,
   onPause,
   onPlayingChange,
@@ -57,7 +59,8 @@ export function Player({
   version?: VersionRecord;
   video: RefObject<HTMLVideoElement | null>;
   time: number;
-  onTime: (t: number) => void;
+  head?: Playhead;
+  onTime?: (t: number) => void;
   overlay?: ReactNode;
   onPause?: (t: number) => void;
   onSourceTime?: (time: number | null) => void;
@@ -315,7 +318,7 @@ export function Player({
       }
     }
     if (sourceMedia) {
-      setRawTime(cur);
+      if (!head) setRawTime(cur);
       onSourceTime?.(cur);
       if (original && cur >= original.end) {
         stopOriginal();
@@ -323,19 +326,44 @@ export function Player({
       }
     }
     prevTime.current = cur;
-    onTime(sourceMedia && version ? recordTime(cur, version) : cur);
+    const record = sourceMedia ? recordTime(cur, version) : cur;
+    head?.update(sourceMedia ? cur : sourceTime(cur, version), record, !video.current?.paused);
+    onTime?.(record);
   }
 
-  const displayTime = showRaw ? rawTime : preview ? preview.toEdit(rawTime) : time;
+  const readTime = () => {
+    const source = head?.source ?? rawTime;
+    return showRaw ? source : preview ? preview.toEdit(source) : head?.record ?? time;
+  };
+  const displayTime = readTime();
+  const counter = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (slider.current && !scrubber.current?.pending()) slider.current.value = String(displayTime);
-  }, [displayTime, duration]);
+    function paint() {
+      const t = readTime();
+      if (slider.current && !scrubber.current?.pending()) slider.current.value = String(t);
+      const text = timecode(t);
+      if (counter.current && counter.current.textContent !== text) counter.current.textContent = text;
+    }
+    if (head) return head.subscribe(paint);
+    paint();
+  }, [head, showRaw, preview, displayTime, duration]);
+  useEffect(() => {
+    if (!head || !playing) return;
+    let frame = 0;
+    const tick = () => {
+      const v = video.current;
+      if (v && !v.paused && !v.seeking) handleTimeUpdate(v.currentTime);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [playing, head, version, sourceMedia, original]);
   const frameW = (sourceMedia ? p.sourceWidth : version?.width) || p.sourceWidth || version?.width || 16;
   const frameH = (sourceMedia ? p.sourceHeight : version?.height) || p.sourceHeight || version?.height || 9;
   // On wide footage the 9:16 guide shows the window the engine would crop, centered on the face.
   const cropKey = sourceMedia || !version ? "source" : version.id;
   const wantsCrop = guide === "9:16" && frameW / frameH > 9 / 16 + 0.01;
-  const pausedAt = Math.round((sourceMedia ? rawTime : displayTime) * 2) / 2;
+  const pausedAt = Math.round((sourceMedia ? head?.source ?? rawTime : displayTime) * 2) / 2;
   useEffect(() => {
     if (!wantsCrop || playing) return;
     let active = true;
@@ -404,13 +432,14 @@ export function Player({
               onSeeked={(e) => {
                 const cur = e.currentTarget.currentTime;
                 const mapped = sourceMedia && version ? recordTime(cur, version) : cur;
-                onTime(mapped);
-                onPause?.(mapped);
+                handleTimeUpdate(cur);
+                if (e.currentTarget.paused) onPause?.(mapped);
               }}
               onPlay={() => updatePlaying(true)}
               onPause={(e) => {
                 updatePlaying(false);
                 const cur = e.currentTarget.currentTime;
+                handleTimeUpdate(cur);
                 onPause?.(sourceMedia && version ? recordTime(cur, version) : cur);
               }}
               onEnded={() => updatePlaying(false)}
@@ -488,7 +517,7 @@ export function Player({
           <StepForward size={15} />
         </button>
         <code>
-          {timecode(displayTime)} / {timecode(duration)}
+          <span ref={counter}>{timecode(displayTime)}</span> / {timecode(duration)}
         </code>
         <div className="scrubber-wrap">
           <input
@@ -520,7 +549,7 @@ export function Player({
                       if (v) {
                         v.pause();
                         v.currentTime = n.timestampSec;
-                        onTime(n.timestampSec);
+                        onTime?.(n.timestampSec);
                         onPause?.(n.timestampSec);
                       }
                     }}

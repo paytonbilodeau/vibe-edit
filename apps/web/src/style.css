@@ -764,6 +764,9 @@ select option {
   padding: 15px 20px;
   border-top: 1px solid var(--line);
 }
+.wave-track { position: relative; }
+.wave-marker { position: absolute; inset-block: 0; width: 2px; background: var(--ink); pointer-events: none; transform: translateX(-1px); }
+.audit-row[data-current] .cut-time { color: var(--accent); }
 .wave canvas {
   display: block;
   width: 100%;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectState } from "@vibe-edit/shared";
 import { api, timecode } from "./studio";
+import type { Playhead } from "./playhead";
 type Wave = { peaks: number[]; durationSec: number };
 export type Span = { start: number; end: number };
 /** Pixels the pointer must travel before a press becomes a span selection. */
@@ -9,14 +10,14 @@ const ZOOMS = [1, 2, 4, 8] as const;
 
 export function Waveform({
   project: p,
-  time,
+  head,
   seek,
   selected,
   span,
   onSpan,
 }: {
   project: ProjectState;
-  time: number;
+  head: Playhead;
   /** Range ids to highlight: one cut, or every part of a grouped cut. */
   selected?: string | string[];
   seek: (s: number) => void;
@@ -85,11 +86,22 @@ export function Waveform({
 
   const totalDur = wave?.durationSec || p.sourceDurationSec || 1;
   const viewDur = totalDur / zoom;
+  const [center, setCenter] = useState(0);
+  const marker = useRef<HTMLDivElement>(null), counter = useRef<HTMLElement>(null);
   const viewStart =
     zoom === 1
       ? 0
-      : Math.max(0, Math.min(totalDur - viewDur, time - viewDur * 0.5));
+      : Math.max(0, Math.min(totalDur - viewDur, center - viewDur * 0.5));
   const viewEnd = viewStart + viewDur;
+  useEffect(() => head.subscribe(() => {
+    const t = head.source;
+    if (zoom > 1 && (t < viewStart || t > viewEnd)) setCenter(t);
+    const pos = Math.min(1, Math.max(0, (t - viewStart) / viewDur));
+    if (marker.current) marker.current.style.left = pos * 100 + "%";
+    const text = timecode(t);
+    if (counter.current && counter.current.textContent !== text) counter.current.textContent = text;
+    ref.current?.setAttribute("aria-valuenow", t.toFixed(3));
+  }), [head, viewStart, viewEnd, viewDur, zoom, wave]);
 
   useEffect(() => {
     const canvas = ref.current;
@@ -155,18 +167,9 @@ export function Waveform({
         ctx.fillRect(Math.max(x0, x1 - 1), 0, 1, h);
         ctx.globalAlpha = 1;
       }
-      if (time >= viewStart && time <= viewEnd) {
-        ctx.fillStyle = ink;
-        ctx.fillRect(
-          Math.min(width - 2, ((time - viewStart) / viewDur) * width),
-          0,
-          2,
-          h,
-        );
-      }
     });
     return () => cancelAnimationFrame(raf);
-  }, [isSelected, sortedRanges, wave, time, viewStart, viewDur, viewEnd, totalDur, layoutTick, shown]);
+  }, [isSelected, sortedRanges, wave, viewStart, viewDur, viewEnd, totalDur, layoutTick, shown]);
 
   const timeFromClientX = (el: HTMLCanvasElement, clientX: number) => {
     const r = el.getBoundingClientRect();
@@ -186,20 +189,21 @@ export function Waveform({
                 key={z}
                 type="button"
                 aria-pressed={zoom === z}
-                onClick={() => setZoom(z)}
+                onClick={() => { setCenter(head.source); setZoom(z); }}
               >
                 {z}x
               </button>
             ))}
           </div>
-          <code>{timecode(time)}</code>
+          <code ref={counter}>{timecode(head.source)}</code>
         </div>
       </div>
+      <div className="wave-track">
       <canvas
         ref={ref}
         aria-label="Scrub source waveform"
         role="slider"
-        aria-valuenow={time}
+        aria-valuenow={head.source}
         aria-valuemin={0}
         aria-valuemax={wave?.durationSec || 0}
         tabIndex={0}
@@ -211,6 +215,7 @@ export function Waveform({
             e.deltaY < 0
               ? Math.min(ZOOMS.length - 1, idx + 1)
               : Math.max(0, idx - 1);
+          setCenter(head.source);
           setZoom(ZOOMS[next]);
         }}
         onKeyDown={(e) => {
@@ -222,7 +227,7 @@ export function Waveform({
                 0,
                 Math.min(
                   wave?.durationSec || 0,
-                  time + (e.key === "ArrowLeft" ? -1 : 1) / (p.sourceFps || 30),
+                  head.source + (e.key === "ArrowLeft" ? -1 : 1) / (p.sourceFps || 30),
                 ),
               ),
             );
@@ -262,6 +267,8 @@ export function Waveform({
           setDraft(null);
         }}
       />
+      <div ref={marker} className="wave-marker" aria-hidden="true" />
+      </div>
       <small>
         {wave
           ? zoom > 1

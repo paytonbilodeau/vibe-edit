@@ -9,7 +9,8 @@ import { Waveform, type Span } from "./Waveform";
 import { TranscriptPanel } from "./TranscriptPanel";
 import { CutChecks } from "./CutChecks";
 import { Empty } from "./components";
-import { sourceTime, recordTime } from "./timeline";
+import { createPlayhead } from "./playhead";
+import { recordTime } from "./timeline";
 import { previewClock } from "./preview";
 import { ignoreShortcut } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
@@ -62,9 +63,8 @@ function takeTitle(group: TakeGroup) {
 function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const { patch, launch, endpoint, run, busy, merge, captionTiming, setPreviewingId } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
-  const [rawTime, setRawTime] = useState<number | null>(null),
+  const [head] = useState(createPlayhead),
     [before, setBefore] = useState(false),
-    [time, setTime] = useState(0),
     [anchor, setAnchor] = useState(0),
     [all, setAll] = useState(false),
     [sideMode, setSideMode] = useState<"audit" | "takes" | "transcript" | "checks">("audit"),
@@ -89,9 +89,27 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     [p.cutsPending, previewing, p.cutRanges, p.sourceDurationSec]);
   const fps = (preview && p.sourceFps) || shown.fps || p.sourceFps || 30;
   const noteIds = notesForVersion(p, version.id, "review").map((n) => n.id);
-  const removedCount = groupCuts(p.cutRanges).length;
+  const removedCount = useMemo(() => groups.filter(g => !g.kept).length, [groups]);
   const saved = p.cutRanges.filter((c) => !c.kept).reduce((n, c) => n + c.duration, 0);
-  const currentSource = rawTime ?? sourceTime(time, shown);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (sideMode !== "audit") return;
+    const rows = list.current?.querySelectorAll<HTMLElement>("[data-cut]");
+    let active: HTMLElement | undefined;
+    return head.subscribe(() => {
+      let lo = 0, hi = groups.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (groups[mid].srcEnd <= head.source) lo = mid + 1;
+        else hi = mid;
+      }
+      const row = groups[lo]?.srcStart <= head.source ? rows?.[lo] : undefined;
+      if (row === active) return;
+      active?.removeAttribute("data-current");
+      row?.setAttribute("data-current", "");
+      active = row;
+    });
+  }, [head, groups, sideMode]);
   const chosen = groups.find((g) => g.id === selected);
 
   // A new cut list makes old join results wrong; clear them.
@@ -107,8 +125,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
       v.pause();
       const edited = recordTime(t, shown);
       v.currentTime = v.dataset.source === "true" ? t : preview ? preview.resume(t) : edited;
-      if (rawTime !== null) setRawTime(t);
-      setTime(edited);
+      head.update(t, edited, false);
       setAnchor(edited);
     }
   }
@@ -174,7 +191,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     function shortcut(e: KeyboardEvent) {
       if (e.repeat || ignoreShortcut(e)) return;
       if (!["q", "w", "s"].includes(e.key) || sideMode !== "audit" || !groups.length) return;
-      const at = currentSource;
+      const at = head.source;
       const idx = groups.findIndex((g) => g.id === selected);
       const group =
         e.key === "q"
@@ -195,6 +212,72 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
+
+  const rows = useMemo(() => groups.map((g) => (
+    <article key={g.id} data-cut={g.id} className={selected === g.id ? "audit-row selected" : "audit-row"}>
+      <div className="between">
+        <button className="cut-time" onClick={() => selectGroup(g)} title="Minutes:seconds:frames">
+          {frameTimecode(g.srcStart, fps)} <span>· {g.duration.toFixed(2)}s</span>
+        </button>
+        <small className="tag">{g.kept ? "kept" : g.label}</small>
+      </div>
+      <p>
+        {g.beforeText?.split(" ").slice(-4).join(" ")}{" "}
+        {g.kept ? <span>{g.text}</span> : <del>{g.text || "pause"}</del>}{" "}
+        {g.afterText?.split(" ").slice(0, 4).join(" ")}
+      </p>
+      <div className="toolbar">
+        <button
+          title="See and hear this moment in the original recording"
+          onClick={() => {
+            setSelected(g.id);
+            playOriginal(g.srcStart, g.srcEnd);
+          }}
+        >
+          <Play size={12} />
+          Original
+        </button>
+        <button
+          disabled={before}
+          title="Play from just before this cut"
+          onClick={() => {
+            setSelected(g.id);
+            playEditAt(g.srcStart);
+          }}
+        >
+          {preview ? "Preview edit" : "Play edit"}
+        </button>
+        <button disabled={busy || previewing} onClick={() => toggleGroup(g)}>
+          <RotateCcw size={12} />
+          {g.kept ? "Cut" : "Put back"}
+        </button>
+      </div>
+      {g.rangeIds.length > 1 && (
+        <details className="parts">
+          <summary>{g.rangeIds.length} parts</summary>
+          {g.rangeIds.map((rid) => {
+            const r = p.cutRanges.find((x) => x.id === rid);
+            if (!r) return null;
+            return (
+              <div key={rid} className="part-row">
+                <code>{frameTimecode(r.srcStart, fps)}</code>
+                <small>
+                  {r.reason === "silence" ? "pause" : r.reason || "cut"} · {r.duration.toFixed(2)}s
+                </small>
+                <button
+                  disabled={busy || previewing}
+                  onClick={() => void run(() => patch("cuts/" + r.id, { kept: !r.kept }))}
+                >
+                  {r.kept ? "Cut" : "Put back"}
+                </button>
+              </div>
+            );
+          })}
+        </details>
+      )}
+    </article>
+  )),
+    [groups, selected, fps, before, preview, busy, previewing, p, shown, run, patch, merge, endpoint]);
 
   const runLabel =
     p.cutsPending && noteIds.length
@@ -397,17 +480,16 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
             version={shown}
             preview={preview}
             video={video}
-            time={time}
+            time={head.record}
+            head={head}
             command={command}
-            onSourceTime={setRawTime}
             onBefore={setBefore}
-            onTime={setTime}
             onPause={setAnchor}
           />
           <Waveform
             selected={chosen?.rangeIds}
             project={p}
-            time={currentSource}
+            head={head}
             span={span}
             onSpan={(s) => {
               setSpan(s);
@@ -483,15 +565,15 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
               </button>
             </div>
           </header>
-          <div className="side-scroll">
+          <div className="side-scroll" ref={list}>
             {sideMode === "checks" ? (
-              <CutChecks p={p} levelsReason={levelsLock(shown.id, version.id)} sourceTime={currentSource} seek={(srcSec) => seek(srcSec)} />
+              <CutChecks p={p} levelsReason={levelsLock(shown.id, version.id)} head={head} seek={(srcSec) => seek(srcSec)} />
             ) : sideMode === "transcript" ? (
               <TranscriptPanel
                 project={p}
                 version={shown}
                 lockedReason={previewing ? previewReason(shown.id, version.id, "Fix words changes") : undefined}
-                currentSourceTime={currentSource}
+                head={head}
                 seekSource={(srcSec) => seek(srcSec)}
               />
             ) : sideMode === "takes" ? (
@@ -585,70 +667,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                   Show kept sections
                 </label>
                 {groups.length === 0 && <p className="inset">No cuts in this pass.</p>}
-                {groups.map((g) => (
-                  <article key={g.id} className={selected === g.id ? "audit-row selected" : "audit-row"}>
-                    <div className="between">
-                      <button className="cut-time" onClick={() => selectGroup(g)} title="Minutes:seconds:frames">
-                        {frameTimecode(g.srcStart, fps)} <span>· {g.duration.toFixed(2)}s</span>
-                      </button>
-                      <small className="tag">{g.kept ? "kept" : g.label}</small>
-                    </div>
-                    <p>
-                      {g.beforeText?.split(" ").slice(-4).join(" ")}{" "}
-                      {g.kept ? <span>{g.text}</span> : <del>{g.text || "pause"}</del>}{" "}
-                      {g.afterText?.split(" ").slice(0, 4).join(" ")}
-                    </p>
-                    <div className="toolbar">
-                      <button
-                        title="See and hear this moment in the original recording"
-                        onClick={() => {
-                          setSelected(g.id);
-                          playOriginal(g.srcStart, g.srcEnd);
-                        }}
-                      >
-                        <Play size={12} />
-                        Original
-                      </button>
-                      <button
-                        disabled={before}
-                        title="Play from just before this cut"
-                        onClick={() => {
-                          setSelected(g.id);
-                          playEditAt(g.srcStart);
-                        }}
-                      >
-                        {preview ? "Preview edit" : "Play edit"}
-                      </button>
-                      <button disabled={busy || previewing} onClick={() => toggleGroup(g)}>
-                        <RotateCcw size={12} />
-                        {g.kept ? "Cut" : "Put back"}
-                      </button>
-                    </div>
-                    {g.rangeIds.length > 1 && (
-                      <details className="parts">
-                        <summary>{g.rangeIds.length} parts</summary>
-                        {g.rangeIds.map((rid) => {
-                          const r = p.cutRanges.find((x) => x.id === rid);
-                          if (!r) return null;
-                          return (
-                            <div key={rid} className="part-row">
-                              <code>{frameTimecode(r.srcStart, fps)}</code>
-                              <small>
-                                {r.reason === "silence" ? "pause" : r.reason || "cut"} · {r.duration.toFixed(2)}s
-                              </small>
-                              <button
-                                disabled={busy || previewing}
-                                onClick={() => void run(() => patch("cuts/" + r.id, { kept: !r.kept }))}
-                              >
-                                {r.kept ? "Cut" : "Put back"}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </details>
-                    )}
-                  </article>
-                ))}
+                {rows}
               </>
             )}
           </div>
@@ -666,7 +685,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           anchor={anchor}
           freeze={() => {
             video.current?.pause();
-            setAnchor(time);
+            setAnchor(head.record);
           }}
         />
       )}

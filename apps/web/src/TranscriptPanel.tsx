@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import type { Playhead } from "./playhead";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, Search, PencilLine } from "lucide-react";
 import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { api, timecode, useStudio } from "./studio";
@@ -7,14 +8,25 @@ import { removedWordIndexes } from "./format";
 
 const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-export function TranscriptPanel({ project, version, currentSourceTime, seekSource, lockedReason }: {
+export function TranscriptPanel({ project, version, head, seekSource, lockedReason }: {
   project: ProjectState;
   version: VersionRecord;
-  currentSourceTime: number;
+  head: Playhead;
   seekSource: (srcSec: number) => void;
   /** Why words cannot be fixed right now, for example while an older version is previewed. */
   lockedReason?: string;
 }) {
+  const [playingIndex, setPlayingIndex] = useState(-1);
+  useEffect(() => head.subscribe(() => {
+    const words = project.words;
+    let lo = 0, hi = words.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (words[mid].end <= head.source) lo = mid + 1;
+      else hi = mid;
+    }
+    setPlayingIndex(words[lo]?.start <= head.source ? lo : -1);
+  }), [head, project.words]);
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const [visited, setVisited] = useState(false);
@@ -65,7 +77,6 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
   }
   const hit = matches[cursor] ?? -1;
   const first = term ? Math.max(0, hit - 12) : cursor * 120;
-  const playingIndex = words.findIndex(w => w.start <= currentSourceTime && currentSourceTime < w.end);
   const last = term ? hit + term.split(" ").length + 18 : first + 120;
   return (
     <div className="inset stack">
@@ -121,7 +132,7 @@ export function TranscriptPanel({ project, version, currentSourceTime, seekSourc
               }} />
           );
           return (
-            <button key={index} aria-pressed={w.start <= currentSourceTime && currentSourceTime < w.end}
+            <button key={index} aria-pressed={index === playingIndex}
               className={cut ? "removed" : undefined}
               data-match={hit >= 0 && index >= hit && index < hit + term.split(" ").length}
               title={editing ? `Correct “${w.word}”` : cut ? `Cut from the edit · ${timecode(w.start)} in the original` : `Jump to ${timecode(recordTime(w.start, version))}`}
