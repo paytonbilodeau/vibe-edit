@@ -56,7 +56,7 @@ export const projectConfigPatch = requestObject({
   joinFadeMs: z.number().min(1).max(25),
   useAuphonicIfConfigured: z.boolean(),
   preferredEngine: renderEngine,
-  preferredAgent: agentRuntimeId,
+  preferredAgent: z.union([agentRuntimeId, z.literal("auto")]),
   activeStyleId: z.string(),
   spokenMarkers: z.array(z.string()),
 }).partial();

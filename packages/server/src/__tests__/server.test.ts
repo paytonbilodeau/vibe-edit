@@ -8,7 +8,7 @@ import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens
 import { WebSocket } from "ws";
 import { VERSION, createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths, type Paths } from "../paths.js";
-import { detectAgents, extractJson, runAgent, subscriptionEnv } from "../runners.js";
+import { detectAgents, extractJson, pickAgent, runAgent, subscriptionEnv } from "../runners.js";
 import { startServer } from "../server.js";
 import { timelineRate } from "../media.js";
 import { applyRangePatch, beatHeadline, beatPlanSummary, planBeatsFor } from "../workflows.js";
@@ -385,6 +385,40 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     assert.equal(agents.find((a) => a.id === "manual")!.detected, true);
     const res = await json<{ agents: unknown[] }>(await req("/api/setup/agents"));
     assert.equal(res.agents.length, 6);
+  });
+
+  test("a job asks the preferred AI when it is signed in, otherwise the first signed-in AI", { skip: process.platform === "win32" }, async () => {
+    const home = mkdtempSync(path.join(tmp, "pick-home-"));
+    const bin = mkdtempSync(path.join(tmp, "pick-bin-"));
+    const p = { ...paths, userHome: home };
+    const install = (name: string) => {
+      writeFileSync(path.join(bin, name), "#!/bin/sh\n");
+      chmodSync(path.join(bin, name), 0o755);
+    };
+    assert.equal(await pickAgent("auto", p, bin), null, "nothing installed");
+    install("claude");
+    install("cursor-agent");
+    assert.deepEqual(await pickAgent("auto", p, bin), { id: "claude", name: "Claude Code", signedIn: false }, "listed by name");
+    assert.equal((await pickAgent("cursor", p, bin))?.id, "cursor", "an installed preference comes before another installed AI");
+    mkdirSync(path.join(home, ".cursor"));
+    assert.deepEqual(await pickAgent("auto", p, bin), { id: "cursor", name: "Cursor Agent", signedIn: true });
+    assert.equal((await pickAgent("claude", p, bin))?.id, "cursor", "a signed-in AI comes before a preference with no sign-in found");
+    writeFileSync(path.join(home, ".claude.json"), "{}");
+    assert.equal((await pickAgent("auto", p, bin))?.id, "claude");
+    assert.equal((await pickAgent("cursor", p, bin))?.id, "cursor", "the preference wins when it is signed in");
+    assert.equal((await pickAgent("codex", p, bin))?.id, "claude", "a preference that is not installed falls back");
+    install("grok");
+    mkdirSync(path.join(home, ".grok"));
+    assert.equal((await pickAgent("grok", p, bin))?.id, "claude", "an AI with no headless runner is never picked");
+    assert.equal(await pickAgent("manual", p, bin), null, "manual never runs an AI");
+  });
+
+  test("new projects have no favourite AI", async () => {
+    const { DEFAULT_CONFIG } = await import("../store.js");
+    assert.equal(DEFAULT_CONFIG.preferredAgent, "auto");
+    assert.deepEqual((await detectAgents(paths, fakeBin)).map((a) => a.name), [
+      "Antigravity", "Claude Code", "Codex CLI", "Cursor Agent", "Grok CLI", "Manual (copy prompt)",
+    ]);
   });
 
   test("runner uses the subscription CLI without API keys", async () => {

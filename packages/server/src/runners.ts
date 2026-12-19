@@ -56,7 +56,13 @@ interface AgentDef {
   notes: string;
 }
 
+// Listed by name so no one AI comes first. `pickAgent` falls back in this order.
 const AGENTS: AgentDef[] = [
+  {
+    id: "antigravity", name: "Antigravity", bin: "agy", mcpTarget: "antigravity",
+    authFiles: (h) => [path.join(h, ".gemini"), path.join(h, ".antigravity")],
+    notes: "Talks to `agy acp` over the Agent Client Protocol (JSON-RPC on stdio).",
+  },
   {
     id: "claude", name: "Claude Code", bin: "claude", mcpTarget: "claude",
     authFiles: (h) => [path.join(h, ".claude.json"), path.join(h, ".claude", ".credentials.json")],
@@ -66,11 +72,6 @@ const AGENTS: AgentDef[] = [
     id: "codex", name: "Codex CLI", bin: "codex", mcpTarget: "codex",
     authFiles: (h) => [path.join(process.env.CODEX_HOME ?? path.join(h, ".codex"), "auth.json")],
     notes: "Runs `codex exec --json` in an isolated CODEX_HOME that links only your ChatGPT auth.json.",
-  },
-  {
-    id: "antigravity", name: "Antigravity", bin: "agy", mcpTarget: "antigravity",
-    authFiles: (h) => [path.join(h, ".gemini"), path.join(h, ".antigravity")],
-    notes: "Talks to `agy acp` over the Agent Client Protocol (JSON-RPC on stdio).",
   },
   {
     id: "cursor", name: "Cursor Agent", bin: "cursor-agent", mcpTarget: "cursor",
@@ -112,6 +113,29 @@ export async function detectAgents(paths: Paths, envPath = process.env.PATH ?? "
     });
   }
   return out;
+}
+
+/** The agents `runnerCommand` can drive without a window. */
+const HEADLESS: ReadonlySet<AgentRuntimeId> = new Set<AgentRuntimeId>(["antigravity", "claude", "codex", "cursor"]);
+
+export interface AgentPick {
+  id: AgentRuntimeId;
+  name: string;
+  /** Its sign-in files were found. False means the CLI is installed and the sign-in could not be confirmed. */
+  signedIn: boolean;
+}
+
+/**
+ * The AI a job should ask. `auto` has no favourite; a named AI is a preference, not a requirement. The order is the
+ * preferred AI when it is signed in, then the first signed-in AI, then the preferred AI when it is only installed,
+ * then the first installed one. `manual` never runs an AI. Null when no AI here can run without a window.
+ */
+export async function pickAgent(preferred: AgentRuntimeId | "auto", paths: Paths, envPath?: string): Promise<AgentPick | null> {
+  if (preferred === "manual") return null;
+  const found = (await detectAgents(paths, envPath)).filter((a) => HEADLESS.has(a.id) && a.detected);
+  const signedIn = found.filter((a) => a.subscriptionReady);
+  const pick = signedIn.find((a) => a.id === preferred) ?? signedIn[0] ?? found.find((a) => a.id === preferred) ?? found[0];
+  return pick ? { id: pick.id, name: pick.name, signedIn: pick.subscriptionReady } : null;
 }
 
 export interface ConnectResult {

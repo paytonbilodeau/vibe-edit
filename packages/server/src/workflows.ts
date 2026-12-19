@@ -28,7 +28,7 @@ import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import type { Library } from "./library.js";
 import type { Paths } from "./paths.js";
-import { detectAgents, extractJson, runAgent } from "./runners.js";
+import { extractJson, pickAgent, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
 import { applyRepeatDismissals, liveJoinDismissals, sameJoin, type RepeatItem } from "./review-dismiss.js";
 import { wordsForCheck } from "./transcript.js";
@@ -54,6 +54,7 @@ interface CutResult {
 }
 
 // One result per open store. Never trust a report loaded from a project file.
+const NO_AI = "No AI app that can run here was found. Open Setup and connect your AI.";
 const lastQA = new WeakMap<ProjectStore, {
   sha256: string; settings: string; report: QAReport; filename: string;
 }>();
@@ -361,13 +362,12 @@ export async function applyCutFeedback(
   if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
   let resolved: string[] = [];
   if (notes.length || body.prompt) {
-    const agent = p.config.preferredAgent;
-    const ready = agent !== "manual" && agent !== "grok" &&
-      (await detectAgents(ctx.paths)).some(a => a.id === agent && a.subscriptionReady);
+    const agent = await pickAgent(p.config.preferredAgent, ctx.paths);
+    const ready = Boolean(agent?.signedIn);
     if (!ready && !p.cutsPending) throw new Error("Notes need a connected AI. Open Setup and connect your AI.");
-    if (ready) {
-      job.progress(5, `Asking ${p.config.preferredAgent}`);
-      const reply = await runAgent(p.config.preferredAgent, cutPrompt(p, notes, body.prompt), ctx.paths, {
+    if (agent && ready) {
+      job.progress(5, `Asking ${agent.name}`);
+      const reply = await runAgent(agent.id, cutPrompt(p, notes, body.prompt), ctx.paths, {
         cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
         onLine: (l) => job.log(l),
       });
@@ -645,8 +645,10 @@ export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { s
   job.progress(20, "Planning beats");
   let beats = planBeatsFor(p, templates, style, body.sixtySecondTest);
   if (body.prompt && p.config.preferredAgent !== "manual") {
-    job.progress(40, `Refining with ${p.config.preferredAgent}`);
-    const reply = await runAgent(p.config.preferredAgent, motionPrompt(beats, templates, style, body.prompt), ctx.paths, {
+    const agent = await pickAgent(p.config.preferredAgent, ctx.paths);
+    if (!agent) throw new Error(NO_AI);
+    job.progress(40, `Refining with ${agent.name}`);
+    const reply = await runAgent(agent.id, motionPrompt(beats, templates, style, body.prompt), ctx.paths, {
       cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
       onLine: (l) => job.log(l),
     });
@@ -793,8 +795,8 @@ export async function applyMotionFeedback(
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   lockedMaster(p);
-  const agent = body.agent ?? p.config.preferredAgent;
-  if (agent === "manual") throw new Error("connect an agent (Claude, Codex, Antigravity or Cursor) to apply motion feedback");
+  const agent = await pickAgent(body.agent ?? p.config.preferredAgent, ctx.paths);
+  if (!agent) throw new Error(NO_AI);
   const requested = new Set(body.noteIds);
   const notes = notesForVersion(p, p.activeVersionId, "motion").filter(n => requested.has(n.id));
   if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
@@ -805,8 +807,8 @@ export async function applyMotionFeedback(
     body.prompt ?? "",
     ...p.rules.map((r) => `Rule: ${r.rule}`),
   ].filter(Boolean).join("\n");
-  job.progress(10, `Asking ${agent}`);
-  const reply = await runAgent(agent, motionPrompt(p.beats, templates, style, instruction), ctx.paths, { cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs, onLine: (l) => job.log(l) });
+  job.progress(10, `Asking ${agent.name}`);
+  const reply = await runAgent(agent.id, motionPrompt(p.beats, templates, style, instruction), ctx.paths, { cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs, onLine: (l) => job.log(l) });
   const beats = mergeBeats(p.beats, extractJson(reply), templates);
   job.signal.throwIfAborted();
   job.progress(40, "Rendering revised beats");

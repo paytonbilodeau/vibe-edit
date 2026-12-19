@@ -38,7 +38,7 @@ export const DEFAULT_CONFIG: ProjectConfig = {
   joinFadeMs: 5,
   useAuphonicIfConfigured: false,
   preferredEngine: "hyperframes",
-  preferredAgent: "claude",
+  preferredAgent: "auto",
   activeStyleId: "",
   spokenMarkers: ["cut cut", "full stop restart"],
 };
