@@ -115,6 +115,7 @@ RESTART_PHRASES = ["let me redo that", "let me do that again", "let me start ove
 RESTART_CUES = ["cut", "again", *RESTART_PHRASES]
 MARKER_MAX_DROP_SEC = 6.0      # a marker never removes more speech than this without a review note
 MARKER_MAX_UNIQUE = 5          # ... or more content words that the redo does not say again
+MARKER_REDO_SIMILARITY = 0.65  # a finished line before the marker goes only when the redo says it again this closely
 TAKE_GROUP_SIMILARITY = 0.55   # two lines are takes of one thought at or above this similarity
 TAKE_APPLY_SIMILARITY = 0.75   # "auto" removes the weaker take on its own only at or above this
 TAKE_MAX_GAP_SEC = 30.0        # takes further apart than this are separate lines
@@ -777,23 +778,41 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
         if _ends_line(before["word"]) or words[k]["start"] - before["end"] >= 0.5:
             break
     take_start = k
-    fragment = list(range(take_start, i))
     ne = i + n
     while ne < len(words) - 1 and ne - (i + n) < 40 and not dialogue.ends_sentence(words[ne]["word"]):
         ne += 1
+    if not dialogue.ends_sentence(words[min(ne, len(words) - 1)]["word"]):
+        # no full stop in sight: the redo ends at the first pause after its opening words
+        for j in range(i + n + 2, ne):
+            if words[j + 1]["start"] - words[j]["end"] >= 0.5:
+                ne = j
+                break
     redo = list(range(i + n, min(len(words), ne + 1)))
     redo_toks = [toks[j] for j in redo]
     redo_content = set(_content_tokens(redo_toks))
-    frag_content = _content_tokens([toks[j] for j in fragment])
+
+    # The redo shows where the failed attempt starts. When it opens with words said part-way through
+    # the stretch before the marker, the speaker picked the line up from there: what comes before, if
+    # the redo does not say it, is not part of the attempt. Without this a missing full stop or pause
+    # would take an earlier finished line with it.
+    first_start = take_start
+    at = _redo_opening(toks, take_start, i, redo_toks)
+    if at > take_start and len(set(_content_tokens(toks[take_start:at])) - redo_content) >= 2:
+        take_start = at
+    fragment = list(range(take_start, i))
+    frag_toks = [toks[j] for j in fragment]
+    frag_content = _content_tokens(frag_toks)
     broke_off = bool(fragment) and not _ends_line(words[fragment[-1]]["word"])
     repeats_fragment = bool(fragment) and bool(redo) and (
-        take_similarity([toks[j] for j in fragment], redo_toks) >= 0.4
+        take_similarity(frag_toks, redo_toks) >= 0.4
         or (frag_content and len(set(frag_content) & redo_content) >= max(1, len(set(frag_content)) // 2)))
 
     # "... support-wise. So, cut cut. I mean, I'm invested ... loyalty-wise.": when the line after the
-    # marker redoes the whole sentence before a short tail, that sentence is the failed attempt
+    # marker says the whole sentence before the fragment again, that sentence is the failed attempt too.
+    # After a short tail that is enough. After a longer fragment the redo must also be closer to that
+    # sentence than to the fragment, or it is only a second try at the fragment's own line.
     redoes_previous = False
-    if i - take_start <= 4 and redo:
+    if take_start == first_start and redo:
         prev_end = take_start - 1
         ps = prev_end
         while ps - 1 > last_end_idx and not used[ps - 1] and words[ps]["start"] - words[ps - 1]["end"] < 1.5 \
@@ -802,8 +821,11 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
         if prev_end > last_end_idx and prev_end >= 0 and not used[prev_end]:
             before_toks = set(_content_tokens(toks[ps:prev_end + 1]))
             shared = before_toks & redo_content
-            if len(shared) >= 2 and len(shared) / max(1, len(before_toks)) >= 0.5:
-                take_start, redoes_previous = ps, True
+            again = take_similarity(toks[ps:prev_end + 1], redo_toks)
+            if len(shared) >= 2 and len(shared) / max(1, len(before_toks)) >= 0.5 and again >= MARKER_REDO_SIMILARITY \
+                    and (i - take_start <= 4 or again > take_similarity(frag_toks, redo_toks)):
+                take_start = first_start = ps
+                redoes_previous = True
 
     if not explicit and not (redoes_previous or repeats_fragment or (broke_off and redo and fragment
                                                                      and toks[fragment[0]] == redo_toks[0])):
@@ -818,7 +840,7 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
 
     note = ""
     if too_much(take_start):
-        # hold back all but the last clause before the marker, and say what was kept
+        # hold back all but the last clause before the marker
         cut_from = take_start
         for j in range(i - 1, take_start, -1):
             if _ends_clause(words[j - 1]["word"]) or words[j]["start"] - words[j - 1]["end"] >= 0.25:
@@ -826,15 +848,40 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
                 break
         if words[i - 1]["end"] - words[cut_from]["start"] > MARKER_MAX_DROP_SEC:
             cut_from = i
-        held = " ".join(w["word"].strip() for w in words[take_start:cut_from]).strip()
         take_start = cut_from
-        if held:
-            note = (f"Kept the words before the marker at {words[i]['start']:.1f} s because the redo does not say "
-                    f"them again: \"{held[:120]}\". Cut them if they were part of the failed take.")
-        elif too_much(take_start):
-            note = (f"The marker at {words[i]['start']:.1f} s removed words the redo does not say again. "
-                    "Play it and put them back if they were new.")
+    # say what was kept, or that words went which the redo never says
+    held = " ".join(w["word"].strip() for w in words[first_start:take_start]).strip()
+    if held:
+        note = (f"Kept the words before the marker at {words[i]['start']:.1f} s because the redo does not say "
+                f"them again: \"{held[:120]}\". Cut them if they were part of the failed take.")
+    elif too_much(take_start):
+        note = (f"The marker at {words[i]['start']:.1f} s removed words the redo does not say again. "
+                "Play it and put them back if they were new.")
     return take_start, note
+
+
+def _redo_opening(toks: list[str], start: int, end: int, redo_toks: list[str]) -> int:
+    """Where in toks[start:end] the opening of the redo is first said, or `start` when it is not.
+
+    The opening is two words in a row with a content word among them, or three words in a row. The
+    redo may begin with a word or two the first attempt did not have ("okay", "so").
+    """
+    for skip in range(min(3, max(0, len(redo_toks) - 1))):
+        a, b = redo_toks[skip], redo_toks[skip + 1]
+        c = redo_toks[skip + 2] if skip + 2 < len(redo_toks) else None
+        if not a or not b:
+            continue
+        for j in range(start, end - 1):
+            if toks[j] != a or toks[j + 1] != b:
+                continue
+            if not _content_tokens([a, b]) and not (c and j + 2 < end and toks[j + 2] == c):
+                continue
+            # the words the redo opened with before this point, when the attempt had them too
+            back = 0
+            while back < skip and j - back - 1 >= start and toks[j - back - 1] == redo_toks[skip - back - 1]:
+                back += 1
+            return j - back
+    return start
 
 
 def _content_tokens(toks: list[str]) -> list[str]:

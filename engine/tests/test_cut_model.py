@@ -385,6 +385,72 @@ class MarkerTest(unittest.TestCase):
         self.assertEqual(spans[0]["start"], words[text.split().index("Then")]["start"])
         self.assertIn("contr...", spans[0]["reviewNote"])
 
+    def flub_spans(self, text, gaps):
+        """Marker spans for `text`; `gaps` maps a word of the text (its first use) or an index to the pause before it."""
+        parts = text.split()
+        at_index = {(parts.index(k) if isinstance(k, str) else k): v for k, v in gaps.items()}
+        words = words_from(text, gaps=at_index)
+        return words, parts, cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+
+    def test_no_punctuation_a_pause_marks_where_the_flub_starts(self):
+        text = "we ship every week the price is ten dollars per cut cut the price is ten dollars per month so most teams win"
+        words, parts, spans = self.flub_spans(text, {4: 0.7, "cut": 0.3, 12: 0.5, "so": 0.7})
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[4]["start"], words[9]["end"]))
+        self.assertEqual(spans[1]["end"], words[11]["end"])
+
+    def test_no_punctuation_and_no_pause_the_redo_marks_where_the_flub_starts(self):
+        text = "we ship every week the price is ten dollars per cut cut the price is ten dollars per month so most teams win"
+        words, parts, spans = self.flub_spans(text, {"cut": 0.3, 12: 0.5, "so": 0.7})
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        # the line the redo never says stays, and the note names it
+        self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[4]["start"], words[9]["end"]))
+        self.assertIn("we ship every week", spans[0]["reviewNote"])
+        # the redo may open with a word the flub did not have
+        text = "we ship every week the price is ten dollars per cut cut okay the price is ten dollars per month"
+        words, parts, spans = self.flub_spans(text, {"cut": 0.3, 12: 0.5})
+        self.assertEqual(spans[0]["start"], words[4]["start"])
+
+    def test_restart_inside_a_sentence_keeps_the_part_the_redo_does_not_say(self):
+        words, parts, spans = self.flub_spans("So we ship weekly and the price is, cut cut. The price is ten dollars.", {"cut": 0.3, 9: 0.5})
+        self.assertEqual(spans[0]["start"], words[5]["start"])
+        self.assertIn("we ship weekly", spans[0]["reviewNote"])
+        # a slip of a word or two before the restart is part of the flub
+        words, parts, spans = self.flub_spans("The prize, the price is, cut cut. The price is ten dollars.", {"cut": 0.3, 7: 0.5})
+        self.assertEqual(spans[0]["start"], words[0]["start"])
+
+    def test_no_punctuation_ramble_is_never_dropped_without_a_note(self):
+        ramble = ("first we talk about pricing models and revenue targets for agencies then onboarding flows client "
+                  "contracts and weekly reporting dashboards for everyone involved in the launch")
+        n = len(ramble.split())
+        # the redo says the last words again: only those go
+        words, parts, spans = self.flub_spans(ramble + " the price is ten per cut cut the price is ten per month", {"cut": 0.3, n + 7: 0.5})
+        mistake = spans[0]
+        self.assertEqual((mistake["reason"], mistake["start"]), ("mistake", words[n]["start"]))
+        self.assertIn("reviewNote", mistake)
+        # the redo says none of it: nothing is taken but the marker, and a person is told
+        words, parts, spans = self.flub_spans(ramble + " cut cut pricing matters most", {"cut": 0.3, n + 2: 0.5})
+        self.assertEqual([s["reason"] for s in spans], ["retake"])
+        self.assertIn("reviewNote", spans[0])
+        for s in spans:
+            self.assertLessEqual(s["end"] - s["start"], cut_engine.MARKER_MAX_DROP_SEC)
+
+    def test_redo_that_starts_at_the_line_before_a_broken_fragment(self):
+        # the speaker finishes a line, breaks off in the next one, and after the marker says both again
+        text = "It mixes well. Step three is the mixer. The mixer comes with nine... Cut cut. Step three is the mixer. " \
+               "The mixer comes with nine clean presets."
+        words, parts, spans = self.flub_spans(text, {3: 0.4, "Cut": 2.0, 15: 0.4})
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[3]["start"], words[12]["end"]))
+
+    def test_line_before_the_marker_that_the_redo_only_echoes_stays(self):
+        text = "The pricing model is simple. The pricing model... Cut cut. The pricing model has three tiers."
+        words, parts, spans = self.flub_spans(text, {5: 0.4, "Cut": 0.5, 10: 0.5})
+        self.assertEqual((spans[0]["reason"], spans[0]["start"]), ("mistake", words[5]["start"]))
+        text = "The price is ten dollars. The price for teams is twenty, cut cut. The price for teams is twenty dollars."
+        words, parts, spans = self.flub_spans(text, {5: 0.4, "cut": 0.3, 13: 0.5})
+        self.assertEqual((spans[0]["reason"], spans[0]["start"]), ("mistake", words[5]["start"]))
+
     def test_restart_phrases_act_without_being_configured(self):
         for phrase in cut_engine.RESTART_PHRASES:
             said = phrase.capitalize() + "."
