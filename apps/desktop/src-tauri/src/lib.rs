@@ -1,4 +1,5 @@
 mod menu;
+mod reveal;
 mod node;
 mod updates;
 
@@ -532,6 +533,7 @@ fn launch_studio(app: tauri::AppHandle) {
                 .window("main").local(cfg!(debug_assertions))
                 .remote(format!("http://127.0.0.1:{port}/*"))
                 .permission("studio-updates")
+                .permission("studio-reveal")
                 .permission("core:window:allow-start-dragging");
             if app.add_capability(capability).is_err()
                 || !app.get_webview_window("main").is_some_and(|w| w.navigate(url).is_ok()) {
@@ -568,7 +570,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(updates::Pending::default())
         .invoke_handler(tauri::generate_handler![
-            updates::update_settings, updates::check_update, updates::install_update
+            reveal::show_in_folder, updates::update_settings, updates::check_update, updates::install_update
         ])
         .manage(ServerProcess(Mutex::new(None)))
         .manage(Closing::default())
