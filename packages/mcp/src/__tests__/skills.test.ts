@@ -21,6 +21,7 @@ const docs = [
   ...skills.map((s) => path.join("skills", s, "SKILL.md")),
   "skills/README.md",
   "README.md",
+  "AGENTS.md",
   ...readdirSync(path.join(root, "docs")).filter((f) => f.endsWith(".md")).map((f) => path.join("docs", f)),
 ];
 const docText = (rel: string) => readFileSync(path.join(root, rel), "utf8");

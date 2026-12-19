@@ -73,12 +73,12 @@ It installs the free core (an FFmpeg that can draw captions, a private Python 3.
 Or paste this into your AI and let it do the setup:
 
 ```text
-Set up Vibe Edit from https://github.com/paytonbilodeau/vibe-edit for me.
+Set up Vibe Edit from https://github.com/paytonbilodeau/vibe-edit for me. Follow the AGENTS.md file in that repo.
 Install it, connect it to this AI, install its core skills, then run its sample so I can see it work.
 Tell me each step in plain words and stop if something needs my approval.
 ```
 
-`vibe-edit setup-prompt` prints a longer, step-by-step version.
+`vibe-edit setup-prompt` prints a longer, step-by-step version. [AGENTS.md](AGENTS.md) is the guide any AI app reads when it opens this repo: setup, the edit loop and how to change the code.
 
 ## What your AI can do
 
@@ -194,6 +194,6 @@ npm --prefix apps/desktop run build
 
 ## Documentation
 
-- [Setup](docs/SETUP.md) · [Audio and colour](docs/AUDIO-COLOR-RECIPES.md) · [Edit plan and mixes](docs/EDIT-PLAN.md) · [Sources and deliverables](docs/SOURCES.md)
+- [Guide for AI agents](AGENTS.md) · [Setup](docs/SETUP.md) · [Audio and colour](docs/AUDIO-COLOR-RECIPES.md) · [Edit plan and mixes](docs/EDIT-PLAN.md) · [Sources and deliverables](docs/SOURCES.md)
 - [HTTP, CLI and MCP contract](docs/API_CONTRACT.md) · [Note format](docs/vibe-note-format.md) · [Desktop updates](docs/UPDATES.md) · [Cloud offload](docs/COMPUTE-OFFLOAD.md) · [Upstream radar](docs/UPSTREAM-RADAR.md)
 - [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Third-party notices](NOTICE.md) · [Trademarks and forks](TRADEMARK.md) · [MIT License](LICENSE)
