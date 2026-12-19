@@ -432,23 +432,57 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> t
     return None, "acoustic"
 
 
+RECOVERED_MIN_CONFIDENCE = 0.5  # a reread word the decoder is less sure of than this is not added
+
+
+def _grow_to_sound(words: list[dict[str, Any]], i: int, sounds: list[dict[str, Any]]) -> tuple[float, float]:
+    """A word's span grown to the edges of the sound it sits in.
+
+    Decoders often end a word early, especially the last word before a pause, and start one late.
+    The word takes the rest of its sound, unless another word starts or ends inside that sound:
+    then it only reaches a neighbour that is close.
+    """
+    s, e = words[i]["start"], words[i]["end"]
+    nxt = words[i + 1] if i + 1 < len(words) else None
+    prv = words[i - 1] if i > 0 else None
+    snd = _sound_at(sounds, e)
+    if snd and snd["end"] > e:
+        shared = bool(nxt and nxt["start"] < snd["end"])
+        limit = nxt["start"] if shared else snd["end"]
+        if limit - e <= (0.3 if shared else 1.0):
+            e = max(e, limit)
+    snd = _sound_at(sounds, s)
+    if snd and snd["start"] < s:
+        shared = bool(prv and prv["end"] > snd["start"])
+        limit = prv["end"] if shared else snd["start"]
+        if s - limit <= (0.2 if shared else 0.6):
+            s = min(s, limit)
+    return s, e
+
+
 def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str, Any]],
                   duration: float) -> list[dict[str, Any]]:
-    """Give unexplained speech one more read, with padding inside each word gap."""
+    """Give unexplained speech one more read, with padding inside each word gap.
+
+    A gap starts where the sound of the word before it ends, not where its label ends, so the tail
+    of a word already read is not read again as something new. A reread word is added only when the
+    decoder is sure of it and it is not a stock phrase decoders write over noise.
+    """
     if not sounds:
         return words
     speech = sounddet.percentile([s["peakDbfs"] for s in sounds], 75)
     holes = []
     cursor = 0.0
-    for w in [*words, {"start": duration, "end": duration}]:
-        end = min(duration, w["start"])
+    spans = [_grow_to_sound(words, i, sounds) for i in range(len(words))]
+    for start, stop in [*spans, (duration, duration)]:
+        end = min(duration, start)
         if end - cursor >= 1:
             runs = [(max(cursor, s["start"]), min(end, s["end"])) for s in _sounds_between(sounds, cursor, end)
                     if s["peakDbfs"] >= speech - 15]
             lengths = [b - a for a, b in runs]
             if sum(lengths) >= 0.4 and max(lengths) >= 0.25:
                 holes.extend(_merge([[max(cursor, a - 0.3), min(end, b + 0.3)] for a, b in runs]))
-        cursor = max(cursor, w["end"])
+        cursor = max(cursor, stop)
     if not holes:
         return words
 
@@ -467,7 +501,7 @@ def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str,
                 dst.writeframesraw(src.readframes(round(b * rate) - round(a * rate)))
                 offsets.append((start, dst.tell() / rate, a))
         decoded, _ = transcribe(clip, Path(folder))
-    added = []
+    found: list[list[dict[str, Any]]] = [[] for _ in offsets]
     index = 0
     for w in decoded or []:
         while index < len(offsets) and offsets[index][1] <= w["start"]:
@@ -478,8 +512,13 @@ def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str,
         if not lo <= w["start"] < w["end"] <= hi or re.fullmatch(r"\[.*\]|\(.*\)", w["word"]):
             continue
         start, end = round(a + w["start"] - lo, 3), round(a + w["end"] - lo, 3)
-        if _sounds_between(sounds, start, end):
-            added.append({**w, "start": start, "end": end})
+        if w["confidence"] >= RECOVERED_MIN_CONFIDENCE and _sounds_between(sounds, start, end):
+            found[index].append({**w, "start": start, "end": end})
+    added = []
+    for heard in found:
+        for line in dialogue.sentences(heard):
+            if not dialogue._silence_phrase(" ".join(heard[i]["word"] for i in line)):
+                added.extend(heard[i] for i in line)
     return sorted(words + added, key=lambda w: w["start"])
 
 
@@ -2096,21 +2135,8 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         units = []
         order = {id(w): i for i, w in enumerate(aligned_words)}
         for s, e, w in spoken:
-            i = order[id(w)]
-            nxt = aligned_words[i + 1] if i + 1 < len(aligned_words) else None
-            prv = aligned_words[i - 1] if i > 0 else None
-            # Decoders often end a word early, especially the last word before a pause. Grow the
-            # word to the end of the sound it sits in, unless another word starts in that sound.
-            snd = _sound_at(sounds, e)
-            if snd and snd["end"] > e:
-                limit = nxt["start"] if nxt and nxt["start"] < snd["end"] else snd["end"]
-                if limit - e <= (1.0 if not (nxt and nxt["start"] < snd["end"]) else 0.3):
-                    e = max(e, limit)
-            snd = _sound_at(sounds, s)
-            if snd and snd["start"] < s:
-                limit = prv["end"] if prv and prv["end"] > snd["start"] else snd["start"]
-                if s - limit <= (0.6 if not (prv and prv["end"] > snd["start"]) else 0.2):
-                    s = min(s, limit)
+            # Decoders end a word early or start it late: the word takes the sound it sits in ...
+            s, e = _grow_to_sound(aligned_words, order[id(w)], sounds)
             # ... and they stretch a word across quiet before or after it: the waveform decides
             s, e = _snap_word_to_sound(s, e, sounds, full_db, win, floor, room_p99 + 8.0)
             units.append([s, e, soft(w["word"])])

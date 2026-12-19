@@ -35,7 +35,7 @@ class TranscriptTests(unittest.TestCase):
 
     def test_unsupported_tail_and_silence_phrases(self):
         line = [word("Total", 0, 0.3), word("five.", 0.3, 0.6)]
-        for text in ("Five!", "Thanks.", "You.", "Please subscribe.", "Captions by editor"):
+        for text in ("Five!", "Thanks.", "You.", "Please subscribe.", "Captions by editor", "Transcription by"):
             words = line + [word(text, 2, 2.5)]
             sounds = [{"start": 0, "end": 0.6}]
             with self.subTest(text=text):
@@ -61,6 +61,47 @@ class TranscriptTests(unittest.TestCase):
                 found = cut.recover_words(src, words, sounds, 10)
             read.assert_called_once()
             self.assertEqual(found, [words[0], word("missed", 4, 5.2), words[1], word("also", 8, 8.5), words[2]])
+
+
+    def reread(self, decoded, words=None, sounds=None):
+        """recover_words on a 6 s file, with a recognizer that returns `decoded` for the reread clip."""
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d) / "source.wav"
+            with wave.open(str(src), "wb") as stream:
+                stream.setparams((1, 2, 24000, 0, "NONE", ""))
+                stream.writeframes(b"\0\0" * 24000 * 6)
+            words = words or [word("One", 0.2, 1.22), word("sentence.", 5.0, 5.6)]
+            # the first word's label ends at 1.22 s but its sound runs on to 1.63 s; then a noise
+            sounds = sounds or [{"start": a, "end": b, "peakDbfs": -18, "meanDbfs": -22}
+                                for a, b in [(0.2, 1.63), (2.2, 3.4), (5.0, 5.6)]]
+            lengths = []
+
+            def decode(path, workdir):
+                with wave.open(str(path)) as stream:
+                    lengths.append(round(stream.getnframes() / stream.getframerate(), 3))
+                return decoded, "mock"
+            with patch.object(cut, "transcribe", side_effect=decode):
+                return cut.recover_words(src, words, sounds, 6), words, lengths
+
+    def test_reread_starts_after_the_sound_of_the_word_before(self):
+        found, words, lengths = self.reread([word("missed", 0.4, 1.4)])
+        # only the noise is read again (1.9 to 3.7 s), not the tail of "One"
+        self.assertEqual(lengths, [1.8])
+        self.assertEqual(found, [words[0], word("missed", 2.3, 3.3), words[1]])
+
+    def test_reread_does_not_add_words_the_decoder_is_unsure_of(self):
+        unsure = {"word": "you", "start": 0.5, "end": 0.82, "confidence": 0.255}
+        found, words, _ = self.reread([unsure])
+        self.assertEqual(found, words)
+        found, words, _ = self.reread([word("real", 0.4, 0.8), {**unsure, "word": "maybe", "start": 0.9, "end": 1.3}])
+        self.assertEqual([w["word"] for w in found], ["One", "real", "sentence."])
+
+    def test_reread_does_not_add_a_stock_phrase(self):
+        for line in (["Transcription", "by"], ["you"], ["Thanks", "for", "watching."]):
+            decoded = [word(text, 0.4 + 0.3 * i, 0.65 + 0.3 * i) for i, text in enumerate(line)]
+            with self.subTest(line=line):
+                found, words, _ = self.reread(decoded)
+                self.assertEqual(found, words)
 
 
 class CacheTests(unittest.TestCase):

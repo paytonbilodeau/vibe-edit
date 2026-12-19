@@ -130,7 +130,7 @@ def _silence_phrase(text: str) -> bool:
     return (not phrase or phrase in {"you", "please subscribe", "like and subscribe", "see you next time"}
             or bool(re.fullmatch(r"(?:thanks|thank you)(?: (?:very much|so much|for watching|for viewing|for listening))?",
                                  phrase))
-            or bool(re.match(r"(?:subtitles|captions|translated|transcribed) by\b", phrase)))
+            or bool(re.match(r"(?:subtitles|captions|translated|transcribed|transcription) by\b", phrase)))
 
 
 def repeated_phrases(words: list[dict[str, Any]], min_repeats: int = LOOP_MIN_REPEATS) -> list[dict[str, int]]:
