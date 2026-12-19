@@ -7,6 +7,7 @@ import { AUDIO_COMMANDS } from "./cli-audio.js";
 import { SOURCES_COMMANDS } from "./cli-sources.js";
 import { SETUP_COMMANDS } from "./cli-setup.js";
 import { MAKE_COMMANDS } from "./cli-make.js";
+import { BENCH_COMMANDS } from "./cli-bench.js";
 import type { Connection } from "./live.js";
 
 export interface CliApi {
@@ -63,6 +64,7 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...PLAN_COMMANDS,
   ...SETUP_COMMANDS,
   ...MAKE_COMMANDS,
+  ...BENCH_COMMANDS,
 };
 
 export function extensionHelp(): string {

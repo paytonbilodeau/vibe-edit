@@ -117,6 +117,7 @@ The default list holds the core editing tools. Your AI calls any other tool with
 ```bash
 vibe-edit doctor                                  # is everything ready?
 vibe-edit make recording.mp4 --out final.mp4      # one command: first cut, master, QA and export
+vibe-edit bench                                   # encoder speeds, speech model and first cut time on this computer
 vibe-edit clients                                 # AI apps found here and whether they are connected
 vibe-edit setup-mcp --repair                      # fix AI app entries after a Node update
 vibe-edit tools                                   # every tool

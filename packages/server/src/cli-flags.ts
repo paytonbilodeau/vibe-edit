@@ -51,7 +51,7 @@ const flags: Record<string, string> = {
 // These commands hand local files straight to the engine. Check access before stat or a media probe.
 const singleMedia = new Set([
   "cut", "audit", "master", "grade", "color-analyze", "color-match", "beats", "loudness", "contact-sheet",
-  "frame", "punch-in", "speed-ramp", "captions", "clips", "qa", "levels", "even-levels", "asset-add", "export-estimate", "make",
+  "frame", "punch-in", "speed-ramp", "captions", "clips", "qa", "levels", "even-levels", "asset-add", "export-estimate", "make", "bench",
 ]);
 const multipleMedia = new Set(["sync", "duck", "pip", "transition", "split-edit", "multicam"]);
 
