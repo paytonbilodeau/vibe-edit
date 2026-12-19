@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createScrubber, frameStep } from "../src/scrub.ts";
+import { createScrubber, frameStep, scrollTopToShow } from "../src/scrub.ts";
 
 test("step on the frame grid and clamp at both ends", () => {
   assert.equal(frameStep(.08, 1, 30, 5), .1);
@@ -44,4 +44,16 @@ test("a missing video frame cannot block the final seek", async () => {
   assert.equal(video.currentTime, 2);
   scrub.seek(3); scrub.flush();
   assert.equal(video.currentTime, 3);
+});
+
+test("following a word moves only its panel, and only as far as needed", () => {
+  const panel = { top: 200, bottom: 600 };
+  // In view: nothing moves.
+  assert.equal(scrollTopToShow(300, panel, { top: 350, bottom: 370 }), 300);
+  // Below the view (or under the fade at its foot): scroll down just enough.
+  assert.equal(scrollTopToShow(300, panel, { top: 640, bottom: 660 }, 30), 390);
+  assert.equal(scrollTopToShow(300, panel, { top: 570, bottom: 590 }, 30), 320);
+  // Above the view: scroll up just enough, never past the top.
+  assert.equal(scrollTopToShow(300, panel, { top: 150, bottom: 170 }, 30), 220);
+  assert.equal(scrollTopToShow(40, panel, { top: 100, bottom: 120 }, 30), 0);
 });

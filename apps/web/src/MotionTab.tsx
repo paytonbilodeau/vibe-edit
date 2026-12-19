@@ -39,7 +39,10 @@ import {
   asksExportSource,
   captionTimingText,
   exportRequest,
+  exportCopiesActive,
   exportRemaining,
+  trackProgress,
+  type ProgressSample,
   hexGrid,
   qaFix,
   type ExportSource,
@@ -182,25 +185,35 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
-function ExportEstimate({ url, job }: { url: string; job?: JobStatus }) {
+function ExportEstimate({ url, name, job }: { url?: string; name: string; job?: JobStatus }) {
   const [bytes, setBytes] = useState(0);
-  const elapsed = useElapsed(job);
-  const eta = job && exportRemaining(elapsed, job.progressPct);
+  const [readings, setReadings] = useState<{ job: string; kept: ProgressSample[] }>({ job: "", kept: [] });
+  useElapsed(job); // Redraws every second so a stalled estimate goes away.
+  const kept = job && readings.job === job.id ? readings.kept : [];
+  const eta = job ? exportRemaining(kept, Date.now() / 1000) : "";
   useEffect(() => {
-    // Standard MP4 exports copy the active file. Read its length without downloading the video.
-    const controller = new AbortController();
+    if (!job) return;
+    setReadings((old) => {
+      const kept = trackProgress(old.job === job.id ? old.kept : [], Date.now() / 1000, job.progressPct);
+      return old.job === job.id && kept === old.kept ? old : { job: job.id, kept };
+    });
+  }, [job?.id, job?.progressPct]);
+  useEffect(() => {
     setBytes(0);
+    if (!url) return;
+    // Read the file's length without downloading the video.
+    const controller = new AbortController();
     fetch(url, { method: "HEAD", signal: controller.signal })
       .then(response => {
         const size = Number(response.headers.get("Content-Length"));
         if (!controller.signal.aborted && response.ok && size > 0) setBytes(size);
       })
-      .catch(() => {}); // Estimates are optional when the file is unavailable.
+      .catch(() => {}); // The size is optional when the file is unavailable.
     return () => controller.abort();
   }, [url]);
   if (!bytes && !eta) return null;
   return <small className="inset export-estimate">
-    {bytes > 0 && <>Estimated MP4 size for this version: {formatBytes(bytes)}</>}
+    {bytes > 0 && <>Export MP4 copies {name} as it is: {formatBytes(bytes)}</>}
     {eta && <>{bytes > 0 && " · "}{eta}</>}
   </small>;
 }
@@ -612,7 +625,8 @@ function MotionStage({
           </button>
         </div>
         <ExportEstimate
-          url={version.videoUrl}
+          url={exportCopiesActive(p, version) ? version.videoUrl : undefined}
+          name={version.id}
           job={job?.kind === "export_nle" && job.status === "running" ? job : undefined}
         />
         {askSource && (

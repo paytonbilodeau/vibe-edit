@@ -98,6 +98,31 @@ export async function serveFile(filePath: string, rangeHeader?: string | null, e
   }
   if (!stat.isFile()) return new Response("Not found", { status: 404 });
   const size = stat.size;
+  // The file opens on the first read of the body and closes when the reader stops. A response whose
+  // body is never read, such as the answer to a HEAD request, opens nothing and leaves no handle.
+  const lazyBody = (range?: { start: number; end: number }): ReadableStream<Uint8Array> => {
+    let stream: ReturnType<typeof createReadStream> | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    return new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          if (!reader) {
+            stream = createReadStream(filePath, range);
+            reader = (Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>).getReader();
+          }
+          const { done, value } = await reader.read();
+          if (done) controller.close();
+          else controller.enqueue(value);
+        },
+        async cancel(reason) {
+          await reader?.cancel(reason).catch(() => undefined);
+          stream?.destroy();
+        },
+      },
+      // No read-ahead: nothing is pulled until someone reads.
+      { highWaterMark: 0 },
+    );
+  };
   const headers: Record<string, string> = {
     "Content-Type": mimeOf(filePath),
     "Accept-Ranges": "bytes",
@@ -135,14 +160,12 @@ export async function serveFile(filePath: string, rangeHeader?: string | null, e
     if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= size) {
       return new Response(null, { status: 416, headers: { ...headers, "Content-Range": `bytes */${size}` } });
     }
-    const body = Readable.toWeb(createReadStream(filePath, { start, end })) as unknown as ReadableStream;
-    return new Response(body, {
+    return new Response(lazyBody({ start, end }), {
       status: 206,
       headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": String(end - start + 1) },
     });
   }
-  const body = Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream;
-  return new Response(body, { status: 200, headers: { ...headers, "Content-Length": String(size) } });
+  return new Response(lazyBody(), { status: 200, headers: { ...headers, "Content-Length": String(size) } });
 }
 
 export interface MediaInfo {

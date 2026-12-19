@@ -18,13 +18,8 @@ export function recordTime(time: number, version?: VersionRecord) {
       ),
   );
 }
-export function spokenAt(
-  p: ProjectState,
-  time: number,
-  version?: VersionRecord,
-) {
-  const src = sourceTime(time, version),
-    words = p.words;
+/** The words spoken around a source time, straight from the transcript. */
+export function spokenAtSource(words: ProjectState["words"], src: number) {
   const idx = words.findIndex((w) => w.start <= src && src <= w.end);
   if (idx < 0) return "";
   let l = idx,
@@ -40,4 +35,27 @@ export function spokenAt(
     .slice(l, r + 1)
     .map((w) => w.word)
     .join(" ");
+}
+export function spokenAt(
+  p: ProjectState,
+  time: number,
+  version?: VersionRecord,
+) {
+  return spokenAtSource(p.words, sourceTime(time, version));
+}
+/**
+ * A note left while unrendered cut edits are previewed. It quotes the words under the playhead in
+ * the recording. On speech that was put back since the last render it is blocked: a note is timed
+ * on the rendered version, which has no such moment, so it would land on the words after the join.
+ */
+export function previewNote(
+  p: Pick<ProjectState, "words" | "cutRanges">,
+  source: number,
+  version?: VersionRecord,
+) {
+  const missing = (version?.cutMap?.removedSpans || []).some(
+    (c) => c.atOriginalSec - 1e-6 <= source && source < c.atOriginalSec + c.removedSec - 1e-6,
+  );
+  const keptNow = p.cutRanges.some((r) => r.kept && r.srcStart - 1e-6 <= source && source < r.srcEnd - 1e-6);
+  return { quote: spokenAtSource(p.words, source), blocked: missing && keptNow };
 }

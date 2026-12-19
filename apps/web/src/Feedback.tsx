@@ -61,6 +61,7 @@ export function Feedback({
   draft,
   clearDraft,
   focusSignal,
+  live,
 }: {
   project: ProjectState;
   version: VersionRecord;
@@ -71,6 +72,8 @@ export function Feedback({
   clearDraft?: () => void;
   /** Changes when the note box should take focus, such as after drawing a mark. */
   focusSignal?: number;
+  /** While unrendered cut edits are previewed: the words under the playhead, and whether a note can be timed there. */
+  live?: { quote: string; blocked: boolean };
 }) {
   const { run, busy, patch, setError } = useStudio(),
     { add, remove, refresh } = useNotes(p);
@@ -93,7 +96,7 @@ export function Feedback({
   useEffect(() => {
     if (!ctor) return;
     function down(e: KeyboardEvent) {
-      if (e.key.toLowerCase() !== "v" || e.repeat || ignoreShortcut(e)) return;
+      if (e.key.toLowerCase() !== "v" || e.repeat || ignoreShortcut(e) || isBlocked.current) return;
       e.preventDefault();
       heldV.current = true;
       freeze();
@@ -123,8 +126,11 @@ export function Feedback({
     if (focusSignal) input.current?.focus();
   }, [focusSignal]);
   const at = draft?.marks.length ? draft.at : anchor;
-  const quote = spokenAt(p, at, version),
+  const quote = live && !draft?.marks.length ? live.quote : spokenAt(p, at, version),
     notes = notesForVersion(p, version.id, tab);
+  const blocked = live?.blocked ? `This part is not in ${version.id} yet. Render changes, then add the note.` : "";
+  const isBlocked = useRef(false);
+  isBlocked.current = !!blocked;
   const mine = new Set(notes.map((n) => n.id));
   // Open notes left on other versions: show them here so none are lost after a new render.
   const elsewhere = p.notes.filter((n) => n.tab === tab && !n.resolvedInVersion && !mine.has(n.id));
@@ -215,6 +221,7 @@ export function Feedback({
     clearDraft?.();
   }
   function submit() {
+    if (blocked) return;
     if (menu.length) {
       choose(pick);
       return;
@@ -240,6 +247,7 @@ export function Feedback({
             {quote ? "“" + quote + "”" : "No timed words at this frame"}
           </span>
         </div>
+        {blocked && <p className="form-hint" role="status">{blocked}</p>}
         {draft && draft.marks.length > 0 && (
           <div className="draft-marks" role="status">
             <span>
@@ -269,6 +277,7 @@ export function Feedback({
                 : "What should change here? Type / for skills"
             }
             value={text}
+            disabled={!!blocked}
             onFocus={freeze}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
             onChange={(e) => {
@@ -297,6 +306,7 @@ export function Feedback({
             aria-label="Insert editing skill"
             aria-pressed={menu.length > 0}
             title="Show skills"
+            disabled={!!blocked}
             onClick={openMenu}
           >
             <Slash size={15} />
@@ -310,12 +320,12 @@ export function Feedback({
                 : "Speech recognition unavailable in this browser"
             }
             aria-pressed={listening}
-            disabled={!ctor}
+            disabled={!ctor || !!blocked}
             onClick={dictate}
           >
             <Mic size={16} />
           </button>
-          <button disabled={!text.trim() || busy} aria-label="Queue feedback">
+          <button disabled={!text.trim() || busy || !!blocked} aria-label="Queue feedback">
             <Plus size={16} />
           </button>
         </form>

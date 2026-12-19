@@ -9,9 +9,19 @@ import {
 } from "react";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { timingKeys, type CaptionTiming } from "./finish";
+import { jobNotice } from "./friendly";
 import { activeJobs, indexJob, requestStop } from "./jobIndex";
+import { mergeFresh, mergeProject } from "./projects";
 
 export type Tab = ProjectState["currentTab"];
+/** A refused request: the service's own message and the HTTP status it answered with. */
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
 export async function api<T>(
   path: string,
   method = "GET",
@@ -25,10 +35,11 @@ export async function api<T>(
   });
   const data = await response.json().catch(() => null);
   if (!response.ok || !data)
-    throw new Error(
+    throw new ApiError(
       typeof data?.error === "string"
         ? data.error
         : "Local service returned " + response.status + " for " + path,
+      response.status,
     );
   return data;
 }
@@ -94,12 +105,28 @@ function useStudioState() {
   const currentId = useRef(id);
   currentId.current = id;
   const project = projects.find((p) => p.id === id);
+  /** Projects in the middle of a several-request edit, with the newest update that arrived meanwhile. */
+  const held = useRef(new Map<string, ProjectState | null>());
   function merge(p: ProjectState) {
-    setProjects((old) => {
-      const prev = old.find((x) => x.id === p.id);
-      if (prev && prev.updatedAt > p.updatedAt) return old;
-      return [p, ...old.filter((x) => x.id !== p.id)];
-    });
+    if (held.current.has(p.id)) {
+      const waiting = held.current.get(p.id);
+      if (!waiting || waiting.updatedAt <= p.updatedAt) held.current.set(p.id, p);
+      return;
+    }
+    setProjects((old) => mergeProject(old, p));
+  }
+  /**
+   * Keep the screen on its current copy of a project while one action sends several requests, so
+   * the steps in between never show. Call the returned function when the action ends.
+   */
+  function hold(projectId: string) {
+    if (held.current.has(projectId)) return () => undefined;
+    held.current.set(projectId, null);
+    return () => {
+      const waiting = held.current.get(projectId);
+      if (!held.current.delete(projectId)) return;
+      if (waiting) merge(waiting);
+    };
   }
   function drop(projectId: string) {
     setProjects((old) => old.filter((x) => x.id !== projectId));
@@ -165,6 +192,7 @@ function useStudioState() {
         .catch(() => undefined);
     }
     let socket: WebSocket, retry: ReturnType<typeof setTimeout>;
+    let reconnect = false;
     function connect() {
       socket = new WebSocket(
         (location.protocol === "https:" ? "wss://" : "ws://") +
@@ -179,6 +207,17 @@ function useStudioState() {
             if (active) for (const j of list) track(j);
           })
           .catch(() => undefined);
+        // Edits made while the socket was away were never announced here. Load them too.
+        if (reconnect)
+          api<{ projects: ProjectState[] }>("projects")
+            .then(({ projects: list }) => {
+              if (!active) return;
+              const waiting = list.filter((p) => held.current.has(p.id));
+              for (const p of waiting) merge(p);
+              setProjects((old) => mergeFresh(old, list.filter((p) => !waiting.includes(p))));
+            })
+            .catch(() => undefined);
+        reconnect = true;
       };
       socket.onmessage = (e) => {
         try {
@@ -248,8 +287,7 @@ function useStudioState() {
       const origin = jobTabs.current.get(j.id);
       jobTabs.current.delete(j.id);
       if (origin && origin !== tab && j.projectId === id && ["succeeded", "failed"].includes(j.status)) {
-        const name = j.kind === "export_nle" ? "Export" : j.kind.replaceAll("_", " ");
-        setNotice({ projectId: id, text: name[0].toUpperCase() + name.slice(1) + (j.status === "failed" ? " failed." : " done.") });
+        setNotice({ projectId: id, text: jobNotice(j.kind, j.status) });
       }
       settled.current.add(j.id);
       remember(jobKey(j), null);
@@ -327,6 +365,7 @@ function useStudioState() {
     setTab,
     select,
     merge,
+    hold,
     drop,
     run,
     patch,

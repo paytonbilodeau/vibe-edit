@@ -53,3 +53,15 @@ export function createScrubber(media: Media, fps: number, schedule = requestAnim
     cancel,
   };
 }
+
+type Edges = { top: number; bottom: number };
+
+/**
+ * The scrollTop that brings an item into a scrolling panel's view with the smallest move.
+ * Edges are viewport positions. Setting this on the panel leaves the page where it is.
+ */
+export function scrollTopToShow(scrollTop: number, panel: Edges, item: Edges, margin = 0): number {
+  if (item.top < panel.top + margin) return Math.max(0, scrollTop - (panel.top + margin - item.top));
+  if (item.bottom > panel.bottom - margin) return scrollTop + item.bottom - (panel.bottom - margin);
+  return scrollTop;
+}
