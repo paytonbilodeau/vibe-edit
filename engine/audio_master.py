@@ -22,6 +22,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -337,6 +338,13 @@ def auphonic_master(src: Path, dst: Path, key: str, timeout_sec: int = 1800) -> 
 
 # --------------------------------------------------------------------------- entry point
 
+def mux_master(video: Path, audio: Path, out: Path) -> None:
+    picture = probe(video)
+    duration = picture.get("videoDuration") or picture["durationSec"]
+    ffmpeg(["-i", str(video), "-t", str(duration), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
+            "-c", "copy", "-movflags", "+faststart", str(out)])
+
+
 def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LUFS, video: Path | None = None,
            use_auphonic: bool = False, *, declick: bool | None = None, dereverb: bool = False) -> dict[str, Any]:
     if mic not in PROFILES:
@@ -396,15 +404,16 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
         post_floor = post_floors["roomToneDbfs"]
         post_hiss = post_floors["hissDbfs"]
         progress(90, "Writing deliverable")
+        encoded_duration = probe(audio_out)["audioDuration"]
         if video_src and out.suffix.lower() in (".mp4", ".mov", ".m4v"):
-            picture = probe(video_src)
-            duration = picture.get("videoDuration") or picture["durationSec"]
-            ffmpeg(["-i", str(video_src), "-t", str(duration), "-i", str(audio_out), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                    "-c:a", "copy", "-movflags", "+faststart", str(out)])
+            mux_master(video_src, audio_out, out)
+        elif out.suffix.lower() == ".m4a":
+            shutil.move(audio_out, out)
         else:
             ffmpeg(["-i", str(audio_out), "-c:a", "copy", "-vn", str(out)])
-    verify = measure_loudness(out)
     oinfo = probe(out)
+    # A shorter picture may have trimmed the AAC. Only reuse the measurement for the full stream.
+    verify = final if oinfo["audioDuration"] == encoded_duration else measure_loudness(out)
     passed = abs(verify["integratedLufs"] - target) <= TOLERANCE_LU and verify["truePeakDbtp"] <= -1.0
     snr_db = round(verify["integratedLufs"] - post_floor, 2)
     result = {
@@ -442,11 +451,18 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--target", type=float, default=TARGET_LUFS)
     ap.add_argument("--video", help="video to mux under the master (defaults to the input's own video)")
+    ap.add_argument("--mux-only", action="store_true", help="join an already mastered AAC track to --video")
     ap.add_argument("--use-auphonic", action="store_true")
     ap.add_argument("--declick", action="store_true")
     ap.add_argument("--dereverb", action="store_true")
     args = ap.parse_args()
     try:
+        if args.mux_only:
+            if not args.video:
+                raise EngineError("--mux-only needs --video")
+            mux_master(Path(args.video), Path(args.input), Path(args.out))
+            emit({"outputPath": args.out})
+            return
         emit(master(Path(args.input), Path(args.out), args.mic, args.target,
                     Path(args.video) if args.video else None, args.use_auphonic,
                     declick=True if args.declick else None, dereverb=args.dereverb))

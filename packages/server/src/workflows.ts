@@ -369,33 +369,47 @@ export async function lockCut(
   await ensureDiskSpace(ctx.store.dir(id));
   const out = await workDir(ctx, id, "lock");
   const graded = path.join(out, "graded.mp4");
-  const gradeArgs: string[] = [active.videoPath, "--level", p.config.colorGrade, "--out", graded];
+  const gradeArgs: string[] = [active.videoPath, "--level", p.config.colorGrade, "--out", graded, "--intermediate"];
   if ((p.config.colorGrade === "heavy" || p.config.colorGrade === "custom") && p.config.customLutPath) {
     gradeArgs.push("--lut", p.config.customLutPath);
   }
   if (p.config.colorPreset) gradeArgs.push("--preset", p.config.colorPreset);
   if (p.config.colorLook && Object.keys(p.config.colorLook).length) gradeArgs.push("--look", JSON.stringify(p.config.colorLook));
   if (p.config.fromLog) gradeArgs.push("--from-log", p.config.fromLog);
-  const color = await runEngine<ColorMetrics & { outputPath: string }>(
-    ctx.paths, "color_grade", gradeArgs, engineLogger(job, 0, 40), {}, job.signal,
-  );
   const stems = await ctx.store.readSide<Stems>(id, "stems.json", {});
   const audioSrc = stems[active.id] ?? active.videoPath;
   const final = path.join(out, "locked_master.mp4");
-  const audioArgs: string[] = [audioSrc, "--mic", p.config.micProfile, "--video", graded, "--out", final];
+  const track = path.join(out, "master.m4a");
+  const audioArgs: string[] = [audioSrc, "--mic", p.config.micProfile, "--out", track];
   if (p.config.targetLufs !== undefined) audioArgs.push("--target", String(p.config.targetLufs));
   if (p.config.useAuphonicIfConfigured) audioArgs.push("--use-auphonic");
   if (declick) audioArgs.push("--declick");
   if (dereverb) audioArgs.push("--dereverb");
-  const audio = await runEngine<MasterResult>(
-    ctx.paths, "audio_master", audioArgs, engineLogger(job, 40, 85), {}, job.signal,
-  );
+  const controller = new AbortController();
+  const signal = AbortSignal.any([job.signal, controller.signal]);
+  const progress = { picture: 0, sound: 0 };
+  const logger = (part: keyof typeof progress) => (line: string, update?: { pct: number; label: string }) => {
+    if (!update) return job.log(line);
+    progress[part] = update.pct;
+    job.progress((progress.picture + progress.sound) * 0.4, update.label);
+  };
+  const engines = [
+    runEngine<ColorMetrics & { outputPath: string }>(ctx.paths, "color_grade", gradeArgs, logger("picture"), {}, signal),
+    runEngine<MasterResult>(ctx.paths, "audio_master", audioArgs, logger("sound"), {}, signal),
+  ] as const;
+  const [color, audio] = await Promise.all(engines).catch(async error => {
+    controller.abort();
+    await Promise.allSettled(engines);
+    throw error;
+  });
+  job.progress(82, "Joining picture and mastered sound");
+  await runEngine(ctx.paths, "audio_master", [track, "--mux-only", "--video", graded, "--out", final], undefined, {}, job.signal);
   job.progress(88, "Delivery QA");
   const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", [final, "--mic", p.config.micProfile, "--denoiser", audio.denoiser, ...qaTarget(p)], undefined, {}, job.signal);
   foldJoinContacts(qa, await joinContacts(ctx, p, job.signal));
   const audioMetrics: AudioMetrics = {
-    integratedLufs: audio.integratedLufs,
-    truePeakDbtp: audio.truePeakDbtp,
+    integratedLufs: qa.audioMetrics?.integratedLufs ?? audio.integratedLufs,
+    truePeakDbtp: qa.audioMetrics?.truePeakDbtp ?? audio.truePeakDbtp,
     sampleRate: audio.sampleRate,
     channels: audio.channels,
     profile: audio.profile,
@@ -433,7 +447,7 @@ export async function lockCut(
   lastQA.set(ctx.store, {
     sha256: version.sha256, settings: qaSettings(p, p.config.micProfile, audio.denoiser), report: qa, filename: path.basename(final),
   });
-  job.log(`Master ${audio.integratedLufs} LUFS / ${audio.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
+  job.log(`Master ${audioMetrics.integratedLufs} LUFS / ${audioMetrics.truePeakDbtp} dBTP via ${audio.denoiser}; QA ${qa.passed ? "passed" : "flagged"}`);
   job.progress(100, "Cut locked and mastered");
 }
 

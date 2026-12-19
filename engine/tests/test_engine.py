@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -304,6 +305,16 @@ class AudioMasterTests(EngineTestBase):
         self.assertTrue(info["hasVideo"], "video must be muxed back")
         self.assertTrue(res["passed"])
         return res
+
+    def test_master_track_reuses_measured_encode(self) -> None:
+        track = self.tmp / "track.m4a"
+        with patch.object(audio_master, "measure_loudness", wraps=measure_loudness) as meter:
+            result = audio_master.master(self.mp4, track, "off")
+        self.assertNotIn(track, [call.args[0] for call in meter.call_args_list])
+        out = self.tmp / "joined.mp4"
+        audio_master.mux_master(self.mp4, track, out)
+        self.assertEqual(result["integratedLufs"], measure_loudness(out)["integratedLufs"])
+        self.assertEqual(probe(out)["videoDuration"], probe(self.mp4)["videoDuration"])
 
     def test_profiles_hit_minus_16_lufs(self) -> None:
         for mic in ("no_mic", "wireless", "dynamic", "shotgun", "off"):
