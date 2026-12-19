@@ -2227,8 +2227,10 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 is_image = path.suffix.lower() in IMAGE_EXT
                 sw, sh, s_audio, s_dur = _asset_dims(path)
                 in_sec = max(0.0, _num(params.get("inSec"), 0.0))
+                still = is_image and not s_dur and path.suffix.lower() not in (".gif", ".webp")
                 if is_image:
-                    k = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(path)])
+                    loop = [] if still else ["-loop", "1"]
+                    k = g.add_input([*loop, "-framerate", rate, "-i", str(path)])
                 else:
                     k = g.add_input(["-ss", f"{in_sec:.6f}", "-i", str(path)])
                 ow, oh, ox, oy, fit_mode = _overlay_box(ctx, params, sw, sh, "full" if e["kind"] == "overlay" else "full")
@@ -2237,7 +2239,10 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=decrease,pad={ow}:{oh}:(ow-iw)/2:(oh-ih)/2:color=black")
                 else:
                     chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh}")
-                chain += ["setsar=1", "format=yuva420p", f"trim=end_frame={frames}"]
+                chain += ["setsar=1", "format=yuva420p"]
+                if still:
+                    chain.append(f"tpad=stop_mode=clone:stop={frames}")
+                chain.append(f"trim=end_frame={frames}")
                 if not is_image and e["kind"] == "overlay" and params.get("hold", True):
                     chain.append(f"tpad=stop_mode=clone:stop={frames}")
                     chain.append(f"trim=end_frame={frames}")
@@ -2245,9 +2250,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 if radius > 0 and (ow < W or oh < H):
                     r_px = radius * oh if radius <= 0.5 else radius
                     mask = _rounded_mask(ctx, ow, oh, min(r_px, min(ow, oh) / 2))
-                    km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(mask)])
+                    km = g.add_input(["-framerate", rate, "-i", str(mask)])
                     lm = g.label("mk")
-                    g.add(f"[{km}:v:0]format=gray,trim=end_frame={frames}[{lm}]")
+                    g.add(f"[{km}:v:0]format=gray,tpad=stop_mode=clone:stop={frames},trim=end_frame={frames}[{lm}]")
                     lp = g.label("pa")
                     g.add(",".join(chain) + f"[{lp}]")
                     chain = [f"[{lp}][{lm}]alphamerge"]
@@ -2284,9 +2289,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     plan.notes.append({"id": e.get("id"), "note": inset_note})
                 chain = f"[{ls}]scale={iw}:{ih},setsar=1,format=yuva420p"
                 if r_px >= 1:
-                    km = g.add_input(["-loop", "1", "-framerate", rate, "-i", str(_rounded_mask(ctx, iw, ih, r_px))])
+                    km = g.add_input(["-framerate", rate, "-i", str(_rounded_mask(ctx, iw, ih, r_px))])
                     lm, lsc = g.label("mk"), g.label("sc")
-                    g.add(f"[{km}:v:0]format=gray,trim=end_frame={end_frame - base}[{lm}]")
+                    g.add(f"[{km}:v:0]format=gray,tpad=stop_mode=clone:stop={end_frame - base},trim=end_frame={end_frame - base}[{lm}]")
                     g.add(chain + f"[{lsc}]")
                     chain = f"[{lsc}][{lm}]alphamerge"
                 li, lv3 = g.label("si"), g.label("vo")
