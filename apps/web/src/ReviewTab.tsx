@@ -12,7 +12,8 @@ import { Empty } from "./components";
 import { createPlayhead } from "./playhead";
 import { recordTime, sourceTime } from "./timeline";
 import { previewClock } from "./preview";
-import { ignoreShortcut } from "./keys";
+import { cutRequest, moveHistory, rememberEdit, signature, type Change, type Edit, type History } from "./cutHistory";
+import { ignoreShortcut, typingIn } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
 import { frameTimecode, levelText, versionTitle } from "./format";
 import { captionTimingText, qaFix } from "./finish";
@@ -61,10 +62,11 @@ function takeTitle(group: TakeGroup) {
 }
 
 // Session-only source positions survive tab switches and map into a newly rendered cut.
+const histories = new Map<string, History>();
 const places = new Map<string, Map<string, number>>();
 
 function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
-  const { patch, launch, endpoint, run, busy, merge, captionTiming, setPreviewingId } = useStudio(),
+  const { launch, endpoint, run, busy, merge, captionTiming, setPreviewingId } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
   const [before, setBefore] = useState(false),
     [anchor, setAnchor] = useState(0),
@@ -171,26 +173,46 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     setSpan(null);
     seek(g.srcStart);
   }
-  function toggleGroup(g: CutGroup) {
+  const key = useMemo(() => signature(p), [p]);
+  const history = histories.get(p.id);
+  const available = history?.signature === key ? history : undefined;
+  const writing = useRef(false);
+  function edit(change: Change | "undo" | "redo") {
+    if (busy || previewing || writing.current) return;
+    const redo = change === "redo";
+    const action = typeof change !== "string" ? change
+      : redo ? available?.future.at(-1)?.redo : available?.past.at(-1)?.undo;
+    if (!action) return;
+    writing.current = true;
     void run(async () => {
-      if (g.rangeIds.length === 1) return patch("cuts/" + g.rangeIds[0], { kept: !g.kept });
-      const res = await api<{ project: ProjectState }>(endpoint("cuts/batch"), "POST", {
-        edits: g.rangeIds.map((rangeId) => ({ rangeId, kept: !g.kept })),
-      });
-      merge(res.project);
+      try {
+        if (typeof change === "string") {
+          const { project } = await api<{ project: ProjectState }>("projects/" + encodeURIComponent(p.id));
+          if (signature(project) !== key) {
+            histories.delete(p.id);
+            merge(project);
+            throw new Error("The cut changed elsewhere. Review the latest cut before editing.");
+          }
+        }
+        const { route, body } = cutRequest(action);
+        const { project, unchanged } = await api<{ project: ProjectState; unchanged?: boolean }>(endpoint(route), "POST", body);
+        if (!unchanged) {
+          const next = typeof change === "string" ? moveHistory(available!, project, redo)
+            : rememberEdit(available, p, project, change);
+          histories.set(p.id, next);
+        }
+        merge(project);
+        setSpan(null);
+      } finally {
+        writing.current = false;
+      }
     });
   }
+  function toggleGroup(g: CutGroup) {
+    edit({ edits: g.rangeIds.map(rangeId => ({ rangeId, kept: !g.kept })) });
+  }
   function applySpan(kept: boolean) {
-    if (!span) return;
-    void run(async () => {
-      const res = await api<{ project: ProjectState }>(endpoint("cuts/span"), "POST", {
-        srcStart: Number(span.start.toFixed(6)),
-        srcEnd: Number(span.end.toFixed(6)),
-        kept,
-      });
-      merge(res.project);
-      setSpan(null);
-    });
+    if (span) edit({ srcStart: Number(span.start.toFixed(6)), srcEnd: Number(span.end.toFixed(6)), kept });
   }
   function lock() {
     setConfirmLock(false);
@@ -208,7 +230,16 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   }
 
   const shortcut = useEffectEvent((e: KeyboardEvent) => {
-    if (e.repeat || ignoreShortcut(e)) return;
+    if (e.repeat || e.defaultPrevented) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "z") {
+      if (typingIn(e.target) || document.querySelector("dialog[open]") || previewing) return;
+      if (e.shiftKey ? available?.future.length : available?.past.length) {
+        e.preventDefault();
+        edit(e.shiftKey ? "redo" : "undo");
+      }
+      return;
+    }
+    if (ignoreShortcut(e)) return;
     if (!["q", "w", "s"].includes(e.key) || sideMode !== "audit" || !groups.length) return;
     const at = head.source;
     const idx = groups.findIndex((g) => g.id === selected);
@@ -286,7 +317,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                 </small>
                 <button
                   disabled={busy || previewing}
-                  onClick={() => void run(() => patch("cuts/" + r.id, { kept: !r.kept }))}
+                  onClick={() => edit({ edits: [{ rangeId: r.id, kept: !r.kept }] })}
                 >
                   {r.kept ? "Cut" : "Put back"}
                 </button>
@@ -297,7 +328,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
       )}
     </article>
   )),
-    [groups, selected, fps, before, preview, busy, previewing, p, shown, run, patch, merge, endpoint]);
+    [groups, selected, fps, before, preview, busy, previewing, p, shown, run, available, merge, endpoint]);
 
   const runLabel =
     p.cutsPending && noteIds.length
@@ -339,12 +370,19 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                 : `${joinAudit.flaggedCount} of ${joinAudit.joinsTotal} joins to check`
               : "Check joins"}
           </button>
+          {available && !previewing && (
+            <>
+              <button disabled={busy || !available.past.length} onClick={() => edit("undo")} title="Undo cut edit (Cmd/Ctrl+Z)">Undo</button>
+              <button disabled={busy || !available.future.length} onClick={() => edit("redo")} title="Redo cut edit (Shift+Cmd/Ctrl+Z)">Redo</button>
+            </>
+          )}
           {p.cutsPending && (
             <button
               disabled={busy}
               onClick={() =>
                 void run(async () => {
                   const res = await api<{ project: ProjectState }>(endpoint("reset-cuts"), "POST", {});
+                  histories.delete(p.id);
                   merge(res.project);
                 })
               }
@@ -549,7 +587,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                 <button disabled={busy || previewing} onClick={() => toggleGroup(chosen)}>
                   {chosen.kept ? "Cut" : "Put it back"}
                 </button>
-                <EdgeNudge p={p} group={chosen} fps={fps} disabled={busy || previewing} />
+                <EdgeNudge move={item => edit({ edits: [item] })} p={p} group={chosen} fps={fps} disabled={busy || previewing} />
               </div>
             )
           )}
@@ -714,8 +752,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
 }
 
 /** In and Out nudges for the selected cut, one frame at a time. */
-function EdgeNudge({ p, group, fps, disabled }: { p: ProjectState; group: CutGroup; fps: number; disabled: boolean }) {
-  const { patch, run } = useStudio();
+function EdgeNudge({ p, group, fps, disabled, move }: { move: (item: Edit) => void; p: ProjectState; group: CutGroup; fps: number; disabled: boolean }) {
   const frame = 1 / fps;
   const first = p.cutRanges.find((r) => r.id === group.rangeIds[0]);
   const last = p.cutRanges.find((r) => r.id === group.rangeIds[group.rangeIds.length - 1]);
@@ -725,19 +762,17 @@ function EdgeNudge({ p, group, fps, disabled }: { p: ProjectState; group: CutGro
   const canShrink = (r: typeof first) => r.srcEnd - r.srcStart >= 2 * frame - 0.000001;
   const snap = (t: number) => Number((Math.round(t / frame) * frame).toFixed(6));
   const nudgeIn = (frames: number) =>
-    void run(() =>
-      patch("cuts/" + first.id, {
-        srcStart: snap(Math.max(0, Math.min(first.srcEnd - frame, first.srcStart + frames * frame))),
-      }),
-    );
+    move({
+      rangeId: first.id,
+      srcStart: snap(Math.max(0, Math.min(first.srcEnd - frame, first.srcStart + frames * frame))),
+    });
   const nudgeOut = (frames: number) =>
-    void run(() =>
-      patch("cuts/" + last.id, {
-        srcEnd: snap(
-          Math.min(p.sourceDurationSec || last.srcEnd + frame, Math.max(last.srcStart + frame, last.srcEnd + frames * frame)),
-        ),
-      }),
-    );
+    move({
+      rangeId: last.id,
+      srcEnd: snap(
+        Math.min(p.sourceDurationSec || last.srcEnd + frame, Math.max(last.srcStart + frame, last.srcEnd + frames * frame)),
+      ),
+    });
   return (
     <div className="nudge-group" aria-label="Move the cut edges one frame at a time">
       <span>In {frameTimecode(first.srcStart, fps)}</span>
