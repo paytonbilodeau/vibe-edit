@@ -75,6 +75,7 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/render-blender` -> `{ blendPath?, scriptPath?, startFrame?, endFrame?, fps?, alpha? }` -> `202 { job }`
 - `POST /api/projects/:id/export` -> `{ format: "mp4" | "prores_alpha_plates" | "fcpxml" | "otio" | "edl" | "srt" | "vtt" | "wav_stem", mixId?, source?, preset?, channels? }` -> `202 { job }`. For MP4, pass `mixId` to copy the latest full final of that mix. Omit `source` when selecting a mix. Both `review` and `phone` presets use the selected file.
 - `GET /api/projects/:id/exports` and `GET /api/projects/:id/exports/*` -> Safe listing and attachment downloads
+- `POST /api/projects/:id/exports/reveal` `{ name }` -> Shows an exported file in the computer's file manager (`name` as listed by `exports`). `403` for anything outside the exports folder, `501` when no file manager can be opened
 
 ## 7. Notes, Versions, Motion Library & Style Kits
 - `GET / POST / PATCH / DELETE /api/projects/:id/notes`

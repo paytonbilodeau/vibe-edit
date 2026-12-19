@@ -182,10 +182,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
-const reveal = (window as Window & {
-  __TAURI__?: { core?: { invoke: (command: string, args: { path: string }) => Promise<unknown> } };
-}).__TAURI__?.core?.invoke;
-
 function ExportEstimate({ url, job }: { url: string; job?: JobStatus }) {
   const [bytes, setBytes] = useState(0);
   const elapsed = useElapsed(job);
@@ -230,7 +226,7 @@ function MotionStage({
     [playing, setPlaying] = useState(false),
     [format, setFormat] = useState("premiere_xml"),
     [exportsList, setExportsList] = useState<ExportItem[]>([]),
-    [canReveal, setCanReveal] = useState(!!reveal),
+    [canReveal, setCanReveal] = useState(true),
     [copiedPath, setCopiedPath] = useState(""),
     [scopeData, setScopeData] = useState<{
       timeSec: number;
@@ -688,10 +684,11 @@ function MotionStage({
                   <small>{formatBytes(item.sizeBytes)}</small>
                 </div>
                 <div className="export-actions">
-                  {canReveal && reveal && (
+                  {canReveal && (
                     <button type="button" onClick={async () => {
                       try {
-                        await reveal("show_in_folder", { path: item.filePath });
+                        // The local server opens the file manager, so this works in a browser and in the desktop app.
+                        await api(endpoint("exports/reveal"), "POST", { name: item.name });
                       } catch {
                         setCanReveal(false);
                         setError("Couldn’t open the export folder. Choose Copy path to find the file.");
