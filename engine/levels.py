@@ -158,7 +158,8 @@ def even_levels(src: Path, out: Path, max_boost: float = 6.0, max_cut: float = 6
         gain_chain = "aresample=48000,aformat=sample_fmts=flt:channel_layouts=mono"
         if layout == "stereo":
             gain_chain += ",pan=stereo|c0=c0|c1=c0"
-        graph = (f"[0:a:0]aresample=48000,aformat=sample_fmts=flt:channel_layouts={layout}[s];"
+        # The gains were measured on the picture's clock, so the sound is put on that clock before they are applied.
+        graph = (f"[0:a:0]aresample=48000:async=1:first_pts=0,aformat=sample_fmts=flt:channel_layouts={layout}[s];"
                  f"[1:a]{gain_chain}[g];"
                  f"[s][g]amultiply,alimiter=limit=0.89:attack=5:release=60:level=disabled[aout]")
         out.parent.mkdir(parents=True, exist_ok=True)
