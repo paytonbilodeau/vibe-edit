@@ -219,7 +219,26 @@ class ComposeRenderTests(unittest.TestCase):
         doc = {"source": str(self.black), "edits": [
             edit("o", "overlay", 1, 2, path=str(still), mode="pip", position="corner_tl",
                  scale=0.25, radius=0.1, margin=0, fadeSec=0)]}
-        out = Path(self.render("still", doc)["outputPath"])
+        calls: list[tuple[list[str], str]] = []
+        real = compose.ffmpeg
+
+        def record(args: list[str], **kw: object) -> object:
+            flag = next((f for f in ("-/filter_complex", "-filter_complex_script") if f in args), None)
+            calls.append((list(args), Path(args[args.index(flag) + 1]).read_text() if flag else ""))
+            return real(args, **kw)
+
+        with patch.object(compose, "ffmpeg", record):
+            out = Path(self.render("still", doc)["outputPath"])
+        # The still path: one decoded frame (no -loop), held by tpad to the end of its window.
+        args, graph = next((a, g) for a, g in calls if str(still) in a and g)
+        at = args.index(str(still))
+        inputs = [i for i, a in enumerate(args[:at]) if a == "-i"]
+        options = args[inputs[-2] + 2 if len(inputs) > 1 else 0:at - 1]
+        self.assertEqual(args[at - 1], "-i")
+        self.assertEqual(options[:1], ["-framerate"], args)
+        self.assertNotIn("-loop", options)
+        chain = next(c for c in graph.split(";\n") if c.startswith(f"[{len(inputs) - 1}:v:0]"))
+        self.assertIn("tpad=stop_mode=clone:stop=", chain)
         for n in (29, 30, 59, 60):
             data, width, _ = frame(out, n, "rgb24")
             self.assertEqual(data[(width * 10 + 10) * 3] > 160, 30 <= n < 60, n)
