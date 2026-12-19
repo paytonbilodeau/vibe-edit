@@ -30,14 +30,20 @@ test("batch previews in order and saves only valid removals with one reset point
   const cuts = [{ phrase: "two" }, { startWord: 50 }, { srcStart: 3, srcEnd: 4 }, { srcStart: 0, srcEnd: 7 }, { phrase: "one", typo: true }];
   const tool = TOOLS.find(t => t.name === "vibe_cut_batch")!;
   const call = (dryRun?: boolean) => tool.handler(api, { projectId, cuts, dryRun }) as Promise<{
-    applied: boolean; passed: number; results: { words: string; removedSec: number; join: { atSec: number }; reason: string; suggestedEdgeSec: number }[];
+    applied: boolean; passed: number; results: { words: string; removedSec: number; join: { atSec: number }; reason: string; suggestedEdgeSec?: number; advice: string }[];
   }>;
   const preview = await call();
   assert.equal(preview.applied, false);
   assert.equal(preview.passed, 2, JSON.stringify(preview));
   assert.equal(preview.results[0].words, "two");
-  assert.equal(preview.results[1].suggestedEdgeSec, 6);
+  // A span that names a time past the end is pointed at the nearest boundary.
   assert.equal(preview.results[3].suggestedEdgeSec, 6);
+  // A word number or phrase that found nothing names no place: no edge is suggested.
+  for (const i of [1, 4]) {
+    assert.ok(!("suggestedEdgeSec" in preview.results[i]), JSON.stringify(preview.results[i]));
+    assert.match(preview.results[i].advice, /vibe_get_transcript/);
+  }
+  assert.match(preview.results[1].reason, /5 words/);
   assert.match(JSON.stringify(preview.results[0].join), /"lastWord":"one","nextWord":"three"/);
   const hundred = await tool.handler(api, { projectId, cuts: Array(100).fill({ startWord: 50 }), dryRun: false }) as {
     failed: number; applied: boolean;
@@ -47,10 +53,7 @@ test("batch previews in order and saves only valid removals with one reset point
   assert.equal(preview.results[2].words, "four");
   assert.ok(preview.results[2].join.atSec < 3);
   assert.equal(preview.results[2].removedSec, 1);
-  for (const i of [1, 3, 4]) {
-    assert.ok(preview.results[i].reason);
-    assert.ok(Number.isFinite(preview.results[i].suggestedEdgeSec));
-  }
+  for (const i of [1, 3, 4]) assert.ok(preview.results[i].reason);
   assert.deepEqual(await ctx.store.get(projectId), before);
   await assert.rejects(tool.handler(api, { projectId, cuts: Array(101).fill({ startWord: 0 }) }));
   const saved = await call(false);
@@ -116,9 +119,17 @@ test("a batch result names the copy of a repeated phrase it picked, in preview a
   const third = await run({ phrase: "so we go", occurrence: 3, occurrenceIn: "kept" });
   assert.equal(third.ok, false);
   assert.match(third.reason!, /2 time\(s\) in the current cut/);
+  // A phrase that is missing or said several times names no place, with or without a hint.
+  for (const cut of [{ phrase: "so we go" }, { phrase: "not said" }, { phrase: "not said", nearSec: 5 }, { phrase: "so we go", occurrence: 9 }]) {
+    const lost = await run(cut) as Picked & { suggestedEdgeSec?: number; advice: string };
+    assert.equal(lost.ok, false);
+    assert.ok(!("suggestedEdgeSec" in lost), JSON.stringify(lost));
+    assert.match(lost.advice, /vibe_get_transcript/);
+  }
   // A failure after the lookup still says which copy it looked at.
   const gone = await run({ phrase: "so we go", occurrence: 1 });
   assert.deepEqual([gone.ok, gone.startWord, gone.endWord], [false, 0, 2], JSON.stringify(gone));
+  assert.ok(Number.isFinite((gone as { suggestedEdgeSec?: number }).suggestedEdgeSec));
   // A span reports its own frame edges and the words it takes.
   const span = await run({ srcStart: 6.9, srcEnd: 7.4 });
   assert.deepEqual([span.ok, span.startWord, span.endWord, span.words], [true, 7, 7, "there"], JSON.stringify(span));

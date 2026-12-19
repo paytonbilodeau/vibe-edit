@@ -248,15 +248,21 @@ async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
     srcStart: Number(q.srcStart.toFixed(6)), srcEnd: Number(q.srcEnd.toFixed(6)),
     cutSec: cutTimeOf(p.cutRanges, q),
   });
-  const fail = (i: number, error: unknown, near: number, looked?: Parameters<typeof where>[0]) => {
+  /** `near` is the source time the item named. A lookup that found nothing names no place, so it suggests no edge. */
+  const fail = (i: number, error: unknown, near?: number, looked?: Parameters<typeof where>[0]) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (near === undefined) {
+      results[i] = { index: i, ok: false, reason, advice: "Check the words and their numbers with vibe_get_transcript before retrying." };
+      return;
+    }
     const edge = gaps.reduce((best, t) => Math.abs(t - near) < Math.abs(best - near) ? t : best);
-    results[i] = { index: i, ok: false, reason: error instanceof Error ? error.message : String(error), ...(looked ? where(looked) : {}),
+    results[i] = { index: i, ok: false, reason, ...(looked ? where(looked) : {}),
       suggestedEdgeSec: Number(edge.toFixed(6)), advice: "Check this source boundary by ear before retrying." };
   };
   const planned = cuts.map((raw, i) => {
     const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-    const word = typeof item.startWord === "number" ? item.startWord : -1;
-    let hint = item.srcStart ?? item.nearSec ?? (word >= words.length ? bounds.hi : words[word]?.start);
+    // Only a span names a place before the lookup: its own times.
+    let hint = item.srcStart;
     if (typeof item.srcEnd === "number" && item.srcEnd > bounds.hi) hint = bounds.hi;
     try {
       const schema = "srcStart" in item || "srcEnd" in item ? span : "phrase" in item ? phrase : indices;
@@ -278,7 +284,7 @@ async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
       windows.push(...wordEdgeWindows(words, picked.startWord, picked.endWord, false, bounds));
       return { ...picked, offset };
     } catch (error) {
-      fail(i, error, typeof hint === "number" ? hint : bounds.lo);
+      fail(i, error, typeof hint === "number" ? hint : undefined);
     }
   });
   const { edges, note } = await placeQuietEdges(deps.wf, p, windows);
