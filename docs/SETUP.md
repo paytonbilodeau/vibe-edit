@@ -122,6 +122,10 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 
 "Compiled" means the FFmpeg build includes it; "usable" means the test frame encoded.
 
+### Heavy jobs
+
+Each server runs one heavy job at a time by default. Renders and speech passes wait their turn. To run more at once, set `VIBE_EDIT_MAX_HEAVY_JOBS` to a whole number from 1 to 4 before starting the server. Other values fall back to 1.
+
 ### Which encoder a render uses
 
 On macOS Vibe Edit times a short test before it picks between the hardware encoder (VideoToolbox) and the software encoder (libx264). The faster one depends on the computer and on the picture: on a Mac with many cores the software encoder is often two times faster on a clean 4K recording, and close to level on camera footage with grain. Cuts, plan renders, grades, reframes and clip exports are tested on two seconds of the recording they read, and the answer is kept for that kind of recording for a month in `<library>/cache/encoder-choice.json`. Other renders use the answer from a generated test clip of the same size. Both encoders are set for constant quality, so a file from either one is about the same size and sharpness: clean footage stays small, and heavy grain makes a large file on both. If a hardware encoder refuses a render, the render runs again on the software encoder and that hardware encoder is left out for a day.
@@ -134,6 +138,10 @@ On Windows and Linux renders use the software encoder unless you turn hardware o
 | `VIBE_ENCODER=software` | Always the software encoder and software decode. |
 | `VIBE_ENCODER=hardware` | Always a hardware encoder when one works. The only way to use NVENC, Quick Sync or AMF. |
 | `VIBE_NO_HW=1` | The same as `VIBE_ENCODER=software`. |
+| `VIBE_EDIT_SECTIONS=auto` | Reuse unchanged picture sections on cuts of 45 seconds or more with multiple kept pieces. Set `off` for a whole render or `on` to try shorter cuts too. |
+| `VIBE_EDIT_SECTION_CACHE_GB` | Maximum GB of picture sections across the library. Each recording gets up to half. The default is 25% of the space available before section caching, up to 240 GB. The oldest unused sections go first. |
+
+Section reuse needs a library, software encoding and decoding, and frame-aligned cuts on constant-rate 8-bit H.264 or HEVC footage in MP4 or MOV. Sound renders in one pass every time. If the picture timing or frame count fails verification, Vibe Edit renders the whole cut.
 
 To see what your computer would use and the measured speeds, run this from the repo folder:
 
@@ -379,3 +387,28 @@ HyperFrames renders run with `HYPERFRAMES_NO_TELEMETRY=1`, `HYPERFRAMES_NO_UPDAT
 | Setup prompt | `setup-prompt` | `vibe_setup_check { detail: true }` | `GET /api/setup/prompt` |
 
 `doctor` exits with code 1 when Vibe Edit is not ready, so it works in scripts. `vibe-edit connect-mcp` still works and does the same as `connect`; `vibe-edit repair-mcp` is the same as `setup-mcp --repair`.
+
+### Speech recognition
+
+Use `vibe-edit cut recording.mp4 --language es` or set the project language to a two- or three-letter code your model supports. The default is `auto`. For non-English speech, spoken markers and English filler and restart detection are off. Pauses, breaths and repeated takes still work.
+
+Set `VIBE_EDIT_TRANSCRIBER` before starting the server or CLI. The choices are `auto` (tries `mlx-whisper`, `faster-whisper`, then `whisper-cli`), any one of those names, `none` for sound alone, or `command`. Use `VIBE_WHISPER_MODEL` for the first two or `VIBE_WHISPER_CPP_MODEL` for a local whisper-cli model file. Run `vibe-edit doctor` to see the selection.
+
+For a trusted local recognizer, set `VIBE_EDIT_TRANSCRIBER=command` and `VIBE_EDIT_TRANSCRIBER_COMMAND='python3 /path/to/read_words.py {language} {wav}'`. Use POSIX quoting on every platform, including Windows (use forward slashes and quote paths with spaces). No shell runs. The engine replaces the placeholders after splitting the arguments and appends the WAV path if omitted. The input is mono 24 kHz PCM. The time limit is 60 seconds plus three times the clip length.
+
+Write one UTF-8 JSON object to stdout and diagnostics to stderr. Return the actual language code and words in start order. Use seconds relative to this WAV, with 0 <= start < end <= clip length. Confidence is optional, from 0 to 1. Return an empty list for silence. This test script checks the connection with one fixed word. Replace that part with your recognizer.
+
+```python
+import json
+import sys
+import wave
+
+language, path = sys.argv[1:]
+with wave.open(path) as audio:
+    duration = audio.getnframes() / audio.getframerate()
+word = {"text": "hello", "start": 0.32, "end": 0.61, "confidence": 0.93}
+words = [word] if duration >= word["end"] else []
+print(json.dumps({"language": "en" if language == "auto" else language, "words": words}))
+```
+
+To check raw recognition without a cut, run `vibe-edit transcribe recording.mp4 --language es --out words.json`. It prints JSON and optionally saves it to a new file. Each entry in `words` has `word`, `start`, `end` and `confidence`. Recordings longer than 20 minutes use overlapping blocks of about five minutes. Rerun the same command to reuse finished blocks.

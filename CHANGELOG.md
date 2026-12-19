@@ -2,6 +2,37 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.4.0] - 2026-12-19
+
+### Sectioned cut renders
+- **Small recuts render in seconds.** Cut renders now split constant-rate 8-bit H.264 and HEVC MP4/MOV recordings (including clips with leading MP4 edit-list pre-roll) into verified closed-GOP picture sections cached under the library, render sound in a single pass with join fades, and stream-copy unchanged sections on revisions. On a five-minute 4K recording on a 14-core Apple laptop, a one-word recut dropped from 35.6 seconds to 4.6 seconds (reusing 8 of 9 sections) and a warm rerender took 2.3 seconds with identical frame counts and audio.
+- **Strict verification and automatic fallback.** Every cached section is checked by packet count and every join is checked for frame count, duration and monotonic timestamps. Whenever anything cannot be verified, Vibe Edit renders the whole cut automatically. Configure with `VIBE_EDIT_SECTIONS=auto|on|off` and `VIBE_EDIT_SECTION_CACHE_GB`.
+
+### One command to a finished video
+- **`vibe-edit make recording.mp4`** takes a recording from import through first cut, audio and color mastering, QA and MP4 export in one background job (`--out`, `--level`, `--mic`, `--no-master`, `--json`), reusing the project and skipping completed stages on reruns. Ctrl+C cancels cleanly and running the command again continues where it stopped.
+- **`vibe-edit bench`** measures encoder speeds, reports the active speech model and times a sample first cut on your computer without downloading models.
+- **`vibe-edit watch <folder>`** gives every new recording in a folder a first cut (or a finished MP4 with `--make`), leaves the source folder untouched and remembers handled files across restarts.
+- **One agent tool for the full run:** `vibe_make` exposes the same end-to-end job through `vibe_call`.
+
+### Restart-safe jobs and heavy-job queue
+- **Jobs survive a restart.** Job history is saved atomically in `<home>/jobs.json` (capped at 200 entries and 14 days). Finished renders keep their results after a restart (flagging missing output files if moved or deleted), and jobs interrupted by a crash or restart return `failed` with `interrupted: true` and a clear message instead of 404.
+- **One queue for heavy renders.** Video encodes and speech jobs run first come, first served (`VIBE_EDIT_MAX_HEAVY_JOBS`, default 1, up to 4) while light inspection and analysis jobs start immediately. Waiting jobs report their `queuePosition` and can be cancelled before they start.
+- **Clear restart reporting.** `vibe-edit doctor` and `vibe_status` report jobs interrupted by a recent restart.
+
+### Check a cut before rendering
+- **Hear pending edits without rendering.** `vibe_hear` accepts `source: "pending"` to build a mono WAV clip straight from the original recording through the pending cut ranges with join fades and join offsets in the reply.
+- **Inspect many joins in one picture.** `vibe_join_strip` renders up to 12 joins (worst first or in timeline order) with waveforms, words and review verdicts in one image, plus matching text rows.
+- **Compare two cuts.** `vibe_version_diff` compares any two saved versions (or active vs pending edits) by removed/restored seconds, words and changed take picks.
+- **Export several mixes in one job.** `vibe_export_deliverable` accepts `mixIds` to export multiple confirmed mix finals in sequence with per-file QA and partial-success reporting.
+
+### Speech recognition, languages and microphones
+- **Language support.** Set `language` (`auto` or a language code such as `es`, `fr`, `de`, `pt`, `ja`) on project creation, project config or `vibe-edit cut --language`. Non-English cuts keep pauses, breaths and repeated takes while switching off English filler, marker and restart rules with a clear note.
+- **Bring your own recognizer.** Set `VIBE_EDIT_TRANSCRIBER=command` and `VIBE_EDIT_TRANSCRIBER_COMMAND` to run any local speech-to-text command returning timed JSON words without a shell. Documented with an example script in `docs/SETUP.md`.
+- **Resumable long-recording transcripts.** Recordings over 20 minutes transcribe in ~5-minute blocks split at quiet moments with 8-second overlaps, word-level seam deduplication and per-block caching so cancelled or interrupted runs resume from completed blocks.
+- **Pick an audio track or sync an external microphone.** `vibe_create_project` and `POST /api/projects` accept `audioTrack` (select one audio stream cleanly) or `audioPath` (measure sync offset and drift, refuse mismatched or drifting files, and align the separate microphone while keeping camera audio for reference).
+- **`vibe-edit transcribe <file>`** prints timed words JSON without creating a project or cut.
+- 125 MCP tools (24 listed by default), 34 skills.
+
 ## [3.3.0] - 2026-12-19
 
 ### Speed

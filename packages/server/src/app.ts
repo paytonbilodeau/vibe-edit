@@ -26,6 +26,7 @@ import {
   type PlacedEdge,
 } from "./cut-edges.js";
 import * as W from "./workflows.js";
+import { exportMixes } from "./wf-review.js";
 import { registerExtensionRoutes } from "./extensions.js";
 
 export const VERSION: string = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
@@ -59,7 +60,7 @@ export interface AppContext {
 }
 
 export function createContext(paths: Paths, port = 4173): AppContext {
-  return { paths, store: new ProjectStore(paths), library: new Library(paths), jobs: new JobRunner(), port };
+  return { paths, store: new ProjectStore(paths), library: new Library(paths), jobs: new JobRunner({ home: paths.home }), port };
 }
 
 export function createApp(ctx: AppContext): Hono {
@@ -942,12 +943,14 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   const exportRequest = S.exportBody.safeExtend({ source: S.exportSource.optional() })
+    .refine(b => !b.source || !b.mixIds, "Omit source when exporting mixes.")
     .refine(b => !b.source || !b.mixId, "Choose either mixId or source for MP4.")
     .refine(b => !b.source || b.format === "mp4", "Choose MP4 to select the active version or the plan.");
   app.post("/api/projects/:id/export", async (c) => {
     const id = c.req.param("id");
     await project(id);
-    const { format, ...options } = exportRequest.parse(await body(c));
+    const { format, mixIds, ...options } = exportRequest.parse(await body(c));
+    if (mixIds) return c.json({ job: startJob(id, "export_nle", j => exportMixes(wf, id, j, mixIds, options)) }, 202);
     return c.json({ job: startJob(id, "export_nle", async (j) => void (await W.exportDeliverable(wf, id, j, format, options))) }, 202);
   });
 

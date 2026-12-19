@@ -11,6 +11,8 @@ import { resolvePaths } from "../paths.js";
 import { mixesOf, planDoc } from "../wf-plan.js";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "vibe-finals-"));
+// One test below holds a preview in mid-encode while other mixes render: that needs two heavy jobs at once.
+process.env.VIBE_EDIT_MAX_HEAVY_JOBS = "2";
 const ctx = createContext(resolvePaths({ home, userHome: home }), 4321);
 const { store, jobs } = ctx;
 const app = createApp(ctx);

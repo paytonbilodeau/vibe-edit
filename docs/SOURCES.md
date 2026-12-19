@@ -93,6 +93,12 @@ for the job to finish.
   imported is kept in `<project>/watch-folder.json`, so files added while the server was off are imported when
   it starts. Folders are watched while `vibe-edit serve` runs; `scan` imports now, with or without a server,
   and never imports a file the watcher is already taking.
+- **Recordings folder.** `vibe-edit watch <folder> [--level balanced] [--make] [--once]` is a different thing: it
+  starts a new project with a first cut for every new video file in a folder (`--make` goes on to the mastered
+  MP4), one at a time, while the command runs. `--once` handles what is there now and exits. A file is taken
+  once its size and modified time are unchanged across two checks 2 s apart; hidden files, links, subfolders
+  and unfinished downloads are skipped. The folder is only read. What was handled is kept in
+  `<library>/watch-make.json`; a file that failed is not tried again by itself (run `vibe-edit make <file>`).
 - **Web capture.** Uses Playwright or playwright-core (as `vibe-edit doctor` finds it), falling back to a local
   Chrome when Playwright's own browser is missing. Captures are limited to 8K (7680 x 4320 device pixels).
   A `.json` file next to the PNG records the URL, title and capture time.

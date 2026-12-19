@@ -17,7 +17,7 @@ Setup, Creative Stack & AI Wiring
   unless you add --confirm. Add --help to any command for its options.
 
 Direct Engine Commands (all support --json)
-  vibe-edit cut <file> [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--keep-repeats] [--fade-ms 5]
+  vibe-edit cut <file> [--language es] [--level tight|balanced|conservative] [--out dir] [--no-auto-retakes] [--remove-fillers] [--keep-repeats] [--fade-ms 5]
   vibe-edit audit <file> --ranges <cut_result.json>
   vibe-edit check-repeats --ranges <cut_result.json>
   vibe-edit master <file> [--mic no_mic|wireless|dynamic|shotgun|podcast|broadcast|off] [--target -16] [--declick] [--dereverb] [--out file]

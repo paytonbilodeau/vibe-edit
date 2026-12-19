@@ -134,7 +134,7 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case "cut": {
-      const [file] = positionals(rest, ["level", "out", "markers", "fade-ms", "line-offset", "retakes", "fillers"]);
+      const [file] = positionals(rest, ["language", "level", "out", "markers", "fade-ms", "line-offset", "retakes", "fillers"]);
       if (!file) throw new Error("usage: vibe-edit cut <file> [--level balanced] [--out dir]");
       const out = flag(rest, "out", path.join(path.dirname(path.resolve(file)), `${path.parse(file).name}-vibe-cut`))!;
       const args = ["cut", path.resolve(file), "--level", flag(rest, "level", "balanced")!, "--out", path.resolve(out)];
@@ -144,7 +144,7 @@ async function main(argv: string[]): Promise<void> {
       if (rest.includes("--remove-fillers")) args.push("--remove-fillers");
       if (rest.includes("--keep-fillers")) args.push("--keep-fillers");
       if (rest.includes("--keep-repeats")) args.push("--keep-repeats");
-      for (const name of ["retakes", "fillers"]) {
+      for (const name of ["language", "retakes", "fillers"]) {
         const v = flag(rest, name);
         if (v) args.push(`--${name}`, v);
       }

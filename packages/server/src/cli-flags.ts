@@ -5,7 +5,8 @@ import { checkTimes } from "./time-input.js";
 // Each option before the slash takes a value. The rest are switches.
 const flags: Record<string, string> = {
   serve: "port host / no-open",
-  cut: "level out markers fade-ms line-offset retakes fillers / no-auto-retakes remove-fillers keep-fillers keep-repeats no-render",
+  transcribe: "language out",
+  cut: "language level out markers fade-ms line-offset retakes fillers / no-auto-retakes remove-fillers keep-fillers keep-repeats no-render",
   audit: "ranges", "check-repeats": "ranges min-silence min-clip",
   master: "mic out target video / declick dereverb use-auphonic",
   grade: "level out lut preset look from-log",
@@ -45,12 +46,13 @@ const flags: Record<string, string> = {
   "captions-export": "project format start end track / no-rebase", "captions-parse": "offset",
   "premiere-xml": "project cut out name", chapters: "project words out-dir min-sec min-count max-count",
   "export-estimate": "project version / sample", "lut-convert": "out", "lut-import": "project name",
+  make: "out level mic name / no-master open", watch: "level / make once",
 };
 
 // These commands hand local files straight to the engine. Check access before stat or a media probe.
 const singleMedia = new Set([
-  "cut", "audit", "master", "grade", "color-analyze", "color-match", "beats", "loudness", "contact-sheet",
-  "frame", "punch-in", "speed-ramp", "captions", "clips", "qa", "levels", "even-levels", "asset-add", "export-estimate",
+  "transcribe", "cut", "audit", "master", "grade", "color-analyze", "color-match", "beats", "loudness", "contact-sheet",
+  "frame", "punch-in", "speed-ramp", "captions", "clips", "qa", "levels", "even-levels", "asset-add", "export-estimate", "make", "bench",
 ]);
 const multipleMedia = new Set(["sync", "duck", "pip", "transition", "split-edit", "multicam"]);
 

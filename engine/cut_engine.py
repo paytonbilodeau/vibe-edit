@@ -45,7 +45,7 @@ from array import array
 from pathlib import Path
 from typing import Any
 
-from engine import dialogue, encode_choice, sounddet
+from engine import dialogue, encode_choice, sounddet, speech_blocks
 from engine.common import (FFMPEG, EngineError, audio_encoder_args, emit, ffmpeg, log, probe, progress, run,
                            video_encoder_args, which, write_json)
 
@@ -288,16 +288,18 @@ def prune_cache(home: Path | str | None = None, now: float | None = None,
     return result
 
 
-def _read_transcript(path: Path | None, backend: str):
+def _read_transcript(path: Path | None, backend: str, details=None, *, allow_empty=False):
     """Saved words for this source, when `backend` (the one this machine would use now) made them."""
     if path:
         try:
             data = json.loads(path.read_bytes())
-            if data["backend"] == backend and backend in ("mlx-whisper", "faster-whisper", "whisper-cli") \
+            if data["backend"] == backend and backend in ("command", "mlx-whisper", "faster-whisper", "whisper-cli") \
                     and isinstance(data["words"], list):
                 words = _clean_words(data["words"])
-                if words and len(words) == len(data["words"]):
+                if (words or allow_empty) and len(words) == len(data["words"]):
                     _mark_used(path)
+                    if details is not None:
+                        details["language"] = data.get("language")
                     return words, data["backend"]
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -450,7 +452,7 @@ def _cuda_available() -> bool:
         return False
 
 
-def _faster_whisper_transcribe(wav: Path, model_name: str) -> list[dict[str, Any]]:
+def _faster_whisper_transcribe(wav: Path, model_name: str, language="auto", details=None) -> list[dict[str, Any]]:
     """Prefer CUDA GPU when available and fall back cleanly to CPU int8 on any GPU error."""
     from faster_whisper import WhisperModel  # type: ignore
     pref = os.environ.get("VIBE_WHISPER_DEVICE", "auto").lower()
@@ -462,7 +464,10 @@ def _faster_whisper_transcribe(wav: Path, model_name: str) -> list[dict[str, Any
     for device, compute_type in attempts:
         try:
             fw = WhisperModel(model_name, device=device, compute_type=compute_type)
-            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False)
+            segments, info = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False,
+                                           **({"language": language} if language != "auto" else {}))
+            if details is not None:
+                details["language"] = getattr(info, "language", None)
             words = [{"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
                      for seg in segments for w in (seg.words or [])]
             return _clean_words(words)
@@ -476,7 +481,7 @@ def _faster_whisper_transcribe(wav: Path, model_name: str) -> list[dict[str, Any
     raise last_exc
 
 
-def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) -> list[dict[str, Any]]:
+def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path, language="auto", details=None) -> list[dict[str, Any]]:
     """Run whisper-cli with stale-output cleanup and one single-threaded CPU crash recovery retry."""
     wav16 = workdir / "whisper16k.wav"
     ffmpeg(["-i", str(wav), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav16)])
@@ -485,8 +490,10 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
 
     def run_once(extra: list[str]) -> list[dict[str, Any]]:
         json_out.unlink(missing_ok=True)
-        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", *extra, "-of", str(base)])
+        run([cli, "-m", cpp_model, "-f", str(wav16), "-l", language, "-oj", "-ml", "1", "-sow", *extra, "-of", str(base)])
         data = json.loads(json_out.read_text())
+        if details is not None:
+            details["language"] = data.get("result", {}).get("language")
         words = [{"word": t["text"], "start": t["offsets"]["from"] / 1000.0, "end": t["offsets"]["to"] / 1000.0}
                  for t in data.get("transcription", []) if t.get("text", "").strip()]
         return _clean_words(words)
@@ -533,6 +540,9 @@ def first_choice_backend() -> tuple[str, str]:
     choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
     model = os.environ.get("VIBE_WHISPER_MODEL")
     cpp_model = os.environ.get("VIBE_WHISPER_CPP_MODEL") or ""
+    if choice == "command":
+        command = os.environ.get("VIBE_EDIT_TRANSCRIBER_COMMAND", "")
+        return "command", hashlib.sha256(command.encode()).hexdigest()
     if choice == "mlx-whisper" or (choice == "auto" and _installed("mlx_whisper")):
         return "mlx-whisper", model or MLX_DEFAULT_MODEL
     if choice == "faster-whisper" or (choice == "auto" and _installed("faster_whisper")):
@@ -542,7 +552,8 @@ def first_choice_backend() -> tuple[str, str]:
     return "acoustic", ""
 
 
-def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> tuple[list[dict[str, Any]] | None, str]:
+def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None, *,
+               language: str = "auto", details=None) -> tuple[list[dict[str, Any]] | None, str]:
     """Try installed Whisper backends in order; return (words, backend) or (None, "acoustic")."""
     def failed(name: str, exc: Exception) -> None:
         message = str(exc).splitlines()[0][:500] if str(exc) else "unknown error"
@@ -552,32 +563,74 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> t
             failures.append(reason)
 
     choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
+    if choice == "command":
+        from engine.recognizer import decode
+        code, words = decode(wav, language)
+        if details is not None:
+            details["language"] = code
+        return _clean_words(words), "command"
     if choice in ("none", "acoustic", "off"):
         return None, "acoustic"
     model = os.environ.get("VIBE_WHISPER_MODEL")
     if choice in ("auto", "mlx-whisper"):
         try:
             import mlx_whisper  # type: ignore
-            res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or MLX_DEFAULT_MODEL, word_timestamps=True)
+            res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or MLX_DEFAULT_MODEL, word_timestamps=True,
+                                           **({"language": language} if language != "auto" else {}))
+            if details is not None:
+                details["language"] = res.get("language")
             words = [w for seg in res.get("segments", []) for w in seg.get("words", [])]
             return _clean_words(words), "mlx-whisper"
         except Exception as exc:  # backend missing or failed: fall through
             failed("mlx-whisper", exc)
     if choice in ("auto", "faster-whisper"):
         try:
-            return _faster_whisper_transcribe(wav, model or FASTER_DEFAULT_MODEL), "faster-whisper"
+            return _faster_whisper_transcribe(wav, model or FASTER_DEFAULT_MODEL, language, details), "faster-whisper"
         except Exception as exc:
             failed("faster-whisper", exc)
     cli = which("whisper-cli")
     cpp_model = os.environ.get("VIBE_WHISPER_CPP_MODEL")
     if choice in ("auto", "whisper-cli") and cli and cpp_model:
         try:
-            return _whisper_cli_transcribe(cli, cpp_model, wav, workdir), "whisper-cli"
+            return _whisper_cli_transcribe(cli, cpp_model, wav, workdir, language, details), "whisper-cli"
         except Exception as exc:
             failed("whisper-cli", exc)
     elif choice == "whisper-cli":
         failed("whisper-cli", RuntimeError("Install whisper-cli and set VIBE_WHISPER_CPP_MODEL."))
     return None, "acoustic"
+
+
+def recognize_recording(wav, workdir, failures, language, details, db, win, transcript, wanted, fresh):
+    with wave.open(str(wav)) as source:
+        duration = source.getnframes() / source.getframerate()
+        if duration <= speech_blocks.THRESHOLD or wanted == "acoustic":
+            return transcribe(wav, workdir, failures, language=language, details=details)
+        edges = speech_blocks.boundaries(duration, db, win)
+        joined = []
+        backend = wanted
+        with tempfile.TemporaryDirectory(dir=workdir) as tmp:
+            clip = Path(tmp) / "block.wav"
+            for i, seam, start, end in speech_blocks.spans(edges):
+                progress(25 + 30*i//(len(edges)-1), f"Transcribing block {i+1} of {len(edges)-1}")
+                path = speech_blocks.cache_path(transcript, start, end)
+                block = {}
+                cached = None if fresh else _read_transcript(path, wanted, block, allow_empty=True)
+                if cached:
+                    words, actual = cached
+                else:
+                    speech_blocks.write_clip(source, clip, start, end)
+                    words, actual = transcribe(clip, Path(tmp), failures, language=language, details=block)
+                    if words is None:
+                        return None, "acoustic"
+                    if actual == wanted and path:
+                        _save_cache(path, json.dumps(dict(backend=actual, words=words, **block)).encode())
+                if actual != wanted:
+                    backend = actual  # Never cache a mixed transcript under the preferred model.
+                if words and block.get("language"):
+                    details.setdefault("language", block["language"])
+                incoming = list(speech_blocks.absolute(words, start, end, duration))
+                joined = speech_blocks.join(joined, incoming, seam)
+        return joined, backend
 
 
 RECOVERED_MIN_CONFIDENCE = 0.5  # a reread word the decoder is less sure of than this is not added
@@ -609,7 +662,7 @@ def _grow_to_sound(words: list[dict[str, Any]], i: int, sounds: list[dict[str, A
 
 
 def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str, Any]],
-                  duration: float) -> list[dict[str, Any]]:
+                  duration: float, language="auto") -> list[dict[str, Any]]:
     """Give unexplained speech one more read, with padding inside each word gap.
 
     A gap starts where the sound of the word before it ends, not where its label ends, so the tail
@@ -648,7 +701,7 @@ def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str,
                 src.setpos(round(a * rate))
                 dst.writeframesraw(src.readframes(round(b * rate) - round(a * rate)))
                 offsets.append((start, dst.tell() / rate, a))
-        decoded, _ = transcribe(clip, Path(folder))
+        decoded, _ = transcribe(clip, Path(folder), **({"language": language} if language != "auto" else {}))
     found: list[list[dict[str, Any]]] = [[] for _ in offsets]
     index = 0
     for w in decoded or []:
@@ -2687,6 +2740,9 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
     if not kept:
         raise EngineError("no kept ranges to render")
     has_v, has_a = info["hasVideo"], info["hasAudio"]
+    from engine import section_render
+    if section_render.try_render(src, kept, out_path, info, wav_out, fade_ms):
+        return out_path
     graph = filter_graph(kept, has_v, has_a, fade_ms=fade_ms)
     if has_a and wav_out:
         graph = graph.replace("[aout]", "[acat]") + ";\n[acat]asplit=2[aout][awav]"
@@ -2722,7 +2778,7 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
               do_render: bool = True, line_offset: float = sounddet.DEFAULT_LINE_OFFSET_DB,
               auto_retakes: bool | None = None, remove_fillers: bool | None = None,
               fade_ms: float = 5.0, retakes: str | None = None, fillers: str | None = None,
-              keep_repeats: bool = False, fresh_transcript: bool = False) -> dict[str, Any]:
+              keep_repeats: bool = False, fresh_transcript: bool = False, language: str = "auto") -> dict[str, Any]:
     """Plan and render the first cut. `fresh_transcript` (or VIBE_EDIT_FRESH_TRANSCRIPT=1) reads the
     speech again instead of reusing the words saved for this source."""
     if level not in LEVELS:
@@ -2732,43 +2788,59 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     info = probe(src)
     if not info["hasAudio"]:
         raise EngineError("source has no audio stream to cut on")
+    if not re.fullmatch("auto|[a-z]{2,3}", language):
+        raise EngineError("Use auto or a language code such as es.")
+    details = {}
     wanted, model = first_choice_backend()
-    transcript = _cache_file(src, "words-v2", wanted, model, str(line_offset), TRANSCRIBE_OPTIONS)
+    transcript = _cache_file(src, "words-v2", wanted, model, str(line_offset), TRANSCRIBE_OPTIONS, language)
     fresh = fresh_transcript or os.environ.get("VIBE_EDIT_FRESH_TRANSCRIPT", "").lower() in ("1", "true", "yes")
-    cached = None if fresh else _read_transcript(transcript, wanted)
+    cached = None if fresh else _read_transcript(transcript, wanted, details)
     progress(12, "Reading source levels")
     disabled = os.environ.get("VIBE_EDIT_TRANSCRIBER", "").lower() in ("none", "off", "acoustic")
     wavs = None if cached or disabled else extract_analysis(src, out_dir)
-    full_db, hf_db, _, levels = _analysis_levels(src, out_dir, wavs, line_offset)
+    full_db, hf_db, win, levels = _analysis_levels(src, out_dir, wavs, line_offset)
     failures: list[str] = []
     progress(25, "Reusing transcript" if cached else "Transcribing")
-    words, backend = cached or (transcribe(wavs[0], out_dir, failures) if wavs else (None, "acoustic"))
+    words, backend = cached or (recognize_recording(
+        wavs[0], out_dir, failures, language, details, full_db, win, transcript, wanted, fresh
+    ) if wavs else (None, "acoustic"))
     log(f"transcriber: {backend} ({len(words or [])} words)")
     progress(55, "Checking transcript against sound")
     duration = info["durationSec"] or levels["durationSec"]
-    ghost_lines: list[dict[str, Any]] = []
-    if words:
-        before = len(words)
-        words = trim_unsupported_tail(words, levels["sounds"])
-        if len(words) < before:
-            log(f"Discarded {before - len(words)} low-confidence tokens over trailing room tone")
-        words, ghost_lines = dialogue.clean_transcript(words, levels["sounds"], duration)
-        for g in ghost_lines:
-            log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
-    if wavs and words is not None:
-        words = recover_words(wavs[0], words, levels["sounds"], duration)
-        # only the first-choice backend's words are saved: a stand-in that answered because it failed
-        # this once must not become the transcript for every later cut of this file
-        if words and transcript and backend == wanted:
-            _save_cache(transcript, json.dumps({"backend": backend, "model": model, "words": words}).encode())
-    prune_cache()
-    for wav in wavs or ():
-        wav.unlink(missing_ok=True)
-    progress(65, f"Planning {level} cut")
-    result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
-                  markers if markers is not None else DEFAULT_MARKERS,
-                  auto_retakes=auto_retakes, remove_fillers=remove_fillers,
-                  retakes=retakes, fillers=fillers, keep_repeats=keep_repeats)
+    used = (details.get("language") or "auto") if language == "auto" else language
+    english = used in ("auto", "en")
+    notes = []
+    if not english:
+        markers, fillers = [], "keep"
+        notes.append("Filler and restart detection is English only, so it was skipped. "
+                     "Pauses, breaths and repeated takes were handled as usual.")
+    token = dialogue.english_rules.set(english)
+    try:
+        ghost_lines: list[dict[str, Any]] = []
+        if words:
+            before = len(words)
+            words = trim_unsupported_tail(words, levels["sounds"])
+            if len(words) < before:
+                log(f"Discarded {before - len(words)} low-confidence tokens over trailing room tone")
+            words, ghost_lines = dialogue.clean_transcript(words, levels["sounds"], duration)
+            for g in ghost_lines:
+                log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
+        if wavs and words is not None:
+            words = recover_words(wavs[0], words, levels["sounds"], duration, used)
+            # only the first-choice backend's words are saved: a stand-in that answered because it failed
+            # this once must not become the transcript for every later cut of this file
+            if words and transcript and backend == wanted:
+                _save_cache(transcript, json.dumps({"backend": backend, "model": model, "language": used, "words": words}).encode())
+        prune_cache()
+        for wav in wavs or ():
+            wav.unlink(missing_ok=True)
+        progress(65, f"Planning {level} cut")
+        result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
+                      markers if markers is not None else DEFAULT_MARKERS,
+                      auto_retakes=auto_retakes, remove_fillers=remove_fillers,
+                      retakes=retakes, fillers=fillers, keep_repeats=keep_repeats)
+    finally:
+        dialogue.english_rules.reset(token)
     ranges = result["cutRanges"]
     output = None
     out_dur = round(sum(r["duration"] for r in ranges if r["kept"]), 6)
@@ -2780,6 +2852,9 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     data = {
         "source": {k: info.get(k) for k in ("path", "durationSec", "fps", "width", "height", "sampleRate")},
         "level": level,
+        "language": used,
+        "languageDetected": language == "auto" and used != "auto",
+        "notes": notes,
         "transcriber": backend,
         "transcriptCached": bool(cached),
         **({"transcriberReason": "; ".join(failures)} if failures else {}),
@@ -3178,6 +3253,7 @@ def main() -> None:
     c.add_argument("input")
     c.add_argument("--level", default="balanced", choices=sorted(LEVELS))
     c.add_argument("--out", required=True)
+    c.add_argument("--language", default="auto")
     c.add_argument("--markers", default=",".join(DEFAULT_MARKERS))
     c.add_argument("--no-render", action="store_true")
     c.add_argument("--fresh-transcript", action="store_true",
@@ -3245,7 +3321,7 @@ def main() -> None:
             emit(first_cut(Path(args.input), Path(args.out), args.level, markers, not args.no_render,
                            args.line_offset, auto_retakes=auto_retakes, remove_fillers=remove_fillers,
                            fade_ms=args.fade_ms, retakes=args.retakes, fillers=args.fillers,
-                           keep_repeats=args.keep_repeats, fresh_transcript=args.fresh_transcript))
+                           keep_repeats=args.keep_repeats, fresh_transcript=args.fresh_transcript, language=args.language))
         elif args.cmd == "render":
             emit(render_ranges(Path(args.input), Path(args.ranges), Path(args.out), fade_ms=args.fade_ms))
         elif args.cmd == "quiet-edges":

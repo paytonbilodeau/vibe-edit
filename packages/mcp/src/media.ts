@@ -15,7 +15,7 @@ export const pictureOptions = {
 };
 
 const run = promisify(execFile);
-const pictures = new Set(["vibe_extract_frame", "vibe_contact_sheet", "vibe_sound_picture"]);
+const pictures = new Set(["vibe_extract_frame", "vibe_contact_sheet", "vibe_sound_picture", "vibe_join_strip"]);
 
 interface PictureResult {
   asset?: { kind: string; path: string };

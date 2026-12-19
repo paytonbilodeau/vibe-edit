@@ -7,11 +7,13 @@ const id = z.string().min(1).describe("Project id from vibe_list_projects");
 const enc = encodeURIComponent;
 const post = (projectId: unknown, route: string) => `/api/projects/${enc(String(projectId))}/${route}`;
 const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+/** Length of the cut as its ranges stand now: the cut clock of vibe_map_time. */
+const keptSeconds = (p: ProjectState) => Number(p.cutRanges.reduce((s, r) => s + (r.kept ? r.duration : 0), 0).toFixed(3));
 
 export const AUDIO_TOOLS: ToolDef[] = [
   {
     name: "vibe_hear",
-    description: "Save up to 10 seconds of mono WAV around a join or span. Use rendered version times. Pending edits must be rendered first.",
+    description: "Save up to 10 seconds of mono WAV around a join or span. Times are of the rendered version, or of the unrendered cut with source \"pending\".",
     inputSchema: {
       projectId: id,
       versionId: z.string().optional().describe("Defaults to the active version. Use source for the original."),
@@ -20,15 +22,19 @@ export const AUDIO_TOOLS: ToolDef[] = [
       startSec: z.number().nonnegative().optional(),
       endSec: z.number().positive().optional(),
       includeAudio: z.boolean().default(false).describe("Attach WAV audio only for clients that support MCP audio."),
+      source: z.enum(["rendered", "pending"]).optional().describe("rendered (default): the saved version. pending: the cut with its unrendered edits, read from the recording; times are cut seconds as in vibe_map_time."),
     },
     annotations: { title: "Hear a join or span", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     handler: async (api, a) => {
       let startSec = a.startSec, endSec = a.endSec;
       const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
+      if (a.source === "pending" && a.versionId !== undefined) throw new Error('Leave out versionId with source "pending": it plays the current cut.');
+      // With nothing pending the rendered version is the current cut, so that is what plays.
+      const unrendered = a.source === "pending" && Boolean(project.cutsPending);
       if (typeof a.atSec === "number") {
         if (startSec !== undefined || endSec !== undefined) throw new Error("Choose atSec or startSec and endSec.");
         const version = project.versions.find(v => v.id === (a.versionId ?? project.activeVersionId));
-        const duration = version?.durationSec ?? project.sourceDurationSec;
+        const duration = unrendered ? keptSeconds(project) : version?.durationSec ?? project.sourceDurationSec;
         if (a.atSec > duration) throw new Error(`Join is past the end. Choose at most ${duration} seconds.`);
         const half = Number(a.windowSec ?? 2) / 2;
         startSec = Math.max(0, a.atSec - half);
@@ -37,11 +43,16 @@ export const AUDIO_TOOLS: ToolDef[] = [
       if (typeof startSec !== "number" || typeof endSec !== "number" || endSec <= startSec || endSec - startSec > 10) {
         throw new Error("Choose a join with atSec or a span up to 10 seconds long with startSec and endSec.");
       }
+      // Built from the recording through the cut ranges: the same clock as vibe_map_time, with no render.
+      if (unrendered) return api.request("POST", post(a.projectId, "cuts/hear"), { startSec, endSec });
       const clip = await api.request<Record<string, unknown>>("POST", post(a.projectId, "audio/clip"), compact({ startSec, endSec, versionId: a.versionId }));
+      if (a.source === "pending") {
+        return { ...clip, clock: "rendered", warning: `No pending edits, so this plays the rendered version ${project.activeVersionId ?? "source"}.` };
+      }
       // The clip is cut from a rendered file. While cuts are pending, vibe_map_time counts on another clock.
       if (!project.cutsPending || a.versionId === "source") return clip;
       return { ...clip, cutsPending: true,
-        note: `Cuts are pending. This clip plays the rendered version ${a.versionId ?? project.activeVersionId ?? "source"}, from before those cuts, so a cutSec from vibe_map_time is a different moment here. Render with vibe_apply_cut_feedback, then listen again.` };
+        note: `Cuts are pending. This clip plays the rendered version ${a.versionId ?? project.activeVersionId ?? "source"}, from before those cuts, so a cutSec from vibe_map_time is a different moment here. Render with vibe_apply_cut_feedback, then listen again, or pass source "pending" to hear the cut before it is rendered.` };
     },
   },
   {

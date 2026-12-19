@@ -1,3 +1,4 @@
+import { SPEECH_COMMANDS } from "./cli-speech.js";
 import { DIALOGUE_COMMANDS } from "./cli-dialogue.js";
 import type { JobStatus } from "@vibe-edit/shared";
 import { PLAN_COMMANDS } from "./cli-plan.js";
@@ -6,11 +7,17 @@ import { OPS_COMMANDS } from "./cli-ops.js";
 import { AUDIO_COMMANDS } from "./cli-audio.js";
 import { SOURCES_COMMANDS } from "./cli-sources.js";
 import { SETUP_COMMANDS } from "./cli-setup.js";
+import { MAKE_COMMANDS } from "./cli-make.js";
+import { BENCH_COMMANDS } from "./cli-bench.js";
+import { WATCH_COMMANDS } from "./cli-watch.js";
+import type { Connection } from "./live.js";
 
 export interface CliApi {
   request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
   /** Present when no server is running and jobs run in this process. */
   waitForJob?: (jobId: string) => Promise<JobStatus>;
+  /** Where requests go. `live: true` starts a background server when none runs (for Studio links). */
+  connection?: (opts?: { live?: boolean }) => Promise<Connection>;
 }
 
 export interface CliContext {
@@ -58,6 +65,10 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...SOURCES_COMMANDS,
   ...PLAN_COMMANDS,
   ...SETUP_COMMANDS,
+  ...MAKE_COMMANDS,
+  ...BENCH_COMMANDS,
+  ...WATCH_COMMANDS,
+  ...SPEECH_COMMANDS,
 };
 
 export function extensionHelp(): string {

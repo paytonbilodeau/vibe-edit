@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, promises as fs, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentConnectionStatus, AgentRuntimeId } from "@vibe-edit/shared";
+import { withoutHeavySlot } from "./jobs.js";
 import type { Paths } from "./paths.js";
 import { CLIENT_IDS, clientSkillsDir, connectClients, listClients, type ClientId } from "./setup-clients.js";
 
@@ -523,7 +524,15 @@ function watchPass(child: ChildProcess, opts: RunOptions) {
 }
 
 /** Run a prompt through the user's signed-in agent CLI and return its final text. */
-export async function runAgent(agent: AgentRuntimeId, prompt: string, paths: Paths, opts: RunOptions): Promise<string> {
+/**
+ * Ask an AI app and return its reply. Inside a heavy job the wait does not hold the job's place in the
+ * render queue: the app may start renders of its own through the tools and wait for them.
+ */
+export function runAgent(agent: AgentRuntimeId, prompt: string, paths: Paths, opts: RunOptions): Promise<string> {
+  return withoutHeavySlot(() => askAgent(agent, prompt, paths, opts));
+}
+
+async function askAgent(agent: AgentRuntimeId, prompt: string, paths: Paths, opts: RunOptions): Promise<string> {
   opts.signal?.throwIfAborted();
   const rc = await runnerCommand(agent, prompt, paths, opts.envPath);
   opts.signal?.throwIfAborted();

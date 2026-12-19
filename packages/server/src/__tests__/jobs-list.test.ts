@@ -13,13 +13,16 @@ const ctx = createContext(resolvePaths({ home, userHome: home }), 4363);
 const app = createApp(ctx);
 
 test("the server lists every active job by id, including two on the same project", async () => {
-  const release: Array<() => void> = [];
-  const hold = () => new Promise<void>((resolve) => release.push(resolve));
+  // One gate for every held job: a job that is still waiting its turn passes straight through once it opens.
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const hold = () => gate;
+  // Heavy jobs take turns, so the one that must finish goes first; the held ones are then running or waiting.
+  const finished = ctx.jobs.start("p1", "export_nle", async () => undefined);
+  await ctx.jobs.wait(finished.id, 2000);
   const first = ctx.jobs.start("p1", "export_nle", hold);
   const second = ctx.jobs.start("p1", "export_nle", hold);
   const other = ctx.jobs.start("p2", "render_plan", hold);
-  const finished = ctx.jobs.start("p1", "export_nle", async () => undefined);
-  await ctx.jobs.wait(finished.id, 2000);
 
   const list = async (query: string) => {
     const res = await app.request(`/api/jobs${query}`);
@@ -31,7 +34,7 @@ test("the server lists every active job by id, including two on the same project
   assert.deepEqual(ids(await list("?active=1&projectId=p1")), [first.id, second.id].sort());
   assert.ok(ids(await list("")).includes(finished.id));
 
-  release.forEach((done) => done());
+  open();
   await Promise.all([first, second, other].map((j) => ctx.jobs.wait(j.id, 2000)));
   assert.deepEqual(await list("?active=1"), []);
 });

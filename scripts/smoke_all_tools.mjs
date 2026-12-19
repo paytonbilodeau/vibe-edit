@@ -317,6 +317,18 @@ const CASES = [
     const r = await call("vibe_audit_joins", { projectId: M() });
     return JSON.stringify(r.summary ?? r).slice(0, 90);
   }],
+  ["vibe_join_strip", async () => {
+    const r = await call("vibe_join_strip", { projectId: M(), includeImage: false });
+    if (!Array.isArray(r.rows) || r.rows.length !== r.shown || (r.shown && !r.outputPath)) throw new Error("Missing join strip");
+    return `${r.shown} of ${r.joinsTotal} joins`;
+  }],
+  ["vibe_version_diff", async () => {
+    const projectId = M();
+    const { activeVersionId } = await call("vibe_list_versions", { projectId });
+    const r = await call("vibe_version_diff", { projectId, from: activeVersionId, to: activeVersionId });
+    if (r.removedSec !== 0 || r.restoredSec !== 0 || r.takes.length) throw new Error("Identical cuts differ");
+    return r.summary;
+  }],
   ["vibe_review_cut", async () => {
     const r = await call("vibe_review_cut", { projectId: M() });
     if (!Array.isArray(r.items)) throw new Error(`no review items list: ${JSON.stringify(r).slice(0, 90)}`);
@@ -719,6 +731,14 @@ const CASES = [
   ["vibe_asset_remove", async () => {
     const r = await call("vibe_asset_remove", { projectId: M(), assetId: state.asset ?? skip("no asset") });
     return JSON.stringify(r).slice(0, 60);
+  }],
+  ["vibe_make", async () => {
+    // A level the main project does not use, so the road starts its own project from the same recording.
+    const r = await call("vibe_make", { sourceVideoPath: clip, level: "tight", out: path.join(media, "made.mp4") });
+    const res = r.finished.result;
+    if (r.projectId === M() || res.stages.length !== 4) throw new Error(`unexpected road: ${JSON.stringify(res.stages).slice(0, 200)}`);
+    fileOk(path.join(media, "made.mp4"));
+    return `${fileOk(res.outputPath)}, ${res.durationSec.toFixed(1)}s, QA ${res.qa.passed ? "passed" : "failed"}`;
   }],
   ["vibe_delete_project", async () => {
     const preview = await call("vibe_delete_project", { projectId: S() });

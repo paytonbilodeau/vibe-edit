@@ -1,3 +1,4 @@
+import { runEngine } from "./engine.js";
 import { NotFoundError } from "./errors.js";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -24,6 +25,7 @@ export function nextStep(qa?: QAReport): string | undefined {
 }
 
 export const DEFAULT_CONFIG: ProjectConfig = {
+  language: "auto",
   micProfile: "no_mic",
   cutLevel: "balanced",
   colorGrade: "light",
@@ -308,18 +310,36 @@ export class ProjectStore extends EventEmitter {
     });
   }
 
-  async create(input: { name: string; sourceVideoPath: string; ownedUpload?: boolean; config?: Partial<ProjectConfig> }): Promise<ProjectState> {
-    const source = path.resolve(input.sourceVideoPath);
+  async create(input: { name: string; sourceVideoPath: string; audioPath?: string; audioTrack?: number; ownedUpload?: boolean; config?: Partial<ProjectConfig> }): Promise<ProjectState> {
+    let source = path.resolve(input.sourceVideoPath);
     if (!existsSync(source)) throw new Error(`source file does not exist: ${source}`);
-    const identity = await sourceIdentity(source);
-    const info = await probeMedia(source);
-    if (!info.hasAudio && !info.hasVideo) throw new Error("source has no audio or video streams");
     const label = input.name || path.basename(source);
     const ext = path.extname(label);
     const name = (mediaExtensions.includes(ext.slice(1).toLowerCase()) ? label.slice(0, -ext.length) : label) || "Project";
     const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "project"}-${randomUUID().slice(0, 8)}`;
+    let audioSync: ProjectState["audioSync"];
+    if (input.audioPath !== undefined || input.audioTrack !== undefined) {
+      await fs.mkdir(this.paths.projectsDir, { recursive: true });
+      const folder = this.dir(id);
+      await fs.mkdir(folder);
+      try {
+        const args = [source, folder, "--track", String(input.audioTrack ?? 0)];
+        if (input.audioPath) args.push("--mic", path.resolve(input.audioPath));
+        const prepared = await runEngine<Pick<ProjectState, "sourceVideoPath" | "audioSync">>(
+          this.paths, "mic_source", args);
+        source = prepared.sourceVideoPath;
+        audioSync = prepared.audioSync;
+      } catch (error) {
+        await fs.rm(folder, { recursive: true, force: true });
+        throw error;
+      }
+    }
+    const identity = await sourceIdentity(source);
+    const info = await probeMedia(source);
+    if (!info.hasAudio && !info.hasVideo) throw new Error("source has no audio or video streams");
     const now = new Date().toISOString();
     const project: ProjectState = {
+      audioTrack: input.audioTrack, audioSync,
       schemaVersion: 1,
       id,
       name,

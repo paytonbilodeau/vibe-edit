@@ -289,6 +289,7 @@ export interface VersionRecord {
 }
 
 export interface ProjectConfig {
+  language?: string;
   micProfile: MicProfile;
   cutLevel: CutLevel;
   colorGrade: ColorGradeLevel;
@@ -312,6 +313,10 @@ export interface ProjectConfig {
 }
 
 export interface ProjectState {
+  audioTrack?: number;
+  audioSync?: { cameraPath: string; offsetSec: number; confidence: number; driftMs: number };
+  language?: string;
+  languageDetected?: boolean;
   schemaVersion?: number;
   ownedUpload?: string;
   sourceIdentity?: { size: number; mtimeMs: number };
@@ -547,7 +552,8 @@ export interface JobStatus {
     | "render_plan"
     | "import_media"
     | "generate_media"
-    | "analysis";
+    | "analysis"
+    | "make";
   status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   progressPct: number;
   stageLabel: string;
@@ -557,6 +563,14 @@ export interface JobStatus {
   error?: string;
   startedAt: string;
   finishedAt?: string;
+  /** True when Vibe Edit stopped or restarted while this job was queued or running. The job is failed and nothing was saved from it. */
+  interrupted?: boolean;
+  /** While a job waits for other heavy jobs: how many must finish before it starts (1 is next). Absent once it runs. */
+  queuePosition?: number;
+  /** Set on a job read after a restart when a file named in its result is no longer on disk. That path is left out of `result`. */
+  outputMissing?: string;
+  /** True on a job read after a restart when its result was too large to keep whole and only its short fields were kept. */
+  resultTrimmed?: boolean;
 }
 
 // ---------------------------------------------------------------------------- edit plan (one timeline of reviewable edits)

@@ -109,13 +109,16 @@ Recipes for shorts, talking-head videos, tutorials, podcasts and more are in the
 ## MCP and CLI
 
 <!-- vibe-counts:start -->
-Vibe Edit includes 122 MCP tools and 34 portable skills. The default list shows 24 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
+Vibe Edit includes 125 MCP tools and 34 portable skills. The default list shows 24 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
 <!-- vibe-counts:end -->
 
 The default list holds the core editing tools. Your AI calls any other tool with `vibe_call { name, arguments }` and reads its inputs with `vibe_list_tools`. Inputs are checked strictly: a misspelled key returns the list of accepted keys.
 
 ```bash
 vibe-edit doctor                                  # is everything ready?
+vibe-edit make recording.mp4 --out final.mp4      # one command: first cut, master, QA and export
+vibe-edit bench                                   # encoder speeds, speech model and first cut time on this computer
+vibe-edit watch ~/Recordings --make               # every new recording in a folder becomes a finished video
 vibe-edit clients                                 # AI apps found here and whether they are connected
 vibe-edit setup-mcp --repair                      # fix AI app entries after a Node update
 vibe-edit tools                                   # every tool

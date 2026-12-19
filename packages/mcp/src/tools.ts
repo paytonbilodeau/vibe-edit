@@ -1,8 +1,8 @@
 import { JOB_HINT, readJob } from "./tools-job.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
-import { keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
+import { language, createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
+import { interruptedJobsNote, keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
 import { pictureOptions } from "./media.js";
@@ -116,6 +116,8 @@ function summary(p: ProjectState) {
     openNotes: p.notes.filter((n) => !n.resolvedInVersion).length,
     beats: p.beats.length,
     config: p.config,
+    audioTrack: p.audioTrack, audioSync: p.audioSync,
+    language: p.language, languageDetected: p.languageDetected,
     updatedAt: p.updatedAt,
   };
 }
@@ -133,9 +135,12 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_create_project",
-    description: "Create a project from a video file already on this computer. Nothing is copied or uploaded.",
+    description: "Create a project from a video file already on this computer. Choose a track or separate microphone to make a local working copy.",
     inputSchema: {
       name: z.string().min(1).max(120),
+      audioTrack: z.number().int().nonnegative().optional().describe("Audio track number, starting at 0"),
+      audioPath: z.string().min(1).optional().describe("Separate microphone recording to sync"),
+      language: language.optional(),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
       cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
       micProfile: micProfile.optional(),
@@ -147,6 +152,7 @@ const CORE_TOOLS: ToolDef[] = [
     detail: ["cutLevel", "micProfile", "autoRetakes", "removeFillers", "keepRepeats"],
     handler: async (api, a) => {
       const config = compact({
+        language: a.language,
         cutLevel: a.cutLevel,
         micProfile: a.micProfile,
         aspectRatio: a.aspectRatio,
@@ -154,7 +160,8 @@ const CORE_TOOLS: ToolDef[] = [
         removeFillers: a.removeFillers,
         keepRepeats: a.keepRepeats,
       });
-      const r = await api.request<{ project: ProjectState }>("POST", "/api/projects", { name: a.name, sourceVideoPath: a.sourceVideoPath, config });
+      const r = await api.request<{ project: ProjectState }>("POST", "/api/projects", { name: a.name, sourceVideoPath: a.sourceVideoPath,
+        audioTrack: a.audioTrack, audioPath: a.audioPath, config });
       return { project: summary(r.project) };
     },
   },
@@ -435,6 +442,7 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       projectId: id,
       format: exportBody.shape.format,
+      mixIds: exportBody.shape.mixIds.describe("MP4 only. Export several full finals in one job. Omit mixId and source."),
       mixId: exportBody.shape.mixId.describe("MP4 only. Use the latest full final from vibe_render_plan for this mix, including review and phone copies. Omit source."),
       channels: exportBody.shape.channels.describe("Audio channels for mp4 and wav_stem. Omit to keep the original."),
       preset: exportBody.shape.preset.describe("MP4 only. Review copy: 1080p or 720p H.264 at the original frame rate. Phone copy: under 30 MB, 540p or audio only."),
@@ -442,7 +450,7 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: write("Export deliverable"),
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/export`,
-      { format: a.format, ...(a.mixId ? { mixId: a.mixId } : {}), ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
+      { format: a.format, ...(a.mixIds ? { mixIds: a.mixIds } : {}), ...(a.mixId ? { mixId: a.mixId } : {}), ...(a.channels ? { channels: a.channels } : {}), ...(a.preset ? { preset: a.preset } : {}), ...(a.source ? { source: a.source } : {}) })),
   },
 
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
@@ -452,17 +460,20 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
-      const [health, list, conn] = await Promise.all([
+      const [health, list, conn, recorded] = await Promise.all([
         api.request<Record<string, unknown>>("GET", "/api/health"),
         api.request<{ projects: ProjectState[] }>("GET", "/api/projects"),
         api.connection?.(),
+        api.request<{ jobs?: JobStatus[] }>("GET", "/api/jobs").catch(() => ({ jobs: [] })),
       ]);
+      const interruptedJobs = interruptedJobsNote(Array.isArray(recorded?.jobs) ? recorded.jobs : []);
       return {
         ...health,
         home: health.workspaceRoot,
         attachedUrl: conn?.url ?? null,
         attachedVia: conn?.source ?? null,
         projectCount: list.projects.length,
+        ...(interruptedJobs ? { interruptedJobs } : {}),
       };
     },
   },
@@ -512,6 +523,7 @@ const CORE_TOOLS: ToolDef[] = [
       joinFadeMs: z.number().min(1).max(25).optional().describe("Audio fade at each join in milliseconds"),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
       preferredEngine: renderEngine.optional(),
+      language: language.optional(),
       spokenMarkers: z.array(z.string()).optional(),
     },
     annotations: write("Update project config", true),
