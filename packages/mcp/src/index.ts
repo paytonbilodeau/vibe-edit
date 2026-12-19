@@ -8,6 +8,7 @@ import { advertised, unknownTool } from "./catalog.js";
 import { z } from "zod";
 import { HttpVibeClient, type VibeApi } from "./client.js";
 import { skillPromptText, skillPrompts } from "./prompts.js";
+import { toolContent } from "./media.js";
 import { TOOLS } from "./tools.js";
 
 export { ApiError, HttpVibeClient, type Connection, type VibeApi } from "./client.js";
@@ -58,7 +59,7 @@ export function createMcpServer(api: VibeApi = new HttpVibeClient(), profile = p
       const tool = TOOLS.find(t => t.name === params.name);
       if (!tool) throw new Error(unknownTool(params.name, TOOLS.map(t => t.name)));
       const result = await tool.handler(api, params.arguments ?? {});
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: await toolContent(api, params.name, params.arguments ?? {}, result) };
     } catch (err) {
       return { content: [{ type: "text" as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
     }

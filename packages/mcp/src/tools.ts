@@ -4,6 +4,7 @@ import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe
 import { keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
+import { pictureOptions } from "./media.js";
 import { catalog } from "./catalog.js";
 import { EXTENSION_TOOLS } from "./tools-ext.js";
 import { AS_PLAN_EDIT, opAsPlanEdit } from "./tools-plan.js";
@@ -835,6 +836,7 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Render a timestamp-labeled contact sheet JPEG (uniform, scene-change, or activity-cluster sampling) with automatic Log/HDR preview conversion so you can see the footage.",
     inputSchema: {
       projectId: id,
+      ...pictureOptions,
       startSec: z.number().min(0).default(0),
       endSec: z.number().min(0).optional(),
       count: z.number().int().min(1).max(24).default(9),
@@ -847,7 +849,7 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: read("Render contact sheet"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      const { projectId, includeImage, fullSize, ...rest } = a;
       return api.request("POST", `/api/projects/${enc(String(projectId))}/inspect/sheet`, compact(rest));
     },
   },
@@ -856,16 +858,18 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Extract a single high-detail frame JPEG (full frame or percentage crop [left, top, right, bottom]) at a timestamp.",
     inputSchema: {
       projectId: id,
+      ...pictureOptions,
       atSec: z.number().min(0),
       crop: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
-      maxWidth: z.number().int().min(160).max(3840).default(1280),
+      maxWidth: z.number().int().min(160).max(3840).optional().describe("Saved width cap, 1280 by default or 3840 with fullSize"),
       versionId: z.string().optional(),
       mixId: z.string().min(1).optional().describe("Latest render of this mix. Omit versionId."),
       includeBase64: z.boolean().default(false),
     },
     annotations: read("Extract frame"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      const { projectId, includeImage, fullSize, ...rest } = a;
+      if (fullSize && !rest.maxWidth) rest.maxWidth = 3840;
       return api.request("POST", `/api/projects/${enc(String(projectId))}/inspect/frame`, compact(rest));
     },
   },
@@ -874,6 +878,7 @@ const CORE_TOOLS: ToolDef[] = [
     description: "Inspect a moment with paired picture frames + an RMS dBFS audio strip centered on a timestamp to verify joins, reaction beats, or cutaways.",
     inputSchema: {
       projectId: id,
+      ...pictureOptions,
       atSec: z.number().min(0),
       windowSec: z.number().min(0.4).max(10).default(2.0),
       count: z.number().int().min(2).max(12).default(6),
@@ -882,7 +887,7 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: read("Inspect sound and picture"),
     handler: async (api, a) => {
-      const { projectId, ...rest } = a;
+      const { projectId, includeImage, fullSize, ...rest } = a;
       return api.request("POST", `/api/projects/${enc(String(projectId))}/inspect/sound-picture`, compact(rest));
     },
   },
