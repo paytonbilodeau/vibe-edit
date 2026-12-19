@@ -6,12 +6,67 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
 struct ServerProcess(Mutex<Option<OwnedServer>>);
+#[derive(Default)]
+struct Closing(AtomicBool);
 struct StudioOrigin(String);
+
+const SPLASH: &str = r#"
+if (location.href === 'about:blank' && document.body) {
+    document.body.style.cssText = 'margin:0;display:grid;place-items:center;height:100vh;background:#101310;color:#f4f7f4;font:500 18px system-ui';
+    document.body.textContent = 'Opening Vibe Edit…';
+}"#;
+
+#[derive(Clone, Default)]
+struct OutputTail(Arc<Mutex<std::collections::VecDeque<String>>>);
+
+impl OutputTail {
+    fn push(&self, line: &str) {
+        let mut lines = self.0.lock().unwrap();
+        if lines.len() >= 16 { lines.pop_front(); }
+        lines.push_back(line.chars().take(300).collect());
+    }
+
+    fn drain(&self, pipe: impl Read + Send + 'static) {
+        use std::io::{BufRead, BufReader};
+        let tail = self.clone();
+        std::thread::spawn(move || {
+            for bytes in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+                tail.push(&String::from_utf8_lossy(&bytes));
+            }
+        });
+    }
+
+    fn recent(&self) -> String {
+        self.0.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n")
+    }
+
+    fn record_failure(&self) {
+        // Share only known startup codes with diagnostics. Keep raw paths and messages local to the dialog.
+        if let Some(home) = canonical_home() {
+            let logs = home.join("logs");
+            let _ = std::fs::create_dir_all(&logs);
+            let recent = self.recent();
+            let mut codes = vec!["Server stopped"];
+            for line in recent.lines() {
+                if let Some(code) = ["EADDRINUSE", "ENOENT", "EACCES", "EPERM", "ENOSPC", "ERR_MODULE_NOT_FOUND",
+                    "MODULE_NOT_FOUND", "SyntaxError", "TypeError", "out of memory", "Startup timed out"]
+                    .into_iter().find(|code| line.contains(code)) {
+                    codes.push(code);
+                }
+            }
+            let _ = std::fs::write(logs.join("desktop-server.log"), codes.join("\n"));
+        }
+    }
+}
+
+fn retry_delay(attempt: u32) -> Option<Duration> {
+    (attempt < 4).then(|| Duration::from_secs(1 << attempt))
+}
 /// The port of the local server the Studio uses, whether this app started it or attached to it.
 struct LocalServer(u16);
 
@@ -163,7 +218,7 @@ fn migrate_old_projects_home(app: &tauri::AppHandle, node_bin: &str, cli_path: &
         .args(["--if-empty", "--json"])
         .current_dir(root)
         .env("PATH", path_env)
-        .env("VIBE_EDIT_HOME", home)
+        .env("VIBE_EDIT_HOME", &home)
         .stdin(Stdio::null())
         .output();
     match output {
@@ -175,11 +230,6 @@ fn migrate_old_projects_home(app: &tauri::AppHandle, node_bin: &str, cli_path: &
         Ok(out) => eprintln!("vibe-edit: projects-home migration failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
         Err(err) => eprintln!("vibe-edit: projects-home migration could not run: {err}"),
     }
-}
-
-/// Verify an already-listening local server is actually Vibe Edit (not an unrelated dev server on 4173).
-fn is_vibe_edit_server(port: u16) -> bool {
-    vibe_edit_health(port).is_some()
 }
 
 fn find_free_port(preferred: u16) -> u16 {
@@ -203,20 +253,27 @@ fn resolve_server_entry(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
     cli.is_file().then_some((root, cli))
 }
 
-fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) -> Option<(u16, Option<OwnedServer>)> {
+fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str, restart: Option<u16>, tail: &OutputTail) -> Option<(u16, Option<OwnedServer>)> {
     // Attach only to a server announced in this library's server.json that reports the same
     // library and version; never to an arbitrary listener on 4173.
     let (root, cli_path) = resolve_server_entry(app)?;
 
     let home = canonical_home()?;
     std::fs::create_dir_all(&home).ok()?;
-    migrate_old_projects_home(app, node_bin, &cli_path, &root, path_env, &home);
-    if let Some(port) = attach_existing_server(&home, &app.package_info().version.to_string()) {
-        return Some((port, None));
+    let version = app.package_info().version.to_string();
+    if restart.is_none() {
+        migrate_old_projects_home(app, node_bin, &cli_path, &root, path_env, &home);
+        if let Some(port) = attach_existing_server(&home, &version) {
+            return Some((port, None));
+        }
     }
     let preferred = std::env::var("VIBE_EDIT_PORT").ok()
         .and_then(|v| v.parse().ok()).filter(|port| *port > 0).unwrap_or(4173);
-    let port = find_free_port(preferred);
+    let port = restart.unwrap_or_else(|| find_free_port(preferred));
+    if restart.is_some() && TcpListener::bind(("127.0.0.1", port)).is_err() {
+        tail.push("EADDRINUSE: the Studio port is busy.");
+        return None;
+    }
     let mut server = Command::new(node_bin);
     let data_dir = app.path().app_local_data_dir().ok()?;
     // GUI launches do not inherit a shell's activated Python environment.
@@ -236,29 +293,33 @@ fn spawn_local_server(app: &tauri::AppHandle, node_bin: &str, path_env: &str) ->
         .arg("--no-open")
         .current_dir(&root)
         .env("PATH", path_env)
-        .env("VIBE_EDIT_HOME", home)
+        .env("VIBE_EDIT_HOME", &home)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("VIBE_EDIT_EXIT_ON_STDIN_CLOSE", "1")
         .env("VIBE_EDIT_WORKERS_FILE", &workers.file)
         .env("VIBE_EDIT_WORKERS_TOKEN", &workers.token)
         .env_remove("VIBE_EDIT_REPO")
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
-        .ok()?;
-
+        .map_err(|e| tail.push(&e.to_string())).ok()?;
+    if let Some(pipe) = child.stdout.take() { tail.drain(pipe); }
+    if let Some(pipe) = child.stderr.take() { tail.drain(pipe); }
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
-        if child.try_wait().ok()?.is_some() { return None; }
-        if is_vibe_edit_server(port) {
+        if app.state::<Closing>().0.load(Ordering::Acquire) { break; }
+        if !matches!(child.try_wait(), Ok(None)) { break; }
+        if vibe_edit_health(port).is_some_and(|health| {
+            health["version"] == version && health["workspaceRoot"].as_str()
+                .is_some_and(|dir| same_path(Path::new(dir), &home))
+        }) {
             return Some((port, Some(OwnedServer { child, workers })));
         }
         std::thread::sleep(Duration::from_millis(80));
     }
-
-    let _ = child.kill();
-    let _ = child.wait();
+    if Instant::now() >= deadline { tail.push("Startup timed out"); }
+    shutdown(OwnedServer { child, workers }, Duration::ZERO, WORKER_GRACE);
     None
 }
 
@@ -367,16 +428,94 @@ fn shutdown(mut server: OwnedServer, grace: Duration, worker_grace: Duration) ->
 
 /// Used on quit and before an update restarts the app.
 fn stop_server(app: &tauri::AppHandle) {
+    app.state::<Closing>().0.store(true, Ordering::Release);
     let server = app.state::<ServerProcess>().0.lock().ok().and_then(|mut guard| guard.take());
     if let Some(server) = server {
         shutdown(server, SHUTDOWN_GRACE, WORKER_GRACE);
     }
 }
 
-fn startup_error(app: &tauri::AppHandle, message: &'static str) {
+fn startup_error(app: &tauri::AppHandle, message: &str) {
     use tauri_plugin_dialog::DialogExt;
     let handle = app.clone();
     app.dialog().message(message).title("Vibe Edit").show(move |_| handle.exit(1));
+}
+
+fn launch_studio(app: tauri::AppHandle) {
+    let path = node::enriched_path();
+    let Some(node) = node::find_node(&path) else {
+        startup_error(&app, "Vibe Edit needs Node.js 22.6 or newer. Install Node.js 22 LTS from nodejs.org, then reopen Vibe Edit.");
+        return;
+    };
+    let path = std::env::join_paths(Path::new(&node).parent().into_iter().map(Path::to_path_buf)
+        .chain(std::env::split_paths(&path)))
+        .map(|p| p.to_string_lossy().into_owned()).unwrap_or(path);
+    let tail = OutputTail::default();
+    let mut restart = None;
+    let mut attempt = 0;
+    let closing = app.state::<Closing>();
+    let process = app.state::<ServerProcess>();
+    while !closing.0.load(Ordering::Acquire) {
+        if restart.is_some() {
+            let Some(delay) = retry_delay(attempt) else { break; };
+            std::thread::sleep(delay);
+            if closing.0.load(Ordering::Acquire) { return; }
+            attempt += 1;
+        }
+        let Some((port, child)) = spawn_local_server(&app, &node, &path, restart, &tail) else {
+            if restart.is_none() { break; }
+            continue;
+        };
+        let owned = child.is_some();
+        {
+            let mut guard = process.0.lock().unwrap();
+            if closing.0.load(Ordering::Acquire) {
+                drop(guard);
+                if let Some(server) = child { shutdown(server, SHUTDOWN_GRACE, WORKER_GRACE); }
+                return;
+            }
+            *guard = child;
+        }
+        if restart.is_none() {
+            let url = if cfg!(debug_assertions) {
+                app.config().build.dev_url.clone().unwrap()
+            } else {
+                format!("http://127.0.0.1:{port}").parse().unwrap()
+            };
+            app.manage(StudioOrigin(url.origin().ascii_serialization()));
+            app.manage(LocalServer(port));
+            let capability = tauri::ipc::CapabilityBuilder::new("running-studio")
+                .window("main").local(cfg!(debug_assertions))
+                .remote(format!("http://127.0.0.1:{port}/*"))
+                .permission("studio-updates")
+                .permission("core:window:allow-start-dragging");
+            if app.add_capability(capability).is_err()
+                || !app.get_webview_window("main").is_some_and(|w| w.navigate(url).is_ok()) {
+                startup_error(&app, "Could not open the Studio window. Reopen Vibe Edit.");
+                return;
+            }
+        }
+        if !owned { return; }
+        // Keep the current document and its local edits. Studio reconnects to this same port.
+        restart = Some(port);
+        let started = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let mut guard = process.0.lock().unwrap();
+            let Some(server) = guard.as_mut() else { return; };
+            if matches!(server.child.try_wait(), Ok(None)) { continue; }
+            let crashed = guard.take().unwrap();
+            drop(guard);
+            shutdown(crashed, Duration::ZERO, WORKER_GRACE);
+            tail.record_failure();
+            if started.elapsed() > Duration::from_secs(60) { attempt = 0; }
+            break;
+        }
+    }
+    if !closing.0.load(Ordering::Acquire) {
+        tail.record_failure();
+        startup_error(&app, &format!("The local server stopped. Reopen Vibe Edit. If this continues, run vibe-edit diagnose.\n\n{}", tail.recent()));
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -388,56 +527,21 @@ pub fn run() {
             updates::update_settings, updates::check_update, updates::install_update
         ])
         .manage(ServerProcess(Mutex::new(None)))
+        .manage(Closing::default())
         .setup(|app| {
             menu::install(app)?;
             let handle = app.handle().clone();
             if app.config().plugins.0.contains_key("updater") {
                 handle.plugin(tauri_plugin_updater::Builder::new().build())?;
             }
-            let path = node::enriched_path();
-            let Some(node) = node::find_node(&path) else {
-                startup_error(&handle, "Vibe Edit needs Node.js 22.6 or newer. Install Node.js 22 LTS from nodejs.org, then reopen Vibe Edit.");
-                return Ok(());
-            };
-            // Doctor and the engine should find the same Node as the launcher.
-            let path = std::env::join_paths(Path::new(&node).parent().into_iter().map(Path::to_path_buf)
-                .chain(std::env::split_paths(&path)))
-                .map(|p| p.to_string_lossy().into_owned()).unwrap_or(path);
-            if let Some((port, maybe_child)) = spawn_local_server(&handle, &node, &path) {
-                let origin = if cfg!(debug_assertions) {
-                    app.config().build.dev_url.as_ref().unwrap().origin().ascii_serialization()
-                } else {
-                    format!("http://127.0.0.1:{port}")
-                };
-                app.manage(StudioOrigin(origin));
-                app.manage(LocalServer(port));
-                // Grant only our update commands to this Studio, never to arbitrary localhost pages.
-                app.add_capability(tauri::ipc::CapabilityBuilder::new("running-studio")
-                    .window("main").local(cfg!(debug_assertions))
-                    .remote(format!("http://127.0.0.1:{port}/*"))
-                    .permission("studio-updates")
-                    .permission("core:window:allow-start-dragging"))?;
-                if let Some(server) = maybe_child {
-                    if let Ok(mut guard) = app.state::<ServerProcess>().0.lock() {
-                        *guard = Some(server);
-                    }
-                }
-                // In release builds, point the window at the same-origin local studio server
-                // so /api/*, byte-range /media/*, and /ws work identically to browser Studio.
-                if !cfg!(debug_assertions) {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let url = format!("http://127.0.0.1:{port}");
-                        if let Ok(parsed) = url.parse() {
-                            let _ = window.navigate(parsed);
-                        }
-                    }
-                }
-            } else if !cfg!(debug_assertions) {
-                startup_error(&handle, "Vibe Edit could not start its local server. Reopen the app. If this continues, reinstall Vibe Edit.");
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval(SPLASH);
             }
+            std::thread::spawn(move || launch_studio(handle));
             Ok(())
         })
         .on_page_load(|window, _| {
+            let _ = window.eval(SPLASH);
             let _ = window.eval(
                 "window.__VIBE_DESKTOP__ = true; document.documentElement.dataset.desktop = 'true';",
             );
@@ -491,6 +595,15 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    #[test]
+    fn startup_tail_and_retries_are_bounded() {
+        let tail = OutputTail::default();
+        for i in 0..20 { tail.push(&format!("line {i}")); }
+        assert_eq!(tail.recent().lines().next(), Some("line 4"));
+        assert_eq!(tail.recent().lines().last(), Some("line 19"));
+        assert_eq!((0..6).filter_map(retry_delay).map(|d| d.as_secs()).collect::<Vec<_>>(), [1, 2, 4, 8]);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("vibe-shutdown-{}-{name}", std::process::id()));
