@@ -2,6 +2,18 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [3.2.3] - 2026-12-19
+
+### Edit plan, framing and graphics
+- **Word-anchored plan edits.** `vibe_edit_add` and `POST /api/projects/:id/plan/edits` now accept `atWord` (`{ phrase, occurrence?, nearSec?, startWord?, endWord?, span? }`) so zooms, graphics, titles, music and effects can attach straight to spoken words. Anchors clamp words whose labels start in leading silence into kept footage, reject cut-away words clearly and handle adjacent overlapping transcript labels cleanly.
+- **9:16 face crops stay on the full detected face.** When a detected face box fits inside a vertical crop window, the crop shifts to keep the whole box in frame instead of clipping an edge. When a close-up face is wider than the crop, the crop stays centered and the render notes list the sample times and note that reframe `fit` keeps the full picture. Older anchor-only face caches are looked up again automatically.
+- **Clear audio gain validation.** Music and sound-effect edits now refuse conflicting `gainDb` and `luUnderVoice` settings together in both API validation and the render engine before FFmpeg inputs are added.
+- **Hardened HTML and Three.js graphics rendering.** Browser rendering and web captures disable Chromium disk and GPU shader caches for clean temp-directory teardown, handle renderer crashes right away, retry transient screenshot drops once, verify non-empty PNG frames before FFmpeg encoding and detect visible unfilled `{{placeholder}}` text across direct DOM text nodes.
+
+### Cuts, exports and Studio player
+- **Fresh join checks across cut edits and exports.** Stale `joinMetrics` clear on pending cut edits and restore on `reset-cuts`, and MP4 exports re-check join dismissals under the project lock before writing finals so mid-export dismissal changes cannot commit stale QA results. Overlapping word-cut errors now include millisecond timestamps.
+- **Slow-motion audition and non-Latin keyboard shortcuts.** The Studio player adds `0.25x` and `0.5x` playback speeds for checking tight word-edge cuts, and maps physical key codes (`Space`, `ArrowLeft`, `ArrowRight`, `KeyJ`, `KeyK`, `KeyL`, `Backslash`) for non-ASCII keyboard layouts without interfering with alternate Latin layouts or `Shift+\`.
+
 ## [3.2.2] - 2026-12-17
 
 ### Setup and doctor
