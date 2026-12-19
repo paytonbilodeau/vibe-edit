@@ -961,13 +961,13 @@ export async function exportPath(ctx: Ctx, id: string, filename: string): Promis
   return path.join(dir, filename);
 }
 
-export async function auditJoins(ctx: Ctx, id: string): Promise<unknown> {
+export async function auditJoins(ctx: Ctx, id: string, signal?: AbortSignal): Promise<unknown> {
   const p = await mustGet(ctx, id);
   if (!p.cutRanges.length) throw new Error("run the first cut before auditing joins");
   const dir = await workDir(ctx, id, "audit");
   const rf = path.join(dir, "ranges.json");
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
-  return runEngine(ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf]);
+  return runEngine(ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf], undefined, {}, signal);
 }
 
 /** Transcript problems that would show in captions (hidden characters, empty words, missing periods at cuts). */
@@ -998,14 +998,14 @@ export interface TranscriptCheck {
   truncated: boolean;
 }
 
-export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45) {
+export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45, signal?: AbortSignal) {
   const p = await mustGet(ctx, id);
   if (!p.cutRanges.length) throw new Error("run the first cut before checking repeats");
   const dir = await workDir(ctx, id, "repeats");
   const rf = path.join(dir, "ranges.json");
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
   const res = await runEngine<{ repeats?: RepeatItem[]; shortClips?: unknown[] }>(ctx.paths, "cut_engine",
-    ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)]);
+    ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)], undefined, {}, signal);
   // Repeats a person dismissed are listed apart and no longer fail the check.
   return applyRepeatDismissals(res, p);
 }
@@ -1152,6 +1152,7 @@ export async function contactSheet(
   ctx: Ctx,
   id: string,
   opts: { startSec: number; endSec?: number; count: number; mode: string; focusSec?: number; columns: number; versionId?: string; mixId?: string; includeBase64: boolean },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "sheet");
@@ -1164,13 +1165,14 @@ export async function contactSheet(
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
   if (opts.focusSec !== undefined) args.push("--focus", String(opts.focusSec));
   if (opts.includeBase64) args.push("--base64");
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
 export async function extractFrame(
   ctx: Ctx,
   id: string,
   opts: { atSec: number; crop?: [number, number, number, number]; maxWidth: number; versionId?: string; mixId?: string; includeBase64: boolean },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "frame");
@@ -1178,13 +1180,14 @@ export async function extractFrame(
   const args = ["frame", media, "--at", String(opts.atSec), "--out", out, "--max-width", String(opts.maxWidth)];
   if (opts.crop) args.push("--crop", opts.crop.join(","));
   if (opts.includeBase64) args.push("--base64");
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
 export async function soundPicture(
   ctx: Ctx,
   id: string,
   opts: { atSec: number; windowSec: number; count: number; versionId?: string; mixId?: string },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "soundpic");
@@ -1192,30 +1195,31 @@ export async function soundPicture(
   return runEngine(ctx.paths, "inspect_media", [
     "sound-picture", media, "--at", String(opts.atSec),
     "--window", String(opts.windowSec), "--count", String(opts.count), "--out", out,
-  ]);
+  ], undefined, {}, signal);
 }
 
-export async function detectFaces(ctx: Ctx, id: string, atSec?: number, versionId?: string): Promise<unknown> {
+export async function detectFaces(ctx: Ctx, id: string, atSec?: number, versionId?: string, signal?: AbortSignal): Promise<unknown> {
   const p = await mustGet(ctx, id);
   const args = ["faces", targetVideoPath(p, versionId)];
   if (atSec !== undefined) args.push("--at", String(atSec));
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
 export async function detectScreenActivity(
   ctx: Ctx,
   id: string,
   opts: { startSec?: number; endSec?: number; threshold?: number; versionId?: string },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const p = await mustGet(ctx, id);
   const args = ["screen-activity", targetVideoPath(p, opts.versionId), "--start", String(opts.startSec ?? 0), "--threshold", String(opts.threshold ?? 24)];
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
-export async function checkLipSync(ctx: Ctx, id: string, versionId?: string): Promise<unknown> {
+export async function checkLipSync(ctx: Ctx, id: string, versionId?: string, signal?: AbortSignal): Promise<unknown> {
   const p = await mustGet(ctx, id);
-  return runEngine(ctx.paths, "inspect_media", ["lip-sync", targetVideoPath(p, versionId)]);
+  return runEngine(ctx.paths, "inspect_media", ["lip-sync", targetVideoPath(p, versionId)], undefined, {}, signal);
 }
 
 /**
@@ -1223,7 +1227,7 @@ export async function checkLipSync(ctx: Ctx, id: string, versionId?: string): Pr
  * with, join edges in sound) plus caption and title safe zones when the render left a layout record.
  * The reply lists what it checked and each check it skipped, with the reason.
  */
-export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<QAReport & { checked: string[]; skipped: string[] }> {
+export async function runQa(ctx: Ctx, id: string, versionId?: string, signal?: AbortSignal): Promise<QAReport & { checked: string[]; skipped: string[] }> {
   const p = await mustGet(ctx, id);
   const media = targetVideoPath(p, versionId);
   const which = versionId === "source" ? undefined : p.versions.find((v) => v.id === (versionId ?? p.activeVersionId));
@@ -1246,13 +1250,13 @@ export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<Q
   } else {
     skipped.push("caption and title safe zones: this file has no layout record. vibe_render_plan in final mode checks them.");
   }
-  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", args);
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", args, undefined, {}, signal);
   if (versionId === "source" || !which) {
     skipped.push("join edges: the source has no cuts.");
   } else if (versionId && versionId !== p.activeVersionId) {
     skipped.push("join edges: they are checked on the active version only.");
   } else if (p.cutRanges.length) {
-    foldJoinContacts(qa, await joinContacts(ctx, p));
+    foldJoinContacts(qa, await joinContacts(ctx, p, signal));
     checked.push("join edges in sound");
   }
   if (skipped.length) qa.notes.push(`Not checked: ${skipped.join(" ")}`);

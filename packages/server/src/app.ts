@@ -522,12 +522,12 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/audit-joins", async (c) => {
     S.noArgs.parse(await body(c));
-    return c.json(await W.auditJoins(wf, c.req.param("id")));
+    return c.json(await W.auditJoins(wf, c.req.param("id"), c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/check-repeats", async (c) => {
     const b = S.checkRepeats.parse(await body(c));
-    return c.json(await W.checkRepeats(wf, c.req.param("id"), b.minSilence, b.minClip));
+    return c.json(await W.checkRepeats(wf, c.req.param("id"), b.minSilence, b.minClip, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/reset-cuts", async (c) => {
@@ -723,39 +723,39 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/inspect/sheet", async (c) => {
     const opts = S.inspectSheetBody.parse(await body(c));
-    return c.json(await W.contactSheet(wf, c.req.param("id"), opts));
+    return c.json(await W.contactSheet(wf, c.req.param("id"), opts, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/frame", async (c) => {
     const opts = S.inspectFrameBody.parse(await body(c));
-    return c.json(await W.extractFrame(wf, c.req.param("id"), opts));
+    return c.json(await W.extractFrame(wf, c.req.param("id"), opts, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/sound-picture", async (c) => {
     const opts = S.inspectSoundPictureBody.parse(await body(c));
-    return c.json(await W.soundPicture(wf, c.req.param("id"), opts));
+    return c.json(await W.soundPicture(wf, c.req.param("id"), opts, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/faces", async (c) => {
     const b = S.facesBody.parse(await body(c));
     checkProjectTimes(await project(c.req.param("id")), b);
-    return c.json(await W.detectFaces(wf, c.req.param("id"), b.atSec, b.versionId));
+    return c.json(await W.detectFaces(wf, c.req.param("id"), b.atSec, b.versionId, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/screen-activity", async (c) => {
     const b = S.activityBody.parse(await body(c));
     checkProjectTimes(await project(c.req.param("id")), b);
-    return c.json(await W.detectScreenActivity(wf, c.req.param("id"), b));
+    return c.json(await W.detectScreenActivity(wf, c.req.param("id"), b, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/lip-sync", async (c) => {
     const b = S.versionBody.parse(await body(c));
-    return c.json(await W.checkLipSync(wf, c.req.param("id"), b.versionId));
+    return c.json(await W.checkLipSync(wf, c.req.param("id"), b.versionId, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/qa", async (c) => {
     const b = S.versionBody.parse(await body(c));
-    return c.json({ qa: await W.runQa(wf, c.req.param("id"), b.versionId) });
+    return c.json({ qa: await W.runQa(wf, c.req.param("id"), b.versionId, c.req.raw.signal) });
   });
 
   app.post("/api/projects/:id/ops/punch-in", async (c) => {
