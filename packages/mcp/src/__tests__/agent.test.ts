@@ -76,3 +76,11 @@ test("all JSON schemas use homogeneous items and still accept fixed arrays", asy
   assert.match(JSON.stringify(full.find(t => t.name === frame.name)), /"minItems":4/);
   assert.match(JSON.stringify(full.find(t => t.name === frame.name)), /"maxItems":4/);
 });
+
+test("report multiple paths, accepted keys and conflicting selectors without calling the API", async () => {
+  const api: VibeApi = { request: async () => assert.fail("invalid calls must not run") };
+  const bad = { projectId: "", edits: [{ kind: "bad", srcStart: -1, typo: true }], extra: true };
+  await assert.rejects(tool("vibe_edit_add").handler(api, bad), /projectId.*edits: 0: kind.*srcStart.*typo.*Accepted.*extra.*retry/s);
+  await assert.rejects(tool("vibe_cut_words").handler(api, { projectId: "p", startWord: 1, phrase: "a" }), /remove phrase.*Accepted/);
+  await assert.rejects(tool("vibe_edit_add").handler(api, { projectId: "p", edits: Array(30).fill({ kind: "bad" }) }), /10 more issues/);
+});

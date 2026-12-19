@@ -112,9 +112,25 @@ export function catalog(tools: ToolDef[]): ToolDef[] {
       } });
       if (!result.success) {
         const issues = result.error.issues;
-        const issue = issues.find(i => i.code === "unrecognized_keys") ?? issues[0];
-        throw new Error([t.name, ...issue.path, issue.message].join(": "));
+        const messages = issues.slice(0, 20).map(issue =>
+          [t.name, ...issue.path, issue.message].join(": "));
+        if (issues.length > 20) messages.push(`${issues.length - 20} more issues.`);
+        throw new Error(messages.join("\n") + `\nFix these arguments and retry. See vibe_list_tools with name "${t.name}".`);
       }
+      // Reject conflicting selectors before a handler silently ignores a supplied value.
+      const conflicts: string[] = [];
+      const only = (key: string, accepted: string[]) => {
+        if (raw[key] === undefined) return;
+        const ignored = Object.keys(raw).filter(k => !accepted.includes(k) && raw[k] !== undefined);
+        if (ignored.length) conflicts.push(`With ${key}, remove ${ignored.join(", ")}. Accepted: ${accepted.join(", ")}.`);
+      };
+      if (t.name === "vibe_cut_words") {
+        only("startWord", ["projectId", "startWord", "endWord", "keep"]);
+        only("phrase", ["projectId", "phrase", "nearSec", "occurrence", "keep"]);
+        only("occurrence", ["projectId", "phrase", "occurrence", "keep"]);
+      }
+      if (t.name === "vibe_import_url" || t.name === "vibe_setup_check") only("jobId", ["jobId"]);
+      if (conflicts.length) throw new Error(`${t.name}: ${conflicts.join(" ")} Fix these arguments and retry.`);
       return t.handler(api, result.data);
     } };
   });
