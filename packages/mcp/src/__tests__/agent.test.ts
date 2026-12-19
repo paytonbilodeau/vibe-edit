@@ -26,3 +26,23 @@ test("wait, status, list, legacy poll and cancel keep replies small", async () =
   assert.match(JSON.stringify(await call("cancel")), /cancelled/);
   assert.equal(calls.at(-1), "POST /api/jobs/j/cancel");
 });
+
+import { HttpVibeClient, requestTimeoutMs } from "../client.js";
+
+test("media scans allow longer waits, accept a job and never replay a timeout", async t => {
+  assert.equal(requestTimeoutMs("/api/projects"), 120000);
+  assert.equal(requestTimeoutMs("/api/projects/p/qa"), 270000);
+  assert.equal(requestTimeoutMs("/api/projects/p/inspect/sheet"), 180000);
+  let attempts = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/health")) return Response.json({ ok: true, workspaceRoot: "/lib" });
+    assert.equal(new Headers(init.headers).get("prefer"), "respond-async");
+    attempts++;
+    if (attempts === 1) return Response.json({ job: { id: "j" } }, { status: 202 });
+    throw new DOMException("Timed out", "TimeoutError");
+  });
+  const api = new HttpVibeClient("http://localhost", false);
+  assert.deepEqual(await tool("vibe_run_qa").handler(api, { projectId: "p" }), { job: { id: "j" } });
+  await assert.rejects(tool("vibe_audit_joins").handler(api, { projectId: "p" }), /still be running.*vibe_job/);
+  assert.equal(attempts, 2);
+});
