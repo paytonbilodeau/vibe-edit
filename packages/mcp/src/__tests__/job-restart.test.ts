@@ -48,3 +48,27 @@ test("vibe_job answers for jobs from before a restart, and a wait on an interrup
     await server.close();
   }
 });
+
+test("vibe_job shows which job waits for its turn and where it stands", async () => {
+  const lib = mkdtempSync(path.join(os.tmpdir(), "vibe-mcp-queue-"));
+  const server = await startServer({ port: 0, paths: resolvePaths({ home: lib, userHome: lib }), announce: false });
+  try {
+    const api = new HttpVibeClient(server.url, false, lib);
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const running = server.ctx.jobs.start("demo", "render_plan", () => gate);
+    const waiting = server.ctx.jobs.start("demo", "export_nle", () => gate);
+    const { jobs } = await job.handler(api, { action: "list", active: true }) as { jobs: Record<string, unknown>[] };
+    assert.deepEqual(jobs.map((j) => [j.id, j.status, j.queuePosition ?? null]), [[running.id, "running", null], [waiting.id, "queued", 1]]);
+    assert.equal(jobs[1].stageLabel, "Waiting for 1 job to finish");
+    const status = await job.handler(api, { action: "status", jobId: waiting.id }) as { job: Record<string, unknown> };
+    assert.equal(status.job.queuePosition, 1);
+    const stopped = await job.handler(api, { action: "cancel", jobId: waiting.id }) as { job: Record<string, unknown> };
+    assert.equal(stopped.job.status, "cancelled");
+    open();
+    await server.ctx.jobs.wait(running.id, 2000);
+  } finally {
+    await server.close();
+    rmSync(lib, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
