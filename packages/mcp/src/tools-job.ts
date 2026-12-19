@@ -1,3 +1,4 @@
+import { pictureOptions } from "./media.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { JobStatus } from "@vibe-edit/shared";
@@ -19,6 +20,7 @@ export const JOB_TOOLS: ToolDef[] = [{
   name: "vibe_job",
   description: "Wait for a job, check status, cancel it or list jobs. Repeat wait while running.",
   inputSchema: {
+    ...pictureOptions,
     action: z.enum(["wait", "status", "cancel", "list"]),
     jobId: z.string().min(1).optional().describe("Required except for list"),
     timeoutSec: z.number().positive().max(240).optional().describe("Wait only, default 50 seconds"),

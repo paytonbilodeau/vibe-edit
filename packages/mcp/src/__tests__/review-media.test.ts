@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { createApp, createContext, resolvePaths } from "@vibe-edit/server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { toolContent } from "../media.js";
 import { createMcpServer } from "../index.js";
 import { z } from "zod";
 import type { VibeApi } from "../client.js";
@@ -73,6 +74,20 @@ test("review tools use the latest mix render and its own clock", async t => {
     assert.equal((off.content as unknown[]).length, 1);
     assert.ok(!off.isError);
   }
+  const assets = path.join(ctx.store.dir(projectId), "assets");
+  mkdirSync(assets, { recursive: true });
+  const capture = path.join(assets, "capture.png");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180", "-frames:v", "1", capture]);
+  const asset = { kind: "image", path: capture };
+  const job = { status: "succeeded", projectId, result: { asset } };
+  const blocks = await toolContent(api, "vibe_job", { action: "wait" }, { job });
+  assert.equal(blocks[1]?.type, "image");
+  const layout = { ...job, result: { contactSheetPath: sheet.outputPath } };
+  assert.equal((await toolContent(api, "vibe_job", { action: "status" }, { job: layout }))[1]?.type, "image");
+  assert.equal((await toolContent(api, "vibe_job", { action: "wait", includeImage: false }, { job })).length, 1);
+  assert.equal((await toolContent(api, "vibe_asset_download", { projectId, fullSize: true }, { asset }))[1]?.type, "image");
+  assert.equal((await toolContent(api, "vibe_brand_icon", { projectId }, { asset }))[1]?.type, "image");
+  assert.equal((await toolContent(api, "vibe_brand_icon", { projectId: "other" }, { asset })).length, 1);
   await ctx.store.update(projectId, p => { delete p.mixes![0].lastRender; });
   await assert.rejects(call("vibe_extract_frame", { mixId: "short", atSec: 0 }), /render/i);
   const params = { position: "middle", offsetY: 0.15, firstCueAtZero: true };

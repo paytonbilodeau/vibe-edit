@@ -7,11 +7,30 @@ import type { VibeApi } from "./client.js";
 
 export const pictureOptions = {
   includeImage: z.boolean().optional().describe("Attach a JPEG in MCP (default true). Use false for text only."),
-  fullSize: z.boolean().optional().describe("Attach the saved JPEG without resizing. Default preview fits 1024 px."),
+  fullSize: z.boolean().optional().describe("Attach the saved image without resizing. Default preview fits 1024 px."),
 };
 
 const run = promisify(execFile);
 const pictures = new Set(["vibe_extract_frame", "vibe_contact_sheet", "vibe_sound_picture"]);
+
+interface PictureResult {
+  asset?: { kind: string; path: string };
+  outputPath?: string;
+  sheetPath?: string;
+  contactSheetPath?: string;
+}
+
+function pictureFile(name: string, args: Record<string, unknown>, result: PictureResult) {
+  const id = String(args.projectId);
+  if (pictures.has(name)) return { id, folder: "work", file: result.outputPath ?? result.sheetPath };
+  if (name === "vibe_hear" && args.includeAudio) return { id, folder: "exports", file: result.outputPath };
+  if (name === "vibe_asset_download" || name === "vibe_brand_icon") return { id, folder: "assets", file: result.asset?.path };
+  if (name !== "vibe_job" || !["wait", "status"].includes(String(args.action))) return;
+  const { job } = result as { job?: { projectId: string; status: string; result?: PictureResult } };
+  if (job?.status !== "succeeded" || !job.result) return;
+  if (job.result.asset?.kind === "image") return { id: job.projectId, folder: "assets", file: job.result.asset.path };
+  return { id: job.projectId, folder: "work", file: job.result.contactSheetPath ?? job.result.outputPath };
+}
 
 /** Keep file attachments out of CLI and HTTP responses. Never open an arbitrary returned path. */
 export async function toolContent(api: VibeApi, name: string, args: Record<string, unknown>, result: unknown) {
@@ -21,23 +40,31 @@ export async function toolContent(api: VibeApi, name: string, args: Record<strin
     args = (args.arguments ?? {}) as Record<string, unknown>;
   }
   const audio = name === "vibe_hear" && args.includeAudio === true;
-  if ((!audio && !pictures.has(name)) || !result || typeof result !== "object") return [text(result)];
+  if (!result || typeof result !== "object") return [text(result)];
+  const attachment = pictureFile(name, args, result);
+  if (!attachment) return [text(result)];
   const { base64: _encoded, ...facts } = result as Record<string, unknown>;
-  const file = facts.outputPath ?? facts.sheetPath;
+  const { file, id, folder } = attachment;
   if (args.includeImage === false || typeof file !== "string") return [text(facts)];
+  const ext = path.extname(file).toLowerCase();
+  const png = ext === ".png";
+  if (audio ? ext !== ".wav" : ![".jpg", ".jpeg", ".png", ".webp"].includes(ext)) return [text(facts)];
   try {
     const resolved = await realpath(file);
     const home = (await api.connection?.())?.home;
-    const id = String(args.projectId);
-    if (!home || !/^[\w-]+$/.test(id) || !resolved.startsWith(path.join(await realpath(home), "projects", id, audio ? "exports" : "work") + path.sep)
-        || !resolved.endsWith(audio ? ".wav" : ".jpg")) throw new Error("Invalid preview path");
+    if (!home || !/^[\w-]+$/.test(id) || !resolved.startsWith(path.join(await realpath(home), "projects", id, folder) + path.sep)
+        || path.extname(resolved).toLowerCase() !== ext) throw new Error("Invalid preview path");
     if (audio) {
       const wav = await readFile(resolved);
       if (wav.length > 1_000_000 || wav.toString("ascii", 8, 12) !== "WAVE") throw new Error("Invalid WAV");
       return [text(facts), { type: "audio" as const, mimeType: "audio/wav", data: wav.toString("base64") }];
     }
-    const jpeg = args.fullSize ? await readFile(resolved) : (await run(process.env.VIBE_FFMPEG || "ffmpeg", [
-      "-v", "error", "-nostdin", "-f", "mjpeg", "-i", resolved, "-frames:v", "1",
+    if (args.fullSize) {
+      const mimeType = png ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+      return [text(facts), { type: "image" as const, mimeType, data: await readFile(resolved, "base64") }];
+    }
+    const jpeg = (await run(process.env.VIBE_FFMPEG || "ffmpeg", [
+      "-v", "error", "-nostdin", "-f", png ? "png_pipe" : ext === ".webp" ? "webp_pipe" : "mjpeg", "-i", resolved, "-frames:v", "1",
       "-vf", "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease",
       "-q:v", "3", "-f", "mjpeg", "pipe:1",
     ], { encoding: "buffer", maxBuffer: 8 * 1024 * 1024, timeout: 15000 })).stdout;

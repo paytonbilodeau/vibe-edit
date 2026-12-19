@@ -1,3 +1,4 @@
+import { pictureOptions } from "./media.js";
 import { JOB_HINT, readJob } from "./tools-job.js";
 import type { Asset, JobStatus } from "@vibe-edit/shared";
 import { z } from "zod";
@@ -18,7 +19,7 @@ function compact(obj: Record<string, unknown>): Record<string, unknown> {
 }
 
 function split(a: Record<string, unknown>): [string, Record<string, unknown>] {
-  const { projectId: pid, ...rest } = a;
+  const { projectId: pid, includeImage, fullSize, ...rest } = a;
   return [enc(String(pid)), compact(rest)];
 }
 
@@ -153,6 +154,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
     name: "vibe_asset_download",
     description: "Download a Wikimedia Commons image (by title or URL from vibe_find_images) into the project's assets with its license and attribution line.",
     inputSchema: {
+      ...pictureOptions,
       projectId,
       title: z.string().min(3).max(1000).describe("File title (File:Name.jpg) or its Commons URL"),
       maxWidth: z.number().int().min(320).max(8192).default(3840),
@@ -167,6 +169,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
     name: "vibe_brand_icon",
     description: "Add a product logo to the project's assets. Looks up the vector logo on Simple Icons (CC0) by product name, then falls back to the site's own icon (an SVG when it has one) when you pass site. Records the license and source; site icons are marked for review and small ones say so.",
     inputSchema: {
+      ...pictureOptions,
       projectId,
       name: z.string().max(120).default("").describe("Product name or Simple Icons slug, such as Node.js or nodedotjs"),
       site: z.string().min(3).max(2000).optional().describe("The product's site, used when Simple Icons has no icon"),
