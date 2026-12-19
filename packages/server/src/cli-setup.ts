@@ -1,9 +1,10 @@
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import type { JobStatus } from "@vibe-edit/shared";
+import { interruptedJobsNote, recentlyInterrupted, type JobStatus } from "@vibe-edit/shared";
 import type { CliCommand, CliContext } from "./cli-ext.js";
 import { flag, outJson, positionals } from "./cli-ext.js";
 import { runEngine } from "./engine.js";
+import { readJobRecords } from "./jobs-store.js";
 import { ensureLauncher } from "./launcher.js";
 import { openUrl, probeHealth } from "./live.js";
 import { legacyHomeHint } from "./migrate.js";
@@ -31,7 +32,7 @@ function nextFix(s: SW.SetupSummary): string {
   return s.nextFix?.command ?? s.nextFix?.url ?? "vibe-edit setup --confirm";
 }
 
-function printDoctor(r: SW.SetupReport, verbose: boolean): void {
+function printDoctor(r: SW.SetupReport, verbose: boolean, notes: string[] = []): void {
   const platform = r.platform as { os?: string; arch?: string; python?: string };
   console.log(`Vibe Edit doctor  ${platform.os ?? ""} ${platform.arch ?? ""}  engine python: ${r.python}`);
   if (r.warning) console.log(`\n!! ${r.warning}`);
@@ -79,6 +80,8 @@ function printDoctor(r: SW.SetupReport, verbose: boolean): void {
   }
   if (r.launcher.info) console.log(`  Info: ${r.launcher.info}`);
   if (r.repair) console.log(`  Repair: ${r.repair}`);
+  if (notes.length) console.log("");
+  for (const note of notes) console.log(`!! ${note}`);
   const s = r.summary;
   const attention = Array.isArray(s.needsAttention) ? s.needsAttention : [];
   console.log("");
@@ -304,9 +307,15 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
       const r = await SW.setupReport(ctx.paths);
       const store = new ProjectStore(ctx.paths);
       await store.list();
-      if (ctx.asJson) outJson({ ...r, projectWarnings: Object.fromEntries(store.damage) });
+      // Jobs a restart cut short, so the person learns of them where they look first.
+      const recorded = readJobRecords(ctx.paths.home);
+      const note = interruptedJobsNote(recorded);
+      const interruptedJobs = note
+        ? { note, jobs: recentlyInterrupted(recorded).map(({ id, kind, projectId, startedAt, finishedAt }) => ({ id, kind, projectId, startedAt, finishedAt })) }
+        : undefined;
+      if (ctx.asJson) outJson({ ...r, projectWarnings: Object.fromEntries(store.damage), ...(interruptedJobs ? { interruptedJobs } : {}) });
       else {
-        printDoctor(r, rest.includes("--all"));
+        printDoctor(r, rest.includes("--all"), note ? [note] : []);
         for (const warning of store.damage.values()) console.log(`!! ${warning}`);
       }
       if (r.error || !r.summary.ready) process.exitCode = 1;

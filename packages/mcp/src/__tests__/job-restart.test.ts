@@ -44,6 +44,11 @@ test("vibe_job answers for jobs from before a restart, and a wait on an interrup
     assert.deepEqual((await call({ action: "list", active: true })).jobs, []);
 
     await assert.rejects(call({ action: "status", jobId: "never-existed" }), /not found/);
+
+    // The first tool an AI app calls says so too.
+    const status2 = await TOOLS.find((t) => t.name === "vibe_status")!.handler(api, {}) as { interruptedJobs?: string; projectCount: number };
+    assert.equal(status2.interruptedJobs, "1 job was interrupted by a restart: render on demo. Start it again.");
+    assert.equal(status2.projectCount, 0);
   } finally {
     await server.close();
   }

@@ -308,3 +308,18 @@ export function recordToJob(record: JobRecord): JobStatus {
     outputMissing: `${missing.length === 1 ? "The file this job made is" : "Files this job made are"} no longer on disk: ${names}. Run the job again to make ${missing.length === 1 ? "it" : "them"}.`,
   };
 }
+
+/**
+ * Every recorded job as a client would read it, for a report. Read only: nothing is written, so a job
+ * whose process is gone is shown as interrupted here and recorded as such by the next server start.
+ */
+export function readJobRecords(home: string): JobStatus[] {
+  try {
+    const data = JSON.parse(readFileSync(jobsFilePath(home), "utf8")) as { jobs?: unknown };
+    if (!Array.isArray(data?.jobs)) return [];
+    const now = Date.now();
+    return data.jobs.filter(validRecord).map((r) => recordToJob(settle(r, now)));
+  } catch {
+    return [];
+  }
+}

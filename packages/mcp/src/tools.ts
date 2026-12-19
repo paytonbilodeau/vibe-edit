@@ -2,7 +2,7 @@ import { JOB_HINT, readJob } from "./tools-job.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
-import { keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
+import { interruptedJobsNote, keptRangeForWord, parseNotesFile, type FeedbackNote, type JobStatus, type MotionTemplate, type ProjectState, type StyleTokens } from "@vibe-edit/shared";
 import { z, type ZodRawShape } from "zod";
 import type { VibeApi } from "./client.js";
 import { pictureOptions } from "./media.js";
@@ -452,17 +452,20 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
-      const [health, list, conn] = await Promise.all([
+      const [health, list, conn, recorded] = await Promise.all([
         api.request<Record<string, unknown>>("GET", "/api/health"),
         api.request<{ projects: ProjectState[] }>("GET", "/api/projects"),
         api.connection?.(),
+        api.request<{ jobs?: JobStatus[] }>("GET", "/api/jobs").catch(() => ({ jobs: [] })),
       ]);
+      const interruptedJobs = interruptedJobsNote(Array.isArray(recorded?.jobs) ? recorded.jobs : []);
       return {
         ...health,
         home: health.workspaceRoot,
         attachedUrl: conn?.url ?? null,
         attachedVia: conn?.source ?? null,
         projectCount: list.projects.length,
+        ...(interruptedJobs ? { interruptedJobs } : {}),
       };
     },
   },
