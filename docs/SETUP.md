@@ -8,7 +8,7 @@ Vibe Edit checks, installs and connects everything an AI needs to edit video on 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.sh | sh
    ```
-   It stops with the exact command to run when Git, Node.js 22.6 or newer, Python 3.10 or newer, FFmpeg or ffprobe is missing. Python 3.10 is only needed to start; setup builds its own Python 3.12 or 3.11 environment. On Windows run this in PowerShell:
+   The installer checks Git, Node.js 22.6 or newer, npm and Python 3.10 or newer. On Mac, setup can fetch FFmpeg and ffprobe after you approve the plan. The Linux and Windows command-line installers also check for FFmpeg and ffprobe before cloning. Python 3.10 is only needed to start; setup builds its own Python 3.12 or 3.11 environment. On Windows run this in PowerShell:
    ```powershell
    irm https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/main/scripts/install.ps1 | iex
    ```
@@ -34,6 +34,10 @@ vibe-edit install-skills          # core skills into every AI app found here; ad
 vibe-edit sample                  # make the Setup check project and run a real first cut on it
 vibe-edit <command> --help        # the usage and every option of one command (-h works too)
 ```
+
+### Running the installer again
+
+Each revision builds in its own folder under `<install directory>/builds`. A repeat run checks the existing build and reuses it. Updates switch the launcher only after the new command reports the expected version. Earlier builds and projects stay in place.
 
 ### Node.js and npm
 

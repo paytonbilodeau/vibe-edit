@@ -18,6 +18,8 @@ $Fixes = @{
 }
 
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+  $Fixes.git = "Start-Process https://git-scm.com/downloads/win"
+  $Fixes.python = "Start-Process https://www.python.org/downloads/windows/"
   $Fixes.node = $Fixes.npm = "Start-Process https://nodejs.org/en/download  # Choose the LTS Windows installer (.msi)"
 }
 
@@ -46,6 +48,9 @@ if ($LASTEXITCODE -ne 0 -or [version]$nodeVersion -lt [version]"22.6.0") {
   Stop-Install "Vibe Edit needs Node.js 22.6 or newer (found $nodeVersion)." "node"
 }
 
+python -c "import sys; sys.exit(sys.version_info < (3, 10))"
+if ($LASTEXITCODE -ne 0) { Stop-Install "Vibe Edit needs Python 3.10 or newer." "python" }
+
 $hasFfmpeg = [bool](Get-Command "ffmpeg" -ErrorAction SilentlyContinue)
 $hasFfprobe = [bool](Get-Command "ffprobe" -ErrorAction SilentlyContinue)
 if (-not $hasFfmpeg -and -not $hasFfprobe) {
@@ -55,6 +60,8 @@ if (-not $hasFfmpeg -and -not $hasFfprobe) {
 } elseif (-not $hasFfprobe) {
   Stop-Install "Vibe Edit needs ffprobe, which comes with FFmpeg. ffmpeg is installed but ffprobe is not." "ffprobe"
 }
+ffprobe -version *> $null
+if ($LASTEXITCODE -ne 0) { Stop-Install "FFprobe is installed but does not run." "ffprobe" }
 $filters = (ffmpeg -hide_banner -filters 2>$null) -join "`n"
 if ($LASTEXITCODE -ne 0) {
   Stop-Install "FFmpeg is installed but does not run." "ffmpeg"
@@ -64,59 +71,70 @@ if ($missing) {
   Write-Warning "This FFmpeg has no $($missing -join ', ') filter, so captions and titles cannot render with it. Nothing to do now. The next step, vibe-edit setup, offers a full FFmpeg build and uses it for every job."
 }
 
-if (Test-Path (Join-Path $InstallDir ".git")) {
-  Write-Host "Updating Vibe Edit in $InstallDir..."
-  git -C $InstallDir fetch --quiet origin $Ref
-  Assert-Exit "Could not fetch $Ref. Check your connection and try again."
-  git -C $InstallDir checkout --quiet $Ref
-  Assert-Exit "Could not switch to $Ref. Check the files in $InstallDir."
-  git -C $InstallDir pull --ff-only --quiet origin $Ref
-  Assert-Exit "Could not update $Ref. Check the Git message above."
-} else {
-  Write-Host "Cloning Vibe Edit into $InstallDir..."
-  git clone --quiet --depth 1 --branch $Ref $RepoUrl $InstallDir
-  Assert-Exit "Could not download Vibe Edit. Check the Git message above."
-}
-
-# The version this source should build. The installed command must report it.
-$Expected = (Get-Content -Raw -LiteralPath (Join-Path $InstallDir "package.json") | ConvertFrom-Json).version
-if (-not $Expected) { throw "Could not read the version in $InstallDir\package.json." }
-
-Push-Location $InstallDir
+# Each revision has its own folder. Windows npm workspaces use junctions, so build in the
+# final location and switch the launcher only after this exact revision has passed its checks.
+$Remote = git ls-remote --exit-code --refs $RepoUrl "refs/heads/$Ref" "refs/tags/$Ref"
+Assert-Exit "Could not find $Ref. Check the repository and your connection."
+$Revision = (@($Remote)[0] -split "\s+")[0]
+if ($Revision -notmatch '^[0-9a-f]{40,64}$') { throw "Git did not return a revision for $Ref." }
+$Builds = Join-Path $InstallDir "builds"
+$Release = Join-Path $Builds $Revision
+$Cli = Join-Path $Release "packages\server\dist\cli.js"
+$NewBuild = -not (Test-Path -LiteralPath $Release)
+$Created = $false
+$Verified = $false
 try {
-  Write-Host "Installing dependencies and building Vibe Edit..."
-  npm.cmd install --no-audit --no-fund
-  Assert-Exit "Could not install dependencies. Check the npm message above."
-  # A build that fails can leave an older build in place. Only files written from here on count.
-  $BuildStart = (Get-Date).AddSeconds(-2)
-  npm.cmd run build
-  Assert-Exit "Build failed. Check the build message above."
+  if ($NewBuild) {
+    New-Item -ItemType Directory -Force -Path $Builds | Out-Null
+    New-Item -ItemType Directory -Path $Release | Out-Null
+    $Created = $true
+    git clone --quiet --depth 1 --branch $Ref -- $RepoUrl $Release
+    Assert-Exit "Could not download Vibe Edit. Check the Git message above."
+    $Downloaded = git -C $Release rev-parse --verify $Ref
+    Assert-Exit "Could not check the downloaded revision."
+    if ($Downloaded -ne $Revision) { throw "The source changed during setup. Run the installer again." }
+  }
+  $Expected = (Get-Content -Raw -LiteralPath (Join-Path $Release "package.json") | ConvertFrom-Json).version
+  if (-not $Expected) { throw "Could not read the version in $Release\package.json." }
+  if ($NewBuild) {
+    Push-Location -LiteralPath $Release
+    try {
+      Write-Host "Installing dependencies and building Vibe Edit..."
+      npm.cmd install --no-audit --no-fund
+      Assert-Exit "Could not install dependencies. Check the npm message above."
+      $BuildStart = (Get-Date).AddSeconds(-2)
+      npm.cmd run build
+      Assert-Exit "Build failed. Check the build message above."
+    } finally {
+      Pop-Location
+    }
+    if (-not (Test-Path -LiteralPath $Cli -PathType Leaf) -or (Get-Item -LiteralPath $Cli).LastWriteTime -lt $BuildStart) {
+      throw "The build did not produce a new $Cli. Check the build output."
+    }
+  } else {
+    Write-Host "Checking the existing build of Vibe Edit $Expected..."
+  }
+  $Built = (node $Cli --version | Out-String).Trim()
+  Assert-Exit "The build does not start. Run 'node $Cli --version' to see the error."
+  if ($Built -ne $Expected) { throw "The build reports $Built instead of $Expected. Check $Release." }
+  $Verified = $true
 } finally {
-  Pop-Location
-}
-
-$Cli = Join-Path $InstallDir "packages\server\dist\cli.js"
-if (-not (Test-Path -LiteralPath $Cli -PathType Leaf) -or (Get-Item -LiteralPath $Cli).LastWriteTime -lt $BuildStart) {
-  Write-Host "The build did not produce a new $Cli. Run 'npm run build' in $InstallDir to see the error."
-  exit 1
-}
-
-# Check the new build runs and is the version just downloaded before anything points to it.
-$Built = (node $Cli --version | Out-String).Trim()
-Assert-Exit "The new build does not start. Run 'node $Cli --version' to see the error."
-if ($Built -ne $Expected) {
-  throw "The build reports version $Built, but the source is $Expected. Run 'npm run build' in $InstallDir, then run this script again."
-}
-
-# The launcher finds Node each time it starts, so AI apps keep working after Node updates.
-$LauncherJson = node $Cli launcher --json | Out-String
-Assert-Exit "Vibe Edit could not write the launcher. Check that your user folder is writable."
-$Launcher = ($LauncherJson | ConvertFrom-Json).path
-if (-not $Launcher -or -not (Test-Path -LiteralPath $Launcher -PathType Leaf)) {
-  throw "Vibe Edit could not write the launcher. Check that your user folder is writable."
+  if ($Created -and -not $Verified) {
+    # Node removes junctions without following them into another folder.
+    node -e "require('fs').rmSync(process.argv[1], {recursive:true, force:true, maxRetries:3})" $Release
+    Assert-Exit "Could not clean up the unfinished build in $Release."
+  }
 }
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+$CommandPath = Join-Path $BinDir "vibe-edit.cmd"
+if (Test-Path -LiteralPath $CommandPath -PathType Container) { throw "Choose another VIBE_EDIT_BIN_DIR. $CommandPath is a folder." }
+$Preview = node $Cli launcher --dry-run --json | Out-String
+Assert-Exit "Could not locate the launcher."
+$Launcher = ($Preview | ConvertFrom-Json).path
+if (-not $Launcher) { throw "Vibe Edit did not return a launcher path." }
+$Nonce = [guid]::NewGuid().ToString("N")
+$Pending = Join-Path $BinDir ".vibe-edit.cmd.$Nonce"
 $cmdWrapper = @(
   "@echo off",
   "rem Vibe Edit command. Runs the launcher, which finds Node and starts Vibe Edit.",
@@ -126,7 +144,22 @@ $cmdWrapper = @(
   ":direct",
   "node `"$Cli`" %*"
 ) -join "`r`n"
-Set-Content -Path (Join-Path $BinDir "vibe-edit.cmd") -Value ($cmdWrapper + "`r`n") -Encoding ASCII
+try {
+  Set-Content -LiteralPath (Join-Path $BinDir ".vibe-edit.cmd.$Nonce") -Value ($cmdWrapper + "`r`n") -Encoding ASCII
+  $LauncherJson = node $Cli launcher --json | Out-String
+  Assert-Exit "Vibe Edit could not write the launcher. Check that your user folder is writable."
+  if (($LauncherJson | ConvertFrom-Json).path -ne $Launcher -or -not (Test-Path -LiteralPath $Launcher -PathType Leaf)) {
+    throw "Vibe Edit could not verify the launcher."
+  }
+  if ([IO.Path]::GetFullPath($CommandPath) -ne [IO.Path]::GetFullPath($Launcher) -and
+      (-not (Test-Path -LiteralPath $CommandPath) -or
+       (Get-FileHash -LiteralPath $Pending).Hash -ne (Get-FileHash -LiteralPath $CommandPath).Hash)) {
+    node -e "require('fs').renameSync(process.argv[1], process.argv[2])" $Pending $CommandPath
+    Assert-Exit "Could not update $CommandPath. Close any open copy and try again."
+  }
+} finally {
+  if (Test-Path -LiteralPath $Pending) { Remove-Item -LiteralPath $Pending -Force }
+}
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if (-not $env:VIBE_EDIT_BIN_DIR -and -not ($userPath -split ";" | Where-Object { $_ -eq $BinDir })) {
