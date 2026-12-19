@@ -24,6 +24,26 @@ test("stdio sees sample cut previews, jobs and omitted proposals", async () => {
       return JSON.parse(text);
     }
     const projectId = (await call("vibe_create_sample")).project.id;
+    const active = server.ctx.jobs.start(projectId, "analysis", async ({ signal, progress, log }) => {
+      for (const line of ["first", "second", "third", "fourth"]) log(line);
+      progress(35, "Checking sample");
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    const jobArgs = { jobId: active.id };
+    const listing = await call("vibe_job", { action: "list", active: true, projectId });
+    assert.equal(listing.jobs[0].id, active.id);
+    const status = await call("vibe_job", { action: "status", ...jobArgs });
+    assert.equal(status.job.progressPct, 35);
+    assert.deepEqual(status.job.logs, ["second", "third", "fourth"]);
+    const waiting = await call("vibe_job", { action: "wait", ...jobArgs, timeoutSec: 0.2 });
+    assert.match(waiting.next, /call vibe_job wait again/i);
+    assert.equal((await call("vibe_job", { action: "cancel", ...jobArgs })).job.status, "cancelled");
+    assert.equal((await call("vibe_get_project", { projectId, ...jobArgs })).project, undefined);
+    const frame = await client.callTool({ name: "vibe_read", arguments: {
+      name: "vibe_extract_frame", arguments: { projectId, atSec: 1, crop: [10, 10, 90, 90] },
+    } });
+    const blocks = frame.content as { type: string; text: string }[];
+    assert.equal(blocks[1]?.type, "image", blocks[0].text);
     const page = await call("vibe_read", { name: "vibe_get_transcript", arguments: { projectId, limit: 1 } });
     assert.equal(page.nextOffset, 1);
     const fit = await call("vibe_fit_length", { projectId, targetSec: 5 });

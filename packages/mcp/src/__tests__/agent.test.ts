@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { VibeApi } from "../client.js";
+import { HttpVibeClient, requestTimeoutMs, type VibeApi } from "../client.js";
+import { advertised } from "../catalog.js";
 import { TOOLS } from "../tools.js";
 
 const tool = (name: string) => TOOLS.find(t => t.name === name)!;
@@ -26,8 +27,6 @@ test("wait, status, list, legacy poll and cancel keep replies small", async () =
   assert.match(JSON.stringify(await call("cancel")), /cancelled/);
   assert.equal(calls.at(-1), "POST /api/jobs/j/cancel");
 });
-
-import { HttpVibeClient, requestTimeoutMs } from "../client.js";
 
 test("media scans allow longer waits, accept a job and never replay a timeout", async t => {
   assert.equal(requestTimeoutMs("/api/projects"), 120000);
@@ -62,8 +61,6 @@ test("transcript pages preserve join marks and source indices without duplicate 
   assert.equal(detailed.words[0].sourceIndex, 3);
   assert.ok(!("text" in detailed));
 });
-
-import { advertised } from "../catalog.js";
 
 test("all JSON schemas use homogeneous items and still accept fixed arrays", async () => {
   const full = advertised(TOOLS, "full");
