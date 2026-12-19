@@ -163,7 +163,12 @@ describe("speech model download", () => {
     assert.equal(SW.speechModelCache({ VIBE_EDIT_TRANSCRIBER: "none" }, "darwin", "arm64", tmp), null);
     mkdirSync(path.join(mac.dir, "snapshots", "abc"), { recursive: true });
     writeFileSync(path.join(mac.dir, "snapshots", "abc", "config.json"), "{}");
+    assert.equal(SW.speechModelCache(env, "darwin", "arm64", tmp)!.complete, false, "metadata alone is not a model");
+    writeFileSync(path.join(mac.dir, "snapshots", "abc", "weights.safetensors"), "weights");
     assert.equal(SW.speechModelCache(env, "darwin", "arm64", tmp)!.complete, true);
+    mkdirSync(path.join(mac.dir, "blobs"));
+    writeFileSync(path.join(mac.dir, "blobs", "weights.incomplete"), "part");
+    assert.equal(SW.speechModelCache(env, "darwin", "arm64", tmp)!.complete, false);
   });
 
   test("reports megabytes while the download grows", async () => {

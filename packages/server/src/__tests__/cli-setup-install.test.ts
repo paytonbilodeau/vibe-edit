@@ -22,7 +22,7 @@ test("a dry run prints the commands, the plan notes and the confirm command", ()
     "  /py/bin/python3 -m pip install --upgrade 'opencv-contrib-python<5'",
     "Note: /py/bin/python3 is the Python set in VIBE_EDIT_PYTHON, which Vibe Edit does not manage.",
     "Note: Installs into the Python set in VIBE_EDIT_PYTHON.",
-    "Run them with: vibe-edit setup opencv --confirm",
+    "Fix: vibe-edit setup opencv --confirm",
   ]);
 });
 
@@ -31,7 +31,7 @@ test("a confirmed run prints its message and keeps the method and rebuild flags 
   assert.deepEqual(installLines(done, "opencv", "auto", false), ["Installed and verified."]);
   const dry: InstallResult = { ok: true, toolId: "ffmpeg", dryRun: true, message: "", commandLines: ["brew install ffmpeg"] };
   assert.equal(installLines(dry, "ffmpeg", "package_manager", true).at(-1),
-    "Run them with: vibe-edit setup ffmpeg --confirm --method package_manager --rebuild");
+    "Fix: vibe-edit setup ffmpeg --confirm --method package_manager --rebuild");
 });
 
 test("a dry run for a tool that already works prints that nothing would run", () => {

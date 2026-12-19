@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import hashlib
+import http.client
 import json
 import ntpath
 import os
@@ -37,10 +39,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from engine.common import FULL_FFMPEG_DIRS, app_data_path, emit, log, media_pins, progress
 
@@ -372,7 +377,7 @@ TOOLS: list[dict[str, Any]] = [
       docs="https://ffmpeg.org/ffprobe.html", license="Ships with FFmpeg",
       pm={"macos": ("brew", "ffmpeg-full"), "windows": ("winget", "Gyan.FFmpeg"), "linux": ("apt", "ffmpeg")},
       verify="ffprobe -version"),
-    T("python3", "Python 3", "core", required=True, kind="python-runtime", min_version="3.9",
+    T("python3", "Python 3", "core", required=True, kind="python-runtime", min_version="3.10",
       unlocks="Runs the Vibe Edit engine: cutting, audio, color, inspection and QA.",
       docs="https://www.python.org/downloads/", license="PSF",
       pm={"macos": ("brew", "python@3.12"), "windows": ("winget", "Python.Python.3.12"),
@@ -380,7 +385,7 @@ TOOLS: list[dict[str, Any]] = [
       verify="python3 --version"),
     T("node", "Node.js", "core", required=True, recommended=True, kind="binary", bins=["node"], min_version="22.6",
       unlocks="Runs Studio, the CLI, the MCP server and HTML or Three.js renders.",
-      docs="https://nodejs.org/en/download", download="https://nodejs.org/dist/latest-v22.x/", license="MIT",
+      docs="https://nodejs.org/en/download", download="https://nodejs.org/en/download", license="MIT",
       pm={"macos": ("brew", "node"), "windows": ("winget", "OpenJS.NodeJS.LTS"), "linux": ("apt", "nodejs npm")},
       verify="node --version"),
     T("python-env", "Vibe Edit Python environment", "core", recommended=True, kind="env",
@@ -1000,6 +1005,117 @@ def _detect_ytdlp(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict
 CAPTION_FILTERS = ("ass", "subtitles", "drawtext")
 
 
+class MediaArchive(NamedTuple):
+    url: str
+    size: int
+    sha256: str
+    mirror: str | None = None
+
+
+# Fixed inputs only. A plan or an API caller cannot supply a download URL or a digest.
+MEDIA_ARCHIVES = {
+    ("macos", "arm64"): (
+        MediaArchive("https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip",
+                     28395699, "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924"),
+        MediaArchive("https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffprobe.zip",
+                     28317701, "fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6"),
+    ),
+    ("macos", "x86_64"): (
+        MediaArchive("https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffmpeg.zip",
+                     33816391, "7c6b4125b191cbf773832dc51f424cf2b6bb7da43007d1e066f95909e47cacd4"),
+        MediaArchive("https://ffmpeg.martin-riedl.de/download/macos/amd64/1789931006_9.0.2/ffprobe.zip",
+                     33719233, "2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd"),
+    ),
+    ("windows", "x86_64"): (
+        MediaArchive("https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip",
+                     114768076, "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+                     "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip"),
+    ),
+}
+
+
+def _fetch_archive(archive: MediaArchive, dest: Path, start: float, span: float) -> None:
+    """Retry a short read at the exact offset. A server can ignore Range and start over."""
+    error = ""
+    for url in (archive.url, archive.mirror or archive.url, archive.url):
+        offset = dest.stat().st_size if dest.exists() else 0
+        headers = {"User-Agent": "Vibe-Edit/setup"}
+        if offset:
+            headers["Range"] = f"bytes={offset}-"
+        _progress(start + span * offset / archive.size, f"Downloading {url.rsplit('/', 1)[-1]}")
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+                if response.status == 206:
+                    expected = f"bytes {offset}-{archive.size - 1}/{archive.size}"
+                    if response.getheader("Content-Range") != expected:
+                        dest.unlink(missing_ok=True)
+                        error = "Incomplete or incorrect download range."
+                        continue
+                elif response.status == 200:
+                    offset = 0
+                else:
+                    raise OSError(f"Unexpected HTTP status {response.status}.")
+                with dest.open("ab" if offset else "wb") as out:
+                    while chunk := response.read(512 * 1024):
+                        if out.tell() + len(chunk) > archive.size:
+                            raise ValueError("Download exceeds the expected archive size.")
+                        out.write(chunk)
+                        _progress(start + span * out.tell() / archive.size,
+                                  f"FFmpeg tools: {out.tell() / 1e6:.1f} of {archive.size / 1e6:.1f} MB")
+        except (OSError, http.client.HTTPException) as exc:
+            error = str(exc)
+            if getattr(exc, "code", None) == 416:
+                dest.unlink(missing_ok=True)
+            continue
+        if dest.stat().st_size != archive.size:
+            error = f"Download stopped at {dest.stat().st_size} of {archive.size} bytes."
+            continue
+        digest = hashlib.sha256()
+        with dest.open("rb") as inp:
+            for block in iter(lambda: inp.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() == archive.sha256:
+            return
+        dest.unlink()
+        error = f"SHA-256 mismatch for {archive.url}."
+        if not offset:
+            break
+    raise ValueError(f"Could not verify {archive.url}. {error}")
+
+
+def _install_media(sx: System) -> dict[str, Any]:
+    """Only the final atomic pin makes this private pair visible to jobs."""
+    archives = MEDIA_ARCHIVES[sx.os, sx.arch]
+    tools = Path(app_data_dir(sx)).resolve() / "tools"
+    folder = None
+    pinned = False
+    try:
+        tools.mkdir(parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="ffmpeg-9.0.2-", dir=tools))
+        windows = sx.os == "windows"
+        prefix = "ffmpeg-9.0.2-essentials_build/bin/" if windows else ""
+        names = ["ffmpeg.exe", "ffprobe.exe"] if windows else ["ffmpeg", "ffprobe"]
+        for i, archive in enumerate(archives):
+            dest = folder / "download.zip"
+            _fetch_archive(archive, dest, 90 * i / len(archives), 90 / len(archives))
+            with zipfile.ZipFile(dest) as package:
+                # Never extract paths, links or additional files from the archive.
+                for name in names if windows else [names[i]]:
+                    with package.open(prefix + name) as src, (folder / name).open("xb") as out:
+                        shutil.copyfileobj(src, out)
+                    (folder / name).chmod(0o755)
+            dest.unlink()
+        _progress(95, "Checking FFmpeg, FFprobe and caption filters")
+        result = pin_toolchain(str(folder / names[0]), sx)
+        pinned = result["ok"]
+        return result
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, RuntimeError) as exc:
+        return {"ok": False, "message": f"FFmpeg setup failed. {exc} No new pair was pinned."}
+    finally:
+        if folder and not pinned:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def _full_ffmpeg(sx: System, name: str) -> str | None:
     """An explicit override, the saved pair or the full Homebrew build."""
     explicit = sx.env.get("VIBE_" + name.upper())
@@ -1009,7 +1125,7 @@ def _full_ffmpeg(sx: System, name: str) -> str | None:
     if pinned:
         return pinned
     if sx.os == "macos":
-        for d in ("/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin"):
+        for d in FULL_FFMPEG_DIRS:
             p = sx.join(d, name)
             if os.access(p, os.X_OK):
                 return p
@@ -1051,7 +1167,8 @@ def find_capable_ffmpeg(sx: System, skip: str | None = None) -> str | None:
         probe = sx.join(sx.dirname(p), "ffprobe.exe" if sx.os == "windows" else "ffprobe")
         if not sx.is_file(probe):
             continue
-        if all(f in _filters(sx, p) for f in CAPTION_FILTERS):
+        if (set(CAPTION_FILTERS) <= _filters(sx, p) and sx.run([p, "-version"])[0] == 0
+                and sx.run([probe, "-version"])[0] == 0):
             hit = p
             break
     sx._cache[key] = hit
@@ -1071,14 +1188,16 @@ def _detect_ffmpeg(sx: System) -> dict[str, Any]:
         return res
     have = _filters(sx, res["path"])
     missing = [f for f in CAPTION_FILTERS if f not in have]
-    if have and missing:  # only judge a filter list that was actually read
+    if missing:
         res["status"] = "outdated"
         other = find_capable_ffmpeg(sx, skip=res["path"])
         if other:
             fix = (f"A full FFmpeg is already at {other}. Run vibe-edit setup ffmpeg --confirm so the app, the CLI "
                    "and every job use it.")
-        elif sx.os == "macos":
-            fix = "Install ffmpeg-full with vibe-edit setup ffmpeg --confirm (it runs brew install ffmpeg-full)."
+        elif sx.os in ("macos", "windows"):
+            fix = "Run vibe-edit setup ffmpeg --confirm for a full build."
+            if sx.os == "macos":
+                fix += " Homebrew users can also install ffmpeg-full."
         else:
             fix = "Install an FFmpeg build with libass and freetype, then run vibe-edit doctor again."
         res["detail"] = (f"This FFmpeg has no {', '.join(missing)} filter, so captions and titles cannot render. "
@@ -1102,9 +1221,13 @@ def pin_toolchain(ffmpeg_bin: str, sx: System | None = None) -> dict[str, Any]:
     probe = sx.join(sx.dirname(ffmpeg_bin), "ffprobe.exe" if sx.os == "windows" else "ffprobe")
     if not sx.is_file(ffmpeg_bin) or not sx.is_file(probe):
         return {"ok": False, "message": f"No FFmpeg and ffprobe pair at {ffmpeg_bin}."}
-    missing = [f for f in CAPTION_FILTERS if f not in _filters(sx, ffmpeg_bin)]
+    filters = _filters(sx, ffmpeg_bin)
+    missing = [f for f in CAPTION_FILTERS if f not in filters]
     if missing:
         return {"ok": False, "message": f"{ffmpeg_bin} has no {', '.join(missing)} filter, so it was not pinned."}
+    for executable in (ffmpeg_bin, probe):
+        if sx.run([executable, "-version"])[0] != 0:
+            return {"ok": False, "message": f"{executable} failed to run. No new pair was pinned."}
     data = {"ffmpeg": ffmpeg_bin, "ffprobe": probe, "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S")}
     target = toolchain_path(sx)
     sx.write_text(target, json.dumps(data, indent=2) + "\n")
@@ -1129,6 +1252,17 @@ def ensure_pinned(sx: System) -> dict[str, Any] | None:
     return res if res.get("ok") else None
 
 
+def _node_fix(sx: System) -> str:
+    if sx.os == "macos" and _brew(sx):
+        return _q([_brew(sx), "install", "node"], sx.os)
+    if sx.os == "windows" and sx.which("winget"):
+        return "winget install --id OpenJS.NodeJS.LTS -e"
+    if sx.os == "linux" and sx.is_file(sx.join(sx.env.get("NVM_DIR") or sx.join(sx.home, ".nvm"), "nvm.sh")):
+        return '. "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm install 22'
+    target = {"macos": "macOS installer (.pkg)", "windows": "Windows installer (.msi)"}.get(sx.os, "Linux instructions")
+    return f"Use the LTS {target} at {TOOL_BY_ID['node']['download']}"
+
+
 def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     tid = tool["id"]
     if tid == "ffmpeg":
@@ -1144,10 +1278,9 @@ def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[
         res = _bin(sx, "node", ["--version"])
         if res["status"] == "ok" and not at_least(res["version"], tool["min_version"]):
             res["status"] = "outdated"
-        if res["status"] in ("missing", "outdated"):
-            where = {"macos": "the macOS installer", "windows": "the Windows installer"}.get(sx.os, "the Linux build")
+        if res["status"] != "ok":
             res["detail"] = (f"Vibe Edit needs Node.js {tool['min_version']} or newer. "
-                             f"Install Node.js 22 LTS with {where} from {tool['download']}")
+                             f"Node.js 22 LTS or a newer LTS includes npm. {_node_fix(sx)}")
         return res
     if tid == "python3":
         return _detect_python(sx, tool, ctx)
@@ -1300,7 +1433,7 @@ def _step(label: str, cmd: list[str], sudo: bool = False) -> dict[str, Any]:
 
 
 def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: bool = False) -> dict[str, Any]:
-    """Build the exact commands for one tool on this platform. Pure: never runs anything."""
+    """Build the exact commands for one tool. Detection only, no installs."""
     tid = tool["id"]
     plan: dict[str, Any] = {
         "toolId": tid, "method": "none", "manager": None, "steps": [], "needsSudo": False, "manual": False,
@@ -1343,9 +1476,8 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
                          "with vibe-edit setup.")
         plan.update(method="venv", manager="python", steps=steps, notes=notes)
         return plan
-    if tid == "ffmpeg" and repair:
-        current = _full_ffmpeg(sx, "ffmpeg") or sx.which("ffmpeg")
-        other = find_capable_ffmpeg(sx, skip=current)
+    if tid == "ffmpeg" and method in ("auto", "download"):
+        other = find_capable_ffmpeg(sx)
         if other:
             plan.update(method="pin", manager="vibe-edit", steps=[
                 _step(f"Use the full FFmpeg at {other} for the app, the CLI and every job",
@@ -1353,9 +1485,22 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
             plan["notes"].append(f"Saved in {toolchain_path(sx)}. Nothing is downloaded.")
             return plan
 
+        archives = MEDIA_ARCHIVES.get((sx.os, sx.arch))
+        if archives:
+            plan.update(method="download", manager="vibe-edit", steps=[
+                _step("Download and verify FFmpeg and FFprobe",
+                      ["vibe-edit", "setup", "ffmpeg", "--method", "download", "--confirm"])])
+            plan["notes"] = [f"FFmpeg and FFprobe 9.0.2 (GPL v3 or later) go in {sx.join(app_data_dir(sx), 'tools')}."]
+            for archive in archives:
+                plan["notes"].append(f"{archive.url} ({archive.size:,} bytes, SHA-256 {archive.sha256})")
+                if archive.mirror:
+                    plan["notes"].append(f"Mirror with the same SHA-256: {archive.mirror}")
+            return plan
+
     large = bool(tool.get("large"))
     if method == "auto":
-        if large or (tid == "node" and sx.os == "linux"):
+        if large or (tid == "node" and (sx.os == "linux" or (sx.os == "macos" and not _brew(sx))
+                                       or (sx.os == "windows" and not sx.which("winget")))):
             method = "download"
         elif tool.get("pip") and (tool.get("kind") == "python" or (sx.os == "linux" and tid == "yt-dlp")):
             method = "pip"
@@ -1370,6 +1515,8 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
 
     if method == "download":
         plan.update(method="download", manual=True)
+        if tid == "node":
+            plan["notes"].append(_node_fix(sx))
         if tool.get("manual_steps"):
             plan["notes"].append(tool["manual_steps"])
         elif large:
@@ -1570,6 +1717,8 @@ def check_report(sx: System | None = None) -> dict[str, Any]:
 def _satisfied(by_id: dict[str, dict[str, Any]], tid: str) -> bool:
     """Good enough for the recommended set. An environment that exists but is not in use, or runs a Python
     that is newer than speech wheels, is not rebuilt automatically; doctor lists it under needs attention."""
+    if tid == "ffmpeg" and by_id.get("ffprobe", {}).get("status") != "ok":
+        return False
     if tid in TRANSCRIBERS:
         return any(by_id.get(t, {}).get("status") == "ok" for t in TRANSCRIBERS)
     status = by_id.get(tid, {}).get("status")
@@ -1596,14 +1745,21 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
         row = by_id[tid]
         if tid == "ffmpeg" and row["status"] == "outdated":
             why = "This FFmpeg cannot draw captions or titles."
+        elif tid in ("ffmpeg", "ffprobe") and row["status"] == "inactive":
+            why = f"{row['name']} is outside PATH. Setup will check for a working pair before installing."
         elif row["status"] == "missing":
             why = f"{row['name']} is not installed."
         else:
             why = row.get("detail") or f"{row['name']} needs attention."
         cmd = FIX_COMMANDS.get(tid, f"vibe-edit setup {tid} --confirm")
+        if tid in ("ffmpeg", "ffprobe") and sx.env.get("VIBE_" + tid.upper()):
+            key = "VIBE_" + tid.upper()
+            if sx.env[key] != media_pins(app_data_dir(sx)).get(tid):
+                why = f"{key} selects a build that does not work."
+                cmd = f"Remove-Item Env:{key}" if sx.os == "windows" else f"unset {key}"
         if tid == "node":
-            why = row.get("detail") or why
-            cmd = None
+            why = "Vibe Edit needs Node.js 22.6 or newer and npm."
+            cmd = _node_fix(sx)
         if tid == "python3":
             why = row.get("detail") or "Python 3.10 or newer is needed to run the engine."
             cmd = None
@@ -1669,7 +1825,8 @@ def _row(sx: System, tool: dict[str, Any], res: dict[str, Any]) -> dict[str, Any
     repair = status in ("broken", "outdated", "inactive")
     plan = plan_preview(plan_for(sx, tool, "auto", repair=repair)) if status != "not_applicable" else None
     alt = None
-    if tool.get("large") and tool.get("pm", {}).get(sx.os) and status != "not_applicable":
+    if (tool.get("large") or (tool["id"] in ("ffmpeg", "ffprobe") and plan and plan["method"] == "download")) \
+            and tool.get("pm", {}).get(sx.os) and status != "not_applicable":
         alt = plan_preview(plan_for(sx, tool, "package_manager", repair=repair))
     hint = (plan["commandLines"][-1] if plan and plan["commandLines"] else
             (plan or {}).get("downloadUrl") or tool.get("docs") or "")
@@ -2056,25 +2213,17 @@ def execute_plan(sx: System, plan: dict[str, Any], on_line: Callable[[str], None
     return {"ok": True, "completedSteps": len(steps), "log": logs}
 
 
-def _state_changes_plan(sx: System, tool: dict[str, Any], method: str) -> bool:
-    """True when the tool's current state changes what a confirmed install runs: OpenCV, whose repair also
-    removes the build in place, and any tool whose repair plan differs from a plain install."""
-    if tool["id"] == "opencv":
-        return True
-    plain, fix = plan_for(sx, tool, method), plan_for(sx, tool, method, repair=True)
-    return {**plain, "action": None} != {**fix, "action": None}
-
-
 def verify_tool(tool_id: str, sx: System | None = None) -> dict[str, Any]:
     fresh = sx.fresh() if sx else System()
     tool = TOOL_BY_ID[tool_id]
     ctx: dict[str, Any] = {}
     if tool_id == "hw-encoders":
         ctx["encoders"] = detect_encoders(fresh)
-    if not engine_uses_env(fresh) and fresh.is_file(env_python(fresh, python_env_dir(fresh))):
+    if (tool.get("kind") == "python" or tool_id == "yt-dlp") and not engine_uses_env(fresh) and fresh.is_file(
+            env_python(fresh, python_env_dir(fresh))):
         ctx["env_dists"] = fresh.env_dists(env_python(fresh, python_env_dir(fresh)))
     node = fresh.which("node")
-    if node:
+    if node and tool.get("min_node"):
         ctx["node_version"] = parse_version(fresh.run([node, "--version"])[1])
     ok, why = applicable(fresh, tool)
     res = _detect_tool(fresh, tool, ctx) if ok else found("not_applicable", detail=why)
@@ -2097,11 +2246,22 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
     if tool is None:
         return {"ok": False, "toolId": tool_id, "dryRun": not confirm, "commands": [], "commandLines": [],
                 "message": f"Unknown tool {tool_id}. Run vibe-edit doctor to see the tool ids."}
-    # A dry run checks the tool only when its state changes the plan, so it shows the same steps the confirmed
-    # run will take without slow checks that cannot change them.
-    check = confirm or (not rebuild and _state_changes_plan(sx, tool, method))
-    current = verify_tool(tool_id, sx) if check else None
-    repair = rebuild or bool(current and current["status"] in ("broken", "outdated", "inactive"))
+    current = verify_tool(tool_id, sx)
+    repair = rebuild or current["status"] in ("broken", "outdated", "inactive")
+    pair = tool_id in ("ffmpeg", "ffprobe")
+    skip = current["status"] == "ok" and method == "auto" and not rebuild
+    if pair and current["status"] == "ok":
+        partner = verify_tool("ffprobe" if tool_id == "ffmpeg" else "ffmpeg", sx)
+        skip = partner["status"] == "ok"
+    if skip:
+        if confirm and pair:
+            ensure_pinned(sx)
+        version = current.get("version")
+        suffix = f" ({version})" if version and version != "installed" else ""
+        message = f"{tool['name']} is already installed{suffix}."
+        return {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, "ok": True, "skipped": True,
+                "tool": current, "steps": [], "commands": [], "commandLines": [], "notes": [], "action": "none",
+                "manual": False, "needsSudo": False, "message": message if confirm else message + " Nothing would run."}
     plan = plan_preview(plan_for(sx, tool, method, repair=repair))
     base = {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, **plan}
     if not plan["steps"]:
@@ -2110,15 +2270,14 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
             msg = f"Download from {plan['downloadUrl']}. " + msg
         return {**base, "ok": not confirm or bool(current and current["status"] == "ok"), "manual": True,
                 "message": msg, "tool": current}
-    if current and current["status"] == "ok" and method == "auto" and not rebuild:
-        done = f"{tool['name']} is already installed ({current.get('version')})."
-        if not confirm:
-            return {**base, "ok": True, "skipped": True, "tool": current, "steps": [], "commands": [],
-                    "commandLines": [], "message": f"{done} Nothing would run."}
-        return {**base, "ok": True, "dryRun": False, "skipped": True, "tool": current, "message": done}
     if not confirm:
         return {**base, "ok": True,
                 "message": "Dry run. Nothing was installed. Run again with confirm to execute these commands."}
+    if pair and plan["method"] == "download":
+        pinned = _install_media(sx)
+        _progress(100, pinned["message"])
+        return {**base, "ok": pinned["ok"], "message": pinned["message"], "tool": verify_tool(tool_id, sx),
+                **({"pinned": pinned} if pinned["ok"] else {})}
     raw_plan = plan_for(sx, tool, method, repair=repair)
     res = execute_plan(sx, raw_plan, runner=runner)
     _progress(95, f"Checking {tool['name']}")
@@ -2154,7 +2313,8 @@ def install_recommended(confirm: bool, sx: System, runner: StepRunner | None = N
                 plan = plan_preview(_into_new_env(sx, plan_for(sx, TOOL_BY_ID[tid])))
             previews.append({"toolId": tid, **plan})
         lines = [ln for p in previews for ln in p.get("commandLines", [])]
-        return {"ok": True, "toolId": "recommended", "dryRun": True, "tools": previews,
+        notes = [n for p in previews if p["toolId"] == "ffmpeg" for n in p.get("notes", [])]
+        return {"ok": True, "toolId": "recommended", "dryRun": True, "tools": previews, "notes": notes,
                 "commands": [c for p in previews for c in p.get("commands", [])], "commandLines": lines,
                 "message": f"Dry run for {', '.join(todo)}. Nothing was installed."}
     results = []
@@ -2173,7 +2333,7 @@ def install_recommended(confirm: bool, sx: System, runner: StepRunner | None = N
             "commands": [c for r in results for c in r.get("commands", [])],
             "commandLines": [c for r in results for c in r.get("commandLines", [])],
             "message": "Recommended core set installed." if ok else
-            (needs["message"] if needs else "Some steps failed; see each tool.")}
+            (needs["message"] if needs else " ".join(r["message"] for r in results if not r["ok"]))}
 
 
 # ---------------------------------------------------------------------------------------------- starters
@@ -2616,7 +2776,7 @@ def main() -> None:
             # Always exit 0 here: the JSON carries ok, needsUser and the exact commands for the caller.
             confirm = args.confirm and not args.dry_run
             res = install(args.tool, confirm=confirm, method=args.method, rebuild=args.rebuild)
-            pinned = ensure_pinned(System()) if confirm and args.tool in ("recommended", "ffmpeg", "ffprobe") else None
+            pinned = ensure_pinned(System()) if confirm and res["ok"] and args.tool in ("recommended", "ffmpeg", "ffprobe") else None
             emit({**res, "pinned": pinned} if pinned else res)
     except EngineError as exc:
         print(str(exc), file=sys.stderr)

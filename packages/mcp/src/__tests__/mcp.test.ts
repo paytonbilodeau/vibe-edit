@@ -264,7 +264,18 @@ describe("live server round trip", () => {
     assert.equal(one.tool.id, "ffprobe");
     const plan = JSON.parse(text(await client.callTool({ name: "vibe_setup_install", arguments: { toolId: "blender" } })));
     assert.equal(plan.dryRun, true);
-    assert.equal(plan.manual, true);
+    if (full.tools.find((t: { id: string }) => t.id === "blender")?.status === "ok") {
+      assert.equal(plan.skipped, true);
+      assert.match(plan.message, /already installed/);
+      assert.deepEqual(plan.commandLines, []);
+    } else {
+      assert.equal(plan.manual, true);
+    }
+    const download = JSON.parse(text(await client.callTool({
+      name: "vibe_setup_install", arguments: { toolId: "blender", method: "download" },
+    })));
+    assert.equal(download.manual, true);
+    assert.match(download.downloadUrl, /blender\.org/);
     const starter = JSON.parse(text(await client.callTool({ name: "vibe_scaffold_starter", arguments: { template: "html", outDir: path.join(tmp, "mcp-starter") } })));
     assert.equal(starter.ok, true);
     assert.match(starter.next, /vibe_render_starter/);

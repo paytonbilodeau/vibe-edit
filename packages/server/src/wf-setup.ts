@@ -123,6 +123,13 @@ export function enginePaths(paths: Paths, opts: { probe?: boolean } = {}): { pat
   return { paths, fellBack: false };
 }
 
+export function pythonNextStep(paths: Paths): string {
+  if (!pythonWorks(SYSTEM_PYTHON)) return "Install Python 3.12 from https://www.python.org/downloads/";
+  if (process.env.VIBE_EDIT_PYTHON === paths.python) return process.platform === "win32"
+    ? "Remove-Item Env:VIBE_EDIT_PYTHON" : "unset VIBE_EDIT_PYTHON";
+  return REBUILD_ENV;
+}
+
 function pythonFix(paths: Paths, msg: string): string {
   const managed = managedPython() === paths.python || /python-env/.test(paths.python);
   if (managed) {
@@ -154,7 +161,10 @@ export async function setupReport(paths: Paths): Promise<SetupReport> {
     const fallback = enginePaths(paths, { probe: true });
     if (fallback.fellBack) {
       try {
-        return { ...(await run(fallback.paths)), warning: pythonFix(paths, msg) };
+        const report = await run(fallback.paths);
+        const warning = pythonFix(paths, msg);
+        return { ...report, warning, summary: { ...report.summary, ready: false, state: "not_ready" as const,
+          nextFix: { id: "python-env", message: "The configured Python could not start.", command: pythonNextStep(paths) } } };
       } catch {
         /* report the original failure below */
       }
@@ -166,7 +176,7 @@ export async function setupReport(paths: Paths): Promise<SetupReport> {
       recommended: { ids: ["python-env"], missing: ["python-env"] },
       summary: {
         ready: false, state: "not_ready", requiredMissing: ["python-env"], ok: 0, missing: 1, needsAttention: ["python-env"],
-        nextFix: { id: "python-env", message: fix, command: managedPython() === paths.python ? REBUILD_ENV : "vibe-edit setup" },
+        nextFix: { id: "python-env", message: fix, command: pythonNextStep(paths) },
         setupCommand: "vibe-edit setup",
       },
       aiPrompts: {},
@@ -222,7 +232,7 @@ const installArgs = (toolId: string, method: string, confirm: boolean, rebuild =
 
 /** Dry run: the exact commands that would run on this computer. Nothing is installed. */
 export async function installPlan(paths: Paths, toolId: string, method = "auto", rebuild = false): Promise<InstallResult> {
-  return runEngine<InstallResult>(enginePaths(paths).paths, "setup_tools", installArgs(toolId, method, false, rebuild));
+  return runEngine<InstallResult>(enginePaths(paths, { probe: rebuild }).paths, "setup_tools", installArgs(toolId, method, false, rebuild));
 }
 
 /**
@@ -248,7 +258,7 @@ export function adoptInstalled(paths: Paths, toolId: string): string[] {
 /** Confirmed install as a job: streams installer output, verifies afterwards. */
 export async function installTool(paths: Paths, toolId: string, method: string, job: JobContext, rebuild = false): Promise<void> {
   job.progress(2, `Preparing ${toolId}`);
-  const res = await runEngine<InstallResult>(enginePaths(paths).paths, "setup_tools", installArgs(toolId, method, true, rebuild),
+  const res = await runEngine<InstallResult>(enginePaths(paths, { probe: rebuild }).paths, "setup_tools", installArgs(toolId, method, true, rebuild),
     W.engineLogger(job, 0, 100), {}, job.signal);
   job.job.result = res;
   if (res.needsUser && res.userCommand) {
@@ -361,7 +371,9 @@ export function speechModelCache(env: NodeJS.ProcessEnv = process.env, platform:
   const snaps = path.join(dir, "snapshots");
   const complete = !partial && existsSync(snaps) && readdirSync(snaps).some((d) => {
     try {
-      return readdirSync(path.join(snaps, d)).length > 0;
+      const folder = path.join(snaps, d);
+      return existsSync(path.join(folder, "config.json")) && readdirSync(folder).some((file) =>
+        /\.(bin|safetensors|npz)$/.test(file) && statSync(path.join(folder, file)).size > 0);
     } catch {
       return false;
     }
@@ -561,16 +573,19 @@ export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: Se
   rep.progress(98, "Checking the result");
   const report = await setupReport(paths);
   out.summary = report.summary;
-  out.engineReady = Boolean(report.summary.ready);
-  if (!report.summary.ready || failures.length) out.ok = false;
-  const fixLater = failures.length ? ` ${failures.join(" ")} Fix it, then run vibe-edit setup-mcp.` : "";
-  out.message = report.summary.ready
-    ? failures.length
-      ? `The editing engine is ready, but setup did not finish for every AI app.${fixLater}`
-      : "Vibe Edit is ready. Open your AI app and ask it to edit a video."
-    : `${report.summary.nextFix?.message
-      ? `Not ready yet: ${report.summary.nextFix.message}${report.summary.nextFix.command ? ` Fix: ${report.summary.nextFix.command}` : ""}`
-      : out.installs?.message ?? "Setup finished with problems. Run vibe-edit doctor."}${fixLater}`;
+  const soundOnly = out.sample?.ok && out.sample.transcriber === "acoustic" && speechModelCache() !== null;
+  out.engineReady = Boolean(report.summary.ready && !soundOnly);
+  if (!out.engineReady || failures.length) out.ok = false;
+  const fixLater = failures.length ? ` ${failures.join(" ")}` : "";
+  const next = report.summary.nextFix;
+  const fix = out.installs?.userCommand?.split("\n")[0] ?? next?.command ?? next?.url
+    ?? (soundOnly ? "vibe-edit sample" : failures.length ? "vibe-edit setup-mcp" : out.sample && !out.sample.ok ? "vibe-edit sample" : "vibe-edit doctor");
+  const issue = !report.summary.ready ? `Not ready yet: ${next?.message ?? "Check the required tools."}`
+    : soundOnly ? "The sample used sound only. Check your connection and retry the speech model download."
+    : failures.length ? "The editing engine is ready, but setup did not finish for every AI app."
+    : out.sample && !out.sample.ok ? "The sample cut did not finish." : "Core setup did not finish.";
+  out.message = out.ok ? "Vibe Edit is ready. Open your AI app and ask it to edit a video."
+    : `${issue}${fixLater}\nFix: ${fix}`;
   rep.progress(100, out.ok ? "Ready" : "Finished with a fix to do");
   return out;
 }

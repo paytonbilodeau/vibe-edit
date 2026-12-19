@@ -510,6 +510,29 @@ describe("CLI entry points", () => {
     };
   }
 
+  test("doctor and setup end with one actionable fix", { skip: !posix && "POSIX shell only" }, () => {
+    const p = sandbox();
+    const python = write(path.join(p.home, "fake-python"), `#!/bin/sh
+echo '{"summary":{"ready":false,"state":"sound_only","nextFix":{"message":"No speech model.","command":"vibe-edit setup whisper --confirm"},"faceFraming":{"message":"Center only.","command":"vibe-edit setup opencv --confirm"}},"tools":[],"groups":[],"encoders":[],"folders":{},"recommended":{"ids":[],"missing":[]},"platform":{},"aiPrompts":{}}'
+`);
+    chmodSync(python, 0o755);
+    const run = (args: string[], py: string) => spawnSync(process.execPath, [p.cliPath, ...args], {
+      env: { ...cliEnv(p), VIBE_EDIT_PYTHON: py }, encoding: "utf8",
+    });
+    const doctor = run(["doctor"], python);
+    assert.equal(doctor.status, 1);
+    assert.equal(doctor.stdout.match(/Fix:/g)?.length, 1);
+    assert.match(doctor.stdout.trim(), /Fix: vibe-edit setup whisper --confirm$/);
+    const preview = run(["setup", "--dry-run", "--skip-sample"], python);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout.trim(), /Fix: vibe-edit setup --confirm --skip-sample$/);
+    for (const args of [["doctor"], ["setup", "--dry-run"]]) {
+      const result = run(args, path.join(p.home, "absent"));
+      assert.equal(result.status, 1);
+      assert.match(result.stdout.trim(), /Fix: (unset VIBE_EDIT_PYTHON|Install Python 3.12 from https:\/\/www.python.org\/downloads\/)$/);
+    }
+  });
+
   test("-y works like --yes for the full setup and for one tool", { skip: !posix && "POSIX shell only" }, () => {
     const p = sandbox();
     const full = spawnSync(process.execPath, [p.cliPath, "setup", "-y", "--dry-run", "--skip-installs", "--skip-clients", "--skip-sample", "--no-skills", "--json"],

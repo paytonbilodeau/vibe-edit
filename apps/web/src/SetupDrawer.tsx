@@ -60,7 +60,7 @@ function Plan({ plan }: { plan: ToolInstallPlan }) {
           {plan.downloadUrl} <ExternalLink size={12} />
         </a>
       )}
-      {plan.notes.slice(0, 2).map((n) => (
+      {plan.notes.map((n) => (
         <small key={n}>{n}</small>
       ))}
     </div>
@@ -148,11 +148,13 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
     setMessage("");
     setError("");
     try {
-      const { plan } = await api<{ plan: SetupPlan }>("setup/run", "POST", {});
+      const { plan } = await api<{ plan: SetupPlan & { installs: { notes?: string[] } } }>("setup/run", "POST", {});
+      const preview = setupPreview(plan);
       setPending({
         key: "full",
         title: "Setup preview",
-        ...setupPreview(plan),
+        ...preview,
+        notes: [...preview.notes, ...(plan.installs.notes ?? [])],
         confirmLabel: "Run setup",
         run: () => launch("setup/run", { confirm: true }),
       });
@@ -164,7 +166,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
   }
 
   async function askRecommended() {
-    const plan = await api<{ commandLines: string[]; message: string; tools?: unknown[] }>("setup/tools/recommended/install", "POST", {});
+    const plan = await api<{ commandLines: string[]; message: string; notes?: string[] }>("setup/tools/recommended/install", "POST", {});
     if (!plan.commandLines.length) {
       setMessage(plan.message);
       return;
@@ -173,7 +175,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
       key: "recommended",
       title: "Install the recommended core set",
       lines: plan.commandLines,
-      notes: [plan.message],
+      notes: [plan.message, ...(plan.notes ?? [])],
       confirmLabel: "Run these commands",
       run: () => launch("setup/tools/recommended/install", { confirm: true }),
     });
@@ -267,7 +269,7 @@ export function SetupDrawer({ close, onReady }: { close: () => void; onReady: (v
               <Download size={14} /> Download
             </a>
           )}
-          {isDownload && t.packageManagerInstall?.commandLines.length ? (
+          {t.packageManagerInstall?.commandLines.length ? (
             <button disabled={busy} title={busy ? WAIT : undefined} onClick={() => askInstall(t, "package_manager", t.packageManagerInstall)}>
               <Download size={14} /> Use {t.packageManagerInstall.manager ?? "package manager"}
             </button>
