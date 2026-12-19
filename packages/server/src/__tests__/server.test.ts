@@ -8,7 +8,7 @@ import type { FeedbackNote, JobStatus, MotionTemplate, ProjectState, StyleTokens
 import { WebSocket } from "ws";
 import { VERSION, createApp, createContext, type AppContext } from "../app.js";
 import { resolvePaths, type Paths } from "../paths.js";
-import { detectAgents, extractJson, pickAgent, runAgent, subscriptionEnv } from "../runners.js";
+import { agentUnavailable, detectAgents, extractJson, pickAgent, runAgent, subscriptionEnv } from "../runners.js";
 import { startServer } from "../server.js";
 import { timelineRate } from "../media.js";
 import { applyRangePatch, beatHeadline, beatPlanSummary, planBeatsFor } from "../workflows.js";
@@ -387,7 +387,7 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     assert.equal(res.agents.length, 6);
   });
 
-  test("a job asks the preferred AI when it is signed in, otherwise the first signed-in AI", { skip: process.platform === "win32" }, async () => {
+  test("a job asks the AI that was named, and looks for one itself only when none was", { skip: process.platform === "win32" }, async () => {
     const home = mkdtempSync(path.join(tmp, "pick-home-"));
     const bin = mkdtempSync(path.join(tmp, "pick-bin-"));
     const p = { ...paths, userHome: home };
@@ -396,21 +396,31 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
       chmodSync(path.join(bin, name), 0o755);
     };
     assert.equal(await pickAgent("auto", p, bin), null, "nothing installed");
-    install("claude");
+    assert.equal(await pickAgent("claude", p, bin), null, "the old default with nothing installed");
     install("cursor-agent");
+    assert.equal((await pickAgent("claude", p, bin))?.id, "cursor", "the old default falls back when it is not installed");
+    assert.equal(await pickAgent("claude", p, bin, true), null, "named for this request, it is never swapped");
+    install("claude");
     assert.deepEqual(await pickAgent("auto", p, bin), { id: "claude", name: "Claude Code", signedIn: false }, "listed by name");
-    assert.equal((await pickAgent("cursor", p, bin))?.id, "cursor", "an installed preference comes before another installed AI");
+    assert.equal((await pickAgent("cursor", p, bin))?.id, "cursor");
     mkdirSync(path.join(home, ".cursor"));
-    assert.deepEqual(await pickAgent("auto", p, bin), { id: "cursor", name: "Cursor Agent", signedIn: true });
-    assert.equal((await pickAgent("claude", p, bin))?.id, "cursor", "a signed-in AI comes before a preference with no sign-in found");
+    assert.deepEqual(await pickAgent("auto", p, bin), { id: "cursor", name: "Cursor Agent", signedIn: true }, "signed in comes first");
+    assert.deepEqual(await pickAgent("claude", p, bin), { id: "claude", name: "Claude Code", signedIn: false },
+      "a named AI that is installed runs even when its sign-in was not found");
     writeFileSync(path.join(home, ".claude.json"), "{}");
     assert.equal((await pickAgent("auto", p, bin))?.id, "claude");
-    assert.equal((await pickAgent("cursor", p, bin))?.id, "cursor", "the preference wins when it is signed in");
-    assert.equal((await pickAgent("codex", p, bin))?.id, "claude", "a preference that is not installed falls back");
+    assert.equal((await pickAgent("cursor", p, bin))?.id, "cursor");
+    assert.equal(await pickAgent("codex", p, bin), null, "a named AI that is not installed is not replaced");
+    assert.match(agentUnavailable("codex"), /^Codex CLI was not found/);
     install("grok");
     mkdirSync(path.join(home, ".grok"));
-    assert.equal((await pickAgent("grok", p, bin))?.id, "claude", "an AI with no headless runner is never picked");
+    assert.equal(await pickAgent("grok", p, bin), null, "an AI with no headless runner is not replaced either");
+    assert.match(agentUnavailable("grok"), /^Grok CLI cannot run this without a window\. Choose Antigravity, Claude Code, Codex CLI or Cursor Agent\.$/);
     assert.equal(await pickAgent("manual", p, bin), null, "manual never runs an AI");
+    assert.match(agentUnavailable("manual"), /copies prompts by hand/);
+    assert.match(agentUnavailable("claude"), /^No AI app/);
+    assert.match(agentUnavailable("claude", true), /^Claude Code was not found/);
+    assert.match(agentUnavailable("auto"), /^No AI app/);
   });
 
   test("new projects have no favourite AI", async () => {

@@ -126,16 +126,34 @@ export interface AgentPick {
 }
 
 /**
- * The AI a job should ask. `auto` has no favourite; a named AI is a preference, not a requirement. The order is the
- * preferred AI when it is signed in, then the first signed-in AI, then the preferred AI when it is only installed,
- * then the first installed one. `manual` never runs an AI. Null when no AI here can run without a window.
+ * The AI a job should ask.
+ * - `auto` has no favourite: the first signed-in AI that can run without a window, then the first installed one.
+ * - A named AI is a requirement. It runs when it is installed, signed in or not, and is never swapped for another.
+ * - `claude` saved in a project was the default before 3.3, so it is a choice only when this request names it
+ *   (`named`). Saved and not installed, the job falls back as `auto` does.
+ * - `manual` never runs an AI.
+ * Null when nothing can run; `agentUnavailable` gives the reason.
  */
-export async function pickAgent(preferred: AgentRuntimeId | "auto", paths: Paths, envPath?: string): Promise<AgentPick | null> {
+export async function pickAgent(
+  preferred: AgentRuntimeId | "auto", paths: Paths, envPath?: string, named = false,
+): Promise<AgentPick | null> {
   if (preferred === "manual") return null;
   const found = (await detectAgents(paths, envPath)).filter((a) => HEADLESS.has(a.id) && a.detected);
-  const signedIn = found.filter((a) => a.subscriptionReady);
-  const pick = signedIn.find((a) => a.id === preferred) ?? signedIn[0] ?? found.find((a) => a.id === preferred) ?? found[0];
+  const wanted = found.find((a) => a.id === preferred);
+  const free = preferred === "auto" || (preferred === "claude" && !named && !wanted);
+  const pick = free ? found.find((a) => a.subscriptionReady) ?? found[0] : wanted;
   return pick ? { id: pick.id, name: pick.name, signedIn: pick.subscriptionReady } : null;
+}
+
+/** Why `pickAgent` returned null for this choice. */
+export function agentUnavailable(preferred: AgentRuntimeId | "auto", named = false): string {
+  const runnable = AGENTS.filter((a) => HEADLESS.has(a.id)).map((a) => a.name);
+  const choices = `${runnable.slice(0, -1).join(", ")} or ${runnable[runnable.length - 1]}`;
+  if (preferred === "manual") return `This project copies prompts by hand. Choose ${choices} for it to run this.`;
+  const agent = AGENTS.find((a) => a.id === preferred);
+  if (agent && !HEADLESS.has(agent.id)) return `${agent.name} cannot run this without a window. Choose ${choices}.`;
+  if (agent && (named || agent.id !== "claude")) return `${agent.name} was not found on this computer. Install it or choose another AI.`;
+  return "No AI app that can run here was found. Open Setup and connect your AI.";
 }
 
 export interface ConnectResult {
