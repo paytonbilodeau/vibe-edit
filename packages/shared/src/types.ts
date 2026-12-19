@@ -312,6 +312,7 @@ export interface ProjectConfig {
 
 export interface ProjectState {
   schemaVersion?: number;
+  sourceIdentity?: { size: number; mtimeMs: number };
   id: string;
   name: string;
   workspaceDir: string;

@@ -41,6 +41,19 @@ export const DEFAULT_CONFIG: ProjectConfig = {
   spokenMarkers: ["cut cut", "full stop restart"],
 };
 
+export async function sourceIdentity(file: string) {
+  const { size, mtimeMs } = await fs.stat(file);
+  return { size, mtimeMs };
+}
+
+export async function sourceChanged(p: ProjectState): Promise<boolean> {
+  if (!p.sourceIdentity) return false;
+  const current = await sourceIdentity(p.sourceVideoPath).catch(() => null);
+  return !isDeepStrictEqual(p.sourceIdentity, current);
+}
+
+export const SOURCE_CHANGED = "The source file changed. Run the first cut again to use the new recording, or keep the old cut and play its saved version.";
+
 export async function sha256File(file: string): Promise<string> {
   const hash = createHash("sha256");
   await new Promise<void>((resolve, reject) => {
@@ -88,13 +101,14 @@ export type StoredVersion = VersionRecord & {
 };
 
 type VersionSnapshot = Pick<ProjectState, "words" | "cutRanges" | "takeGroups" | "joinMetrics" | "audioMetrics" | "colorMetrics"> & {
+  sourceIdentity?: ProjectState["sourceIdentity"];
   beats?: ProjectState["beats"];
   activeStyleId?: string;
 };
 
 function snapshotOf(p: ProjectState): VersionSnapshot {
   const { words, cutRanges, takeGroups, joinMetrics, audioMetrics, colorMetrics, beats } = p;
-  return { words, cutRanges, takeGroups, joinMetrics, audioMetrics, colorMetrics, beats, activeStyleId: p.config.activeStyleId };
+  return { words, cutRanges, takeGroups, joinMetrics, audioMetrics, colorMetrics, beats, sourceIdentity: p.sourceIdentity, activeStyleId: p.config.activeStyleId };
 }
 
 /** Older restores copied the title and hash but pointed parentId at the version they replaced. */
@@ -262,10 +276,12 @@ export class ProjectStore extends EventEmitter {
 
   async update(id: string, fn: (p: ProjectState) => void | Promise<void>): Promise<ProjectState> {
     return this.withProjectLock(id, async (p) => {
+      const originalPath = p.sourceVideoPath;
       const words = p.words;
       const active = p.activeVersionId;
       const cut = p.cutRanges;
       await fn(p);
+      if (originalPath !== p.sourceVideoPath) p.sourceIdentity = await sourceIdentity(p.sourceVideoPath);
       if (p.cutRanges !== cut && p.reviewDismissals?.some((d) => d.kind === "join")) {
         // A dismissed join that left the cut is checked again if a later cut makes it again.
         const base = p.cutsPending ? (await this.readSide<{ ranges?: CutRange[] }>(id, "pending-base.json", {})).ranges : undefined;
@@ -293,6 +309,7 @@ export class ProjectStore extends EventEmitter {
   async create(input: { name: string; sourceVideoPath: string; config?: Partial<ProjectConfig> }): Promise<ProjectState> {
     const source = path.resolve(input.sourceVideoPath);
     if (!existsSync(source)) throw new Error(`source file does not exist: ${source}`);
+    const identity = await sourceIdentity(source);
     const info = await probeMedia(source);
     if (!info.hasAudio && !info.hasVideo) throw new Error("source has no audio or video streams");
     const name = (input.name || path.basename(source)).replace(/\.(mp4|m4v|mov|mkv|webm|avi|mxf|mts|m2ts|mpg|mpeg|ogv|wav|m4a|mp3|aac|flac|ogg|opus)$/i, "") || "Project";
@@ -304,6 +321,7 @@ export class ProjectStore extends EventEmitter {
       name,
       workspaceDir: this.dir(id),
       sourceVideoPath: source,
+      sourceIdentity: identity,
       sourceVideoUrl: `/api/projects/${id}/media/source`,
       sourceDurationSec: info.durationSec,
       sourceFps: info.fps,
@@ -364,7 +382,8 @@ export class ProjectStore extends EventEmitter {
       master?: Pick<ProjectState, "audioMetrics" | "colorMetrics"> & {
         config?: Partial<Pick<ProjectConfig, "micProfile" | "colorGrade" | "customLutPath" | "colorPreset" | "colorLook" | "fromLog" | "targetLufs">>;
       };
-      beats?: ProjectState["beats"];
+      sourceIdentity?: ProjectState["sourceIdentity"];
+  beats?: ProjectState["beats"];
       source?: ProjectState;
       renderedPlan?: StoredVersion["renderedPlan"];
       assertCurrent?: (project: ProjectState) => void;
@@ -476,6 +495,7 @@ export class ProjectStore extends EventEmitter {
         throw new Error("Render or reset the pending edits before restoring a legacy version.");
       }
       // Legacy snapshots omitted motion and mastering. Never borrow them from the version being left.
+      if (snapshot?.sourceIdentity) proj.sourceIdentity = snapshot.sourceIdentity;
       proj.words = snapshot?.words ?? [];
       proj.cutRanges = snapshot?.cutRanges ?? [];
       proj.takeGroups = snapshot?.takeGroups ?? [];

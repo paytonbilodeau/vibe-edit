@@ -30,7 +30,7 @@ import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
 import { applyRepeatDismissals, liveJoinDismissals, sameJoin, type RepeatItem } from "./review-dismiss.js";
 import { wordsForCheck } from "./transcript.js";
-import { nextStep, assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
+import { nextStep, assertEditCurrent, lockedMaster, sha256File, sourceChanged, sourceIdentity, SOURCE_CHANGED, type ProjectStore } from "./store.js";
 
 export interface Ctx {
   paths: Paths;
@@ -116,9 +116,20 @@ export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
   return p;
 }
 
-async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[]): Promise<void> {
+async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[], fresh?: ProjectState["sourceIdentity"]): Promise<void> {
   await ctx.store.addVersion(source.id, {
     source,
+    onCommit: async (project) => {
+      if (fresh) project.sourceIdentity = fresh;
+      if (await sourceChanged(project)) throw new Error(SOURCE_CHANGED);
+      if (fresh) {
+        const info = await probeMedia(project.sourceVideoPath);
+        project.sourceWidth = info.width;
+        project.sourceHeight = info.height;
+        project.sourceDurationSec = info.durationSec;
+        project.sourceFps = info.fps;
+      }
+    },
     stem: res.outputWavPath,
     filePath: res.outputPath,
     stage: "first_cut",
@@ -136,6 +147,7 @@ async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: st
 export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<void> {
   const p = await mustGet(ctx, id);
   await ensureDiskSpace(ctx.store.dir(id));
+  const identity = await sourceIdentity(p.sourceVideoPath);
   const out = await workDir(ctx, id, "first-cut");
   job.log(`Cut level: ${p.config.cutLevel}`);
   const extraFlags: string[] = [];
@@ -155,7 +167,7 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   const takes = res.takeGroups?.length ?? 0;
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts${takes ? `; ${takes} take group(s)` : ""}`);
   job.signal.throwIfAborted();
-  await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", []);
+  await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", [], identity);
   job.progress(100, "First cut ready");
 }
 

@@ -91,3 +91,26 @@ test("a truncated project recovers the previous save, or reports both files dama
   const list = await (await app.request("/api/projects")).json() as { projectWarnings: Record<string, string> };
   assert.match(list.projectWarnings[p.id], /damaged/);
 });
+
+test("replacing the source blocks stale work but preserves playback until a fresh cut succeeds", async (t) => {
+  const { app, store, create, sourceVideoPath, jobs } = fixture(t);
+  const p = await create();
+  const url = `/api/projects/${p.id}`;
+  const { version } = await store.addVersion(p.id, { filePath: sourceVideoPath, stage: "raw", title: "Original" });
+  assert.equal((await app.request(url + "/waveform")).status, 200);
+  execFileSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=90x160:r=30:d=2",
+    "-f", "lavfi", "-i", "aevalsrc='0.25*sin(2*PI*330*t)*between(t,0.4,1.5)':s=48000:d=2", "-c:v", "libx264", "-c:a", "aac", sourceVideoPath]);
+  assert.equal((await (await app.request(url)).json() as { sourceChanged: boolean }).sourceChanged, true);
+  assert.equal((await app.request(url + "/waveform")).status, 409);
+  assert.equal((await app.request(url + "/audit-joins", { method: "POST" })).status, 409);
+  assert.equal((await app.request(version.videoUrl)).status, 200);
+  const old = process.env.VIBE_EDIT_TRANSCRIBER;
+  process.env.VIBE_EDIT_TRANSCRIBER = "none";
+  t.after(() => { if (old === undefined) delete process.env.VIBE_EDIT_TRANSCRIBER; else process.env.VIBE_EDIT_TRANSCRIBER = old; });
+  const res = await app.request(url + "/first-cut", { method: "POST" });
+  const job = await jobs.wait((await res.json() as { job: { id: string } }).job.id);
+  assert.equal(job.status, "succeeded", job.error);
+  assert.equal((await store.get(p.id))?.sourceWidth, 90);
+  const wave = await app.request(url + "/waveform");
+  assert.equal((await wave.json() as { durationSec: number }).durationSec, 2);
+});

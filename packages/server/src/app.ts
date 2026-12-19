@@ -15,7 +15,7 @@ import { extractWaveform, probeMedia, safeJoinReal, serveFile } from "./media.js
 import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
-import { DamagedProject, ProjectStore } from "./store.js";
+import { DamagedProject, ProjectStore, SOURCE_CHANGED, sourceChanged } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
@@ -209,9 +209,23 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: p }, 201);
   });
 
+  // Saved renders remain playable even when their recording was replaced or moved.
+  app.use("/api/projects/:id/*", async (c, next) => {
+    const id = c.req.param("id");
+    const action = c.req.path.split("/").slice(4).join("/");
+    if (action && action !== "first-cut" && !/^(notes|versions|exports)(\/|$)/.test(action)
+        && (!action.startsWith("media/") || action === "media/source")
+        && !(action === "waveform" && c.req.query("versionId") && c.req.query("versionId") !== "source")) {
+      const p = await store.get(id);
+      if (p && await sourceChanged(p)) return c.json({ error: SOURCE_CHANGED, sourceChanged: true }, 409);
+    }
+    await next();
+  });
+
   app.get("/api/projects/:id", async (c) => {
     const p = await project(c.req.param("id"));
-    return c.json({ project: p, warning: store.damage.get(p.id) });
+    const changed = await sourceChanged(p);
+    return c.json({ project: p, sourceChanged: changed, warning: store.damage.get(p.id) ?? (changed ? SOURCE_CHANGED : undefined) });
   });
 
   app.delete("/api/projects/:id", async (c) => {
@@ -273,8 +287,9 @@ export function createApp(ctx: AppContext): Hono {
     const p = await project(c.req.param("id"));
     const versionId = c.req.query("versionId");
     const v = versionId ? p.versions.find((x) => x.id === versionId) : null;
+    if (versionId && versionId !== "source" && !v) throw new HTTPException(404, { message: "Version not found." });
     const file = v?.videoPath ?? p.sourceVideoPath;
-    const key = v ? v.sha256 : "source";
+    const key = v?.sha256 ?? (p.sourceIdentity ? `source:${p.sourceIdentity.size}:${p.sourceIdentity.mtimeMs}` : "source");
     const cache = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
     if (cache[key]) return c.json(cache[key]);
     const flightKey = `${p.id}:${key}`;
