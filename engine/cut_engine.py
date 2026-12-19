@@ -37,7 +37,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from engine import dialogue, sounddet
+from engine import dialogue, encode_choice, sounddet
 from engine.common import (FFMPEG, EngineError, audio_encoder_args, emit, ffmpeg, log, probe, progress, run,
                            video_encoder_args, which, write_json)
 
@@ -2110,33 +2110,25 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
     if has_a and wav_out:
         graph = graph.replace("[aout]", "[acat]") + ";\n[acat]asplit=2[aout][awav]"
 
-    def build_args(prefer_hw: bool) -> list[str]:
-        args = ["-i", str(src)]
-        if len(graph) > 100_000:
-            script = out_path.with_suffix(".filtergraph.txt")
-            script.write_text(graph)
-            args += (["-/filter_complex", str(script)] if _ffmpeg_major() >= 7 else ["-filter_complex_script", str(script)])
-        else:
-            args += ["-filter_complex", graph]
-        if has_v:
-            args += ["-map", "[vout]", *video_encoder_args(info.get("width", 1920), info.get("height", 1080),
-                                                             info.get("fps", 30.0), prefer_hw=prefer_hw),
-                     "-r", info.get("fpsRational", "30/1")]
-        if has_a:
-            args += ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", "48000"]
-        args += ["-movflags", "+faststart", str(out_path)]
-        if has_a and wav_out:
-            args += ["-map", "[awav]", "-c:a", "pcm_s24le", "-ar", "48000", str(wav_out)]
-        return args
-
-    primary = build_args(prefer_hw=True)
-    try:
-        ffmpeg(primary)
-    except EngineError as exc:
-        if not has_v or "h264_videotoolbox" not in primary:
-            raise
-        log(f"hardware video encode failed ({exc}); retrying on CPU encoder")
-        ffmpeg(build_args(prefer_hw=False))
+    args = [*(encode_choice.decoder_args(src, info) if has_v else []), "-i", str(src)]
+    if len(graph) > 100_000:
+        script = out_path.with_suffix(".filtergraph.txt")
+        script.write_text(graph)
+        args += (["-/filter_complex", str(script)] if _ffmpeg_major() >= 7 else ["-filter_complex_script", str(script)])
+    else:
+        args += ["-filter_complex", graph]
+    if has_v:
+        # This render only trims and joins, so the encoder sets its speed: use the fastest one measured here.
+        args += ["-map", "[vout]", *video_encoder_args(info.get("width", 1920), info.get("height", 1080),
+                                                         info.get("fps", 30.0), workload="cut"),
+                 "-r", info.get("fpsRational", "30/1")]
+    if has_a:
+        args += ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", "48000"]
+    args += ["-movflags", "+faststart", str(out_path)]
+    if has_a and wav_out:
+        args += ["-map", "[awav]", "-c:a", "pcm_s24le", "-ar", "48000", str(wav_out)]
+    # A render the hardware encoder refuses is run again on the software encoder inside ffmpeg().
+    ffmpeg(args)
     return out_path
 
 

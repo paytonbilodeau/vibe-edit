@@ -90,7 +90,22 @@ def run(cmd: list[str], *, capture: bool = True, check: bool = True,
 
 
 def ffmpeg(args: list[str], **kw: Any) -> subprocess.CompletedProcess:
-    return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *args], **kw)
+    """Run FFmpeg. A render that a hardware encoder refuses is run once more on the software encoder."""
+    try:
+        return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *args], **kw)
+    except EngineError as exc:
+        if not str(exc).startswith("command failed"):
+            raise
+        from engine import encode_choice
+        retry = encode_choice.software_fallback(args)
+        if retry is None:
+            raise
+        encode_choice.note_failure(args)
+        log("the hardware video encoder failed; running this render again on the software encoder")
+        try:
+            return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *retry], **kw)
+        except EngineError:
+            raise exc  # the first failure names the real cause when both fail
 
 
 def which(name: str) -> str | None:
@@ -214,16 +229,15 @@ def missing_filter(text: str) -> str | None:
     return m.group(1) if m else None
 
 
-def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True) -> list[str]:
-    """h264_videotoolbox on macOS when available, libx264 elsewhere."""
-    enc = encoders()
-    if prefer_hw and sys.platform == "darwin" and "h264_videotoolbox" in enc and os.environ.get("VIBE_NO_HW") != "1":
-        bits = max(4_000_000, int(width * height * max(fps, 24.0) * 0.2))
-        return ["-c:v", "h264_videotoolbox", "-b:v", str(bits), "-maxrate", str(int(bits * 1.5)),
-                "-bufsize", str(bits * 2), "-allow_sw", "1", "-pix_fmt", "yuv420p", "-tag:v", "avc1"]
-    if "libx264" in enc:
-        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p"]
-    return ["-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p"]
+def video_encoder_args(width: int, height: int, fps: float, prefer_hw: bool = True,
+                       workload: str = "filtered") -> list[str]:
+    """H.264 settings for this computer. The encoder is chosen by a short test encode: see encode_choice.
+
+    workload "cut" is a render whose speed the encoder sets (trim and join only); "filtered" is one
+    with a heavy filter graph, where a hardware encoder leaves the processor to the filters.
+    """
+    from engine import encode_choice
+    return encode_choice.encoder_args(width, height, fps, prefer_hw=prefer_hw, workload=workload)
 
 
 def audio_encoder_args(bitrate: str = "320k") -> list[str]:
