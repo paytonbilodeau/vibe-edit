@@ -15,7 +15,7 @@ Vibe Edit itself is licensed under the **MIT License** (`LICENSE`). It integrate
 - **OpenCV (`opencv/opencv-python`)**: Apache License 2.0 (optional user-installed face-anchored framing).
 - **Pillow (`python-pillow/Pillow`)**: HPND License (optional user-installed image utilities).
 - **yt-dlp (`yt-dlp/yt-dlp`)**: Unlicense (optional user-installed reference media utility).
-- **Independent Implementation**: Vibe Edit is a clean-room, independent MIT-licensed editor and feedback suite.
+- **Independent implementation**: Vibe Edit's source is written for this project and released under the MIT License. Some methods were informed by studying other open-source video editors released under the MIT License. No source files from those projects are included.
 
 ## External User-Installed Tools (Not Bundled)
 - **FFmpeg / FFprobe**: Invoked as an external user-installed CLI binary. FFmpeg builds compiled with `libx264`/`libx265` are governed by the GPLv3; LGPL builds are also supported.
