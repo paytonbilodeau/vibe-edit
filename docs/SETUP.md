@@ -120,7 +120,26 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 | Quick Sync (QSV) | `h264_qsv`, `hevc_qsv`, `av1_qsv` | Intel GPUs (Windows, Linux) |
 | AMF | `h264_amf`, `hevc_amf`, `av1_amf` | AMD GPUs (Windows, Linux) |
 
-"Compiled" means the FFmpeg build includes it; "usable" means the test frame encoded. Exports on macOS use VideoToolbox when it is usable.
+"Compiled" means the FFmpeg build includes it; "usable" means the test frame encoded.
+
+### Which encoder a render uses
+
+On macOS Vibe Edit times a short test before it picks between the hardware encoder (VideoToolbox) and the software encoder (libx264). The faster one depends on the computer and on the picture: on a Mac with many cores the software encoder is often two times faster on a clean 4K recording, and close to level on camera footage with grain. A render of a recording is tested on two seconds of that recording, and the answer is kept for that kind of recording for a month in `<library>/cache/encoder-choice.json`. Both encoders are set for about the same picture quality, and the hardware encoder has a bitrate ceiling so grainy footage cannot produce a huge file. If a hardware encoder refuses a render, the render runs again on the software encoder and that hardware encoder is left out for a day.
+
+On Windows and Linux renders use the software encoder unless you turn hardware on. NVENC, Quick Sync and AMF settings are included but are not covered by this project's automated checks.
+
+| Setting | Effect |
+| --- | --- |
+| `VIBE_ENCODER=auto` | Measure and pick. This is the default. |
+| `VIBE_ENCODER=software` | Always the software encoder and software decode. |
+| `VIBE_ENCODER=hardware` | Always a hardware encoder when one works. The only way to use NVENC, Quick Sync or AMF. |
+| `VIBE_NO_HW=1` | The same as `VIBE_ENCODER=software`. |
+
+To see what your computer would use and the measured speeds, run this from the repo folder:
+
+```bash
+python3 -m engine.encode_choice 3840 2160 /path/to/recording.mp4
+```
 
 ### Speech and audio
 
@@ -280,7 +299,7 @@ Setup and `setup-mcp` install the **core skills**, the six that cover one full e
 | `vibe-edit-feedback` | Turning review notes into edits |
 | `vibe-edit-final-review` | The check before export |
 
-`vibe-edit install-skills` installs the core set into every AI app found here that has a skills folder, plus `~/.agents/skills` when `~/.agents` exists (the shared folder most apps read; it is also the fallback). `vibe-edit install-skills all` installs every bundled skill. `--target <client|agents>` picks one folder and `--dry-run` shows the plan. A skill copy someone edited is moved to `<Vibe Edit home>/backups/skills/<time>/` before it is replaced.
+`vibe-edit install-skills` installs the core set into every AI app found here that has a skills folder, plus `~/.agents/skills` when `~/.agents` exists (the shared folder most apps read; it is also the fallback). `vibe-edit install-skills all` installs every bundled skill. `--target <client|agents>` picks one folder and `--dry-run` shows the plan. An upgrade replaces only a copy it recognises as an earlier release, and first saves that copy in `<Vibe Edit home>/backups/skills/<time>/`. A skill you edited, or a folder with files of your own in it, is kept as it is and listed as kept. To take the new version of a skill you edited, move your copy aside and run the command again.
 
 | Target | Folder |
 | --- | --- |

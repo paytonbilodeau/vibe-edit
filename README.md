@@ -48,7 +48,7 @@ Vibe Edit always runs on your computer. The Studio opens in your browser at a lo
 3. **Dry run.** Setup ends with a real first cut on a sample project named **Setup check**, so you can see it work in the Studio or ask your AI about it. Run it again any time with `vibe-edit sample`.
 4. **First real job.** Ask your AI to edit one of your recordings.
 
-You need Git, Node.js 22.6 or newer, Python 3.10 or newer, FFmpeg and ffprobe. The installer stops with the exact command to run when one is missing.
+You need Git, Node.js 22.6 or newer and Python 3.10 or newer. On a Mac that is all: setup downloads a verified FFmpeg and ffprobe when none is installed, with no Homebrew. On Windows and Linux, install FFmpeg and ffprobe first. The installer stops with the exact command to run when something is missing.
 
 macOS and Linux:
 
