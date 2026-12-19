@@ -355,6 +355,37 @@ class MarkerTest(unittest.TestCase):
         self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
         self.assertEqual(spans[1]["end"], words[6]["end"])  # "Cut the intro ..." is the redo, not the marker
 
+    def test_restart_phrases_act_without_being_configured(self):
+        for phrase in cut_engine.RESTART_PHRASES:
+            said = phrase.capitalize() + "."
+            with self.subTest(phrase=phrase):
+                words, spans = self.default_spans(said)
+                n = len(said.split())
+                self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+                self.assertEqual((spans[0]["start"], spans[1]["end"]), (words[0]["start"], words[4 + n]["end"]))
+                # an empty list turns spoken markers off, restart phrases included
+                self.assertEqual(cut_engine.find_markers(words, []), [])
+
+    def test_restart_phrase_needs_to_stand_alone_with_a_redo_after_it(self):
+        # nothing is redone after it: the speaker means the words
+        words = words_from("We film it all in one go. Let me start over. That is the whole trick.", gaps={7: 0.6, 11: 0.6})
+        self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+        # inside a sentence it is content
+        words = words_from("When a line fails I say let me redo that and keep going.")
+        self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+
+    def test_single_words_and_instructions_are_opt_in(self):
+        again = words_from("We built the thing for. Again. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        cut = words_from("We built the thing for. Cut. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        note = words_from("That is right. Command zoom in here command. Done.", gaps={3: 0.6, 8: 0.6})
+        for words in (again, cut, note):
+            self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+        on = [*cut_engine.DEFAULT_MARKERS, "again", "cut", "command"]
+        self.assertEqual([s["reason"] for s in cut_engine.find_markers(again, on)], ["mistake", "retake"])
+        self.assertEqual([s["reason"] for s in cut_engine.find_markers(cut, on)], ["mistake", "retake"])
+        spans = cut_engine.find_markers(note, on)
+        self.assertEqual([(s["reason"], s["instruction"]) for s in spans], [("command", "zoom in here")])
+
     def test_single_word_cue_is_matched_exactly(self):
         # "cut" as a cue is opt-in and never matched loosely
         words = words_from("We built the thing for. Cuts. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})

@@ -6,9 +6,11 @@ Pipeline
   2. Transcribe with the first installed backend (mlx-whisper, faster-whisper, whisper-cli).
      With none installed the engine runs purely acoustic on sounddet, so it always works.
   3. Realign mis-timed short/numeric words to real acoustic speech islands.
-  4. Detect spoken filming markers ("cut cut", "full stop restart", "command ... command"),
-     automatic repeated takes & false starts (grouping takes and selecting the highest-scoring
-     cleanest take), stutters, isolated verbal fillers, protected non-speech media, and breaths.
+  4. Detect spoken filming markers ("cut cut", "full stop restart", restart phrases such as
+     "let me redo that"; the single words "cut" and "again" and "command ... command" only when
+     they are listed in the markers), automatic repeated takes & false starts (grouping takes and
+     selecting the highest-scoring cleanest take), stutters, isolated verbal fillers, protected
+     non-speech media, and breaths.
   5. Articulation-safe boundary padding & stop-closure lookahead: protects soft word onsets,
      trailing consonant releases (/t/, /k/, /p/, /s/, /sh/, /ch/, /d/), and natural decay using
      room-tone-adaptive level thresholds so Tight pacing never clips word endings.
@@ -104,9 +106,13 @@ RETAKE_MODES = ("auto", "propose", "remove", "off")
 FILLER_MODES = ("remove", "propose", "keep")
 
 DEFAULT_MARKERS = ["cut cut", "full stop restart"]
-# When enabled, conversational cues require stronger evidence than a custom marker.
-RESTART_CUES = ["cut", "again", "let me redo that", "let me do that again", "let me start over",
-                "let me try that again", "let me say that again"]
+# What a speaker says to take a line again. These act whenever spoken markers are on (any marker is
+# configured), under the cue rule: alone on both sides, with the line redone after them.
+RESTART_PHRASES = ["let me redo that", "let me do that again", "let me start over", "let me try that again",
+                   "let me say that again"]
+# Conversational cues need stronger evidence than a custom marker. The single words are also ordinary
+# speech, so they act only when listed in the markers.
+RESTART_CUES = ["cut", "again", *RESTART_PHRASES]
 MARKER_MAX_DROP_SEC = 6.0      # a marker never removes more speech than this without a review note
 MARKER_MAX_UNIQUE = 5          # ... or more content words that the redo does not say again
 TAKE_GROUP_SIMILARITY = 0.55   # two lines are takes of one thought at or above this similarity
@@ -601,7 +607,12 @@ def align_words_to_sound(words: list[dict[str, Any]], sounds: list[dict[str, Any
 
 
 def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[str, Any]]:
-    """Spoken filming markers. Returns removal spans with reason and optional instruction."""
+    """Spoken filming markers. Returns removal spans with reason and optional instruction.
+
+    `markers` lists the phrases that act. With any marker listed, the restart phrases act too. The
+    single-word cues "cut" and "again" and the "command ... command" pair around an instruction act
+    only when listed. An empty list turns spoken markers off.
+    """
     toks = [_norm(w["word"]) for w in words]
     spans: list[dict[str, Any]] = []
     used = [False] * len(words)
@@ -626,8 +637,9 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
         i += 1
 
     # retake markers: drop the marker and the failed attempt before it, keep the redo
+    phrases = configured + [p for p in (m.split() for m in RESTART_PHRASES) if p not in configured]
     candidates = sorted(((phrase, " ".join(phrase) not in RESTART_CUES)
-                         for phrase in configured if phrase != ["command"] and all(phrase)),
+                         for phrase in phrases if phrase != ["command"] and all(phrase)),
                         key=lambda x: -len(x[0]))
     last_end_idx = -1
     i = 0
