@@ -12,7 +12,7 @@ Pipeline
   5. Articulation-safe boundary padding & stop-closure lookahead: protects soft word onsets,
      trailing consonant releases (/t/, /k/, /p/, /s/, /sh/, /ch/, /d/), and natural decay using
      room-tone-adaptive level thresholds so Tight pacing never clips word endings.
-  6. Snap every kept range outward to the frame grid, drop sub-frame slivers, and render with ONE
+  6. Snap kept ranges to the frame grid inside exclusions, drop sub-frame slivers, and render with ONE
      filter_complex pass so audio and video share identical segment lengths with zero drift.
 
 Usage
@@ -315,7 +315,8 @@ def _faster_whisper_transcribe(wav: Path, model_name: str) -> list[dict[str, Any
     for device, compute_type in attempts:
         try:
             fw = WhisperModel(model_name, device=device, compute_type=compute_type)
-            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False)
+            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False,
+                                        condition_on_previous_text=False)
             words = [{"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
                      for seg in segments for w in (seg.words or [])]
             return _clean_words(words)
@@ -338,7 +339,7 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
 
     def run_once(extra: list[str]) -> list[dict[str, Any]]:
         json_out.unlink(missing_ok=True)
-        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", *extra, "-of", str(base)])
+        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", "-mc", "0", *extra, "-of", str(base)])
         data = json.loads(json_out.read_text())
         words = [{"word": t["text"], "start": t["offsets"]["from"] / 1000.0, "end": t["offsets"]["to"] / 1000.0}
                  for t in data.get("transcription", []) if t.get("text", "").strip()]
@@ -366,7 +367,7 @@ def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, s
             if "hallucination_silence_threshold" in inspect.signature(mlx_whisper.transcribe).parameters:
                 options["hallucination_silence_threshold"] = 1.0
             res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or "mlx-community/whisper-large-v3-turbo",
-                                         word_timestamps=True, temperature=0.0, **options)
+                                         word_timestamps=True, condition_on_previous_text=False, **options)
             words = [w for seg in res.get("segments", []) for w in seg.get("words", [])]
             return _clean_words(words), "mlx-whisper"
         except Exception as exc:  # backend missing or failed: fall through
