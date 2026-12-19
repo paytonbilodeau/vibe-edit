@@ -87,6 +87,7 @@ export function Player({
     [skipToast, setSkipToast] = useState(""),
     [original, setOriginal] = useState<{ end: number; back: number; label: string } | null>(null);
   const other = useRef<HTMLVideoElement>(null);
+  const previousMedia = useRef<HTMLVideoElement | null>(null);
   const pendingSeek = useRef<{ time: number; play: boolean } | null>(null);
   const prevTime = useRef(0);
   const skipTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -117,6 +118,32 @@ export function Player({
     setPlaying(next);
     onPlayingChange?.(next);
   }
+
+  function applySeek(v: HTMLVideoElement) {
+    const pending = pendingSeek.current;
+    if (v !== video.current || !pending || !v.readyState) return;
+    pendingSeek.current = null;
+    v.playbackRate = speed;
+    v.currentTime = Math.min(v.duration || pending.time, pending.time);
+    if (pending.play) void v.play().catch(() => updatePlaying(false));
+    else updatePlaying(false);
+  }
+
+  // The active ref follows the visible element. Ignore late media events from the hidden one.
+  useLayoutEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    const prev = previousMedia.current;
+    if (prev && prev !== v) {
+      const target = sourceMedia ? sourceTime(prev.currentTime, version) : recordTime(prev.currentTime, version);
+      pendingSeek.current ??= { time: preview ? preview.resume(target) : target, play: !prev.paused };
+      prev.pause();
+    } else if (!prev && preview) {
+      pendingSeek.current = { time: preview.resume(sourceTime(time, version)), play: false };
+    }
+    previousMedia.current = v;
+    applySeek(v);
+  }, [sourceMedia, video]);
 
   useLayoutEffect(() => {
     onBefore?.(showRaw);
@@ -187,6 +214,7 @@ export function Player({
     if (!canFlipRaw || !version) return;
     const v = video.current;
     const nextRaw = !showRaw;
+    scrubber.current?.flush();
     if (v && preview) {
       v.currentTime = nextRaw ? v.currentTime : preview.resume(v.currentTime);
       setRawTime(v.currentTime);
@@ -195,7 +223,7 @@ export function Player({
       return;
     }
     if (v) {
-      const cur = v.currentTime;
+      const cur = pendingSeek.current?.time ?? v.currentTime;
       const target = nextRaw
         ? sourceTime(cur, version)
         : recordTime(cur, version);
@@ -400,50 +428,42 @@ export function Player({
           <div
             className="video-wrap"
             style={{
-              aspectRatio:
-                (version?.width || p.sourceWidth || 16) +
-                " / " +
-                (version?.height || p.sourceHeight || 9),
+              aspectRatio: frameW + " / " + frameH,
             }}
           >
-            <video
-              playsInline
-              ref={video}
-              data-source={showRaw}
-              src={sourceMedia ? p.sourceVideoUrl : version?.videoUrl || p.sourceVideoUrl}
-              preload="metadata"
-              onLoadedMetadata={(e) => {
-                const pending = pendingSeek.current;
-                if (!pending && preview && !showRaw) {
-                  e.currentTarget.currentTime = preview.resume(sourceTime(time, version));
-                  e.currentTarget.playbackRate = speed;
-                }
-                if (pending) {
-                  e.currentTarget.currentTime = Math.min(
-                    e.currentTarget.duration || pending.time,
-                    pending.time,
-                  );
-                  e.currentTarget.playbackRate = speed;
-                  if (pending.play) void e.currentTarget.play().catch(() => {});
-                  pendingSeek.current = null;
-                }
-              }}
-              onTimeUpdate={(e) => handleTimeUpdate(e.currentTarget.currentTime)}
-              onSeeked={(e) => {
-                const cur = e.currentTarget.currentTime;
-                const mapped = sourceMedia && version ? recordTime(cur, version) : cur;
-                handleTimeUpdate(cur);
-                if (e.currentTarget.paused) onPause?.(mapped);
-              }}
-              onPlay={() => updatePlaying(true)}
-              onPause={(e) => {
-                updatePlaying(false);
-                const cur = e.currentTarget.currentTime;
-                handleTimeUpdate(cur);
-                onPause?.(sourceMedia && version ? recordTime(cur, version) : cur);
-              }}
-              onEnded={() => updatePlaying(false)}
-            />
+            {(canFlipRaw ? [false, true] : [false]).map(raw => {
+              const active = raw === sourceMedia;
+              return (
+                <video
+                  key={raw ? "source" : "render"}
+                  playsInline
+                  ref={active ? video : undefined}
+                  aria-hidden={!active}
+                  style={active ? undefined : { display: "none" }}
+                  data-source={active && showRaw}
+                  src={raw ? p.sourceVideoUrl : version?.videoUrl || p.sourceVideoUrl}
+                  preload={canFlipRaw ? "auto" : "metadata"}
+                  onLoadedMetadata={e => applySeek(e.currentTarget)}
+                  onTimeUpdate={(e) => active && handleTimeUpdate(e.currentTarget.currentTime)}
+                  onSeeked={(e) => {
+                    if (!active) return;
+                    const cur = e.currentTarget.currentTime;
+                    const mapped = sourceMedia && version ? recordTime(cur, version) : cur;
+                    handleTimeUpdate(cur);
+                    if (e.currentTarget.paused) onPause?.(mapped);
+                  }}
+                  onPlay={() => active && updatePlaying(true)}
+                  onPause={(e) => {
+                    if (!active) return;
+                    updatePlaying(false);
+                    const cur = e.currentTarget.currentTime;
+                    handleTimeUpdate(cur);
+                    onPause?.(sourceMedia && version ? recordTime(cur, version) : cur);
+                  }}
+                  onEnded={() => active && updatePlaying(false)}
+                />
+              );
+            })}
             {win && (
               <div
                 className={"safe-guide safe-" + guide.replace(":", "-") + (cropped ? " cropped" : "")}
