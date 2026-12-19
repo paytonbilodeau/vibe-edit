@@ -73,7 +73,7 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 
 | Tool | What it does | Install |
 | --- | --- | --- |
-| `ffmpeg` | Every cut, master, grade and export. | brew `ffmpeg`, winget `Gyan.FFmpeg`, apt `ffmpeg` |
+| `ffmpeg` | Every cut, master, grade and export. | verified download on Mac and Windows x64, apt `ffmpeg` on Linux |
 | `ffprobe` | Durations, frame rates and streams, so cuts land on exact frames. | ships with FFmpeg |
 | `python3` | Runs the engine: cutting, audio, color, inspection and QA. | brew `python@3.12`, winget `Python.Python.3.12`, apt `python3 python3-venv` |
 | `node` | Studio, the CLI, the MCP server and HTML or Three.js renders. | brew `node`, winget `OpenJS.NodeJS.LTS`, apt `nodejs npm` |
@@ -83,6 +83,12 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 The recommended core set is `ffmpeg`, `node`, `python-env`, the speech model for this computer (`mlx-whisper` on Apple Silicon Macs, `faster-whisper` elsewhere) and `opencv` for face framing. `setup recommended` installs whatever of those is missing; `setup` does that and the rest of the five-minute path.
 
 ### One FFmpeg for everything
+
+Setup keeps a working pair. If you need one, preview it with `vibe-edit setup ffmpeg`. Run `vibe-edit setup ffmpeg --confirm` to install. On Apple Silicon and Intel Macs and Windows x64, setup downloads FFmpeg and FFprobe 9.0.2 to `<app data>/tools`. No Homebrew or administrator access is needed for this step.
+
+These third-party builds use the GNU GPL v3 or later. The Mac builds come from [Martin Riedl](https://ffmpeg.martin-riedl.de/). Windows uses [Gyan Essentials](https://www.gyan.dev/ffmpeg/builds/) with a [GitHub mirror](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2). The preview shows each archive URL, byte count and SHA-256. Setup honors `HTTPS_PROXY`, retries interrupted transfers, verifies the digest before unpacking and checks both programs and all three caption filters before saving the pair.
+
+To use Homebrew (`ffmpeg-full`) or winget instead, run `vibe-edit setup ffmpeg --method package_manager --confirm`. Linux uses the distribution package, for example `sudo apt install ffmpeg` on Debian or Ubuntu.
 
 Whenever setup or the doctor verifies an FFmpeg that can draw captions and titles and none is saved yet, it records that binary and its ffprobe in `<app data>/toolchain.json` (the app data folder is listed under the managed Python environment below). The CLI, Studio, the MCP server and the desktop app read this file when they start, so the doctor, the app and every job use the same FFmpeg even when an app was opened from the Dock with a shorter PATH, or when the launcher puts Node's folder (which may hold a plainer FFmpeg) first on PATH. `VIBE_FFMPEG` and `VIBE_FFPROBE` still win when you set them. To pin a build yourself:
 

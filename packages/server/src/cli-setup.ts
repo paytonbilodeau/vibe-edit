@@ -198,6 +198,7 @@ function printPlan(plan: SW.FullSetupPlan): void {
   else {
     console.log(`  1. Install the free core set: ${tools.map((t) => t.toolId).join(", ")}`);
     for (const c of plan.installs.commandLines ?? []) console.log(`       ${c}`);
+    if (Array.isArray(plan.installs.notes)) for (const n of plan.installs.notes) console.log(`       ${n}`);
   }
   console.log(`  2. Connect AI apps through the launcher ${plan.launcher}`);
   if (!plan.clients.length) console.log("       none found here; a generic MCP entry is printed instead");

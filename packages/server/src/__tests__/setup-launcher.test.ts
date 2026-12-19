@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { runInNewContext } from "node:vm";
 import os from "node:os";
@@ -429,4 +429,19 @@ describe("serve", () => {
       await new Promise((r) => other.close(r));
     }
   });
+});
+
+test("the private Mac pair is available to speech tools that invoke ffmpeg by name", { skip: process.platform !== "darwin" }, () => {
+  const root = realpathSync(mkdtempSync(path.join(tmp, "speech-")));
+  const dir = path.join(root, "tools", "ffmpeg-test");
+  mkdirSync(dir, { recursive: true });
+  const ffmpeg = path.join(dir, "ffmpeg");
+  const ffprobe = path.join(dir, "ffprobe");
+  for (const exe of [ffmpeg, ffprobe]) writeFileSync(exe, "#!/bin/sh\necho private", { mode: 0o755 });
+  writeFileSync(path.join(root, "toolchain.json"), JSON.stringify({ ffmpeg, ffprobe }));
+  const env = { VIBE_EDIT_APP_DATA: root, PATH: "/usr/bin" };
+  pinMediaTools(env);
+  pinMediaTools(env, { afterInstall: true });
+  assert.equal(env.PATH, dir + ":/usr/bin");
+  assert.equal(spawnSync("ffmpeg", [], { env, encoding: "utf8" }).stdout.trim(), "private");
 });

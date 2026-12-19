@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { appDataDir } from "./python-env.js";
 
@@ -44,6 +44,16 @@ export function pinMediaTools(env: NodeJS.ProcessEnv = process.env, opts: { afte
   const replace = (explicit: boolean) => opts.afterInstall && !(env === process.env && explicit);
   if (!env.VIBE_FFMPEG || replace(userFfmpeg)) env.VIBE_FFMPEG = out.ffmpeg = tc.ffmpeg;
   if (!env.VIBE_FFPROBE || replace(userFfprobe)) env.VIBE_FFPROBE = out.ffprobe = tc.ffprobe;
+  // MLX Whisper launches "ffmpeg" by name. Only put our own private tools directory on
+  // the child process PATH, never an arbitrary directory named in a user's pin.
+  if (out.ffmpeg && process.platform === "darwin") {
+    const dir = path.dirname(out.ffmpeg);
+    const tools = path.join(appDataDir(env), "tools");
+    if (path.basename(dir).startsWith("ffmpeg-") && existsSync(tools)
+        && path.dirname(dir) === realpathSync(tools) && env.PATH?.split(path.delimiter)[0] !== dir) {
+      env.PATH = [dir, env.PATH].filter(Boolean).join(path.delimiter);
+    }
+  }
   return out;
 }
 

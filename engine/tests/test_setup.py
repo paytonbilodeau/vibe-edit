@@ -36,6 +36,12 @@ ENCODERS_WIN = """Encoders:
 """
 
 
+FILTERS_FULL = (" ... ass               V->V       Render ASS subtitles.\n"
+                " ... subtitles         V->V       Render text subtitles.\n"
+                " ... drawtext          V->V       Draw text on top of video frames.\n")
+FILTERS_SLIM = " ... scale             V->V       Scale the input video size.\n"
+
+
 class FakeSystem(st.System):
     """Mocked machine: `bins` answers which(), `outputs` answers run() by longest command prefix."""
 
@@ -134,6 +140,7 @@ def mac_system(**kw) -> FakeSystem:
             (ff, "-version"): (0, "ffmpeg version 7.1.1 Copyright (c) 2000-2025 the FFmpeg developers\n"),
             (fp, "-version"): (0, "ffprobe version 7.1.1 Copyright (c) 2007-2025 the FFmpeg developers\n"),
             (node, "--version"): (0, "v22.12.0\n"),
+            (ff, "-hide_banner", "-filters"): (0, FILTERS_FULL),
             (ff, "-hide_banner", "-encoders"): (0, ENCODERS_MAC),
             (ff, "-hide_banner", "-nostdin"): (0, ""),
             ("/opt/homebrew/bin/npm", "root", "-g"): (0, "/opt/homebrew/lib/node_modules\n"),
@@ -219,6 +226,10 @@ class MacDetectionTest(unittest.TestCase):
     def test_without_homebrew_points_to_download(self) -> None:
         sx = mac_system(bins={"node": "/opt/homebrew/bin/node"})
         plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"])
+        self.assertEqual(plan["method"], "download")
+        self.assertTrue(plan["available"])
+        self.assertIn("GPL", plan["notes"][0])
+        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], "package_manager")
         self.assertFalse(plan["available"])
         self.assertTrue(any("brew.sh" in n for n in plan["notes"]))
 
@@ -241,6 +252,7 @@ class WindowsDetectionTest(unittest.TestCase):
                   "npm": "C:\\node\\npm.cmd"},
             outputs={
                 (ff, "-version"): (0, "ffmpeg version 2024-12-01-git-abc-full_build-www.gyan.dev Copyright\n"),
+                (ff, "-hide_banner", "-filters"): (0, FILTERS_FULL),
                 (ff, "-hide_banner", "-encoders"): (0, ENCODERS_WIN),
                 (ff, "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
                  "color=c=black:s=256x256:r=30:d=0.2", "-frames:v", "3", "-pix_fmt", "nv12", "-c:v", "h264_nvenc"):
@@ -286,7 +298,8 @@ class WindowsDetectionTest(unittest.TestCase):
         self.assertEqual(encs["qsv"]["compiled"], [])
 
     def test_winget_recipe_and_env_paths(self) -> None:
-        plan = st.plan_for(self.sx, st.TOOL_BY_ID["ffmpeg"])
+        self.assertEqual(st.plan_for(self.sx, st.TOOL_BY_ID["ffmpeg"])["method"], "download")
+        plan = st.plan_for(self.sx, st.TOOL_BY_ID["ffmpeg"], "package_manager")
         cmd = plan["steps"][0]["cmd"]
         self.assertEqual(cmd[:4], ["C:\\winget.exe", "install", "--id", "Gyan.FFmpeg"])
         self.assertIn("--disable-interactivity", cmd)
@@ -476,7 +489,9 @@ class InstallFlowTest(unittest.TestCase):
         self.assertTrue(res["dryRun"])
         ids = [t["toolId"] for t in res["tools"]]
         self.assertEqual(ids, ["ffmpeg", "node", "python-env"])
-        self.assertIn("/opt/homebrew/bin/brew install ffmpeg-full", res["commandLines"])
+        self.assertIn("vibe-edit setup ffmpeg --method download --confirm", res["commandLines"])
+        for archive in st.MEDIA_ARCHIVES["macos", "arm64"]:
+            self.assertIn(archive.sha256, " ".join(res["notes"]))
 
     def test_linked_env_is_never_cleared(self) -> None:
         sx = mac_system()
@@ -670,12 +685,6 @@ class FfmpegFilterCheckTest(unittest.TestCase):
         self.assertIn("ffmpeg-full", res["detail"])
 
 
-FILTERS_FULL = (" ... ass               V->V       Render ASS subtitles.\n"
-                " ... subtitles         V->V       Render text subtitles.\n"
-                " ... drawtext          V->V       Draw text on top of video frames.\n")
-FILTERS_SLIM = " ... scale             V->V       Scale the input video size.\n"
-
-
 class CapturingSystem(FakeSystem):
     """FakeSystem that records file writes instead of touching the disk."""
 
@@ -748,10 +757,10 @@ class ReadinessTest(unittest.TestCase):
     def test_ffmpeg_full_is_installed_not_reinstalled(self) -> None:
         sx = mac_with()
         sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
-        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], repair=True)
+        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], "package_manager", repair=True)
         self.assertEqual(plan["steps"][0]["cmd"], ["/opt/homebrew/bin/brew", "install", "ffmpeg-full"])
         sx.dirs["/opt/homebrew/opt/ffmpeg-full"] = []
-        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], repair=True)
+        plan = st.plan_for(sx, st.TOOL_BY_ID["ffmpeg"], "package_manager", repair=True)
         self.assertEqual(plan["steps"][0]["cmd"], ["/opt/homebrew/bin/brew", "reinstall", "ffmpeg-full"])
 
     def test_a_full_ffmpeg_elsewhere_is_pinned_not_downloaded(self) -> None:
@@ -760,6 +769,8 @@ class ReadinessTest(unittest.TestCase):
                              "/opt/homebrew/bin/ffprobe"])
         sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
         sx.outputs[(local, "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        sx.outputs[(local, "-version")] = (0, "ffmpeg version 9.0.2")
+        sx.outputs[("/home-mac/ed/.local/bin/ffprobe", "-version")] = (0, "ffprobe version 9.0.2")
         row = rows(sx)["ffmpeg"]
         self.assertEqual(row["status"], "outdated")
         self.assertIn(local, row["detail"])
@@ -786,6 +797,8 @@ class PinAndFaceFramingTest(unittest.TestCase):
                              "/opt/homebrew/bin/ffprobe"], env={"PATH": "/opt/homebrew/bin:/home-mac/ed/.local/bin"})
         sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
         sx.outputs[(local, "-hide_banner", "-filters")] = (0, FILTERS_FULL)
+        sx.outputs[(local, "-version")] = (0, "ffmpeg version 9.0.2")
+        sx.outputs[("/home-mac/ed/.local/bin/ffprobe", "-version")] = (0, "ffprobe version 9.0.2")
         res = st.ensure_pinned(sx)
         self.assertTrue(res and res["ok"])
         data = json.loads(sx.written[st.toolchain_path(sx)])
