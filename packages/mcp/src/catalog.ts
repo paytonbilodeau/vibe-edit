@@ -6,7 +6,7 @@ export const LEAN_TOOLS = new Set([
   "vibe_get_transcript", "vibe_cut_words", "vibe_cut_span", "vibe_select_take", "vibe_review_cut",
   "vibe_open_studio", "vibe_import_feedback", "vibe_apply_cut_feedback", "vibe_lock_cut_and_master",
   "vibe_plan_get", "vibe_edit_add", "vibe_edit_review", "vibe_render_plan", "vibe_run_qa", "vibe_export_deliverable",
-  "vibe_job", "vibe_call", "vibe_list_tools",
+  "vibe_job", "vibe_read", "vibe_call", "vibe_list_tools",
 ]);
 
 function group(name: string): string {
@@ -70,30 +70,42 @@ export function advertised(tools: ToolDef[], profile: string | undefined) {
 }
 
 export function catalog(tools: ToolDef[]): ToolDef[] {
-  const groups = new Map<string, string[]>();
-  for (const { name } of tools) {
-    if (LEAN_TOOLS.has(name)) continue;
-    const key = group(name);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(name);
+  const localRead = (tool: ToolDef) => tool.annotations.readOnlyHint && !tool.annotations.openWorldHint;
+  function router(readOnly: boolean): ToolDef {
+    const groups = new Map<string, string[]>();
+    for (const tool of tools) {
+      if (LEAN_TOOLS.has(tool.name) || localRead(tool) !== readOnly) continue;
+      const key = group(tool.name);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(tool.name);
+    }
+    const directory = [...groups].map(([key, names]) => `${key}: ${names.join(" ")}`).join("\n");
+    return {
+      name: readOnly ? "vibe_read" : "vibe_call",
+      description: (readOnly ? "Run a local read-only tool." : "Run a write or external tool.") + " See vibe_list_tools for inputs.\n" + directory,
+      inputSchema: { name: z.string().min(1), arguments: z.record(z.string(), z.unknown()).default({}) },
+      annotations: { title: readOnly ? "Read locally" : "Run a tool", readOnlyHint: readOnly,
+        destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: !readOnly },
+      handler: async (api, args) => {
+        const target = lookup(args.name);
+        if (target.name === "vibe_call" || target.name === "vibe_read") throw new Error("Choose a tool directly, without another router.");
+        if (readOnly && !localRead(target)) throw new Error(`${target.name} can write or access external services. Use vibe_call.`);
+        return target.handler(api, args.arguments as Record<string, unknown>);
+      },
+    };
   }
-  const directory = [...groups].map(([key, names]) => `${key}: ${names.join(" ")}`).join("\n");
-  const all: ToolDef[] = [...tools, {
-    name: "vibe_call",
-    description: "Run a tool by name with its arguments. Use vibe_list_tools with name to see the inputs.\n" + directory,
-    inputSchema: { name: z.string().min(1), arguments: z.record(z.string(), z.unknown()).default({}) },
-    annotations: { title: "Run a tool", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-    handler: async (api, args) => {
-      if (args.name === "vibe_call") throw new Error("Choose a tool other than vibe_call.");
-      return lookup(args.name).handler(api, args.arguments as Record<string, unknown>);
-    },
-  }, {
+  const all: ToolDef[] = [...tools, router(false), router(true), {
     name: "vibe_list_tools",
-    description: "List every tool and its purpose. Give a name to see its full description and input schema.",
-    inputSchema: { name: z.string().min(1).optional() },
+    description: "List tools. Give name or names for input schemas, or brief for one line per tool.",
+    inputSchema: { name: z.string().min(1).optional(), names: z.array(z.string().min(1)).min(1).max(20).optional(), brief: z.boolean().optional() },
     annotations: { title: "List tools", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    handler: async (_, args) => args.name ? describe(lookup(args.name)) : {
-      count: all.length, tools: all.map(t => ({ name: t.name, title: t.annotations.title, readOnly: t.annotations.readOnlyHint })),
+    handler: async (_, args) => {
+      if (args.name && args.names) throw new Error("Choose either name or names.");
+      const selected = args.name ? [lookup(args.name)] : args.names ? (args.names as string[]).map(lookup) : all;
+      if (args.brief) return { count: selected.length, lines: selected.map(t => `${t.name} [${localRead(t) ? "read" : "call"}] ${t.annotations.title}`) };
+      if (args.name) return describe(selected[0]);
+      if (args.names) return { tools: selected.map(describe) };
+      return { count: all.length, tools: all.map(t => ({ name: t.name, title: t.annotations.title, readOnly: t.annotations.readOnlyHint })) };
     },
   }];
   function lookup(name: unknown) {

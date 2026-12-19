@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **119-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **120-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -110,8 +110,8 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
-## 9. MCP Tool Index (119 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 119 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (120 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 120 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ## 10. Sources and Deliverables
 Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).

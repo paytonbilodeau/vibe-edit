@@ -61,7 +61,7 @@ test("review tools use the latest mix render and its own clock", async t => {
     ["vibe_extract_frame", { atSec: 0, fullSize: true }],
     ["vibe_sound_picture", { atSec: 0.5 }],
   ] as const) {
-    const response = await client.callTool({ name: "vibe_call", arguments: { name, arguments: { projectId, ...options } } });
+    const response = await client.callTool({ name: "vibe_read", arguments: { name, arguments: { projectId, ...options } } });
     const [facts, image] = response.content as Array<{ type: string; text: string; data: string }>;
     assert.equal(image?.type, "image", facts.text);
     assert.ok(!("base64" in JSON.parse(facts.text)));

@@ -22,7 +22,7 @@ const CORE_18 = [
 ];
 
 const READ_ONLY = new Set([
-  "vibe_list_tools", "vibe_export_notes",
+  "vibe_read", "vibe_list_tools", "vibe_export_notes",
   "vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library",
   "vibe_status", "vibe_get_transcript", "vibe_search_transcript", "vibe_check_transcript", "vibe_get_waveform",
   "vibe_audit_joins", "vibe_check_repeats",
@@ -291,11 +291,15 @@ test("lean discovery leaves the full catalog callable with the same validation",
   const api = new StubApi();
   const client = await connect(api, "lean");
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 23);
+  assert.equal(tools.length, 24);
   for (const name of ["vibe_cut_words", "vibe_cut_span", "vibe_list_tools"]) assert.ok(tools.some(t => t.name === name));
   const call = tools.find(t => t.name === "vibe_call")!;
   const hidden = TOOLS.filter(t => !tools.some(v => v.name === t.name));
-  for (const t of hidden) assert.ok(call.description?.split(/\s+/).includes(t.name), t.name);
+  const read = tools.find(t => t.name === "vibe_read")!;
+  for (const t of hidden) {
+    const route = t.annotations.readOnlyHint && !t.annotations.openWorldHint ? read : call;
+    assert.ok(route.description?.split(/\s+/).includes(t.name), t.name);
+  }
   const late = await client.callTool({ name: "vibe_get_transcript", arguments: { projectId: "p1", startSec: 99 } });
   assert.ok(late.isError);
   assert.match(text(late), /startSec.*past the end/);

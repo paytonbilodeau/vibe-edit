@@ -84,3 +84,18 @@ test("report multiple paths, accepted keys and conflicting selectors without cal
   await assert.rejects(tool("vibe_cut_words").handler(api, { projectId: "p", startWord: 1, phrase: "a" }), /remove phrase.*Accepted/);
   await assert.rejects(tool("vibe_edit_add").handler(api, { projectId: "p", edits: Array(30).fill({ kind: "bad" }) }), /10 more issues/);
 });
+
+test("local read routing rejects writes, external calls and nesting, catalog supports brief and multi-name", async () => {
+  const api: VibeApi = { async request<T>() { return { projects: [] } as T; } };
+  const read = (name: string) => tool("vibe_read").handler(api, { name });
+  assert.deepEqual(await read("vibe_list_projects"), { projects: [] });
+  for (const name of ["vibe_delete_project", "vibe_find_images", "vibe_job", "vibe_read", "vibe_call"]) await assert.rejects(read(name), /vibe_call|router/);
+  const list = tool("vibe_list_tools");
+  const names = ["vibe_get_project", "vibe_cut_span"];
+  const schemas = await list.handler(api, { names }) as { tools: { name: string; inputSchema: unknown }[] };
+  assert.deepEqual(schemas.tools.map(t => t.name), names);
+  assert.ok(schemas.tools.every(t => t.inputSchema));
+  const brief = await list.handler(api, { names, brief: true }) as { lines: string[] };
+  assert.equal(brief.lines.length, 2);
+  assert.match(brief.lines[0], /\[read\]/);
+});
