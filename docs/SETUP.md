@@ -138,6 +138,10 @@ On Windows and Linux renders use the software encoder unless you turn hardware o
 | `VIBE_ENCODER=software` | Always the software encoder and software decode. |
 | `VIBE_ENCODER=hardware` | Always a hardware encoder when one works. The only way to use NVENC, Quick Sync or AMF. |
 | `VIBE_NO_HW=1` | The same as `VIBE_ENCODER=software`. |
+| `VIBE_EDIT_SECTIONS=auto` | Reuse unchanged picture sections on cuts of 45 seconds or more with multiple kept pieces. Set `off` for a whole render or `on` to try shorter cuts too. |
+| `VIBE_EDIT_SECTION_CACHE_GB` | Maximum GB of picture sections across the library. Each recording gets up to half. The default is 25% of the space available before section caching, up to 240 GB. The oldest unused sections go first. |
+
+Section reuse needs a library, software encoding and decoding, and frame-aligned cuts on constant-rate 8-bit H.264 or HEVC footage in MP4 or MOV. Sound renders in one pass every time. If the picture timing or frame count fails verification, Vibe Edit renders the whole cut.
 
 To see what your computer would use and the measured speeds, run this from the repo folder:
 
