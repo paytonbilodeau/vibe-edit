@@ -18,6 +18,7 @@ const KIND_WORDS: Record<JobStatus["kind"], string> = {
   import_media: "import",
   generate_media: "narration",
   analysis: "check",
+  make: "full edit",
 };
 
 const NAMED = 3;

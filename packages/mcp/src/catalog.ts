@@ -16,7 +16,7 @@ function group(name: string): string {
   if (/transcript|cut|range|hook|sponsor|take|repeat|join|length/.test(name)) return "Dialogue";
   if (/audio|loudness|beat|level|music|waveform|narrat|sound|sfx|sync/.test(name)) return "Audio";
   if (/asset|import|image|web_|fetch|watch|icon/.test(name)) return "Media";
-  if (/export|caption|clips/.test(name)) return "Delivery";
+  if (/export|caption|clips|make/.test(name)) return "Delivery";
   return "Picture";
 }
 

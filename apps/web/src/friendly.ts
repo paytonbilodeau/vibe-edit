@@ -81,6 +81,7 @@ const JOB_NAMES: Record<string, string> = {
   import_media: "Import",
   generate_media: "Media",
   analysis: "Analysis",
+  make: "Full edit",
 };
 
 export function jobNotice(kind: string, status: string): string {

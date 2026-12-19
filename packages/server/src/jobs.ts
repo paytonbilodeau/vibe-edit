@@ -39,6 +39,7 @@ const JOB_WEIGHT: Record<JobStatus["kind"], "heavy" | "light"> = {
   color_op: "heavy", // a grade encodes the whole picture
   audio_op: "heavy", // ducking and even levels rewrite the whole file (sound encoded, picture copied)
   agent_run: "heavy", // asks an AI app (slot free meanwhile), then renders the revised graphics
+  make: "heavy", // runs first cut, lock and master, and MP4 export inline in one job
   plan_beats: "light", // plans beats and may ask an AI app; nothing is encoded
   import_media: "light", // downloads and page captures: waits on the network
   generate_media: "light", // narration: one short speech clip
