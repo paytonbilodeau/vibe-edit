@@ -116,6 +116,7 @@ function summary(p: ProjectState) {
     openNotes: p.notes.filter((n) => !n.resolvedInVersion).length,
     beats: p.beats.length,
     config: p.config,
+    audioTrack: p.audioTrack, audioSync: p.audioSync,
     language: p.language, languageDetected: p.languageDetected,
     updatedAt: p.updatedAt,
   };
@@ -134,9 +135,11 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_create_project",
-    description: "Create a project from a video file already on this computer. Nothing is copied or uploaded.",
+    description: "Create a project from a video file already on this computer. Choose a track or separate microphone to make a local working copy.",
     inputSchema: {
       name: z.string().min(1).max(120),
+      audioTrack: z.number().int().nonnegative().optional().describe("Audio track number, starting at 0"),
+      audioPath: z.string().min(1).optional().describe("Separate microphone recording to sync"),
       language: language.optional(),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
       cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
@@ -157,7 +160,8 @@ const CORE_TOOLS: ToolDef[] = [
         removeFillers: a.removeFillers,
         keepRepeats: a.keepRepeats,
       });
-      const r = await api.request<{ project: ProjectState }>("POST", "/api/projects", { name: a.name, sourceVideoPath: a.sourceVideoPath, config });
+      const r = await api.request<{ project: ProjectState }>("POST", "/api/projects", { name: a.name, sourceVideoPath: a.sourceVideoPath,
+        audioTrack: a.audioTrack, audioPath: a.audioPath, config });
       return { project: summary(r.project) };
     },
   },

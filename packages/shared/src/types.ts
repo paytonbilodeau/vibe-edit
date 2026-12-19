@@ -313,6 +313,8 @@ export interface ProjectConfig {
 }
 
 export interface ProjectState {
+  audioTrack?: number;
+  audioSync?: { cameraPath: string; offsetSec: number; confidence: number; driftMs: number };
   language?: string;
   languageDetected?: boolean;
   schemaVersion?: number;

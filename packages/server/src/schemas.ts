@@ -65,6 +65,8 @@ export const projectConfigPatch = requestObject({
 }).partial();
 
 export const createProjectJson = requestObject({
+  audioTrack: z.number().int().nonnegative().optional(),
+  audioPath: z.string().min(1).optional(),
   name: z.string().min(1).max(120),
   sourceVideoPath: z.string().min(1),
   config: projectConfigPatch.optional(),

@@ -10,7 +10,7 @@ Every major capability is exposed identically through:
 ## 1. Projects, Transcript & Media
 - `GET /api/health` -> `{ ok: true, version, port, workspaceRoot }`
 - `GET /api/projects` -> `{ projects: ProjectState[] }`
-- `POST /api/projects` -> Multipart upload or JSON `{ name, sourceVideoPath, config }` -> `201 { project }`
+- `POST /api/projects` -> Multipart upload or JSON `{ name, sourceVideoPath, config?, audioTrack?, audioPath? }` -> `201 { project }`. Set `config.language` to `auto` or a language code. For JSON requests, `audioTrack` selects an audio stream starting at zero. With `audioPath`, that track is the sync reference. The project uses a local working copy and returns `audioSync` with `offsetSec` (negative trims the microphone start), `confidence`, `driftMs` and `cameraPath`.
 - `POST /api/projects/upload` -> Binary stream upload (`application/octet-stream` + `x-vibe-upload` header) -> `201 { project }`
 - `POST /api/projects/sample` -> Creates the built-in Field Notes demo project -> `201 { project }`
 - `GET /api/projects/:id` -> `{ project }`
