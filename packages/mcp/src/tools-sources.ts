@@ -203,9 +203,10 @@ export const SOURCES_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ narration
   {
     name: "vibe_narration_voices",
-    description: "List text-to-speech voices on this computer (macOS say, Piper, espeak-ng, Windows SAPI). ElevenLabs voices are listed only when includeCloud is true and ELEVENLABS_API_KEY is set.",
-    inputSchema: { includeCloud: z.boolean().default(false) },
-    annotations: ann("List narration voices", { readOnlyHint: true, idempotentHint: true }),
+    description: "List text-to-speech voices on this computer (macOS say, Piper, espeak-ng, Windows SAPI). ElevenLabs voices are listed only when includeCloud is true and ELEVENLABS_API_KEY is set; that request goes to the cloud service with your key, so run it with vibe_call.",
+    inputSchema: { includeCloud: z.boolean().default(false).describe("True also asks the cloud voice service. Needs vibe_call.") },
+    annotations: ann("List narration voices", { readOnlyHint: true, idempotentHint: true, openWorldHint: true }),
+    openWorldWhen: (a) => Boolean(a.includeCloud),
     handler: async (api, a) => api.request("GET", `/api/sources/narration/voices${a.includeCloud ? "?cloud=1" : ""}`),
   },
   {

@@ -70,7 +70,9 @@ export function advertised(tools: ToolDef[], profile: string | undefined) {
 }
 
 export function catalog(tools: ToolDef[]): ToolDef[] {
-  const localRead = (tool: ToolDef) => tool.annotations.readOnlyHint && !tool.annotations.openWorldHint;
+  // A read tool that reaches outside only on request counts as local until those arguments ask for it.
+  const localRead = (tool: ToolDef, args: Record<string, unknown> = {}) => tool.annotations.readOnlyHint
+    && (!tool.annotations.openWorldHint || (tool.openWorldWhen ? !tool.openWorldWhen(args) : false));
   function router(readOnly: boolean): ToolDef {
     const groups = new Map<string, string[]>();
     for (const tool of tools) {
@@ -89,8 +91,13 @@ export function catalog(tools: ToolDef[]): ToolDef[] {
       handler: async (api, args) => {
         const target = lookup(args.name);
         if (target.name === "vibe_call" || target.name === "vibe_read") throw new Error("Choose a tool directly, without another router.");
-        if (readOnly && !localRead(target)) throw new Error(`${target.name} can write or access external services. Use vibe_call.`);
-        return target.handler(api, args.arguments as Record<string, unknown>);
+        const input = args.arguments as Record<string, unknown>;
+        if (readOnly && !localRead(target, input)) {
+          throw new Error(localRead(target)
+            ? `${target.name} with these arguments reaches an external service. Use vibe_call.`
+            : `${target.name} can write or access external services. Use vibe_call.`);
+        }
+        return target.handler(api, input);
       },
     };
   }

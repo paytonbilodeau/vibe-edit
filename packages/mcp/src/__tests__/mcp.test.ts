@@ -36,7 +36,7 @@ const READ_ONLY = new Set([
 ]);
 const OPEN_WORLD = new Set([
   "vibe_call",
-  "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip",
+  "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip", "vibe_narration_voices",
 ]);
 const DESTRUCTIVE = new Set(["vibe_call", "vibe_delete_project", "vibe_asset_remove", "vibe_mix_delete"]);
 
@@ -301,7 +301,8 @@ test("lean discovery leaves the full catalog callable with the same validation",
   const hidden = TOOLS.filter(t => !tools.some(v => v.name === t.name));
   const read = tools.find(t => t.name === "vibe_read")!;
   for (const t of hidden) {
-    const route = t.annotations.readOnlyHint && !t.annotations.openWorldHint ? read : call;
+    // A read tool that reaches outside only on request is listed with the local reads.
+    const route = t.annotations.readOnlyHint && (!t.annotations.openWorldHint || t.openWorldWhen) ? read : call;
     assert.ok(route.description?.split(/\s+/).includes(t.name), t.name);
   }
   const late = await client.callTool({ name: "vibe_get_transcript", arguments: { projectId: "p1", startSec: 99 } });

@@ -200,3 +200,26 @@ test("time mapping and listening say when pending cuts put them on different clo
   assert.ok(!("note" in clean) && !("cutsPending" in clean));
   assert.match(map.description, /cutsPending/);
 });
+
+test("the local read router lists voices on this computer and leaves the cloud list to an explicit call", async () => {
+  const paths: string[] = [];
+  const api: VibeApi = { async request<T>(_method: string, url: string) { paths.push(url); return { voices: [] } as T; } };
+  const voices = tool("vibe_narration_voices");
+  // The tool can reach a cloud voice service, and says so.
+  assert.deepEqual([voices.annotations.readOnlyHint, voices.annotations.openWorldHint], [true, true]);
+  const read = (args: Record<string, unknown>) => tool("vibe_read").handler(api, { name: voices.name, arguments: args });
+  await read({});
+  await read({ includeCloud: false });
+  assert.deepEqual(paths, ["/api/sources/narration/voices", "/api/sources/narration/voices"]);
+  // Asked for the cloud list, the local router refuses before any request leaves.
+  await assert.rejects(read({ includeCloud: true }), /external service.*vibe_call/);
+  assert.equal(paths.length, 2);
+  await tool("vibe_call").handler(api, { name: voices.name, arguments: { includeCloud: true } });
+  assert.equal(paths.at(-1), "/api/sources/narration/voices?cloud=1");
+  // No other tool marked as reaching outside is callable through the local router.
+  for (const t of TOOLS.filter(x => x.annotations.openWorldHint && x.name !== voices.name && x.name !== "vibe_call")) {
+    await assert.rejects(tool("vibe_read").handler(api, { name: t.name, arguments: {} }), /vibe_call/, t.name);
+  }
+  assert.match(tool("vibe_read").description, /vibe_narration_voices/);
+  assert.match(voices.description, /vibe_call/);
+});

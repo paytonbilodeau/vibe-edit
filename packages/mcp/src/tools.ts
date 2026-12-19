@@ -23,6 +23,8 @@ export interface ToolDef {
   description: string;
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
+  /** For a read tool that leaves this computer only on request: true when these arguments make it do so. */
+  openWorldWhen?: (args: Record<string, unknown>) => boolean;
   handler: (api: VibeApi, args: Record<string, unknown>) => Promise<unknown>;
 }
 
