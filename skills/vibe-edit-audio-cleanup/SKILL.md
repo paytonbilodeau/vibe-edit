@@ -7,7 +7,15 @@ description: Check a voice recording for noise and uneven speech before masterin
 
 Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
-## One loudness truth
+## Diagnose before processing
+
+Separate quiet speech, a hard “s”, a fading word and an unoccupied pause. Compare `vibe_analyze_loudness` and `vibe_measure_levels` with those moments. If audio is supported, audition them with `vibe_hear` using `includeAudio: true`. Otherwise ask the creator to check the unprocessed review MP4. Distinguish constant noise from room echo, sharp clicks and a speaker moving off mic.
+
+Aim for a noise floor at or below -62 dBFS, hiss at or below -65 dBFS and signal to noise of at least 50 dB. These are listening guides. A loudness reading alone cannot establish the hiss floor. For a master, check `postNoiseFloorDbfs`, `postHissFloorDbfs` and `snrDb` when present in `vibe_get_project` audio metrics. Report missing measurements.
+
+When speech is already clean and even, leave it alone. If only delivery loudness needs adjustment, use `micProfile: "off"` at lock. Do not process a finished master again. Back off if consonants soften or room tone pulses between words.
+
+## Delivery levels
 
 - **Target:** -16 LUFS integrated and a true peak at or below -1 dBTP, measured on the encoded file. The master lands within 0.5 LU of the target; QA allows 1 LU.
 - **Limiter:** the master limits at -2 dBFS on purpose. The extra decibel is room for encoding so the file stays at or under -1 dBTP. It is not a second target.
@@ -18,7 +26,7 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
 ## Steps
 
 1. **Measure.** `vibe_call` with `vibe_analyze_loudness { projectId }`: integrated loudness, true peak, loudness range, room tone, signal to noise, and the loudest and quietest moments.
-2. **Even the phrases (optional).** When the speaker leans away or jumps in level, `vibe_call` with `vibe_measure_levels { projectId }` first. A spread (`rangeP10P90Db`) over about 2 dB benefits from `vibe_call` with `vibe_even_levels { projectId }`. Do this before the master; it changes the integrated level. The `vibe-edit-even-levels` skill has the details.
+2. **Check phrase levels.** A spread (`rangeP10P90Db`) above 2 dB may merit a separate `vibe_even_levels` export. Follow `vibe-edit-even-levels` for that file. Locking the project uses its own cut, so do not assume it includes a separate export.
 3. **Pick the mic profile** from what was used:
    - `no_mic`: phone or laptop microphone. Strongest cleanup and phrase leveling.
    - `wireless`: clip-on microphone. De-ess and de-click on.
