@@ -26,7 +26,7 @@ import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
 import { createScrubber, frameStep } from "./scrub";
 import type { Playhead } from "./playhead";
-import type { PreviewClock } from "./preview";
+import { previewSkip, skipDelayMs, type PreviewClock } from "./preview";
 
 // Safari and the desktop WebKit view can switch to keyframes alone above 2x.
 const webkit = /AppleWebKit/.test(navigator.userAgent) && !/(Chrome|Chromium|Edg)\//.test(navigator.userAgent);
@@ -152,29 +152,66 @@ export function Player({
     const v = video.current;
     if (!v || !preview || showRaw) return;
     // One media element carries both tracks. A single seek skips audio and picture together.
+    const lead = () => (v.paused ? 0 : Math.min(.5 / fps, v.playbackRate / 120));
+    // True while the playhead sits in a removed span that runs to the end of the file.
+    let parked = false;
     const skip = () => {
-      const t = v.currentTime;
-      const next = preview.resume(t, v.paused ? 0 : Math.min(.5 / fps, v.playbackRate / 120));
-      if (next > t && !v.seeking) v.currentTime = next;
+      if (v.seeking) return;
+      const next = previewSkip(preview, v.currentTime, lead(), v.duration, parked);
+      parked = next.atEnd;
+      if (next.to !== undefined) v.currentTime = next.to;
+      if (next.atEnd && !v.paused) v.pause();
     };
     let frame = 0;
     const tick = () => {
       skip();
       if (!v.paused) frame = requestAnimationFrame(tick);
     };
+    // A hidden tab gets no animation frames. Time the next skip for the start of the next removed span.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (!document.hidden || v.paused || v.seeking) return;
+      const wait = skipDelayMs(preview, v.currentTime, v.playbackRate, lead());
+      if (wait === undefined) return;
+      timer = setTimeout(() => {
+        skip();
+        arm();
+      }, Math.max(4, wait));
+    };
     const start = () => {
       cancelAnimationFrame(frame);
+      // Nothing is left to play after a removed ending. Play starts over, as it does at the end of a file.
+      if (parked && !v.paused) {
+        parked = false;
+        v.currentTime = preview.resume(0);
+      }
       tick();
+      arm();
+    };
+    const moved = () => {
+      skip();
+      arm();
     };
     start();
     v.addEventListener("play", start);
-    v.addEventListener("seeked", skip);
+    v.addEventListener("pause", arm);
+    v.addEventListener("seeking", arm);
+    v.addEventListener("seeked", moved);
+    v.addEventListener("ratechange", arm);
     v.addEventListener("timeupdate", skip);
+    document.addEventListener("visibilitychange", start);
     return () => {
       cancelAnimationFrame(frame);
+      clearTimeout(timer);
       v.removeEventListener("play", start);
-      v.removeEventListener("seeked", skip);
+      v.removeEventListener("pause", arm);
+      v.removeEventListener("seeking", arm);
+      v.removeEventListener("seeked", moved);
+      v.removeEventListener("ratechange", arm);
       v.removeEventListener("timeupdate", skip);
+      document.removeEventListener("visibilitychange", start);
     };
   }, [preview, showRaw, fps, video]);
 
