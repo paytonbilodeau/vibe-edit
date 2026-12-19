@@ -10,6 +10,7 @@ import { TranscriptPanel } from "./TranscriptPanel";
 import { CutChecks } from "./CutChecks";
 import { Empty } from "./components";
 import { sourceTime, recordTime } from "./timeline";
+import { previewClock } from "./preview";
 import { ignoreShortcut } from "./keys";
 import { groupCuts, type CutGroup } from "./cutGroups";
 import { frameTimecode, levelText, versionTitle } from "./format";
@@ -62,6 +63,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const { patch, launch, endpoint, run, busy, merge, captionTiming, setPreviewingId } = useStudio(),
     video = useRef<HTMLVideoElement>(null);
   const [rawTime, setRawTime] = useState<number | null>(null),
+    [before, setBefore] = useState(false),
     [time, setTime] = useState(0),
     [anchor, setAnchor] = useState(0),
     [all, setAll] = useState(false),
@@ -82,7 +84,10 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     setPreviewingId(previewing ? shown.id : null);
     return () => setPreviewingId(null);
   }, [previewing, shown.id]);
-  const fps = shown.fps || p.sourceFps || 30;
+  const preview = useMemo(() => p.cutsPending && !previewing
+    ? previewClock(p.cutRanges, p.sourceDurationSec) : undefined,
+    [p.cutsPending, previewing, p.cutRanges, p.sourceDurationSec]);
+  const fps = (preview && p.sourceFps) || shown.fps || p.sourceFps || 30;
   const noteIds = notesForVersion(p, version.id, "review").map((n) => n.id);
   const removedCount = groupCuts(p.cutRanges).length;
   const saved = p.cutRanges.filter((c) => !c.kept).reduce((n, c) => n + c.duration, 0);
@@ -101,7 +106,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     if (v) {
       v.pause();
       const edited = recordTime(t, shown);
-      v.currentTime = rawTime === null ? edited : t;
+      v.currentTime = v.dataset.source === "true" ? t : preview ? preview.resume(t) : edited;
       if (rawTime !== null) setRawTime(t);
       setTime(edited);
       setAnchor(edited);
@@ -119,7 +124,9 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   function playEditAt(srcSec: number) {
     const v = video.current;
     if (!v) return;
-    v.currentTime = Math.max(0, recordTime(srcSec, shown) - 1.25);
+    if (v.dataset.source === "true") return;
+    const at = Math.max(0, (preview ? preview.toEdit(srcSec) : recordTime(srcSec, shown)) - 1.25);
+    v.currentTime = preview ? preview.toSource(at) : at;
     void run(() => v.play());
   }
   function selectGroup(g: CutGroup) {
@@ -289,9 +296,9 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           )}
         </div>
       </div>
-      {p.cutsPending && (
+      {preview && (
         <p className="pending-note" role="status">
-          The player still shows {version.id}. {runLabel} to hear the new timing.
+          Preview edit skips cuts in the source recording. Render changes to create the finished version.
         </p>
       )}
       <div className="review-grid">
@@ -388,10 +395,12 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
             key={shown.id}
             project={p}
             version={shown}
+            preview={preview}
             video={video}
             time={time}
             command={command}
             onSourceTime={setRawTime}
+            onBefore={setBefore}
             onTime={setTime}
             onPause={setAnchor}
           />
@@ -601,20 +610,14 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
                         Original
                       </button>
                       <button
-                        disabled={rawTime !== null || p.cutsPending}
-                        title={
-                          rawTime !== null
-                            ? "Flip to the edit first"
-                            : p.cutsPending
-                              ? "Render changes first to hear the new timing"
-                              : "Play from just before this cut"
-                        }
+                        disabled={before}
+                        title="Play from just before this cut"
                         onClick={() => {
                           setSelected(g.id);
                           playEditAt(g.srcStart);
                         }}
                       >
-                        Play edit
+                        {preview ? "Preview edit" : "Play edit"}
                       </button>
                       <button disabled={busy || previewing} onClick={() => toggleGroup(g)}>
                         <RotateCcw size={12} />

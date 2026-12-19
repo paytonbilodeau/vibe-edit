@@ -1,6 +1,7 @@
 import { notesForVersion } from "@vibe-edit/shared";
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -22,6 +23,8 @@ import { ignoreShortcut, playerAction } from "./keys";
 import { guideWindow, versionTitle } from "./format";
 import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
+
+import type { PreviewClock } from "./preview";
 
 type GuideMode = "off" | "9:16" | "16:9";
 
@@ -45,6 +48,8 @@ export function Player({
   onPlayingChange,
   onSourceTime,
   command,
+  preview,
+  onBefore,
   simple = false,
 }: {
   project: ProjectState;
@@ -57,6 +62,8 @@ export function Player({
   onSourceTime?: (time: number | null) => void;
   onPlayingChange?: (playing: boolean) => void;
   command?: PlayerCommand;
+  preview?: PreviewClock;
+  onBefore?: (before: boolean) => void;
   /** Hide Compare when there is only the source to show. */
   simple?: boolean;
 }) {
@@ -88,10 +95,11 @@ export function Player({
     version && version.stage !== "raw" && p.sourceVideoUrl,
   );
   const refVer = p.versions.find((v) => v.id === against);
+  const sourceMedia = showRaw || !!preview;
   const duration = showRaw
       ? p.sourceDurationSec || version?.durationSec || 1
-      : version?.durationSec || p.sourceDurationSec || 1,
-    fps = version?.fps || p.sourceFps || 30;
+      : preview?.duration || version?.durationSec || p.sourceDurationSec || 1,
+    fps = (sourceMedia && p.sourceFps) || version?.fps || p.sourceFps || 30;
   const activeNotes = notesForVersion(p, version?.id);
 
   useEffect(() => {
@@ -106,14 +114,47 @@ export function Player({
     onPlayingChange?.(next);
   }
 
+  useLayoutEffect(() => {
+    onBefore?.(showRaw);
+    if (!sourceMedia) onSourceTime?.(null);
+    const v = video.current;
+    if (!v || !preview || showRaw) return;
+    // One media element carries both tracks. A single seek skips audio and picture together.
+    const skip = () => {
+      const t = v.currentTime;
+      const next = preview.resume(t, v.paused ? 0 : Math.min(.5 / fps, v.playbackRate / 120));
+      if (next > t && !v.seeking) v.currentTime = next;
+    };
+    let frame = 0;
+    const tick = () => {
+      skip();
+      if (!v.paused) frame = requestAnimationFrame(tick);
+    };
+    const start = () => {
+      cancelAnimationFrame(frame);
+      tick();
+    };
+    start();
+    v.addEventListener("play", start);
+    v.addEventListener("seeked", skip);
+    v.addEventListener("timeupdate", skip);
+    return () => {
+      cancelAnimationFrame(frame);
+      v.removeEventListener("play", start);
+      v.removeEventListener("seeked", skip);
+      v.removeEventListener("timeupdate", skip);
+    };
+  }, [preview, showRaw, fps, video]);
+
+  function toMedia(t: number) {
+    return !showRaw && preview ? preview.toSource(t) : t;
+  }
   function step(frames: number) {
     const v = video.current;
     if (v) {
       v.pause();
-      v.currentTime = Math.min(
-        duration,
-        Math.max(0, v.currentTime + frames / fps),
-      );
+      const t = preview && !showRaw ? preview.toEdit(v.currentTime) : v.currentTime;
+      v.currentTime = toMedia(Math.min(duration, Math.max(0, t + frames / fps)));
     }
   }
   function toggle() {
@@ -127,6 +168,13 @@ export function Player({
     if (!canFlipRaw || !version) return;
     const v = video.current;
     const nextRaw = !showRaw;
+    if (v && preview) {
+      v.currentTime = nextRaw ? v.currentTime : preview.resume(v.currentTime);
+      setRawTime(v.currentTime);
+      onSourceTime?.(v.currentTime);
+      setShowRaw(nextRaw);
+      return;
+    }
     if (v) {
       const cur = v.currentTime;
       const target = nextRaw
@@ -155,9 +203,10 @@ export function Player({
       void v.play().catch(() => {});
       return;
     }
-    setOriginal({ end: cmd.end, back: recordTime(cmd.start, version), label: cmd.label });
+    setOriginal({ end: cmd.end, back: preview ? preview.resume(cmd.start) : recordTime(cmd.start, version), label: cmd.label });
     setFlashAfter(false);
-    if (showRaw) {
+    if (sourceMedia) {
+      setShowRaw(true);
       v.currentTime = Math.max(0, cmd.start);
       void v.play().catch(() => {});
       return;
@@ -174,7 +223,8 @@ export function Player({
     setOriginal(null);
     if (v) v.pause();
     if (!showRaw) return;
-    pendingSeek.current = { time: back, play: false };
+    if (preview && v) v.currentTime = back;
+    else pendingSeek.current = { time: back, play: false };
     onSourceTime?.(null);
     setShowRaw(false);
   }
@@ -196,7 +246,7 @@ export function Player({
     let raf = 0;
     function sync() {
       if (!v || !o) return;
-      const srcT = showRaw ? v.currentTime : sourceTime(v.currentTime, version);
+      const srcT = sourceMedia ? v.currentTime : sourceTime(v.currentTime, version);
       const target = recordTime(srcT, refVer);
       if (
         o.readyState > 0 &&
@@ -210,7 +260,7 @@ export function Player({
     }
     sync();
     return () => cancelAnimationFrame(raf);
-  }, [compare, against, version, video, refVer, showRaw]);
+  }, [compare, against, version, video, refVer, sourceMedia]);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (ignoreShortcut(e)) return;
@@ -235,7 +285,7 @@ export function Player({
   });
 
   function handleTimeUpdate(cur: number) {
-    if (!showRaw && version?.cutMap?.removedSpans?.length) {
+    if (!sourceMedia && version?.cutMap?.removedSpans?.length) {
       const prev = prevTime.current;
       if (cur > prev && cur - prev < 0.7) {
         const crossed = version.cutMap.removedSpans.find(
@@ -248,7 +298,7 @@ export function Player({
         }
       }
     }
-    if (showRaw) {
+    if (sourceMedia) {
       setRawTime(cur);
       onSourceTime?.(cur);
       if (original && cur >= original.end) {
@@ -257,16 +307,16 @@ export function Player({
       }
     }
     prevTime.current = cur;
-    onTime(showRaw && version ? recordTime(cur, version) : cur);
+    onTime(sourceMedia && version ? recordTime(cur, version) : cur);
   }
 
-  const displayTime = showRaw ? rawTime : time;
-  const frameW = (showRaw ? p.sourceWidth : version?.width) || p.sourceWidth || version?.width || 16;
-  const frameH = (showRaw ? p.sourceHeight : version?.height) || p.sourceHeight || version?.height || 9;
+  const displayTime = showRaw ? rawTime : preview ? preview.toEdit(rawTime) : time;
+  const frameW = (sourceMedia ? p.sourceWidth : version?.width) || p.sourceWidth || version?.width || 16;
+  const frameH = (sourceMedia ? p.sourceHeight : version?.height) || p.sourceHeight || version?.height || 9;
   // On wide footage the 9:16 guide shows the window the engine would crop, centered on the face.
-  const cropKey = showRaw || !version ? "source" : version.id;
+  const cropKey = sourceMedia || !version ? "source" : version.id;
   const wantsCrop = guide === "9:16" && frameW / frameH > 9 / 16 + 0.01;
-  const pausedAt = Math.round(displayTime * 2) / 2;
+  const pausedAt = Math.round((sourceMedia ? rawTime : displayTime) * 2) / 2;
   useEffect(() => {
     if (!wantsCrop || playing) return;
     let active = true;
@@ -293,7 +343,7 @@ export function Player({
       ? null
       : engineCrop?.win ?? guideWindow(frameW, frameH, guide === "9:16" ? 9 / 16 : 16 / 9);
   const cropped = !!win && (win.width < 99.5 || win.height < 99.5);
-  const leftLabel = showRaw ? "Raw footage" : version ? `${version.id} · ${versionTitle(version)}` : "Edit";
+  const leftLabel = showRaw ? "Raw footage" : preview ? "Preview edit" : version ? `${version.id} · ${versionTitle(version)}` : "Edit";
   const rightLabel = refVer ? `${refVer.id} · ${versionTitle(refVer)}` : "Raw footage";
 
   return (
@@ -313,10 +363,14 @@ export function Player({
               playsInline
               ref={video}
               data-source={showRaw}
-              src={showRaw ? p.sourceVideoUrl : version?.videoUrl || p.sourceVideoUrl}
+              src={sourceMedia ? p.sourceVideoUrl : version?.videoUrl || p.sourceVideoUrl}
               preload="metadata"
               onLoadedMetadata={(e) => {
                 const pending = pendingSeek.current;
+                if (!pending && preview && !showRaw) {
+                  e.currentTarget.currentTime = preview.resume(sourceTime(time, version));
+                  e.currentTarget.playbackRate = speed;
+                }
                 if (pending) {
                   e.currentTarget.currentTime = Math.min(
                     e.currentTarget.duration || pending.time,
@@ -330,7 +384,7 @@ export function Player({
               onTimeUpdate={(e) => handleTimeUpdate(e.currentTarget.currentTime)}
               onSeeked={(e) => {
                 const cur = e.currentTarget.currentTime;
-                const mapped = showRaw && version ? recordTime(cur, version) : cur;
+                const mapped = sourceMedia && version ? recordTime(cur, version) : cur;
                 onTime(mapped);
                 onPause?.(mapped);
               }}
@@ -338,7 +392,7 @@ export function Player({
               onPause={(e) => {
                 updatePlaying(false);
                 const cur = e.currentTarget.currentTime;
-                onPause?.(showRaw && version ? recordTime(cur, version) : cur);
+                onPause?.(sourceMedia && version ? recordTime(cur, version) : cur);
               }}
               onEnded={() => updatePlaying(false)}
             />
@@ -429,15 +483,15 @@ export function Player({
               const v = video.current;
               if (v) {
                 v.pause();
-                v.currentTime = Number(e.target.value);
+                v.currentTime = toMedia(Number(e.target.value));
                 const mapped =
-                  showRaw && version ? recordTime(v.currentTime, version) : v.currentTime;
+                  sourceMedia && version ? recordTime(v.currentTime, version) : v.currentTime;
                 onTime(mapped);
                 onPause?.(mapped);
               }
             }}
           />
-          {!showRaw && duration > 0 && activeNotes.length > 0 && (
+          {!sourceMedia && duration > 0 && activeNotes.length > 0 && (
             <div className="scrubber-pins" aria-label="Timeline feedback notes">
               {activeNotes.map((n) => {
                 const pct = Math.min(99, Math.max(1, (n.timestampSec / duration) * 100));
@@ -491,7 +545,7 @@ export function Player({
             }}
           >
             <ArrowLeftRight size={14} />
-            {showRaw ? "Before (Raw)" : "After (Edit)"}
+            {showRaw ? "Before (Raw)" : preview ? "After (Preview)" : "After (Edit)"}
             <kbd>\</kbd>
           </button>
         )}
