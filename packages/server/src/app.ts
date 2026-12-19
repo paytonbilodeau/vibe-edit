@@ -333,7 +333,7 @@ export function createApp(ctx: AppContext): Hono {
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some(j => j.status === "running" || j.status === "queued"))
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
-      const ranges = W.applyRangePatch(proj.cutRanges, c.req.param("rangeId"), patch);
+      const ranges = W.applyRangePatch(proj.cutRanges, c.req.param("rangeId"), patch, proj.sourceFps);
       if (!ranges.some(r => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
       if (!proj.cutsPending) {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
@@ -356,7 +356,7 @@ export function createApp(ctx: AppContext): Hono {
       }
       let ranges = proj.cutRanges;
       for (const { rangeId, ...patch } of edits) {
-        ranges = W.applyRangePatch(ranges, rangeId, patch);
+        ranges = W.applyRangePatch(ranges, rangeId, patch, proj.sourceFps);
       }
       if (!ranges.some((r) => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
       if (!proj.cutsPending) {

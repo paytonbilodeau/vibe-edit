@@ -13,6 +13,11 @@ export const SLIVER_SEC = 0.08;
  */
 const FRAME_TOLERANCE_SEC = 0.0006;
 
+export function edgeFrame(time: number, fps: number, down: boolean): number {
+  const tolerance = fps * FRAME_TOLERANCE_SEC + 1e-9;
+  return down ? Math.floor(time * fps + tolerance) : Math.ceil(time * fps - tolerance);
+}
+
 /** True when two cuts keep and remove exactly the same source time. */
 export function sameCut(a: CutRange[], b: CutRange[]): boolean {
   const key = (rs: CutRange[]) => {
@@ -236,11 +241,8 @@ export function applySpanWithBounds(
   let end = Math.min(hi, Math.max(span.srcStart, span.srcEnd));
   if (fps) {
     // Recover frame indices from rounded seconds before rounding inward or outward.
-    const tolerance = fps * FRAME_TOLERANCE_SEC + 1e-9;
-    const down = (time: number) => Math.floor(time * fps + tolerance);
-    const up = (time: number) => Math.ceil(time * fps - tolerance);
-    const first = span.kept ? down(start) : up(start);
-    const stop = span.kept ? up(end) : down(end);
+    const first = edgeFrame(start, fps, span.kept);
+    const stop = edgeFrame(end, fps, !span.kept);
     if (stop <= first) throw new Error(`Select a longer span. It must be at least ${frameText}.`);
     start = Math.max(lo, first / fps);
     end = Math.min(hi, stop / fps);

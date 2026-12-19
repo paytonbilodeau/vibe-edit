@@ -21,7 +21,7 @@ import type {
   TakeGroup,
   WordTiming,
 } from "@vibe-edit/shared";
-import { assignDecisions, decideRange, edgeAfter, edgeBefore, splitAt } from "./cut-span.js";
+import { assignDecisions, decideRange, edgeAfter, edgeBefore, edgeFrame, splitAt } from "./cut-span.js";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import type { Library } from "./library.js";
@@ -221,7 +221,7 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
 }
 
 /** Apply a handle trim or put-it-back toggle to one range; ranges stay contiguous. */
-export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { kept?: boolean; srcStart?: number; srcEnd?: number }): CutRange[] {
+export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { kept?: boolean; srcStart?: number; srcEnd?: number }, fps = 0): CutRange[] {
   const parsed = cutPatch.parse(patch);
   const list = ranges.map((r) => ({ ...r }));
   const i = list.findIndex((r) => r.id === rangeId);
@@ -231,6 +231,10 @@ export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { ke
       (i === list.length - 1 && parsed.srcEnd !== undefined && parsed.srcEnd !== r.srcEnd))
     throw new Error("The outer edges of the source are fixed. Adjust an interior cut instead.");
   if (parsed.kept !== undefined) decideRange(r, parsed.kept);
+  if (Number.isFinite(fps) && fps > 1) {
+    if (i > 0 && parsed.srcStart !== undefined) parsed.srcStart = edgeFrame(parsed.srcStart, fps, r.kept) / fps;
+    if (i + 1 < list.length && parsed.srcEnd !== undefined) parsed.srcEnd = edgeFrame(parsed.srcEnd, fps, !r.kept) / fps;
+  }
   const used = new Set(list.map((x) => x.id));
   // Trimming a kept range next to another kept range opens a cut between them: the neighbour never
   // grows into the trimmed part.
@@ -308,7 +312,7 @@ export async function applyCutFeedback(
       });
       const parsed = extractJson<{ edits?: Array<{ rangeId: string; kept?: boolean; srcStart?: number; srcEnd?: number }>; summary?: string }>(reply);
       if (!parsed?.edits) throw new Error("agent reply had no edits JSON");
-      for (const { rangeId, ...patch } of parsed.edits) ranges = applyRangePatch(ranges, rangeId, patch);
+      for (const { rangeId, ...patch } of parsed.edits) ranges = applyRangePatch(ranges, rangeId, patch, p.sourceFps);
       resolved = notes.map((n) => n.id);
       job.log(`Agent: ${parsed.summary ?? `${parsed.edits.length} edits`}`);
     }

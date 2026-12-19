@@ -175,3 +175,19 @@ test("socket summaries omit words and a log burst keeps the final state", async 
     await server.close();
   }
 });
+
+test("a hand trim snaps both neighbors to the same frame and protects kept speech", async (t) => {
+  const { create, store, app } = fixture(t);
+  const p = await create();
+  await store.update(p.id, (state) => {
+    state.cutRanges = [
+      { id: "a", srcStart: 0, srcEnd: 0.4, recStart: 0, duration: 0.4, kept: false, reason: "silence" },
+      { id: "b", srcStart: 0.4, srcEnd: 1, recStart: 0, duration: 0.6, kept: true, reason: "speech" },
+    ];
+  });
+  const res = await app.request(`/api/projects/${p.id}/cuts/b`, { method: "PATCH", body: '{"srcStart":0.515}' });
+  assert.equal(res.status, 200);
+  const [a, b] = (await store.get(p.id))!.cutRanges;
+  assert.equal(b.srcStart, 12 / 25);
+  assert.equal(a.srcEnd, b.srcStart);
+});
