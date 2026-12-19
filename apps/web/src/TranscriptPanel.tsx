@@ -5,6 +5,7 @@ import type { ProjectState, VersionRecord } from "@vibe-edit/shared";
 import { api, timecode, useStudio } from "./studio";
 import { recordTime } from "./timeline";
 import { removedWordIndexes } from "./format";
+import { scrollTopToShow } from "./scrub";
 
 const normalize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
@@ -94,7 +95,13 @@ export function TranscriptPanel({ project, version, head, seekSource, lockedReas
       previous?.setAttribute("aria-current", "true");
       if (!head.playing || term || editing || index < 0 || pane.current?.contains(document.activeElement)) return;
       if (index < first || index >= last) setCursor(Math.floor(index / 120));
-      else previous?.scrollIntoView({ block: "nearest" });
+      else {
+        // Scroll the side panel only. scrollIntoView would also move the page under the player.
+        const panel = previous?.closest<HTMLElement>(".side-scroll");
+        if (previous && panel) {
+          panel.scrollTop = scrollTopToShow(panel.scrollTop, panel.getBoundingClientRect(), previous.getBoundingClientRect(), 32);
+        }
+      }
     });
     return () => {
       unsubscribe();
