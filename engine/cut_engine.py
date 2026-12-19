@@ -2179,12 +2179,22 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         ends_sorted = sorted(w["end"] for w in aligned_words)
         starts_only = [t for t, _ in sorted((w["start"], w["word"]) for w in aligned_words)]
 
+        # Both sides of a small alignment overlap must select the same boundary.
+        overlaps = [(a["end"], b["start"]) for a, b in zip(aligned_words, aligned_words[1:])
+                    if 0 < a["end"] - b["start"] <= 0.05 + 1e-9]
+        before = {b: (a + b) / 2 for a, b in overlaps}
+        after = {a: (a + b) / 2 for a, b in overlaps}
+
         def edge_before(t: float) -> float:
+            if t in before:
+                return before[t]
             i = bisect.bisect_left(ends_sorted, t - 0.01) - 1
             prev_end = ends_sorted[i] if i >= 0 else max(0.0, t - 0.3)
             return _edge_between(full_db, win, prev_end, t, t)
 
         def edge_after(t: float) -> float:
+            if t in after:
+                return after[t]
             i = bisect.bisect_right(starts_only, t + 0.01)
             nxt = starts_only[i] if i < len(starts_only) else min(duration, t + 0.3)
             return _edge_between(full_db, win, t, nxt, t)

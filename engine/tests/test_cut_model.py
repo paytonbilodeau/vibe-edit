@@ -314,6 +314,13 @@ class RepeatTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.detect(words_from(text))[0], [])
 
+    def test_proposal_starts_at_midpoint_of_overlapping_labels(self):
+        words = [W("Intro", 0.1, 0.55), W("the", 0.5, 0.8), W("the", 0.85, 1.15), W("plan", 1.2, 1.5)]
+        full, hf = envelope(2, [(0.1, 1.5)])
+        result = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 2, 30, "balanced", [])
+        proposal = next(r for r in result["cutRanges"] if r.get("proposed"))
+        self.assertAlmostEqual(proposal["srcStart"], 0.525)
+
     def test_two_full_strength_words_are_reviewed(self):
         words = words_from("the the plan")
         spans, _ = cut_engine.detect_retakes_and_mistakes(words, [-18] * 200, WIN, [])

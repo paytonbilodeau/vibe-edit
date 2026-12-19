@@ -80,7 +80,8 @@ export function assignDecisions(ranges: CutRange[]): CutRange[] {
 const norm = (w: string) => w.toLowerCase().replace(/[‘’]/g, "'").replace(/[^\p{L}\p{N}']+/gu, "");
 
 function quietEdge(left: WordTiming, right: WordTiming): number {
-  if (left.end > right.start) {
+  // Alignment permits 50 ms of label overlap. Share its midpoint for both edits.
+  if (left.end - right.start > 0.05 + 1e-9) {
     throw new Error(
       `Word times overlap ("${left.word}" ${left.start.toFixed(3)}-${left.end.toFixed(3)} s and ` +
       `"${right.word}" ${right.start.toFixed(3)}-${right.end.toFixed(3)} s). Review the cut and set the boundary by time.`,
