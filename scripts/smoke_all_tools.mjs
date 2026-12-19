@@ -264,6 +264,11 @@ const CASES = [
     if (r.lines.length !== 1) throw new Error("Expected one phrase");
     return r.lines[0];
   }],
+  ["vibe_map_time", async () => {
+    const r = await call("vibe_map_time", { projectId: S(), sourceSec: 4 });
+    if (!r.kept || r.cutSec >= 4) throw new Error("Expected a kept moment after a cut");
+    return String(r.cutSec);
+  }],
   ["vibe_cut_batch", async () => {
     const r = await call("vibe_cut_batch", { projectId: S(), cuts: [{ phrase: "after the rain" }, { startWord: 999 }] });
     if (r.applied || r.passed !== 1 || r.failed !== 1) throw new Error("Unexpected preview");

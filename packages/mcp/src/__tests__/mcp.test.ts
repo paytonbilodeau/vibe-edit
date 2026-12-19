@@ -22,7 +22,7 @@ const CORE_18 = [
 ];
 
 const READ_ONLY = new Set([
-  "vibe_read", "vibe_list_tools", "vibe_export_notes",
+  "vibe_map_time", "vibe_read", "vibe_list_tools", "vibe_export_notes",
   "vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library",
   "vibe_status", "vibe_get_transcript", "vibe_search_transcript", "vibe_check_transcript", "vibe_get_waveform",
   "vibe_audit_joins", "vibe_check_repeats",

@@ -32,6 +32,12 @@ test("stdio sees sample cut previews, jobs and omitted proposals", async () => {
     const trim = await call("vibe_tighten_range", { projectId, apply: false });
     assert.equal(trim.applied, false);
     assert.equal(trim.outcome, "preview");
+    const removed = await call("vibe_map_time", { projectId, sourceSec: 3 });
+    assert.equal(removed.kept, false);
+    assert.equal(removed.cutSec, null);
+    const kept = await call("vibe_map_time", { projectId, sourceSec: 4 });
+    assert.ok(kept.kept && kept.cutSec < 4);
+    assert.deepEqual(await call("vibe_map_time", { projectId, cutSec: kept.cutSec }), kept);
     const cuts = [{ phrase: "after the rain" }, { startWord: 999 }];
     const preview = await call("vibe_cut_batch", { projectId, cuts });
     assert.equal(preview.passed, 1, JSON.stringify(preview));

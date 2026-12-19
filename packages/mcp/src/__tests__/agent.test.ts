@@ -104,3 +104,17 @@ test("default listing stays below the original size and full edit help appears o
   assert.ok(JSON.stringify(advertised(TOOLS, undefined)).length < 30275);
   assert.equal(JSON.stringify(advertised(TOOLS, "full")).split("Params by kind.").length, 2);
 });
+
+test("time mapping resolves a join to the right and handles the final endpoint", async () => {
+  const api: VibeApi = { async request<T>() {
+    return { project: { sourceDurationSec: 5, cutRanges: [
+      { id: "a", srcStart: 0, srcEnd: 2, kept: true, recStart: 0, duration: 2 },
+      { id: "b", srcStart: 3, srcEnd: 5, kept: true, recStart: 2, duration: 2 }] } } as T;
+  } };
+  const map = (args: Record<string, unknown>) => tool("vibe_map_time").handler(api, { projectId: "p", ...args });
+  assert.deepEqual(await map({ cutSec: 2 }), { kept: true, sourceSec: 3, cutSec: 2, rangeId: "b" });
+  assert.deepEqual(await map({ sourceSec: 2 }), { kept: false, sourceSec: 2, cutSec: null, boundaryCutSec: 2 });
+  assert.deepEqual(await map({ cutSec: 4 }), await map({ sourceSec: 5 }));
+  await assert.rejects(map({ cutSec: 5 }), /past the end/);
+  await assert.rejects(map({ cutSec: 2, sourceSec: 3 }), /exactly one/);
+});
