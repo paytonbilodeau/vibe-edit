@@ -36,6 +36,14 @@ test("batch previews in order and saves only valid removals with one reset point
   assert.equal(preview.applied, false);
   assert.equal(preview.passed, 2, JSON.stringify(preview));
   assert.equal(preview.results[0].words, "two");
+  assert.equal(preview.results[1].suggestedEdgeSec, 6);
+  assert.equal(preview.results[3].suggestedEdgeSec, 6);
+  assert.match(JSON.stringify(preview.results[0].join), /"lastWord":"one","nextWord":"three"/);
+  const hundred = await tool.handler(api, { projectId, cuts: Array(100).fill({ startWord: 50 }), dryRun: false }) as {
+    failed: number; applied: boolean;
+  };
+  assert.equal(hundred.failed, 100);
+  assert.equal(hundred.applied, false);
   assert.equal(preview.results[2].words, "four");
   assert.ok(preview.results[2].join.atSec < 3);
   assert.equal(preview.results[2].removedSec, 1);

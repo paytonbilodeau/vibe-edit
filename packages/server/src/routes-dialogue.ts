@@ -2,6 +2,7 @@ import { checkTimes } from "./time-input.js";
 import { requestObject } from "./schemas.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -10,8 +11,10 @@ import { runEngine } from "./engine.js";
 import type { RouteDeps } from "./extensions.js";
 import { checkRepeats, mustGet, workDir } from "./workflows.js";
 import { applyJoinDismissals, updateDismissals, type ReviewItem } from "./review-dismiss.js";
-import { isDeepStrictEqual } from "node:util";
-import { applySpanWithBounds, keptSeconds, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordSpanFor, type EdgeWindow, cutChange, rejectTakeInState, sameCut } from "./cut-span.js";
+import {
+  applySpanWithBounds, cutChange, keptSeconds, rejectTakeInState, sameCut, spanEdgeWindow,
+  wordEdgesMiss, wordEdgeWindows, wordSpanFor, type EdgeWindow,
+} from "./cut-span.js";
 import { changeReview, cutBounds, edgesAfterMerge, placeQuietEdges, silentPiecesFor, cutSilentPieces, wordsLeftByCut } from "./cut-edges.js";
 
 /**
@@ -233,20 +236,25 @@ const indices = z.strictObject({ startWord: index, endWord: index.optional() });
 async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
   const bounds = cutBounds(p.cutRanges);
   const words = p.words ?? [];
+  const reversed = [...words].reverse();
   const windows: EdgeWindow[] = [];
   const results: unknown[] = [];
+  // Suggestions are transcript gaps, not a promise that an unmeasured frame is silent.
+  const gaps = [bounds.lo, bounds.hi];
+  for (let k = 1; k < words.length; k++) {
+    const left = words[k - 1].end, right = words[k].start;
+    if (left <= right && left >= bounds.lo && right <= bounds.hi) gaps.push((left + right) / 2);
+  }
   const fail = (i: number, error: unknown, near: number) => {
-    const gaps = [bounds.lo, bounds.hi];
-    for (let k = 1; k < words.length; k++) {
-      if (words[k - 1].end < words[k].start) gaps.push((words[k - 1].end + words[k].start) / 2);
-    }
     const edge = gaps.reduce((best, t) => Math.abs(t - near) < Math.abs(best - near) ? t : best);
     results[i] = { index: i, ok: false, reason: error instanceof Error ? error.message : String(error),
       suggestedEdgeSec: Number(edge.toFixed(6)), advice: "Check this source boundary by ear before retrying." };
   };
   const planned = cuts.map((raw, i) => {
     const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-    const hint = item.srcStart ?? item.nearSec ?? words[Number(item.startWord)]?.start;
+    const word = typeof item.startWord === "number" ? item.startWord : -1;
+    let hint = item.srcStart ?? item.nearSec ?? (word >= words.length ? bounds.hi : words[word]?.start);
+    if (typeof item.srcEnd === "number" && item.srcEnd > bounds.hi) hint = bounds.hi;
     try {
       const schema = "srcStart" in item || "srcEnd" in item ? span : "phrase" in item ? phrase : indices;
       const parsed = schema.safeParse(item);
@@ -296,7 +304,12 @@ async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
       const [left, right] = edgesAfterMerge(next, { srcStart: edit.srcStart, srcEnd: edit.srcEnd, kept: false });
       const before = ranges.filter(r => r.kept), after = next.filter(r => r.kept);
       const removed = words.filter(w => w.end >= left && w.start <= right && keptRangeForWord(before, w) && !keptRangeForWord(after, w));
-      const join = { srcEnd: left, srcStart: right, atSec: keptSeconds(after.filter(r => r.srcEnd <= left + 1e-6)) };
+      const join = {
+        leftSrcEnd: left, rightSrcStart: right,
+        atSec: keptSeconds(after.filter(r => r.srcEnd <= left + 1e-6)),
+        lastWord: reversed.find(w => w.start < left && keptRangeForWord(after, w))?.word ?? null,
+        nextWord: words.find(w => w.end > right && keptRangeForWord(after, w))?.word ?? null,
+      };
       results[i] = { index: i, ok: true, words: removed.map(w => w.word).join(" "),
         removedSec: Number((keptSeconds(before) - keptSeconds(after)).toFixed(3)), join, review: silent.review };
       ranges = next;
