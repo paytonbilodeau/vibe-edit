@@ -634,16 +634,28 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
     while i < len(toks):
         hit = None
         for phrase, explicit in candidates:
-            n = len(phrase)
-            if toks[i:i + n] == phrase and not any(used[i:i + n]):
-                hit = (phrase, explicit)
+            # a cue that is also ordinary speech is matched as written; a configured marker also in the
+            # forms a recognizer gives it
+            found = _match_marker(toks, used, i, phrase) if explicit else (
+                (len(phrase), True) if toks[i:i + len(phrase)] == phrase and not any(used[i:i + len(phrase)]) else None)
+            if found:
+                hit = (phrase, explicit, *found)
                 break
         if not hit:
             i += 1
             continue
-        phrase, explicit = hit
-        n = len(phrase)
-        span = _marker_span(words, toks, used, i, n, last_end_idx, explicit)
+        phrase, explicit, n, exact = hit
+        # said again straight after ("cut cut cut", "Cuts, cut. Cuts, cut."): still one marker, as long
+        # as the extra words do not run on into the next line
+        while explicit and i + n < len(toks):
+            more = _match_marker(toks, used, i + n, phrase)
+            if more and _stops_after(words, i + n + more[0] - 1):
+                n += more[0]
+            elif _same_marker_token(toks[i + n], phrase[-1]) and not used[i + n] and _stops_after(words, i + n):
+                n += 1
+            else:
+                break
+        span = _marker_span(words, toks, used, i, n, last_end_idx, explicit, both_sides=not exact)
         if span is None:  # said as content, not as a marker
             i += 1
             continue
@@ -670,14 +682,53 @@ def _ends_clause(word: str) -> bool:
     return word.rstrip().rstrip("\"'”’)")[-1:] in ".?!,;:—–-"
 
 
+# Short words a recognizer writes between the halves of a doubled marker: "cut cut" heard as "cut to cut".
+_MARKER_JOINERS = {"to", "the", "a", "and", "at", "it", "that", "uh", "um"}
+
+
+def _same_marker_token(tok: str, target: str) -> bool:
+    """`tok` is the marker word, or the marker word with a plural or possessive s."""
+    return tok == target or (not target.endswith("s") and tok in (target + "s", target + "'s", target + "’s"))
+
+
+def _match_marker(toks: list[str], used: list[bool], i: int, phrase: list[str]) -> tuple[int, bool] | None:
+    """How many words the marker `phrase` covers from word i, and whether it is written exactly.
+
+    A recognizer may add a plural or possessive s to a marker word ("cuts cut"), write one short
+    function word between two marker words ("cut to cut"), or join them with a hyphen ("cut-cut").
+    """
+    j, n, exact, joined = i, 0, True, False
+    while n < len(phrase):
+        if j >= len(toks) or used[j]:
+            return None
+        parts = toks[j].split("-") if "-" in toks[j] else [toks[j]]
+        if len(parts) <= len(phrase) - n and all(_same_marker_token(a, b) for a, b in zip(parts, phrase[n:])):
+            exact = exact and parts == phrase[n:n + 1]
+            n += len(parts)
+            joined = False
+        elif n and not joined and toks[j] in _MARKER_JOINERS:
+            exact, joined = False, True
+        else:
+            return None
+        j += 1
+    return j - i, exact
+
+
+def _stops_after(words: list[dict[str, Any]], j: int) -> bool:
+    """Word j ends a clause, comes last, or has a pause after it."""
+    return j + 1 >= len(words) or _ends_clause(words[j]["word"]) or words[j + 1]["start"] - words[j]["end"] >= 0.30
+
+
 def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool], i: int, n: int,
-                 last_end_idx: int, explicit: bool) -> tuple[int, str] | None:
+                 last_end_idx: int, explicit: bool, both_sides: bool = False) -> tuple[int, str] | None:
     """Where the failed attempt before a marker starts, and a review note when the removal was held back.
 
     A marker acts only when it stands alone (a pause or a clause break before it, a pause or a full stop
-    after it). A configured conversational cue ("cut", "again", "let me redo that") also needs a
-    redo after it: the next line says the failed attempt again, or the attempt broke off mid-sentence and
-    the next line picks up its words. Otherwise it is content and stays.
+    after it). A configured marker written exactly needs that on one side. One the recognizer wrote
+    differently (`both_sides`) needs it on both, so the same words inside a sentence stay. A configured
+    conversational cue ("cut", "again", "let me redo that") needs both and a redo after it: the next
+    line says the failed attempt again, or the attempt broke off mid-sentence and the next line picks
+    up its words. Otherwise it is content and stays.
     """
     prev = words[i - 1] if i > 0 else None
     last = words[i + n - 1]
@@ -686,8 +737,9 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
     post_gap = (nxt["start"] - last["end"]) if nxt else 9.0
     alone_before = prev is None or pre_gap >= 0.25 or _ends_clause(prev["word"])
     alone_after = nxt is None or post_gap >= 0.30 or dialogue.ends_sentence(last["word"])
-    # a configured marker needs a break on one side; a cue word that is also ordinary speech needs both
-    if not ((alone_before or alone_after) if explicit else (alone_before and alone_after)):
+    # a configured marker needs a break on one side; a loosely written one, or a cue word that is also
+    # ordinary speech, needs both
+    if not ((alone_before and alone_after) if both_sides or not explicit else (alone_before or alone_after)):
         return None
     if not explicit and (prev is None or nxt is None):
         return i, ""  # a cue said alone before the first line or after the last one is a slate, not content

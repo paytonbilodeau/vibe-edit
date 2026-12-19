@@ -313,11 +313,54 @@ class MarkerTest(unittest.TestCase):
         return cut_engine.find_markers(words, ["cut", "cut cut", "cut to cut", "full stop restart"])
 
     def test_only_configured_phrases_fire(self):
-        for text in ("Press Command C, then Command V", "Cut. Welcome back.", "Cut to cut. Try this.",
-                     "Again. Now listen."):
+        for text in ("Press Command C, then Command V", "Cut. Welcome back.", "Again. Now listen."):
             for markers in ([], cut_engine.DEFAULT_MARKERS):
                 with self.subTest(text=text, markers=markers):
                     self.assertEqual(cut_engine.find_markers(words_from(text), markers), [])
+        # a doubled marker written with a word between its halves is still the configured marker
+        self.assertEqual(cut_engine.find_markers(words_from("Cut to cut. Try this."), []), [])
+        spans = cut_engine.find_markers(words_from("Cut to cut. Try this."), cut_engine.DEFAULT_MARKERS)
+        self.assertEqual([(s["reason"], s["start"]) for s in spans], [("retake", 0.0)])
+
+    def default_spans(self, said, redo="We built the editor for creators."):
+        """Marker spans for: a broken-off line, `said`, then the redo. Pauses sit around what was said."""
+        n = len(said.split())
+        words = words_from(f"We built the thing for. {said} {redo}", gaps={5: 0.6, 5 + n: 0.6})
+        return words, cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+
+    def test_marker_variants_a_recognizer_writes(self):
+        for said in ("Cut cut.", "Cuts cut.", "Cut cuts.", "Cuts, cut.", "Cut's cut.", "Cut. Cut.", "Cut to cut.",
+                     "Cut the cut.", "Cut, cut, cut.", "Cut cut cut", "Cut. Cut. Cut.", "Cuts, cut. Cuts, cut.",
+                     "Cut-cut.", "Cut to cut, cut."):
+            with self.subTest(said=said):
+                words, spans = self.default_spans(said)
+                n = len(said.split())
+                self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+                # the failed line and every word of the marker go; the redo starts clean
+                self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[0]["start"], words[4]["end"]))
+                self.assertEqual((spans[1]["start"], spans[1]["end"]), (words[5]["start"], words[4 + n]["end"]))
+
+    def test_marker_words_used_as_content_stay(self):
+        for text in ("So I cut the cut scene short and moved on.", "Then the cuts cut deeper into the story.",
+                     "We go from cut to cut very quickly here.", "Every cut, cut by hand, took an hour.",
+                     "He said cut to cut down on the noise."):
+            with self.subTest(text=text):
+                self.assertEqual(cut_engine.find_markers(words_from(text), cut_engine.DEFAULT_MARKERS), [])
+        # a break on one side is not enough for a marker that is not written exactly
+        words = words_from("We trimmed the film from cut to cut. Then we added music.", gaps={8: 0.6})
+        self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+
+    def test_redo_that_starts_with_the_marker_word_keeps_it(self):
+        words, spans = self.default_spans("Cut cut.", redo="Cut the intro shorter for creators.")
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        self.assertEqual(spans[1]["end"], words[6]["end"])  # "Cut the intro ..." is the redo, not the marker
+
+    def test_single_word_cue_is_matched_exactly(self):
+        # "cut" as a cue is opt-in and never matched loosely
+        words = words_from("We built the thing for. Cuts. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        self.assertEqual(cut_engine.find_markers(words, ["cut"]), [])
+        words = words_from("We built the thing for. Cut. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        self.assertEqual([s["reason"] for s in cut_engine.find_markers(words, ["cut"])], ["mistake", "retake"])
 
     def test_content_mention_stays(self):
         self.assertEqual(self.markers(words_from("So we cut the video here and move on.")), [])
