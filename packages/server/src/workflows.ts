@@ -171,7 +171,8 @@ export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
 }
 
 async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[], fresh?: ProjectState["sourceIdentity"]): Promise<void> {
-  const wav = res.outputWavPath;
+  // A source with no sound gets no WAV, even when the engine names one.
+  const wav = res.outputWavPath && existsSync(res.outputWavPath) ? res.outputWavPath : undefined;
   const stem = wav ? path.join(ctx.store.dir(source.id), "versions", "objects", `stem-${randomUUID()}.wav`) : undefined;
   await ctx.store.addVersion(source.id, {
     source,
