@@ -49,17 +49,26 @@ def _grid(path: Path, info: dict, fps: Fraction) -> tuple[Fraction, int, int]:
         raise ValueError("unknown frame grid")
     result = run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_packets",
                   "-show_entries", "packet=pts,flags", "-of", "csv=p=0", str(path)])
-    pts = []
+    start_pts = int(video["start_pts"])
+    pts, preroll, seen = [], 0, 0
     for line in result.stdout.splitlines():
         stamp, flags = line.split(",")
-        if "D" in flags or "C" in flags or (not pts and "K" not in flags):
+        t = int(stamp)
+        if "C" in flags or (seen == 0 and "K" not in flags):
             raise ValueError("discarded, damaged or incomplete picture")
-        pts.append(int(stamp))
+        seen += 1
+        if "D" in flags:
+            # An MP4 edit list can carry leading B-frame pre-roll before start_pts.
+            if t < start_pts and not pts:
+                preroll += 1
+                continue
+            raise ValueError("discarded, damaged or incomplete picture")
+        pts.append(t)
     # B-frames are stored in decode order.
     pts.sort()
-    if (result.stderr or not pts or len(pts) != int(video["nb_frames"])
+    if (result.stderr or not pts or len(pts) + preroll != int(video["nb_frames"])
             or int(video["duration_ts"]) != len(pts) * step
-            or any(t != int(video["start_pts"]) + i * int(step) for i, t in enumerate(pts))):
+            or any(t != start_pts + i * int(step) for i, t in enumerate(pts))):
         raise ValueError("variable frame rate or missing frames")
     return tb, int(step), len(pts)
 

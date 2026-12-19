@@ -150,6 +150,19 @@ class SectionTests(unittest.TestCase):
         info = generate(self.src, "30", 300, jitter=True)
         self.render(info, [(0, 50), (90, 180)], fallback=True)
 
+    def test_leading_edit_list_preroll_matches_whole_render(self):
+        full = self.root / "full.mp4"
+        generate(full, "30", 420)
+        # Stream-copying past the opening keyframe writes an MP4 edit list with leading D pre-roll packets.
+        common.ffmpeg(["-ss", "1", "-i", str(full), "-c", "copy", str(self.src)])
+        info = common.probe(self.src)
+        pieces = [(0, 90), (150, 240), (270, 360)]
+        baseline = self.render(info, pieces, "off")
+        result = self.render(info, pieces)
+        self.assertEqual(indices(result), indices(baseline))
+        self.assertEqual(decode(result, True), decode(baseline, True))
+        self.assertEqual(result.with_suffix(".wav").read_bytes(), baseline.with_suffix(".wav").read_bytes())
+
     def test_eviction_and_rate_key(self):
         self.assertNotEqual(sections._key([(0, 45)], [], [], "30", 128, 32),
                             sections._key([(0, 45)], [], [], "25", 128, 32))
