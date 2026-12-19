@@ -17,7 +17,7 @@ const isTerminal = (s: JobStatus["status"]) => s === "succeeded" || s === "faile
 /** The refusal for work started while the server shuts down. */
 export const CLOSING_MESSAGE = "Vibe Edit is closing. Start this again after it reopens.";
 
-/** In-memory job runner. Every change is emitted as "job" so the WebSocket can broadcast it. */
+/** In-memory job runner. Progress and batched logs are emitted as "job" so the WebSocket can broadcast it. */
 export class JobRunner extends EventEmitter {
   private jobs = new Map<string, JobStatus>();
   private controllers = new Map<string, AbortController>();
@@ -86,6 +86,13 @@ export class JobRunner extends EventEmitter {
     this.controllers.set(job.id, ctrl);
     this.prune();
     this.emit("job", { ...job });
+    let logTimer: NodeJS.Timeout | undefined;
+    const scheduleLog = () => {
+      logTimer ??= setTimeout(() => {
+        logTimer = undefined;
+        this.emit("job", { ...job, logs: job.logs.slice(-6) });
+      }, 250);
+    };
     const ctx: JobContext = {
       job,
       signal: ctrl.signal,
@@ -93,13 +100,16 @@ export class JobRunner extends EventEmitter {
         if (ctrl.signal.aborted) return;
         job.logs.push(line);
         if (job.logs.length > MAX_LOG_LINES) job.logs.splice(0, job.logs.length - MAX_LOG_LINES);
-        this.emit("job", { ...job, logs: [...job.logs] });
+        scheduleLog();
       },
       progress: (pct, label) => {
         if (ctrl.signal.aborted) return;
         job.progressPct = Math.max(job.progressPct, Math.min(100, Math.round(pct)));
-        if (label) job.stageLabel = label;
-        this.emit("job", { ...job, logs: [...job.logs] });
+        // Local listeners use stage changes to coordinate work. Keep those synchronous.
+        if (label && label !== job.stageLabel) {
+          job.stageLabel = label;
+          this.emit("job", { ...job, logs: job.logs.slice(-6) });
+        } else scheduleLog();
       },
     };
     queueMicrotask(async () => {
@@ -125,6 +135,7 @@ export class JobRunner extends EventEmitter {
           job.logs.push(`ERROR ${job.error}`);
         }
       } finally {
+        clearTimeout(logTimer);
         this.controllers.delete(job.id);
       }
       job.finishedAt = new Date().toISOString();

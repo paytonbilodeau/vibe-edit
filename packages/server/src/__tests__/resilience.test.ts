@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { WebSocket } from "ws";
+import { startServer } from "../server.js";
 import { createApp, createContext } from "../app.js";
 import { resolvePaths } from "../paths.js";
 
@@ -137,4 +139,39 @@ test("render validators revalidate and guard range requests", async (t) => {
   const source = await app.request(p.sourceVideoUrl);
   assert.doesNotMatch(source.headers.get("cache-control")!, /immutable/);
   await source.arrayBuffer();
+});
+
+test("socket summaries omit words and a log burst keeps the final state", async (t) => {
+  const { paths, create } = fixture(t);
+  const p = await create();
+  const server = await startServer({ paths, port: 0, announce: false });
+  const ws = new WebSocket(`ws://127.0.0.1:${server.port}/ws?summary=1`);
+  try {
+    const frames: string[] = [];
+    ws.on("message", (data) => frames.push(data.toString()));
+    await new Promise((resolve) => ws.once("open", resolve));
+    const project = await server.ctx.store.update(p.id, (state) => {
+      state.sourceDurationSec = 1000;
+      state.words = Array.from({ length: 1000 }, (_, i) => ({ word: "sample", start: i, end: i + 1 }));
+    });
+    const job = server.ctx.jobs.start(p.id, "analysis", async (ctx) => {
+      for (let i = 0; i < 400; i++) ctx.log("Reading frame " + i);
+    });
+    const done = await server.ctx.jobs.wait(job.id);
+    for (let i = 0; i < 100 && !frames.some((s) => s.includes("succeeded")); i++) await delay(10);
+    const summary = frames.find((s) => s.includes("project:summary"))!;
+    assert.equal(JSON.parse(summary).wordCount, 1000);
+    assert.ok(!summary.includes("sample"));
+    const jobs = frames.filter((s) => s.includes("job:update"));
+    assert.ok(jobs.length <= 3);
+    const end = jobs.at(-1)!;
+    assert.equal(JSON.parse(end).job.status, "succeeded");
+    assert.equal(JSON.parse(end).job.logs.length, 6);
+    assert.equal(done.logs.length, 400);
+    const bytes = (type: string, fields: object) => Buffer.byteLength(JSON.stringify({ type, ...fields }));
+    t.diagnostic(`project bytes ${bytes("project:update", { project })} -> ${Buffer.byteLength(summary)}, job bytes ${bytes("job:update", { job: done })} -> ${Buffer.byteLength(end)}`);
+  } finally {
+    ws.close();
+    await server.close();
+  }
 });
