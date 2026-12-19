@@ -15,6 +15,14 @@ Use this on a locked cut, or on a cut that will not change again. Tools that are
 
 A final render with captions fails QA while the transcript check still lists a problem.
 
+## Reading time
+
+Aim for 15 to 17 characters per second or slower. Divide visible characters, including spaces, by the seconds the cue stays up. A 32-character cue needs about 2 s. Give unfamiliar terms more time.
+
+Break at a natural pause. Never split a name, a number from its unit or an article from its noun. End the caption with its sentence. Begin the next sentence in a fresh cue. If a cue rushes by, regroup the words or use spare silence without covering the next line. Preserve the spoken wording.
+
+Check exported SRT cues separately from burned text. If automatic breaks fail, adjust a local SRT and use `vibe_burn_captions { projectId, srtPath }` for a separate file. Verify that file directly. Timing QA alone cannot judge reading effort.
+
 ## 2. Burn captions on a mix (recommended)
 
 1. For a short, create the vertical mix first: `vibe_call` with `vibe_mix_create { projectId, name, aspect: "9:16", platform: "all" }`. `all` is the safe zone for one file posted to every vertical app; `shorts`, `tiktok` and `reels` are single-app zones.
