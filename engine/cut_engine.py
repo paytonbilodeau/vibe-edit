@@ -2687,6 +2687,9 @@ def render(src: Path, ranges: list[dict[str, Any]], out_path: Path, info: dict[s
     if not kept:
         raise EngineError("no kept ranges to render")
     has_v, has_a = info["hasVideo"], info["hasAudio"]
+    from engine import section_render
+    if section_render.try_render(src, kept, out_path, info, wav_out, fade_ms):
+        return out_path
     graph = filter_graph(kept, has_v, has_a, fade_ms=fade_ms)
     if has_a and wav_out:
         graph = graph.replace("[aout]", "[acat]") + ";\n[acat]asplit=2[aout][awav]"
