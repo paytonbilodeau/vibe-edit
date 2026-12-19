@@ -27,9 +27,18 @@ class ReviewCopyTests(unittest.TestCase):
 
     def test_unavailable_hardware_retries_with_software(self):
         with patch.object(review_copy, "encoders", return_value={"h264_nvenc", "libx264"}), \
-                patch.dict("os.environ", {"VIBE_NO_HW": "0"}), \
+                patch.dict("os.environ", {"VIBE_ENCODER": "hardware"}), \
                 patch.object(review_copy, "ffmpeg", side_effect=[EngineError("unavailable"), None]) as run:
             review_copy._video(Path("in.mp4"), Path("out.mp4"), 1080, 10_000_000, ["-an"])
         self.assertIn("h264_nvenc", run.call_args_list[0].args[0])
         self.assertIn("libx264", run.call_args_list[1].args[0])
         self.assertIn("10000000", run.call_args_list[1].args[0])
+
+    def test_non_macos_auto_mode_skips_hardware_encoders(self):
+        with patch.object(review_copy, "encoders", return_value={"h264_nvenc", "h264_qsv", "h264_amf", "libx264"}), \
+                patch.object(review_copy.common, "_PLATFORM", "windows"), \
+                patch.dict("os.environ", {"VIBE_ENCODER": "auto"}, clear=False), \
+                patch.object(review_copy, "ffmpeg", return_value=None) as run:
+            review_copy._video(Path("in.mp4"), Path("out.mp4"), 1080, 10_000_000, ["-an"])
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("libx264", run.call_args_list[0].args[0])

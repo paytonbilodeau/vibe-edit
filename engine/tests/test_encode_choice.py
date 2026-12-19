@@ -115,13 +115,15 @@ class ArgsTests(Isolated):
         large = encode_choice.candidate_args("videotoolbox-bitrate", 3840, 2160, 30.0)
         self.assertLess(int(small[small.index("-b:v") + 1]), int(large[large.index("-b:v") + 1]))
 
-    def test_constant_quality_has_a_rate_ceiling(self):
-        # Heavy grain at constant quality asked for about 100 Mbit/s at 1080p with no ceiling.
-        for cid in ("videotoolbox", "nvenc"):
-            args = encode_choice.candidate_args(cid, 1920, 1080, 30.0)
-            cap = int(args[args.index("-maxrate") + 1])
-            self.assertEqual(cap, encode_choice.rate_cap(1920, 1080, 30.0), cid)
-            self.assertEqual(int(args[args.index("-bufsize") + 1]), cap * 2, cid)
+    def test_apple_constant_quality_has_no_rate_limit_and_nvenc_keeps_its_ceiling(self):
+        # A rate limit on the Apple encoder is not a ceiling: it made clean footage larger and grain softer.
+        apple = encode_choice.candidate_args("videotoolbox", 1920, 1080, 30.0)
+        self.assertNotIn("-maxrate", apple)
+        self.assertNotIn("-bufsize", apple)
+        args = encode_choice.candidate_args("nvenc", 1920, 1080, 30.0)
+        cap = int(args[args.index("-maxrate") + 1])
+        self.assertEqual(cap, encode_choice.rate_cap(1920, 1080, 30.0))
+        self.assertEqual(int(args[args.index("-bufsize") + 1]), cap * 2)
         self.assertEqual(encode_choice.rate_cap(1920, 1080, 30.0), 24_883_200)  # inside H.264 level 4
         self.assertEqual(encode_choice.rate_cap(3840, 2160, 30.0), 99_532_800)
         self.assertEqual(encode_choice.rate_cap(3840, 2160, 60.0), 120_000_000)
@@ -301,13 +303,63 @@ class MeasureTests(Isolated):
             self.assertEqual(encode_choice.choose(1920, 1080, "filtered"), "videotoolbox")
         self.assertTrue(timed.called)
 
+    def test_startup_time_is_subtracted_and_one_formula_scores_all_candidates(self):
+        # 1 frame takes 0.5 s of startup; 101 frames take 1.5 s -> steady rate is (101-1)/(1.5-0.5) = 100 fps.
+        with patch.object(encode_choice, "_test_frames", return_value=101), \
+                patch.object(encode_choice, "_encode_seconds", side_effect=[0.5, 1.5]):
+            self.assertEqual(encode_choice._time_encode("videotoolbox", 1920, 1080), 100.0)
+
+        # When one encoder is too quick for the steady formula (startup > 80% of whole), every encoder uses plain rate.
+        runs = {("videotoolbox", 1): 0.45, ("videotoolbox", 100): 0.50,
+                ("software", 1): 0.10, ("software", 100): 1.10}
+        with patch.object(encode_choice, "_test_frames", return_value=100), \
+                patch.object(encode_choice, "_encode_seconds", side_effect=lambda cid, w, h, s, n: runs[(cid, n)]):
+            entry = encode_choice.measure(1920, 1080)
+        # Hardware plain rate: 100 / 0.50 = 200.0; software plain rate: 100 / 1.10 = 90.9 (not steady 99.0).
+        self.assertEqual(entry["fps"], {"videotoolbox": 200.0, "software": 90.9})
+
+    def test_concurrent_measure_waits_for_lock_and_reads_saved_answer(self):
+        import threading
+        lock = self.cache.with_suffix(".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("")
+
+        def release():
+            time.sleep(0.15)
+            encode_choice._save(lambda d: d["sizes"].__setitem__("1920x1080", {
+                "fps": {"videotoolbox": 88.0, "software": 60.0},
+                "tried": ["videotoolbox", "videotoolbox-bitrate"],
+                "at": time.time(), "busy": False,
+            }))
+            lock.unlink(missing_ok=True)
+
+        worker = threading.Thread(target=release)
+        worker.start()
+        try:
+            with patch.object(encode_choice, "_time_encode", side_effect=AssertionError("should reuse locked answer")):
+                entry = encode_choice.measure(1920, 1080)
+        finally:
+            worker.join()
+        self.assertEqual(entry["fps"]["videotoolbox"], 88.0)
+
+    def test_stale_lock_is_cleared_before_measuring(self):
+        lock = self.cache.with_suffix(".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("")
+        old = time.time() - encode_choice.LOCK_STALE_SEC - 10
+        os.utime(lock, (old, old))
+        with patch.object(encode_choice, "_time_encode", return_value=75.0):
+            entry = encode_choice.measure(1920, 1080)
+        self.assertEqual(entry["fps"]["videotoolbox"], 75.0)
+        self.assertFalse(lock.exists())
+
 
 class RecordingTests(Isolated):
     def test_a_render_of_a_recording_is_tested_on_that_recording(self):
         take = self.recording()
         seen = []
 
-        def timed(cid, w, h, sample=None):
+        def timed(cid, w, h, sample=None, timings=None):
             seen.append(sample)
             return {"videotoolbox": 70.0, "software": 60.0}[cid]
 
@@ -573,9 +625,16 @@ class FallbackTests(Isolated):
         self.assertIn("videotoolbox", self.saved()["failed"])
 
     def test_both_errors_are_reported_when_both_attempts_fail(self):
+        # Put the actual encoder line well before a long trailing footer (>600 chars) so truncation cannot hide it.
+        long_hw_error = (
+            "command failed (1): ffmpeg ...\n"
+            "[h264_videotoolbox @ 0x1] Error setting bitrate property: -12900\n"
+            + ("trailing frame log line\n" * 40)
+        )
+
         def fake_run(cmd, **kw):
             if "h264_videotoolbox" in cmd:
-                raise EngineError(self.REFUSED)
+                raise EngineError(long_hw_error)
             raise EngineError("command failed (1): ffmpeg ...\nout.mp4: Permission denied")
 
         with patch.object(common, "run", side_effect=fake_run):
@@ -583,7 +642,26 @@ class FallbackTests(Isolated):
                 common.ffmpeg(self.hardware())
         message = str(caught.exception)
         self.assertTrue(message.startswith("command failed (1): ffmpeg ...\nout.mp4: Permission denied"))
-        self.assertIn("cannot create compression session", message)
+        self.assertIn("Error setting bitrate property: -12900", message)
+
+    def test_ffmpeg6_audio_open_error_is_not_treated_as_hardware_video_refusal(self):
+        audio_err = (
+            "command failed (1): ffmpeg ...\n"
+            "Error initializing output stream 0:1 -- Error while opening encoder for output stream #0:1 - "
+            "maybe incorrect parameters such as bit_rate, rate, width or height"
+        )
+        wav_err = (
+            "command failed (1): ffmpeg ...\n"
+            "Error initializing output stream 1:0 -- Error while opening encoder for output stream #1:0"
+        )
+        video_err = (
+            "command failed (1): ffmpeg ...\n"
+            "Error initializing output stream 0:0 -- Error while opening encoder for output stream #0:0 - "
+            "maybe incorrect parameters"
+        )
+        self.assertFalse(encode_choice.encoder_refused(audio_err, "h264_videotoolbox"))
+        self.assertFalse(encode_choice.encoder_refused(wav_err, "h264_videotoolbox"))
+        self.assertTrue(encode_choice.encoder_refused(video_err, "h264_videotoolbox"))
 
     def test_only_an_encoder_failure_earns_a_second_run(self):
         failures = [

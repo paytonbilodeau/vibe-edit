@@ -124,7 +124,7 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 
 ### Which encoder a render uses
 
-On macOS Vibe Edit times a short test before it picks between the hardware encoder (VideoToolbox) and the software encoder (libx264). The faster one depends on the computer and on the picture: on a Mac with many cores the software encoder is often two times faster on a clean 4K recording, and close to level on camera footage with grain. A render of a recording is tested on two seconds of that recording, and the answer is kept for that kind of recording for a month in `<library>/cache/encoder-choice.json`. Both encoders are set for about the same picture quality, and the hardware encoder has a bitrate ceiling so grainy footage cannot produce a huge file. If a hardware encoder refuses a render, the render runs again on the software encoder and that hardware encoder is left out for a day.
+On macOS Vibe Edit times a short test before it picks between the hardware encoder (VideoToolbox) and the software encoder (libx264). The faster one depends on the computer and on the picture: on a Mac with many cores the software encoder is often two times faster on a clean 4K recording, and close to level on camera footage with grain. Cuts, plan renders, grades, reframes and clip exports are tested on two seconds of the recording they read, and the answer is kept for that kind of recording for a month in `<library>/cache/encoder-choice.json`. Other renders use the answer from a generated test clip of the same size. Both encoders are set for constant quality, so a file from either one is about the same size and sharpness: clean footage stays small, and heavy grain makes a large file on both. If a hardware encoder refuses a render, the render runs again on the software encoder and that hardware encoder is left out for a day.
 
 On Windows and Linux renders use the software encoder unless you turn hardware on. NVENC, Quick Sync and AMF settings are included but are not covered by this project's automated checks.
 
@@ -140,6 +140,8 @@ To see what your computer would use and the measured speeds, run this from the r
 ```bash
 python3 -m engine.encode_choice 3840 2160 /path/to/recording.mp4
 ```
+
+The reply names the file the answer was saved in (`cache`). Run from a terminal, that is a `vibe-edit` folder in the temporary folder, not the library, so the app measures again on its first render. Set `VIBE_EDIT_HOME` to your library folder first to save the answer where the app reads it.
 
 ### Speech and audio
 

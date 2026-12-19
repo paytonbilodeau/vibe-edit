@@ -106,8 +106,9 @@ def ffmpeg(args: list[str], **kw: Any) -> subprocess.CompletedProcess:
         try:
             return run([FFMPEG, "-hide_banner", "-nostdin", "-y", *retry], **kw)
         except EngineError as second:
+            first_reason = encode_choice.failure_summary(str(exc), args)
             raise EngineError(f"{second}\nThe first attempt, on the hardware encoder, failed with:\n"
-                              f"{str(exc)[-600:]}") from exc
+                              f"{first_reason}") from exc
 
 
 def which(name: str) -> str | None:
@@ -281,7 +282,7 @@ def measure_loudness(path: str | Path, start: float | None = None, duration: flo
 
 def extract_wav(src: str | Path, dst: str | Path, sr: int = 24000, af: str | None = None) -> Path:
     """Mono analysis audio on the picture's clock: sound that starts late in the file starts late here too."""
-    align = f"aresample={sr}:async=1:first_pts=0"
+    align = f"aresample={sr}:async=1:min_hard_comp=0.01:first_pts=0"
     args = ["-i", str(src), "-vn", "-ac", "1", "-ar", str(sr), "-af", f"{align},{af}" if af else align,
             "-c:a", "pcm_s16le", str(dst)]
     ffmpeg(args)

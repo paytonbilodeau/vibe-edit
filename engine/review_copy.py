@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from . import encode_choice
+from . import common, encode_choice
 from .common import EngineError, emit, encoders, ffmpeg, log, probe
 
 
@@ -14,9 +14,11 @@ def _video(source: Path, out: Path, edge: int, bits: int, audio: list[str]) -> N
     # Scale the short edge so portrait and landscape copies keep their framing.
     scale = f"scale=if(gt(iw\\,ih)\\,-2\\,{edge}):if(gt(iw\\,ih)\\,{edge}\\,-2)"
     available = encoders()
-    codecs = [] if encode_choice._mode() == "software" else [
+    mode = encode_choice._mode()
+    allow_hw = mode == "hardware" or (mode == "auto" and common._PLATFORM == "macos")
+    codecs = [
         codec for codec in ("h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf") if codec in available
-    ]
+    ] if allow_hw else []
     if "libx264" in available:
         codecs.append("libx264")
     if not codecs:

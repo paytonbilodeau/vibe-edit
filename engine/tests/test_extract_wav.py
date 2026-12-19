@@ -39,6 +39,37 @@ class ExtractWavTests(unittest.TestCase):
             with wave.open(str(wav), "rb") as out:
                 self.assertAlmostEqual(out.getnframes() / out.getframerate(), 1.0, delta=0.02)
 
+    def test_normal_aac_mp4_stays_aligned(self):
+        with tempfile.TemporaryDirectory() as folder:
+            src = Path(folder) / "normal.mp4"
+            common.ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=2",
+                           "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                           "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-q:v", "8", "-c:a", "aac", str(src)])
+            wav = common.extract_wav(src, Path(folder) / "normal.wav", 8000)
+            self.assertLess(first_sound_sec(wav), 0.03)
+            with wave.open(str(wav), "rb") as out:
+                self.assertAlmostEqual(out.getnframes() / out.getframerate(), 2.0, delta=0.06)
+
+    def test_small_timestamp_gaps_under_100ms_are_corrected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            joined = root / "gapped.mkv"
+            # Three 40 ms PTS jumps inside silence (at 0.5 s, 1.5 s, 2.5 s) shift later bursts to 1.04, 2.08, 3.12 s.
+            expr = "if(gte(T,2.5),PTS+0.12/TB,if(gte(T,1.5),PTS+0.08/TB,if(gte(T,0.5),PTS+0.04/TB,PTS)))"
+            tone = "sin(2*PI*660*t)*0.5*(lt(mod(t\\,1)\\,0.2))"
+            common.ffmpeg([
+                "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=48000:d=4",
+                "-af", f"asetpts='{expr}'",
+                "-c:a", "pcm_s16le", str(joined),
+            ])
+            wav = common.extract_wav(joined, root / "out.wav", 8000)
+            with wave.open(str(wav), "rb") as out:
+                rate = out.getframerate()
+                samples = array("h", out.readframes(out.getnframes()))
+            for expected, search_from in ((1.04, 0.7), (2.08, 1.7), (3.12, 2.7)):
+                pos = next((i / rate for i in range(int(search_from * rate), len(samples)) if abs(samples[i]) > 800), -1.0)
+                self.assertAlmostEqual(pos, expected, delta=0.02)
+
 
 if __name__ == "__main__":
     unittest.main()

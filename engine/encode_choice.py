@@ -26,12 +26,14 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from engine import common
 from engine.common import log, run
@@ -59,12 +61,14 @@ WORKLOADS = ("cut", "filtered")
 SOFTWARE_MARGIN = {"cut": 1.25, "filtered": 1.75}
 
 CACHE_NAME = "encoder-choice.json"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 KEEP_SEC = 30 * 86400
 KEEP_BUSY_SEC = 86400
 KEEP_SOURCES = 200            # answers for kinds of recording kept in the file, newest first
 SAMPLE_SEC = 2.0              # how much of a recording the test reads
 SAMPLE_MIN_SOURCE_SEC = 20.0  # a shorter recording renders faster than its own test would pay back
+LOCK_WAIT_SEC = 60.0          # how long a render waits for another render's encoder test
+LOCK_STALE_SEC = 300.0        # a lock left behind by a render that was stopped
 
 _memo: dict[tuple[Any, Any], dict[str, Any]] = {}
 _failed: set[str] = set()
@@ -89,11 +93,10 @@ def plain_args() -> list[str]:
 
 
 def rate_cap(width: int, height: int, fps: float) -> int:
-    """Upper bound in bits per second for a constant-quality hardware encode.
+    """Upper bound in bits per second for a constant-quality NVENC encode.
 
     Constant quality spends what the picture asks for, and heavy grain asks for several times the
-    rate of ordinary footage. The cap is about twice the rate the old fixed-rate setting used and
-    stays inside the H.264 level each size is written at.
+    rate of ordinary footage. The cap stays inside the H.264 level each size is written at.
     """
     return max(8_000_000, min(120_000_000, int(width * height * max(fps, 24.0) * 0.4)))
 
@@ -102,10 +105,12 @@ def candidate_args(cid: str, width: int, height: int, fps: float) -> list[str]:
     """Settings that give about the same picture quality from each encoder."""
     cap = rate_cap(width, height, fps)
     if cid == "videotoolbox":
-        # Constant quality. On talking-head footage the average-bitrate mode spends far fewer
-        # bits than asked and the picture is softer than the software encoder's.
-        return ["-c:v", "h264_videotoolbox", "-q:v", "77", "-maxrate", str(cap), "-bufsize", str(cap * 2),
-                "-allow_sw", "1", "-pix_fmt", "yuv420p", "-tag:v", "avc1"]
+        # Constant quality with no rate limit. On talking-head footage the average-bitrate mode spends
+        # far fewer bits than asked and the picture is softer than the software encoder's. A rate limit
+        # is not a ceiling on this encoder: measured at 1080p and 4K it made clean footage about 70 %
+        # larger and grainy footage softer (VMAF 70 against the software encoder's 76), while without
+        # one the size and the quality stay within a few percent of the software encoder's.
+        return ["-c:v", "h264_videotoolbox", "-q:v", "77", "-allow_sw", "1", "-pix_fmt", "yuv420p", "-tag:v", "avc1"]
     if cid == "videotoolbox-bitrate":
         # For Macs whose encoder has no constant-quality mode.
         bits = max(4_000_000, int(width * height * max(fps, 24.0) * 0.2))
@@ -322,13 +327,20 @@ def _encode_seconds(cid: str, width: int, height: int, sample: dict[str, Any] | 
     return elapsed if proc.returncode == 0 and elapsed > 0 else None
 
 
-def _time_encode(cid: str, width: int, height: int, sample: dict[str, Any] | None = None) -> float | None:
+def _steady(first: float, whole: float) -> bool:
+    """False when the start-up time is most of the run, so the steady rate would be timing noise."""
+    return whole - first >= whole * 0.2
+
+
+def _time_encode(cid: str, width: int, height: int, sample: dict[str, Any] | None = None,
+                 timings: dict[str, tuple[float, float, int]] | None = None) -> float | None:
     """Frames per second for a short encode at this size, or None when the encoder fails.
 
     With a sample the frames come from that recording, decoded and scaled as a render would. Without
     one they come from a generated clip. Starting an encoder takes a fixed moment that a real render
     pays once, and a hardware encoder takes longer to start, so a one-frame run is timed first and
-    taken off: what is compared is the steady rate.
+    taken off: what is compared is the steady rate. The raw times go into `timings` so `measure`
+    can compare every encoder by the same rule.
     """
     frames = max(2, round(sample["seconds"] * sample["fps"])) if sample else _test_frames(width, height)
     first = _encode_seconds(cid, width, height, sample, 1)
@@ -337,10 +349,68 @@ def _time_encode(cid: str, width: int, height: int, sample: dict[str, Any] | Non
     whole = _encode_seconds(cid, width, height, sample, frames)
     if whole is None:
         return None
-    steady = whole - first
-    if steady < whole * 0.2:  # timing noise on a very fast encode: fall back to the plain rate
+    if timings is not None:
+        timings[cid] = (first, whole, frames)
+    if not _steady(first, whole):  # timing noise on a very fast encode: fall back to the plain rate
         return round(frames / whole, 1)
-    return round((frames - 1) / steady, 1)
+    return round((frames - 1) / (whole - first), 1)
+
+
+def _one_rule(fps: dict[str, float], timings: dict[str, tuple[float, float, int]]) -> dict[str, float]:
+    """Speeds measured the same way for every encoder.
+
+    The steady rate leaves the start-up time out and the plain rate keeps it in. Mixing the two in one
+    comparison favours whichever encoder got the steady rate, so when one encoder was too quick for
+    it, every encoder is compared by the plain rate.
+    """
+    if all(_steady(first, whole) for first, whole, _ in timings.values()):
+        return fps
+    return {cid: round(timings[cid][2] / timings[cid][1], 1) if cid in timings else speed
+            for cid, speed in fps.items()}
+
+
+@contextmanager
+def _measuring() -> Iterator[None]:
+    """One encoder test at a time on this computer.
+
+    Two renders that start together would test at the same moment, slow each other and both save a
+    wrong answer. The second one waits here, then finds the first one's answer saved. A render never
+    fails or waits long because of the lock: after the wait it measures anyway.
+    """
+    path = cache_file().with_suffix(".lock")
+    deadline = time.monotonic() + LOCK_WAIT_SEC
+    held = False
+    while True:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            held = True
+            break
+        except FileExistsError:
+            pass
+        except OSError:
+            break
+        try:
+            stale = time.time() - path.stat().st_mtime > LOCK_STALE_SEC
+        except OSError:
+            stale = False  # it was released between the two calls: try again
+        if stale:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.2)
+    try:
+        yield
+    finally:
+        if held:
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def measure(width: int, height: int, src: str | Path | None = None, info: dict[str, Any] | None = None,
@@ -364,23 +434,31 @@ def measure(width: int, height: int, src: str | Path | None = None, info: dict[s
     if _fresh(entry, now) and _speeds(entry) is not None and set(candidates) <= set(_tried(entry)):
         _memo[key] = entry
         return entry
-    busy = _busy()
-    if sample and candidates:
-        _warm(sample["path"], sample["start"], sample["seconds"])
-    fps: dict[str, float] = {}
-    for cid in candidates:
-        if cid == "videotoolbox-bitrate" and "videotoolbox" in fps:
-            continue  # only needed when the constant-quality mode is refused
-        speed = _time_encode(cid, width, height, sample)
-        if speed:
-            fps[cid] = speed
-    if fps and "libx264" in common.encoders():
-        speed = _time_encode(SOFTWARE, width, height, sample)
-        if speed:
-            fps[SOFTWARE] = speed
-    entry = {"fps": fps, "tried": candidates, "at": round(now, 3), "busy": busy or _busy()}
-    _memo[key] = entry
-    _save(lambda data: data[section].__setitem__(name, entry))
+    with _measuring():
+        entry = _load()[section].get(name)  # another render may have saved the answer during the wait
+        now = time.time()
+        if _fresh(entry, now) and _speeds(entry) is not None and set(candidates) <= set(_tried(entry)):
+            _memo[key] = entry
+            return entry
+        busy = _busy()
+        if sample and candidates:
+            _warm(sample["path"], sample["start"], sample["seconds"])
+        fps: dict[str, float] = {}
+        timings: dict[str, tuple[float, float, int]] = {}
+        for cid in candidates:
+            if cid == "videotoolbox-bitrate" and "videotoolbox" in fps:
+                continue  # only needed when the constant-quality mode is refused
+            speed = _time_encode(cid, width, height, sample, timings)
+            if speed:
+                fps[cid] = speed
+        if fps and "libx264" in common.encoders():
+            speed = _time_encode(SOFTWARE, width, height, sample, timings)
+            if speed:
+                fps[SOFTWARE] = speed
+        fps = _one_rule(fps, timings)
+        entry = {"fps": fps, "tried": candidates, "at": round(now, 3), "busy": busy or _busy()}
+        _memo[key] = entry
+        _save(lambda data: data[section].__setitem__(name, entry))
     if fps:
         what = "this recording" if sample else "a generated clip"
         log(f"encoder test at {width}x{height} on {what}: "
@@ -485,21 +563,27 @@ def decoder_args(src: str | Path, info: dict[str, Any]) -> list[str]:
     if _fresh(entry, now) and "hardware" in entry:
         _memo[key] = entry
         return hardware if entry.get("hardware") else []
-    duration = float(info.get("durationSec") or 0.0)
-    start = max(0.0, min(duration * 0.1, duration - DECODE_TEST_SEC))
-    busy = _busy()
-    _warm(str(src), start, DECODE_TEST_SEC)
-    soft = _time_decode(str(src), start, [])
-    hard = _time_decode(str(src), start, hardware) if soft else None
-    if soft and hard and hard * 0.7 < soft < hard * 1.7:
-        again_hard = _time_decode(str(src), start, hardware)
-        again_soft = _time_decode(str(src), start, [])
-        hard = min(hard, again_hard or hard)
-        soft = min(soft, again_soft or soft)
-    entry = {"hardware": bool(soft and hard and soft >= hard * DECODE_MARGIN), "softwareSec": soft and round(soft, 3),
-             "hardwareSec": hard and round(hard, 3), "at": round(now, 3), "busy": busy or _busy()}
-    _memo[key] = entry
-    _save(lambda data: data["decoders"].__setitem__(name, entry))
+    with _measuring():
+        entry = _load()["decoders"].get(name)
+        now = time.time()
+        if _fresh(entry, now) and "hardware" in entry:
+            _memo[key] = entry
+            return hardware if entry.get("hardware") else []
+        duration = float(info.get("durationSec") or 0.0)
+        start = max(0.0, min(duration * 0.1, duration - DECODE_TEST_SEC))
+        busy = _busy()
+        _warm(str(src), start, DECODE_TEST_SEC)
+        soft = _time_decode(str(src), start, [])
+        hard = _time_decode(str(src), start, hardware) if soft else None
+        if soft and hard and hard * 0.7 < soft < hard * 1.7:
+            again_hard = _time_decode(str(src), start, hardware)
+            again_soft = _time_decode(str(src), start, [])
+            hard = min(hard, again_hard or hard)
+            soft = min(soft, again_soft or soft)
+        entry = {"hardware": bool(soft and hard and soft >= hard * DECODE_MARGIN), "softwareSec": soft and round(soft, 3),
+                 "hardwareSec": hard and round(hard, 3), "at": round(now, 3), "busy": busy or _busy()}
+        _memo[key] = entry
+        _save(lambda data: data["decoders"].__setitem__(name, entry))
     if soft and hard:
         log(f"decoder test for {info.get('videoCodec')} {width}x{height}: software {soft:.2f} s, hardware {hard:.2f} s")
     return hardware if entry["hardware"] else []
@@ -513,6 +597,8 @@ _SIZE_VALUES = ("-b:v", "-maxrate", "-bufsize")
 _TROUBLE = ("error", "fail", "cannot", "can't", "could not", "unsupported", "not supported", "no capable",
             "unable", "invalid", "not available")
 _OPEN_ERRORS = ("error while opening encoder", "could not open encoder", "error initializing output stream")
+_NON_VIDEO_STREAMS = ("aost#", "sost#", "/aac", "/pcm_", "/libmp3", "/libopus", "/flac")
+_OUT_STREAM = re.compile(r"output stream\s+#?(\d+):(\d+)")
 
 
 def encoder_refused(message: str, name: str) -> bool:
@@ -527,9 +613,34 @@ def encoder_refused(message: str, name: str) -> bool:
     for line in text.splitlines():
         if f"{name} @" in line and any(word in line for word in _TROUBLE):
             return True
-        if any(phrase in line for phrase in _OPEN_ERRORS) and "aost#" not in line and "/aac" not in line:
+        if any(phrase in line for phrase in _OPEN_ERRORS):
+            if any(tag in line for tag in _NON_VIDEO_STREAMS):
+                continue
+            if "vost#" in line:
+                return True
+            match = _OUT_STREAM.search(line)
+            if match:
+                out_idx, stream_idx = match.groups()
+                if (out_idx, stream_idx) == ("0", "0") or name in line:
+                    return True
+                continue
             return True
     return False
+
+
+def failure_summary(message: str, args: list[str] | None = None, limit: int = 600) -> str:
+    """Keep the lines that explain why the hardware encoder failed, even when trailing output is long."""
+    if not message:
+        return ""
+    found = _find_block(args) if args else None
+    name = HARDWARE[found[2]][0] if found else None
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    picked = [line for line in lines
+              if (name and name in line.lower())
+              or any(phrase in line.lower() for phrase in _OPEN_ERRORS)]
+    if picked:
+        return "\n".join(picked)[:limit]
+    return message[-limit:]
 
 
 def _hardware_block(args: list[str], start: int) -> tuple[int, str] | None:
