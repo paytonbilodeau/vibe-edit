@@ -19,6 +19,12 @@ Core tools: `vibe_status`, `vibe_list_projects`, `vibe_create_project`, `vibe_ge
 
 If a tool fails or something is missing: `vibe_status`, then `vibe_call` with `vibe_setup_check`. For a report the user can share: `vibe_call` with `vibe_diagnostics`.
 
+## Check what your AI app can inspect
+
+If your AI app accepts audio, use `vibe_hear { projectId, versionId, atSec, includeAudio: true }` for up to 10 s of a rendered version. Map source flags with `vibe_map_time` to the current dialogue cut after pending changes render. For a saved mix, use its returned version ID and mix seconds. A file-only mix has no version ID. Never substitute the underlying cut.
+
+If images are supported, inspect the JPEGs from `vibe_extract_frame`, `vibe_contact_sheet` and `vibe_sound_picture`. Otherwise read the timed transcript, `joinMetrics`, edge levels and QA. Mark every unseen or unheard check open. Ask the creator to check those times on the review MP4 from `vibe_export_deliverable { projectId, format: "mp4", preset: "review", mixId }` after the full final render. Omit `mixId` for the active cut. For a standalone export, give the creator that exact file. Wait for jobs with `vibe_job { action: "wait", jobId }`, repeating while running.
+
 ## Recipes
 
 This skill is the loop every edit shares. A recipe adds the steps and checks for one kind of job. Load one with `vibe_call` and `vibe_get_skill { name: "vibe-edit-short" }`; `vibe_call` with `vibe_list_skills` lists every recipe. In apps that read skill folders, the six core skills are installed by setup, and `vibe-edit install-skills all` adds the rest.
@@ -67,7 +73,7 @@ Load the recipe before you start the job, follow it over the general steps below
 
 Read these before you change anything:
 
-- `vibe_review_cut { projectId }`: every item has a source time, a kind and a severity. Fix every `fix` item (a cut inside a word, the next line starting before the cut, the same word on both sides of a join). Play every `check` item (proposals, a dropped final line, a mid-sentence ending, very short pieces). Read every `info` item (long pauses kept).
+- `vibe_review_cut { projectId }`: every item has a source time, a kind and a severity. Fix every `fix` item (a cut inside a word, the next line starting before the cut, the same word on both sides of a join). Check every `check` item (proposals, a dropped final line, a mid-sentence ending, very short pieces). Read every `info` item (long pauses kept).
 - `vibe_get_project { projectId, include: ["cutRanges", "takeGroups"] }`: the kept and removed ranges, the take groups, and the join numbers in `joinMetrics` (`medianSec`, `maxSec`, `over010Count`). On camera, aim for a median near 0.05 s and no join over 0.10 s unless the pause is chosen.
 - `vibe_get_transcript { projectId }`: the kept words in output time. Follow each `nextOffset` as `offset` until null. Read across the joins marked `|`. Use `format: "words"` for individual timings. `scope: "all"` returns the source words with their numbers.
 - Use `vibe_call` with `vibe_audit_joins` and `vibe_check_repeats` for edge levels and repeated phrases. If a join has no quiet frame, try keeping or dropping the next whole word. Only dismiss a join after listening: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, where `atSec` is the join item's source time from `vibe_review_cut` and the reason says what you heard. A repeat you checked by ear is dismissed the same way with `kind: "repeat"` and `atSec` set to its `secondSrcStart` from `vibe_check_repeats`. `undo: true` reverses a dismissal. QA and the lock honor a dismissed join until a new cut lands there. Protect complete words even when a pause needs more room.
@@ -76,7 +82,7 @@ Read these before you change anything:
 
 Each fix is a pending cut edit. Render pending edits with `vibe_apply_cut_feedback { projectId }`; it makes the next version. `vibe_call` with `vibe_reset_cuts` throws pending edits away.
 
-- **Exact words:** `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. The cut falls in the quiet between words. A phrase said more than once needs `occurrence` or `nearSec` (source seconds). `startWord` and `endWord` take word numbers from `vibe_get_transcript { projectId, scope: "all" }`. `keep: true` puts the words back. When the word labels are slightly off, an edge follows the measured sound by up to 0.15 s, never past the middle of a word it must cover; with no quiet there it stays on the word and is listed as `edge_in_sound`. A kept piece of 1 s or less left between two cuts with no voice and no words is cut; one that still holds words is flagged as `silent_piece` for you to play. Longer pieces are not checked: play them.
+- **Exact words:** `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. The cut falls in the quiet between words. A phrase said more than once needs `occurrence` or `nearSec` (source seconds). `startWord` and `endWord` take word numbers from `vibe_get_transcript { projectId, scope: "all" }`. `keep: true` puts the words back. When the word labels are slightly off, an edge follows the measured sound by up to 0.15 s, never past the middle of a word it must cover; with no quiet there it stays on the word and is listed as `edge_in_sound`. A kept piece of 1 s or less left between two cuts with no voice and no words is cut; one that still holds words is flagged as `silent_piece` for audio review. Include longer pieces in that review.
 - **Any span:** `vibe_cut_span { projectId, srcStart, srcEnd, kept, snap }`. `kept: false` cuts, `kept: true` restores. `snap: "words"` moves an edge that lands inside a word to the quiet beside it; without it your times are kept on whole frames.
 - **Takes:** `vibe_select_take { projectId, groupId, takeIndex }` keeps a different take from a group in `takeGroups`.
 - **One section drags:** `vibe_call` with `vibe_tighten_range { projectId, startSec, endSec, apply: false }` to preview, then apply.
@@ -84,7 +90,7 @@ Each fix is a pending cut edit. Render pending edits with `vibe_apply_cut_feedba
 
 Rules for fixing:
 
-- Move an edge that clips a word. A clean transcript alone cannot clear a join flag. Listen to the cut and resolve each open flag before the final check.
+- Move an edge that clips a word. A clean transcript alone cannot clear a join flag. Use the audio check above and leave uncertain flags open for the creator.
 - Keep the speaker's own clean asides, even when they are not in a script. Flag a doubtful line with its time instead of cutting it.
 - Never leave a piece of a few frames between two cuts; merge it or drop it.
 - Run `vibe_review_cut` again after every round of fixes.
@@ -92,7 +98,7 @@ Rules for fixing:
 ### 6. Show the user
 
 - To review the cut before adding a mix, use `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }` (1080p or 720p, the original frame rate, mono). Use `preset: "phone"` for a copy under 30 MB. To review a Short, render the vertical mix first and include its `mixId` with either preset.
-- To watch and mark the cut: `vibe_open_studio { projectId }`.
+- For the creator to watch and mark the cut: `vibe_open_studio { projectId }`.
 - Any AI can build the [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) page from its repository. For a vibe-note JSON file, `vibe_import_feedback { projectId, path }` places each note on the active cut: at its time when the notes match this cut, and at the words it quotes after a recut. Then follow the `vibe-edit-feedback` skill.
 
 ### 7. Lock and master

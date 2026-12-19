@@ -17,7 +17,7 @@ Each graphic shows an action or relationship that helps the exact spoken point, 
 2. **Blender 3D scenes**:
    - Scaffold a starter script with `vibe-edit scaffold blender --out ./scene3d`.
    - Render headlessly via `vibe_render_blender_scene` (or `vibe-edit render-blender --script scene.py --end-frame 90 --fps 30 --alpha --out plate.mov`).
-3. **Inspect every graphic**: inspect the layout preview contact strip before compositing. Place the plate on a mix as a `graphic` edit (`vibe_edit_add`), so the final render checks it with the rest of the video.
+3. **Inspect every graphic**: if images are supported, check the HTML preview strip before compositing. Ask the creator to check any unseen plates in the rendered mix preview. Place the plate on a mix as a `graphic` edit (`vibe_edit_add`), so the final render checks it with the rest of the video.
 
 ## Before you call it done
 

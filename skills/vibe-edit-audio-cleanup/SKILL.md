@@ -29,7 +29,7 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
    - `off`: no cleanup; only the exact gain to the target.
    Every profile except `off` finds and notches 50 or 60 Hz mains hum on its own.
 4. **Master once.** `vibe_lock_cut_and_master { projectId, micProfile }`. Add `declick: true` for mouth clicks and `dereverb: true` for a roomy recording. The chain: 6 dB of headroom, high-pass, measured denoise (DeepFilterNet when installed, otherwise FFmpeg's denoiser), mic EQ and dynamics, an exact gain to the target from a measurement, the limiter, mono 48 kHz, then a second measurement of the encoded file.
-5. **Check.** The result reports `integratedLufs`, `truePeakDbtp`, `channels` and the noise floor before and after. `vibe_run_qa { projectId }` checks the same on the version. Listen to a quiet pause and a loud line with `vibe_call` and `vibe_extract_audio_clip { projectId, startSec, endSec }`: no pumping, no hiss rising in the pauses, no dull or lisping voice.
+5. **Check the encoded master.** Read `vibe_run_qa { projectId }`. If audio is supported, use `vibe_hear { projectId, versionId, atSec, includeAudio: true }` on quiet speech, a pause and a loud line. Otherwise compare measured levels and ask the creator to check the mastered review MP4 for pumping, hiss and dull consonants.
 6. **After the mix.** Music, effects and graphics come later on a mix. `vibe_render_plan { projectId, mode: "final" }` measures the encoded mix and corrects it to the target again, with the same limiter. Music and effects sit about 27 LU under the voice by default.
 
 CLI: `vibe-edit loudness <file>`, then `vibe-edit master <file> --mic shotgun --target -16 --out master.mp4` (add `--declick` or `--dereverb`).

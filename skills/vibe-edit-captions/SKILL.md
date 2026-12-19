@@ -33,7 +33,7 @@ The final render checks caption timing against the voice. It passes when the med
 
 ## 3. Other routes
 
-- **One-shot burn** on a rendered version: `vibe_call` with `vibe_burn_captions { projectId, style, safeZone: true }`. Styles: `clean`, `bold_pop`, `minimal`, `highlight`. Vertical video gets one centered line of 1 to 4 words. It does not run the timing check, and QA cannot measure its boxes, so check placement by eye.
+- **One-shot burn** on a rendered version: `vibe_call` with `vibe_burn_captions { projectId, style, safeZone: true }`. Styles: `clean`, `bold_pop`, `minimal`, `highlight`. Vertical video gets one centered line of 1 to 4 words. It does not run the timing check, and QA cannot measure its boxes, so ask the creator to check placement on that export.
 - **Caption files:** `vibe_call` with `vibe_export_captions { projectId, format: "srt", lineStyle: "shorts" }` for vertical, or `vibe_export_deliverable { projectId, format: "vtt" }`. Deliver the file alongside the video so captions stay editable.
 - **A caption file you already have:** `vibe_call` with `vibe_captions_import { projectId, path }`, then use its track.
 
@@ -47,7 +47,7 @@ The final render checks caption timing against the voice. It passes when the med
 ## 5. Check on the render
 
 - Look for `safeZonesChecked: true` and an empty `safeZoneViolations` in the final render's QA. Inspect the longest captions and the start, middle and end using `vibe_call` with `vibe_extract_frame { projectId, mixId, atSec }`. Check every punch-in that overlaps a card. Keep both text layers clear of each other and the speaker's head.
-- Watch a few seconds at full speed: each caption appears with its word and leaves before the next phrase.
+- Compare cue times with the timed words. If images are supported, inspect frames across changes. Ask the creator to check reading speed and sync at normal playback on the captioned review MP4.
 
 ## Before you call it done
 

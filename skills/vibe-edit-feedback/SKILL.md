@@ -50,7 +50,7 @@ Change only what the notes ask for. Never drop spoken words the user asked to ke
 
 ## 5. Check every noted moment
 
-- Look again at each noted time on the new version (`vibe_call` with `vibe_extract_frame` or `vibe_sound_picture`; pass `mixId` to look at the latest render of a mix). Confirm the change is there and nothing new broke near it: no clipped word, no flash frame, no caption moved into the face.
+- Look again at each noted time on the new version (`vibe_call` with `vibe_extract_frame` or `vibe_sound_picture`; pass `mixId` to look at the latest render of a mix). If your AI app cannot show images, ask the creator to check the marked review MP4 before resolving the note. Confirm the change is there and nothing new broke near it: no clipped word, no flash frame, no caption moved into the face.
 - `vibe_review_cut { projectId }` after any cut change.
 - Resolve only notes whose changes you verified: `vibe_call` with `vibe_resolve_note { projectId, noteId }`. Tell the user which notes you changed, which you could not, and why.
 - Export the notes after applying them: `vibe_call` with `vibe_export_notes { projectId }` returns every note with its resolution, placed on the active cut, in the same vibe-note format. Give that file to the user for the reviewer, so they can check each change at the right moment.
