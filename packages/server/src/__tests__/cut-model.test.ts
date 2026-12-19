@@ -361,7 +361,59 @@ test("phrase search matches straight and curly apostrophes both ways", () => {
   }
 });
 
-test("overlapping words require a manual boundary", () => {
+test("overlapping words require a manual boundary and name the overlapping words", () => {
   const words = [{ word: "one", start: 0, end: 0.8 }, { word: "two", start: 0.7, end: 1.4 }, { word: "three", start: 1.3, end: 2 }];
-  for (const startWord of [0, 1, 2]) assert.throws(() => wordSpanFor(words, { startWord }), /overlap/i);
+  assert.throws(() => wordSpanFor(words, { startWord: 0 }), /"one" 0\.000-0\.800 s and "two" 0\.700-1\.400 s/);
+  for (const startWord of [1, 2]) assert.throws(() => wordSpanFor(words, { startWord }), /overlap/i);
+});
+
+describe("pending cut edits clear stale join metrics and restore them on reset", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "vibe-joinmetrics-"));
+  const ctx = createContext(resolvePaths({ home: tmp }));
+  const app = createApp(ctx);
+  const clip = path.join(tmp, "talk.mp4");
+  const send = (method: string, url: string, body?: unknown) =>
+    app.request(url, {
+      method,
+      headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+  before(() => {
+    const res = spawnSync("ffmpeg", [
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3",
+      "-f", "lavfi", "-i", "sine=f=440:r=48000:d=3",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", clip,
+    ]);
+    assert.equal(res.status, 0, res.stderr?.toString());
+  });
+  after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+  test("stale joinMetrics clears on cut edit and returns when pending cuts reset", async () => {
+    const created = await send("POST", "/api/projects", { name: "JoinMetrics", sourceVideoPath: clip });
+    const { project } = (await created.json()) as { project: ProjectState };
+    const metrics = {
+      joins: 1, medianSec: 0.04, p90Sec: 0.08, maxSec: 0.08, over010Count: 0,
+      roomToneMedianDbfs: -52, roomToneP99Dbfs: -45, soundLineDbfs: -39,
+      tailContactsToFix: 0, breathsFlagged: 0, fillersRemoved: 2,
+    };
+    await ctx.store.update(project.id, (p) => {
+      p.activeVersionId = "v1";
+      p.cutRanges = [r("a", 0, 1, true), r("b", 1, 2, false), r("c", 2, 3, true)];
+      p.joinMetrics = metrics;
+      p.cutsPending = false;
+    });
+    const edit = await send("PATCH", `/api/projects/${project.id}/cuts/b`, { kept: true });
+    assert.equal(edit.status, 200, await edit.clone().text());
+    const afterEdit = (await edit.json()) as { project: ProjectState };
+    assert.equal(afterEdit.project.cutsPending, true);
+    assert.equal(afterEdit.project.joinMetrics, undefined);
+
+    const reset = await send("POST", `/api/projects/${project.id}/reset-cuts`, {});
+    assert.equal(reset.status, 200, await reset.clone().text());
+    const afterReset = (await reset.json()) as { project: ProjectState };
+    assert.equal(afterReset.project.cutsPending, false);
+    assert.deepEqual(afterReset.project.joinMetrics, metrics);
+  });
 });

@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { EXPORT_SOURCE_CONFLICT, type Mix, type MixAspect, type PlanEdit, type PlanEditKind, type ProjectState, type QAReport, type VersionRecord } from "@vibe-edit/shared";
+import { EXPORT_SOURCE_CONFLICT, keptRangeForWord, type Mix, type MixAspect, type PlanEdit, type PlanEditKind, type ProjectState, type QAReport, type VersionRecord } from "@vibe-edit/shared";
 import type { z } from "zod";
+import { wordIndicesFor } from "./cut-span.js";
 import { runEngine } from "./engine.js";
 import { accessMessage, assertReadable, protectedFolder } from "./folder-access.js";
 import type { JobContext } from "./jobs.js";
@@ -233,6 +234,37 @@ function link(edits: PlanEdit[], a: PlanEdit, ids: string[]): void {
   }
 }
 
+/** Resolve an edit's word anchor to source timestamps inside kept footage so moment edits never snap away. */
+function resolveWordAnchor(
+  p: ProjectState,
+  kind: PlanEditKind,
+  anchor: NonNullable<EditInput["atWord"]>,
+  explicitEnd: number | undefined,
+): { srcStart: number; srcEnd?: number } {
+  const words = p.words ?? [];
+  const picked = wordIndicesFor(words, anchor);
+  const slice = words.slice(picked.startWord, picked.endWord + 1);
+  let startSec = slice[0].start;
+  let endSec = slice[slice.length - 1].end;
+  if (p.cutRanges.length) {
+    const kept = p.cutRanges.filter((r) => r.kept);
+    const hits = slice
+      .map((w) => ({ w, r: keptRangeForWord(kept, w) }))
+      .filter((x): x is { w: (typeof slice)[number]; r: (typeof kept)[number] } => !!x.r);
+    if (!hits.length) {
+      throw new Error(`"${picked.text}" is cut from the video. Pick words that stay in the cut, or restore that span first.`);
+    }
+    const first = hits[0];
+    const last = hits[hits.length - 1];
+    startSec = Math.max(first.w.start, first.r.srcStart);
+    endSec = Math.min(last.w.end, last.r.srcEnd);
+  }
+  const wantEnd = explicitEnd === undefined && (anchor.span || SPAN_KINDS.includes(kind) || anchor.endWord !== undefined);
+  const srcStart = round(startSec);
+  const srcEnd = explicitEnd !== undefined ? explicitEnd : wantEnd ? round(Math.max(endSec, srcStart + 0.04)) : undefined;
+  return { srcStart, srcEnd };
+}
+
 export function addEdits(
   p: ProjectState, mix: Mix, inputs: EditInput[], opts: { timeBase: "source" | "output"; link: boolean; createdBy: PlanEdit["createdBy"] },
 ): PlanEdit[] {
@@ -243,9 +275,13 @@ export function addEdits(
   for (const input of inputs) {
     const id = input.id ?? `e-${randomUUID().slice(0, 8)}`;
     if (mix.plan.edits.some((e) => e.id === id) || added.some((e) => e.id === id)) throw new Error(`edit ${id} already exists`);
+    const mappedEnd = input.srcEnd === undefined ? undefined : round(map(input.srcEnd));
+    const timing = input.atWord
+      ? resolveWordAnchor(p, input.kind, input.atWord, mappedEnd)
+      : { srcStart: round(map(input.srcStart!)), srcEnd: mappedEnd };
     const edit: PlanEdit = {
       id, kind: input.kind, status: input.status ?? "proposed", label: "",
-      srcStart: round(map(input.srcStart)), srcEnd: input.srcEnd === undefined ? undefined : round(map(input.srcEnd)),
+      srcStart: timing.srcStart, srcEnd: timing.srcEnd,
       params: input.params ?? {}, createdBy: input.createdBy ?? opts.createdBy, createdAt: now, updatedAt: now,
     };
     if (edit.kind === "move" && opts.timeBase === "output" && typeof edit.params.toSrc === "number") {

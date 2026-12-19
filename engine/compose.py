@@ -206,8 +206,10 @@ def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float, peak_ceiling: bool
 
 def _layer_gain(ctx: "Ctx", params: dict[str, Any], path: Path, default_db: float,
                 peak_ceiling: bool = False) -> tuple[float, bool]:
-    """(gain in dB, relative) for a music or sfx edit: luUnderVoice wins, else gainDb, else 27 LU under the voice."""
-    if params.get("gainDb") is not None and params.get("luUnderVoice") is None:
+    """(gain in dB, relative) for a music or sfx edit: luUnderVoice or gainDb (not both), else 27 LU under the voice."""
+    if params.get("gainDb") is not None and params.get("luUnderVoice") is not None:
+        raise EngineError("Set either luUnderVoice or gainDb, not both.")
+    if params.get("gainDb") is not None:
         return _num(params.get("gainDb"), default_db), False
     lu = max(6.0, min(40.0, _num(params.get("luUnderVoice"), LU_UNDER_VOICE)))
     return relative_gain_db(ctx, path, lu, peak_ceiling), True
@@ -2248,9 +2250,9 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             w = Window(ws[0].f0, ws[-1].f1)
             dur = (w.f1 - w.f0) / fps
             in_sec = max(0.0, _num(params.get("inSec"), 0.0))
+            gain_db, relative = _layer_gain(ctx, params, path, -14.0)
             loop = ["-stream_loop", "-1"] if params.get("loop", True) else []
             k = g.add_input([*loop, "-ss", f"{in_sec:.6f}", "-i", str(path)])
-            gain_db, relative = _layer_gain(ctx, params, path, -14.0)
             gain = _db(gain_db)
             fi = max(0.0, min(dur / 2, _num(params.get("fadeInSec"), 1.0)))
             fo = max(0.0, min(dur / 2, _num(params.get("fadeOutSec"), 1.5)))
@@ -2289,7 +2291,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 g.add(chain + f",adelay={int(round(w.f0 / fps * 1000))}:all=1[{lm}]")
             extra_audio.append(lm)
             used.append(e)
-        except EngineError as exc:
+        except (EngineError, OSError) as exc:
             fail(e, exc)
     for leftover in dialog_sc:
         g.add(f"[{leftover}]anullsink")
@@ -2304,11 +2306,12 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             if not ws:
                 continue
             w = ws[0]
+            sfx_gain = _db(_layer_gain(ctx, params, path, -6.0, peak_ceiling=True)[0])
             k = g.add_input(["-i", str(path)])
             ls = g.label("sfx")
             dur = (w.f1 - w.f0) / fps
             g.add(f"[{k}:a:0]atrim=0:{dur:.6f},asetpts=PTS-STARTPTS,aresample={SR},"
-                  f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={_db(_layer_gain(ctx, params, path, -6.0, peak_ceiling=True)[0]):.5f},"
+                  f"aformat=sample_fmts=fltp:channel_layouts={ctx.layout},volume={sfx_gain:.5f},"
                   f"adelay={int(round(w.f0 / fps * 1000))}:all=1[{ls}]")
             extra_audio.append(ls)
             used.append(e)

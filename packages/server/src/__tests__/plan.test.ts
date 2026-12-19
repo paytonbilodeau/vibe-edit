@@ -125,6 +125,63 @@ describe("edit plan routes", () => {
     assert.equal(PARAMS_BY_KIND.music.safeParse({ path: "/tmp/m.wav", luUnderVoice: 20, duck: "words", duckDb: -8 }).success, true);
     assert.equal(PARAMS_BY_KIND.sfx.safeParse({ path: "/tmp/s.wav", luUnderVoice: 24 }).success, true);
     assert.equal(PARAMS_BY_KIND.music.safeParse({ path: "/tmp/m.wav", luUnderVoice: 3 }).success, false);
+    // Reject conflicting gainDb + luUnderVoice instead of silently ignoring gainDb.
+    assert.equal(PARAMS_BY_KIND.music.safeParse({ path: "/tmp/m.wav", luUnderVoice: 24, gainDb: -6 }).success, false);
+    assert.equal(PARAMS_BY_KIND.sfx.safeParse({ path: "/tmp/s.wav", luUnderVoice: 20, gainDb: -4 }).success, false);
+  });
+
+  test("plan edits can anchor directly on spoken words and refuse removed words", async () => {
+    await ctx.store.update(pid, (p) => {
+      p.words = [
+        { word: "hello", start: 0.2, end: 0.5 },
+        { word: "world", start: 0.55, end: 0.9 },
+        { word: "mistake", start: 1.2, end: 1.6 },
+        { word: "again", start: 2.3, end: 2.7 },
+        { word: "world", start: 2.8, end: 3.1 },
+      ];
+      p.cutRanges = [
+        { id: "a", srcStart: 0, srcEnd: 1, recStart: 0, duration: 1, kept: true },
+        { id: "b", srcStart: 1, srcEnd: 2, recStart: 1, duration: 1, kept: false },
+        { id: "c", srcStart: 2, srcEnd: 4, recStart: 1, duration: 2, kept: true },
+      ];
+    });
+    const byPhrase = await call<{ added: PlanEdit[] }>("POST", `/api/projects/${pid}/plan/edits`, {
+      id: "word-title", kind: "title", atWord: { phrase: "world", occurrence: 2 }, params: { text: "Second world" },
+    }, 201);
+    assert.equal(byPhrase.added[0].srcStart, 2.8);
+    assert.equal(byPhrase.added[0].srcEnd, undefined);
+
+    const bySpan = await call<{ added: PlanEdit[] }>("POST", `/api/projects/${pid}/plan/edits`, {
+      id: "word-zoom", kind: "zoom", atWord: { phrase: "hello world", span: true }, params: { scale: 1.15 },
+    }, 201);
+    assert.equal(bySpan.added[0].srcStart, 0.2);
+    assert.equal(bySpan.added[0].srcEnd, 0.9);
+
+    const cutWord = await send("POST", `/api/projects/${pid}/plan/edits`, {
+      kind: "title", atWord: { phrase: "mistake" }, params: { text: "Cut away" },
+    });
+    assert.equal(cutWord.status, 400);
+    assert.match(await cutWord.text(), /is cut from the video/);
+
+    const both = await send("POST", `/api/projects/${pid}/plan/edits`, {
+      kind: "title", srcStart: 0.2, atWord: { phrase: "hello" }, params: { text: "Conflict" },
+    });
+    assert.equal(both.status, 400);
+    assert.match(await both.text(), /srcStart or atWord/);
+
+    // Leading-silence word before a cut edge clamps into the kept range, and adjacent overlapping words do not break atWord.
+    await ctx.store.update(pid, (p) => {
+      p.words = [
+        { word: "early", start: 1.9, end: 2.35 },
+        { word: "overlap", start: 2.3, end: 2.7 },
+      ];
+    });
+    const clamped = await call<{ added: PlanEdit[] }>("POST", `/api/projects/${pid}/plan/edits`, {
+      id: "word-clamped", kind: "title", atWord: { phrase: "early" }, params: { text: "Clamped" },
+    }, 201);
+    assert.equal(clamped.added[0].srcStart, 2);
+
+    await call("POST", `/api/projects/${pid}/plan/edits/review`, { editIds: ["word-title", "word-zoom", "word-clamped"], decision: "reject" });
   });
 
   test("updates map output time to source time and undo/redo walk the history", async () => {

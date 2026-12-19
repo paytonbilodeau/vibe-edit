@@ -154,3 +154,24 @@ test("a dismissed join that a recut removes is checked again when a later cut ma
   const contacts = await joinContacts(ctx, (await store.get(id))!);
   assert.ok(Array.isArray(contacts) && contacts.length === 1 && !contacts[0].dismissed, JSON.stringify(contacts));
 });
+
+test("an MP4 export stops before saving if a join dismissal changes while it runs", async () => {
+  const { id } = await project([r("a", 0, 0.5, true), r("b", 0.5, 2.5, false, 0.5), r("c", 2.5, 3, true, 0.5)]);
+  let mutated: Promise<unknown> | undefined;
+  const done = await jobs.wait(jobs.start(id, "export_nle", async j => {
+    const origProgress = j.progress;
+    j.progress = (pct, label) => {
+      origProgress(pct, label);
+      if (pct >= 10 && !mutated) {
+        mutated = store.update(id, p => {
+          p.reviewDismissals = [{ kind: "join", srcOutSec: 0.5, srcInSec: 2.5, reason: "Changed mid-export.", at: "" }];
+        });
+      }
+    };
+    await exportDeliverable(ctx, id, j, "mp4");
+    await mutated;
+  }).id);
+  await mutated;
+  assert.equal(done.status, "failed");
+  assert.match(done.error ?? "", /Review dismissals changed/);
+});

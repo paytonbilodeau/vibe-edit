@@ -305,9 +305,10 @@ export function createApp(ctx: AppContext): Hono {
       const ranges = W.applyRangePatch(proj.cutRanges, c.req.param("rangeId"), patch);
       if (!ranges.some(r => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
       if (!proj.cutsPending) {
-        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
       }
       proj.cutRanges = ranges;
+      delete proj.joinMetrics;
       proj.cutsPending = true;
       proj.cutLocked = false;
     });
@@ -328,9 +329,10 @@ export function createApp(ctx: AppContext): Hono {
       }
       if (!ranges.some((r) => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
       if (!proj.cutsPending) {
-        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
       }
       proj.cutRanges = ranges;
+      delete proj.joinMetrics;
       proj.cutsPending = true;
       proj.cutLocked = false;
     });
@@ -384,12 +386,13 @@ export function createApp(ctx: AppContext): Hono {
       // A selection that keeps and removes the same time as now changes nothing: no lock, no log.
       if (sameCut(applied.ranges, proj.cutRanges)) throw noChange;
       if (!proj.cutsPending) {
-        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
       }
       prior = proj.cutRanges;
       const cleaned = cutSilentPieces(applied.ranges, silent, proj.words, proj.sourceFps);
       silentMerged = cleaned.merged;
       proj.cutRanges = cleaned.ranges;
+      delete proj.joinMetrics;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
@@ -459,7 +462,7 @@ export function createApp(ctx: AppContext): Hono {
       }
       if (sameCut(applied.ranges, proj.cutRanges)) throw noChange;
       if (!proj.cutsPending) {
-        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
       }
       prior = proj.cutRanges;
       const cleaned = cutSilentPieces(applied.ranges, silent, proj.words, proj.sourceFps);
@@ -467,6 +470,7 @@ export function createApp(ctx: AppContext): Hono {
       // A word that still counts as kept is reported, never passed off as cut.
       if (!kept) stillKept = wordsLeftByCut(cleaned.ranges, proj.words, picked.startWord, picked.endWord, "heard");
       proj.cutRanges = cleaned.ranges;
+      delete proj.joinMetrics;
       proj.cutsPending = true;
       proj.cutLocked = false;
     }).catch((e) => {
@@ -504,10 +508,11 @@ export function createApp(ctx: AppContext): Hono {
       }
       const next = W.selectTakeInState(proj, groupId, takeIndex);
       if (!proj.cutsPending) {
-        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked });
+        await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
       }
       proj.cutRanges = next.cutRanges;
       proj.takeGroups = next.takeGroups;
+      delete proj.joinMetrics;
       proj.cutsPending = true;
       proj.cutLocked = false;
     });
@@ -529,11 +534,13 @@ export function createApp(ctx: AppContext): Hono {
     S.noArgs.parse(await body(c));
     const id = c.req.param("id");
     const project = await store.update(id, async (p) => {
-      const base = await store.readSide<{ version: string; ranges: typeof p.cutRanges; locked: boolean } | null>(id, "pending-base.json", null);
+      const base = await store.readSide<{ version: string; ranges: typeof p.cutRanges; locked: boolean; joinMetrics?: typeof p.joinMetrics } | null>(id, "pending-base.json", null);
       if (!p.cutsPending || !base || base.version !== p.activeVersionId || jobs.list(id).some(j => j.status === "running" || j.status === "queued"))
         throw new HTTPException(409, { message: "No pending edits available to reset." });
       p.cutRanges = base.ranges;
       p.cutLocked = base.locked;
+      if (base.joinMetrics !== undefined) p.joinMetrics = base.joinMetrics;
+      else delete p.joinMetrics;
       p.cutsPending = false;
     });
     return c.json({ project });

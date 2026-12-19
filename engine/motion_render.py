@@ -187,7 +187,16 @@ try { pw = await import('playwright'); } catch {
 }
 const [htmlFile, outDir, wStr, hStr, fpsStr, nStr, alphaStr, mode, timesJson, reportPath] = process.argv.slice(2);
 const w = Number(wStr), h = Number(hStr), fps = Number(fpsStr), n = Number(nStr), alpha = alphaStr === '1';
-const opts = { headless: true, args: ['--use-gl=angle', '--enable-webgl', '--allow-file-access-from-files'] };
+const opts = {
+  headless: true,
+  args: [
+    '--use-gl=angle',
+    '--enable-webgl',
+    '--allow-file-access-from-files',
+    '--disk-cache-size=0',
+    '--disable-gpu-shader-disk-cache',
+  ],
+};
 let browser;
 try { browser = await pw.chromium.launch(opts); } catch (err) {
   if (!process.env.VIBE_EDIT_CHROME) throw err;
@@ -197,10 +206,25 @@ const pageErrors = [];
 const consoleErrors = [];
 try {
   const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
+  let crashed = false;
+  page.on('crash', () => {
+    crashed = true;
+    pageErrors.push('Renderer page crashed');
+  });
   page.on('pageerror', (err) => pageErrors.push(String(err?.message || err).slice(0, 300)));
   page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text().slice(0, 300));
   });
+  const capturePng = async (file) => {
+    if (crashed) throw new Error('Graphic page crashed before screenshot');
+    try {
+      await page.screenshot({ path: file, omitBackground: alpha, timeout: 30000 });
+    } catch (err) {
+      if (crashed) throw new Error('Graphic page crashed during screenshot');
+      await page.waitForTimeout(120);
+      await page.screenshot({ path: file, omitBackground: alpha, timeout: 30000 });
+    }
+  };
   await page.goto(pathToFileURL(htmlFile).href, { waitUntil: 'networkidle' });
   await page.evaluate(async () => {
     if (document.fonts && document.fonts.ready) {
@@ -261,6 +285,20 @@ try {
           return { left, top, right, bottom, width: right - left, height: bottom - top };
         };
         let outX = false, outY = false;
+        const unfilledPlaceholders = [];
+        const placeholderRe = /\{\{[^{}\r\n]{1,48}\}\}/g;
+        const scanDirectText = (el) => {
+          if (!el || el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT') return;
+          for (const child of el.childNodes) {
+            if (child.nodeType !== 3 || !child.nodeValue) continue;
+            const matches = child.nodeValue.match(placeholderRe);
+            if (!matches) continue;
+            for (const m of matches) {
+              if (unfilledPlaceholders.length < 8 && !unfilledPlaceholders.includes(m)) unfilledPlaceholders.push(m);
+            }
+          }
+        };
+        if (body && !hidden(body)) scanDirectText(body);
         const nodes = document.querySelectorAll('body *');
         for (const el of nodes) {
           if (hidden(el)) continue;
@@ -269,6 +307,7 @@ try {
           if (r.left < -2 || r.right > vw + 2) outX = true;
           if (r.top < -2 || r.bottom > vh + 2) outY = true;
           const isLeafOrVisual = el.children.length === 0 || el.tagName === 'CANVAS' || el.tagName === 'SVG' || el.tagName === 'IMG' || el.tagName === 'VIDEO';
+          scanDirectText(el);
           if (isLeafOrVisual) {
             const ix = Math.max(0, Math.min(vw, r.right) - Math.max(0, r.left));
             const iy = Math.max(0, Math.min(vh, r.bottom) - Math.max(0, r.top));
@@ -308,11 +347,12 @@ try {
           brokenImages: brokenImages.slice(0, 8),
           loadedFonts: [...new Set(loadedFonts)].slice(0, 12),
           missingFonts: [...new Set(missingFonts)].slice(0, 12),
+          unfilledPlaceholders,
           hasVisibleContent: visibleArea > 4,
         };
       }, { vw: w, vh: h });
       const file = `${outDir}/check_${String(idx).padStart(3, '0')}.png`;
-      await page.screenshot({ path: file, omitBackground: alpha });
+      await capturePng(file);
       samples.push({ index: idx, timeSec: t, path: file, ...metrics });
     }
     writeFileSync(reportPath, JSON.stringify({
@@ -325,7 +365,7 @@ try {
       const t = i / fps;
       await seekAndSettle(t);
       const file = `${outDir}/frame_${String(i).padStart(6, '0')}.png`;
-      await page.screenshot({ path: file, omitBackground: alpha });
+      await capturePng(file);
     }
     if (reportPath) {
       writeFileSync(reportPath, JSON.stringify({
@@ -444,6 +484,8 @@ def preview_html_graphic(html_path: Path, out_dir: Path, *, width: int = 1920, h
             issues.append(f"t={t}s: {len(s['brokenImages'])} broken image(s)")
         if s.get("missingFonts"):
             issues.append(f"t={t}s: missing font(s): {', '.join(s['missingFonts'])}")
+        if s.get("unfilledPlaceholders"):
+            issues.append(f"t={t}s: unfilled placeholder(s): {', '.join(s['unfilledPlaceholders'][:4])}")
         if not s.get("hasVisibleContent"):
             issues.append(f"t={t}s: frame appears empty (no visible painted elements)")
     sheet, composites = _composite_preview_strip(samples, out_dir, width, height, over_video=over_video, over_sec=over_sec)
@@ -502,6 +544,16 @@ def render_html_graphic(html_path: Path, out: Path, *, width: int = 1920, height
                 diag = json.loads(report_file.read_text())
                 page_errors = diag.get("pageErrors", [])
                 console_errors = diag.get("consoleErrors", [])
+            missing_or_empty = [
+                i for i in range(frames)
+                if not (frames_dir / f"frame_{i:06d}.png").is_file()
+                or (frames_dir / f"frame_{i:06d}.png").stat().st_size == 0
+            ]
+            if missing_or_empty:
+                raise EngineError(
+                    f"HTML graphic capture missed {len(missing_or_empty)} of {frames} frame(s) "
+                    f"(first missing: frame {missing_or_empty[0]})."
+                )
             if alpha and out.suffix.lower() == ".mov":
                 ffmpeg(["-framerate", str(fps), "-i", str(frames_dir / "frame_%06d.png"),
                         "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
