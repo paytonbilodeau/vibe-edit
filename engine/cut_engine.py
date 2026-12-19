@@ -1451,17 +1451,25 @@ def drop_subframe_keeps(ranges: list[dict[str, Any]], fps: float) -> tuple[list[
 
 
 def snap_to_frames(kept: list[list[float]], fps: float, duration: float,
-                   fences: list[tuple[float, float]] | None = None) -> list[list[float]]:
+                   fences: list[tuple[float, float]] | None = None,
+                   speech: list[tuple[float, float]] | None = None) -> list[list[float]]:
+    """Put every kept edge on a frame edge.
+
+    In a plain pause an edge moves outward, which only adds quiet. Beside a fence (a removed take,
+    marker, filler or breath) it moves inward, so the grid never brings removed sound back. The one
+    exception: when that inward frame edge would fall inside the kept speech next to it (`speech`,
+    the sound spans of the kept words), the outward one stays. A frame of the removed sound is a
+    smaller fault than a clipped word. With no fences given, every edge moves inward.
+    """
     if fps <= 0:
         return kept
-    # Round inward at exclusions. In plain pauses allow padding to protect articulation.
     # Undo six-decimal serialization error before rounding an already aligned edge.
     tolerance = fps * 0.0000005 + 1e-9
     full_frames = math.floor(duration * fps + tolerance)
     out = []
     for s, e in kept:
-        first = math.floor(s * fps + tolerance)
-        stop = math.ceil(e * fps - tolerance)
+        first = out_first = math.floor(s * fps + tolerance)
+        stop = out_stop = math.ceil(e * fps - tolerance)
         if fences is None:
             first = math.ceil(s * fps - tolerance)
             stop = math.floor(e * fps + tolerance)
@@ -1471,6 +1479,11 @@ def snap_to_frames(kept: list[list[float]], fps: float, duration: float,
                     first = max(first, math.ceil(b * fps - tolerance))
                 if a >= e - 1e-6:
                     stop = min(stop, math.floor(a * fps + tolerance))
+            inside = [(max(p0, s), min(p1, e)) for p0, p1 in speech or [] if p1 > s + 1e-6 and p0 < e - 1e-6]
+            if inside and first > out_first and first / fps > min(p0 for p0, _ in inside) + 1e-6:
+                first = out_first
+            if inside and stop < out_stop and stop / fps < max(p1 for _, p1 in inside) - 1e-6:
+                stop = out_stop
         if min(stop, full_frames) > first:
             out.append([round(first / fps, 6), round(min(duration, stop / fps), 6)])
     return _merge(out)
@@ -2191,7 +2204,12 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         last = kept[-1]
         limit = min([duration] + [f0 for f0, _ in fences if f0 >= last[1] - 1e-6])
         last[1] = min(limit, max(last[1], last[1] - cfg["tail"] + cfg["end_air"]))
-    kept = snap_to_frames(kept, fps, duration, gap_fences)
+    # the sound of the kept words, less any part a fence takes: frame edges beside a fence stay clear of it
+    spoken_sound = [(u[0], u[1]) for u in units]
+    for f0, f1 in gap_fences:
+        spoken_sound = [piece for p0, p1 in spoken_sound
+                        for piece in ((p0, min(p1, f0)), (max(p0, f1), p1)) if piece[1] - piece[0] > 1e-6]
+    kept = snap_to_frames(kept, fps, duration, gap_fences, spoken_sound)
 
     # every take and proposal gets a kept range of its own, cut at the quiet between words
     marks: list[dict[str, Any]] = []

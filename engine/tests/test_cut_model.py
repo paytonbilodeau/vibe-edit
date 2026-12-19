@@ -35,6 +35,26 @@ class FrameEdges(unittest.TestCase):
                     self.assertEqual(cut_engine.snap_to_frames([edges], fps, 3), [rounded])
 
 
+    def test_edge_at_a_removed_sound_never_clips_the_kept_word(self):
+        # An inhale ends 15 ms before the word. The frame edge inside that gap is used when there is
+        # one; when the next frame edge falls inside the word, the edge before the gap stays.
+        for fps in (24, 25, 30, 60):
+            for k in range(10):
+                off = k * 0.005
+                breath, word = (1.7 + off, 2.005 + off), (2.02 + off, 2.6 + off)
+                with self.subTest(fps=fps, off=off):
+                    [[start, end]] = cut_engine.snap_to_frames([[breath[1] + 0.005, word[1] + 0.01]], fps, 4,
+                                                               [breath], [word])
+                    self.assertLessEqual(start, word[0] + 1e-6)
+                    self.assertAlmostEqual(start * fps, round(start * fps), places=4)
+                    if any(breath[1] <= n / fps <= word[0] for n in range(int(4 * fps))):
+                        self.assertGreaterEqual(start, breath[1] - 1e-6)  # a clean frame edge exists: use it
+                    # the same at the end of a word that runs into a removed sound
+                    [[start, end]] = cut_engine.snap_to_frames([[0.2, 1.0 + off + 0.005]], fps, 4,
+                                                               [(1.015 + off, 1.3 + off)], [(0.3, 1.0 + off)])
+                    self.assertGreaterEqual(end, 1.0 + off - 1e-6)
+
+
 def W(word, start, end):
     return {"word": word, "start": start, "end": end, "confidence": 0.9}
 
@@ -182,6 +202,53 @@ class PacingModesTest(unittest.TestCase):
         merged = cut_engine._merged_kept(res["cutRanges"])
         for a, b in merged[1:]:
             self.assertGreaterEqual(b - a, cut_engine.MIN_PIECE_FRAMES / 30.0 - 1e-6)
+
+
+def lost_ms(res, a, b):
+    """Milliseconds of the sound between a and b that the cut removes."""
+    return round((b - a - kept_air(res, a, b)) * 1000, 1)
+
+
+def at(*ms):
+    """Times given in whole milliseconds, as seconds."""
+    return tuple(m / 1000 for m in ms)
+
+
+def painted(spans):
+    """The same spans nudged a tenth of a millisecond, so `envelope` paints whole 5 ms windows."""
+    return [(a + 1e-4, b + 1e-4) for a, b in spans]
+
+
+class OffGridEdgesTest(unittest.TestCase):
+    """Cuts beside a removed inhale or stutter, with the words off the frame grid."""
+
+    def test_inhale_beside_a_word_costs_the_word_nothing(self):
+        for fps in (24, 25, 30, 60):
+            for k in range(10):
+                off = 5 * k
+                speech = [at(300 + off, 1000 + off), at(2020 + off, 2600 + off)]
+                breaths = [at(1015 + off, 1300 + off), at(1700 + off, 2005 + off)]
+                full, hf = envelope(3.2, painted(speech), painted(breaths))
+                words = [W("Go", *speech[0]), W("Deep.", *speech[1])]
+                res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 3.2, fps, "tight", [])
+                with self.subTest(fps=fps, off=off):
+                    self.assertLessEqual(lost_ms(res, *speech[0]), 5.5)
+                    self.assertLessEqual(lost_ms(res, *speech[1]), 5.5)
+                    self.assertLess(kept_air(res, breaths[1][0] + 0.05, breaths[1][1] - 0.05), 0.01)
+
+    def test_removed_stutter_costs_the_kept_word_nothing(self):
+        for fps in (24, 30):
+            for k in range(10):
+                t = 300 + 5 * k
+                first, try_, again, last = at(t, t + 300), at(t + 300, t + 380), at(t + 400, t + 700), at(t + 700, t + 1100)
+                # "the" is cut short and said again: the short first try is removed without asking
+                words = [W("I", *first), W("the", *try_), W("the", *again), W("plan.", *last)]
+                full, hf = envelope(2.4, painted([(first[0], last[1])]))
+                res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 2.4, fps, "balanced", [])
+                with self.subTest(fps=fps, t=t):
+                    self.assertTrue(any(not r["kept"] and r["reason"] == "mistake" for r in res["cutRanges"]))
+                    self.assertLessEqual(lost_ms(res, *again), 5.5)
+                    self.assertLessEqual(lost_ms(res, *first), 5.5)
 
 
 class MarkerTest(unittest.TestCase):
