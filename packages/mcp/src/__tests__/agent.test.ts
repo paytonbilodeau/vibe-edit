@@ -159,9 +159,44 @@ test("time mapping resolves a join to the right and handles the final endpoint",
       { id: "b", srcStart: 3, srcEnd: 5, kept: true, recStart: 2, duration: 2 }] } } as T;
   } };
   const map = (args: Record<string, unknown>) => tool("vibe_map_time").handler(api, { projectId: "p", ...args });
-  assert.deepEqual(await map({ cutSec: 2 }), { kept: true, sourceSec: 3, cutSec: 2, rangeId: "b" });
-  assert.deepEqual(await map({ sourceSec: 2 }), { kept: false, sourceSec: 2, cutSec: null, boundaryCutSec: 2 });
+  assert.deepEqual(await map({ cutSec: 2 }), { kept: true, sourceSec: 3, cutSec: 2, rangeId: "b", cutsPending: false });
+  assert.deepEqual(await map({ sourceSec: 2 }), { kept: false, sourceSec: 2, cutSec: null, boundaryCutSec: 2, cutsPending: false });
   assert.deepEqual(await map({ cutSec: 4 }), await map({ sourceSec: 5 }));
   await assert.rejects(map({ cutSec: 5 }), /past the end/);
   await assert.rejects(map({ cutSec: 2, sourceSec: 3 }), /exactly one/);
+});
+
+test("time mapping and listening say when pending cuts put them on different clocks", async () => {
+  const calls: string[] = [];
+  let cutsPending = true;
+  const api: VibeApi = { async request<T>(method: string, url: string, body?: unknown) {
+    calls.push(method + " " + url);
+    if (method === "POST") return { outputPath: "clip.wav", ...(body as object) } as T;
+    return { project: { sourceDurationSec: 6, cutsPending, activeVersionId: "v2", versions: [{ id: "v2", durationSec: 5 }], cutRanges: [
+      { id: "a", srcStart: 0, srcEnd: 2, kept: true, recStart: 0, duration: 2 },
+      { id: "b", srcStart: 3, srcEnd: 6, kept: true, recStart: 2, duration: 3 }] } } as T;
+  } };
+  const map = tool("vibe_map_time"), hear = tool("vibe_hear");
+  // The mapped cut time belongs to the unrendered cut.
+  const mapped = await map.handler(api, { projectId: "p", sourceSec: 4 }) as { cutSec: number; cutsPending: boolean; note: string };
+  assert.deepEqual([mapped.cutSec, mapped.cutsPending], [3, true]);
+  assert.match(mapped.note, /pending.*vibe_hear.*rendered version.*vibe_apply_cut_feedback/);
+  const gone = await map.handler(api, { projectId: "p", sourceSec: 2.5 }) as { cutsPending: boolean; note: string };
+  assert.equal(gone.cutsPending, true);
+  assert.ok(gone.note);
+  // The clip plays the rendered version, by join or by span, and says the clocks differ.
+  for (const args of [{ atSec: mapped.cutSec }, { startSec: 2, endSec: 4 }]) {
+    const clip = await hear.handler(api, { projectId: "p", ...args }) as { cutsPending: boolean; note: string; outputPath: string };
+    assert.equal(clip.outputPath, "clip.wav");
+    assert.equal(clip.cutsPending, true);
+    assert.match(clip.note, /pending.*rendered version v2.*vibe_map_time.*vibe_apply_cut_feedback/);
+  }
+  // The recording has one clock whatever is pending.
+  const source = await hear.handler(api, { projectId: "p", versionId: "source", atSec: 4 }) as Record<string, unknown>;
+  assert.ok(!("note" in source) && !("cutsPending" in source));
+  cutsPending = false;
+  assert.ok(!("note" in (await map.handler(api, { projectId: "p", sourceSec: 4 }) as object)));
+  const clean = await hear.handler(api, { projectId: "p", startSec: 2, endSec: 4 }) as Record<string, unknown>;
+  assert.ok(!("note" in clean) && !("cutsPending" in clean));
+  assert.match(map.description, /cutsPending/);
 });

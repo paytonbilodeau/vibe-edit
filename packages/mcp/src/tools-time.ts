@@ -6,7 +6,7 @@ const rounded = (n: number) => Number(n.toFixed(6));
 
 export const TIME_TOOLS: ToolDef[] = [{
   name: "vibe_map_time",
-  description: "Map one source or current cut time, including pending cuts. Removed moments have no cut time. A join maps to the next kept frame. Excludes plan effects.",
+  description: "Map one source or current cut time, including pending cuts. Removed moments have no cut time. A join maps to the next kept frame. Excludes plan effects. With cutsPending true the cut time is not the rendered version's: render before using it in vibe_hear.",
   inputSchema: {
     projectId: z.string().min(1),
     sourceSec: z.number().nonnegative().optional().describe("Seconds in the original recording. Omit cutSec."),
@@ -19,6 +19,11 @@ export const TIME_TOOLS: ToolDef[] = [{
     const ranges = p.cutRanges.filter(r => r.kept);
     const last = ranges.at(-1);
     if (!last) throw new Error("Run the first cut before mapping times.");
+    // Pending cuts move the cut clock away from the rendered version that vibe_hear and frames play.
+    const pending = Boolean(p.cutsPending);
+    const clock = { cutsPending: pending, ...(pending ? {
+      note: "Cuts are pending, so cutSec is a time in the unrendered cut. vibe_hear and frame tools play the rendered version, where this time is another moment. Render with vibe_apply_cut_feedback first, or listen with sourceSec and versionId \"source\".",
+    } : {}) };
     const source = a.sourceSec !== undefined;
     const t = Number(a.sourceSec ?? a.cutSec);
     const end = source ? p.sourceDurationSec : rounded(last.recStart + last.duration);
@@ -29,9 +34,9 @@ export const TIME_TOOLS: ToolDef[] = [{
     if (!range) {
       if (!source) throw new Error("No kept range at that cut time. Check the current cut ranges.");
       const next = ranges.find(r => r.srcStart > t);
-      return { kept: false, sourceSec: t, cutSec: null, boundaryCutSec: next?.recStart ?? rounded(last.recStart + last.duration) };
+      return { kept: false, sourceSec: t, cutSec: null, boundaryCutSec: next?.recStart ?? rounded(last.recStart + last.duration), ...clock };
     }
     const delta = t - start(range);
-    return { kept: true, sourceSec: rounded(range.srcStart + delta), cutSec: rounded(range.recStart + delta), rangeId: range.id };
+    return { kept: true, sourceSec: rounded(range.srcStart + delta), cutSec: rounded(range.recStart + delta), rangeId: range.id, ...clock };
   },
 }];
