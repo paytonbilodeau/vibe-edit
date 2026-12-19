@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import type { AppContext } from "./app.js";
 import type { JobRunner } from "./jobs.js";
+import { cleanStaleWork } from "./workflows.js";
 import type * as W from "./workflows.js";
 import { registerDialogueRoutes } from "./routes-dialogue.js";
 import { register as registerOps } from "./routes-ops.js";
@@ -45,6 +46,10 @@ export function registerExtensionRoutes(app: Hono, deps: RouteDeps): void {
 export type ServerStartHook = (ctx: AppContext) => () => void | Promise<void>;
 
 const SERVER_START_HOOKS: ServerStartHook[] = [
+  (ctx) => {
+    const cleanup = cleanStaleWork(ctx);
+    return () => cleanup;
+  },
   (ctx) => {
     void startWatchService({ paths: ctx.paths, store: ctx.store, library: ctx.library })
       .catch((err) => console.error(`watch folders: ${err instanceof Error ? err.message : String(err)}`));

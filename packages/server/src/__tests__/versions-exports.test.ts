@@ -109,7 +109,7 @@ test("mix exports use the full portrait final even after another preview", async
   await missing();
 });
 
-test("restoring motion from branch A after locking B re-renders A's picture, sound and graphics", async () => {
+test("restoring motion from branch A after locking B re-renders A's picture, sound and graphics", async t => {
   const id = await project();
   const master = await store.addVersion(id, {
     filePath: a, stage: "locked_master", title: "A", master: { audioMetrics: audio, colorMetrics: { level: "off", detectedLog: null } },
@@ -136,13 +136,22 @@ test("restoring motion from branch A after locking B re-renders A's picture, sou
   assert.deepEqual(restored.words, cut.words);
   assert.deepEqual(restored.audioMetrics, audio);
   assert.equal(restored.colorMetrics?.level, "off");
+  const work = path.join(store.dir(id), "work");
+  const save = store.addVersion.bind(store);
+  let checkedScene = false;
+  t.mock.method(store, "addVersion", async (...args: Parameters<typeof save>) => {
+    // Inspect the render inputs while they still exist, before publication releases the work folder.
+    const scene = JSON.parse(readFileSync(path.join(path.dirname(args[1].filePath), "scenes.json"), "utf8"));
+    assert.equal(scene.base, master.version.videoPath);
+    assert.equal(scene.audio, master.version.videoPath);
+    assert.equal(scene.scenes[0].text, "Keep");
+    checkedScene = true;
+    return save(...args);
+  });
   const done = await rerender();
   assert.equal(done.status, "succeeded", done.error);
-  const work = path.join(store.dir(id), "work");
-  const scene = JSON.parse(readFileSync(path.join(work, readdirSync(work)[0], "scenes.json"), "utf8"));
-  assert.equal(scene.base, master.version.videoPath);
-  assert.equal(scene.audio, master.version.videoPath);
-  assert.equal(scene.scenes[0].text, "Keep");
+  assert.ok(checkedScene);
+  assert.deepEqual(readdirSync(work), []);
   const draft = (await store.get(id))!;
   assert.equal(draft.beats[0].status, "rendered");
   const preview = draft.beats[0].previewStillUrl!;
