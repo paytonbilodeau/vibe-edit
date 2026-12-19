@@ -14,6 +14,15 @@ const hearBody = requestObject({
 export function register(app: Hono, deps: RouteDeps): void {
   const { wf, body } = deps;
 
+  app.post("/api/projects/:id/cuts/join-strip", async (c) => {
+    const opts = requestObject({
+      count: z.number().int().min(1).max(12).optional(),
+      order: z.enum(["worst", "time"]).optional(),
+      source: z.enum(["rendered", "pending"]).optional(),
+    }).parse(await body(c));
+    return c.json(await R.joinStrip(wf, c.req.param("id"), opts, c.req.raw.signal));
+  });
+
   // Times are seconds of the cut as its ranges stand now, rendered or not.
   app.post("/api/projects/:id/cuts/hear", async (c) => {
     const opts = hearBody.parse(await body(c));

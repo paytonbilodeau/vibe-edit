@@ -1,3 +1,4 @@
+import { REVIEW_TOOLS } from "./tools-review.js";
 import { TIME_TOOLS } from "./tools-time.js";
 import { JOB_TOOLS } from "./tools-job.js";
 import { OPS_TOOLS } from "./tools-ops.js";
@@ -11,6 +12,7 @@ import { MAKE_TOOLS } from "./tools-make.js";
 
 /** Feature modules append their MCP tools here (one import and one spread per module). */
 export const EXTENSION_TOOLS: ToolDef[] = [
+  ...REVIEW_TOOLS,
   ...JOB_TOOLS,
   ...TIME_TOOLS,
   ...DIALOGUE_TOOLS,

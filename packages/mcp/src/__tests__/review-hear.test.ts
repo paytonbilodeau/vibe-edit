@@ -112,6 +112,14 @@ test("vibe_hear plays the unrendered cut on the clock vibe_map_time uses", async
   assert.match(rendered.note ?? "", /pending.*rendered version v1.*vibe_apply_cut_feedback.*source.*pending/);
   assert.ok(level(samples(rendered.outputPath), RATE + 480, RATE + 4800, toneOf(2)) > 0.3);
 
+  const saved = await call("vibe_join_strip", {});
+  assert.deepEqual([saved.shown, saved.outputPath], [0, null]);
+  const strip = await call("vibe_join_strip", { source: "pending", order: "time", count: 12 });
+  assert.deepEqual([strip.clock, strip.shown], ["pending", 2]);
+  assert.deepEqual((strip.rows as Clip["joins"]).map(j => j.cutSec), [2, 3.5]);
+  assert.equal((await toolContent(api, "vibe_join_strip", { projectId }, strip))[1]?.type, "image");
+  await assert.rejects(call("vibe_join_strip", { count: 13 }));
+
   // Clients that take audio get the pending clip attached.
   const args = { projectId, source: "pending", atSec: 2, windowSec: 2, includeAudio: true };
   const blocks = await toolContent(api, "vibe_hear", args, clip);

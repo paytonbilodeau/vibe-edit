@@ -13,6 +13,8 @@ import json
 import math
 import re
 import sys
+import tempfile
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +109,112 @@ def hear(src: Path, ranges: list[dict[str, Any]], start: float, end: float, out:
             "joins": plan["joins"], "spans": plan["spans"]}
 
 
+STRIP_WIDTH = 1000
+STRIP_ROW_HEIGHT = 144
+STRIP_PLOT_TOP = 38
+STRIP_PLOT_HEIGHT = 96
+
+
+def _draw_strip(src, ranges, rows, out, fps, fade_ms):
+    from engine import motion_render, sounddet
+    from engine.common import filters
+
+    width, height = STRIP_WIDTH, STRIP_ROW_HEIGHT * len(rows)
+    pixels = bytearray(b"\x10\x16\x20" * width * height)
+    font = motion_render._font() if "drawtext" in filters() else None
+    labels = []
+    duration = cut_duration(played_pieces(ranges, fps))
+    with tempfile.TemporaryDirectory(prefix="strip-") as folder:
+        tmp = Path(folder)
+        for index, row in enumerate(rows):
+            center = row["cutSec"]
+            start = max(0, center - .5)
+            wav = tmp / "row.wav"
+            hear(src, ranges, start, min(duration, center + .5), wav, fps, fade_ms)
+            raw, sr = sounddet.read_wav_int16(wav)
+            # Pad short ends so the join always lands in the middle of the row.
+            raw = bytes(2 * round((start + .5 - center) * sr)) + raw
+            raw = raw[:2 * sr].ljust(2 * sr, b"\0")
+            levels = sounddet.window_db(raw, sr)
+            row["levelsDbfs"] = [round(v, 1) for v in levels]
+            samples = memoryview(raw).cast("h")
+            top = index * STRIP_ROW_HEIGHT + STRIP_PLOT_TOP
+            mid = top + STRIP_PLOT_HEIGHT // 2
+
+            def line(x, y0, y1, color):
+                for y in range(y0, y1 + 1):
+                    pos = (y * width + x) * 3
+                    pixels[pos:pos + 3] = color
+
+            last = None
+            for x in range(width):
+                peak = max(map(abs, samples[x * sr // width:(x + 1) * sr // width]))
+                radius = min(47, round(peak * 47 / 32768))
+                line(x, mid - radius, mid + radius, b"\x44\xb5\xd4")
+                db = levels[x * len(levels) // width]
+                y = top + round(min(1, max(0, -db / 72)) * 94)
+                line(x, min(last or y, y), max(last or y, y) + 1, b"\xff\xcb\x66")
+                last = y
+            line(width // 2, top, top + 95, b"\xff\xff\xff")
+            if font:
+                label = tmp / f"{index}.txt"
+                text = f"{index + 1}    {center:.3f} s    {row['verdict'].upper()}     {row['before'][-30:]}  |  {row['after'][:30]}"
+                label.write_text(" ".join(text.split()), encoding="utf8")
+                labels.append(f"drawtext=fontfile='{motion_render._esc(font)}':textfile='{motion_render._esc(label)}':"
+                              f"expansion=none:fontcolor=white:fontsize=18:x=10:y={top - 29}")
+        frame = tmp / "frame.rgb"
+        frame.write_bytes(pixels)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        ffmpeg(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-i", str(frame),
+                *(["-vf", ",".join(labels)] if labels else []), "-frames:v", "1", "-q:v", "2", str(out)])
+    return {"width": width, "height": height, "labeled": bool(labels), "outputPath": str(out)}
+
+
+def join_strip(src: Path, ranges: list[dict], words: list[dict], out: Path, *, fps=None, count=8,
+               order="worst", dismissed=None, fade_ms=5.0) -> dict[str, Any]:
+    """Rank the review's join edges, then decode only the selected rows for the picture."""
+    if not 1 <= count <= 12 or order not in ("worst", "time"):
+        raise EngineError("Choose 1 to 12 joins and order by worst or time.")
+    if fps is None:
+        fps = float(probe(src).get("fps") or 0)
+    pieces = played_pieces(ranges, fps)
+    if len(pieces) < 2:
+        return {"joinsTotal": 0, "shown": 0, "rows": [], "order": order, "outputPath": None,
+                "message": "This cut has no joins."}
+    review = cut_engine.review_ranges(src, ranges, words)
+    issues = sorted((it for it in review["items"] if it["severity"] in ("fix", "check")), key=lambda it: it["atSec"])
+    times = [it["atSec"] for it in issues]
+    rank = {"fix": 0, "check": 1, "ok": 2, "dismissed": 3}
+    rows = []
+    elapsed = 0.0
+    for (a, b), (c, d) in zip(pieces, pieces[1:]):
+        elapsed += b - a
+        hits = sorted({i for t in (b, c) for i in range(bisect_left(times, t - .02), bisect_right(times, t + .02))})
+        mark = next((m for m in dismissed or [] if abs(m["srcOutSec"] - b) <= .0006
+                     and abs(m["srcInSec"] - c) <= .0006), None)
+        if mark:
+            # A dismissal cannot hide a repeated word or a different review item at this edge.
+            kinds = {"edge_in_sound", "tail_contact", "head_contact", "connected_cut"}
+            hits = [i for i in hits if issues[i]["kind"] not in kinds or
+                    min(abs(times[i] - b), abs(times[i] - c)) > .0006]
+        verdict = min((issues[i]["severity"] for i in hits), key=rank.get, default="dismissed" if mark else "ok")
+        messages = [issues[i]["message"] for i in hits]
+        if mark:
+            messages.append("Dismissed: " + (mark.get("reason") or "Checked by ear"))
+        rows.append({"srcOutSec": b, "srcInSec": c, "cutSec": round(elapsed, 6), "removedSec": round(c - b, 6),
+                     "verdict": verdict, "issues": messages, "bounds": (a, d)})
+    if order == "worst":
+        rows.sort(key=lambda r: rank[r["verdict"]])
+    shown = rows[:count]
+    for n, row in enumerate(shown, 1):
+        a, d = row.pop("bounds")
+        row["n"] = n
+        row["before"] = " ".join([w["word"] for w in words if a <= (w["start"] + w["end"]) / 2 < row["srcOutSec"]][-5:])
+        row["after"] = " ".join([w["word"] for w in words if row["srcInSec"] <= (w["start"] + w["end"]) / 2 < d][:5])
+    return {"joinsTotal": len(rows), "shown": len(shown), "rows": shown, "order": order,
+            **_draw_strip(src, ranges, shown, out, fps, fade_ms)}
+
+
 def _load_ranges(path: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]] | None]:
     data = json.loads(Path(path).read_text())
     if isinstance(data, dict):
@@ -127,8 +235,16 @@ def main() -> None:
     h.add_argument("--out", required=True)
     h.add_argument("--fps", type=float, default=None)
     h.add_argument("--fade-ms", type=float, default=5.0)
+    strip = sub.add_parser("strip")
+    strip.add_argument("input")
+    strip.add_argument("--ranges", required=True)
+    strip.add_argument("--out", required=True)
     args = ap.parse_args()
     try:
+        if args.cmd == "strip":
+            data = json.loads(Path(args.ranges).read_text())
+            emit(join_strip(Path(args.input), data["cutRanges"], data["words"], Path(args.out), **data["options"]))
+            return
         ranges, _ = _load_ranges(args.ranges)
         emit(hear(Path(args.input), ranges, args.start, args.end, Path(args.out), args.fps, args.fade_ms))
     except EngineError as exc:
