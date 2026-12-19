@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import difflib
+import hashlib
 import json
 import math
 import os
@@ -147,6 +148,41 @@ ANALYSIS_SPEECH_DBFS = -18.0
 ANALYSIS_QUIET_BELOW_DBFS = -26.0   # quieter footage is raised before detection
 ANALYSIS_MAX_GAIN_DB = 30.0
 ANALYSIS_PEAK_CEILING_DBFS = -1.0
+
+
+def _cache_file(src: Path, kind: str, *options: str) -> Path | None:
+    """Library-local identity shared by independent cut, review and render processes."""
+    home = os.environ.get("VIBE_EDIT_HOME")
+    if not home:
+        return None
+    stat = src.stat()
+    key = json.dumps([str(src.resolve()), stat.st_size, stat.st_mtime_ns, *options])
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    return Path(home) / "cache" / "cuts" / f"{kind}-{digest}"
+
+
+def _save_cache(path: Path, data: bytes) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+            tmp = Path(folder) / "entry"
+            tmp.write_bytes(data)
+            tmp.replace(path)
+    except OSError as exc:
+        log(f"Could not cache cut data: {exc}")
+
+
+def _read_transcript(path: Path | None):
+    if path:
+        try:
+            data = json.loads(path.read_bytes())
+            if data["backend"] in ("mlx-whisper", "faster-whisper", "whisper-cli") and isinstance(data["words"], list):
+                words = _clean_words(data["words"])
+                if words and len(words) == len(data["words"]):
+                    return words, data["backend"]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+    return None
 
 
 def analysis_gain_db(wav: Path) -> float:
@@ -355,8 +391,15 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
         return run_once(["-t", "1"])
 
 
-def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, str]:
+def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> tuple[list[dict[str, Any]] | None, str]:
     """Try installed Whisper backends in order; return (words, backend) or (None, "acoustic")."""
+    def failed(name: str, exc: Exception) -> None:
+        message = str(exc).splitlines()[0][:500] if str(exc) else "unknown error"
+        reason = f"{name} unavailable: {type(exc).__name__}: {message}"
+        log(reason)
+        if failures is not None:
+            failures.append(reason)
+
     choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
     if choice in ("none", "acoustic", "off"):
         return None, "acoustic"
@@ -373,19 +416,21 @@ def transcribe(wav: Path, workdir: Path) -> tuple[list[dict[str, Any]] | None, s
             words = [w for seg in res.get("segments", []) for w in seg.get("words", [])]
             return _clean_words(words), "mlx-whisper"
         except Exception as exc:  # backend missing or failed: fall through
-            log(f"mlx-whisper unavailable: {type(exc).__name__}")
+            failed("mlx-whisper", exc)
     if choice in ("auto", "faster-whisper"):
         try:
             return _faster_whisper_transcribe(wav, model or "small"), "faster-whisper"
         except Exception as exc:
-            log(f"faster-whisper unavailable: {type(exc).__name__}")
+            failed("faster-whisper", exc)
     cli = which("whisper-cli")
     cpp_model = os.environ.get("VIBE_WHISPER_CPP_MODEL")
     if choice in ("auto", "whisper-cli") and cli and cpp_model:
         try:
             return _whisper_cli_transcribe(cli, cpp_model, wav, workdir), "whisper-cli"
         except Exception as exc:
-            log(f"whisper-cli failed: {type(exc).__name__}")
+            failed("whisper-cli", exc)
+    elif choice == "whisper-cli":
+        failed("whisper-cli", RuntimeError("Install whisper-cli and set VIBE_WHISPER_CPP_MODEL."))
     return None, "acoustic"
 
 
@@ -2259,8 +2304,13 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         raise EngineError("source has no audio stream to cut on")
     progress(12, "Extracting analysis audio")
     full_wav, hf_wav = extract_analysis(src, out_dir)
-    progress(25, "Transcribing")
-    words, backend = transcribe(full_wav, out_dir)
+    transcript = _cache_file(src, "words-v1", os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto"),
+                             os.environ.get("VIBE_WHISPER_MODEL", ""), os.environ.get("VIBE_WHISPER_CPP_MODEL", ""),
+                             str(line_offset))
+    cached = _read_transcript(transcript)
+    failures: list[str] = []
+    progress(25, "Reusing transcript" if cached else "Transcribing")
+    words, backend = cached or transcribe(full_wav, out_dir, failures)
     log(f"transcriber: {backend} ({len(words or [])} words)")
     progress(55, "Detecting sound against room tone")
     raw, sr = sounddet.read_wav_int16(full_wav)
@@ -2278,8 +2328,10 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         words, ghost_lines = dialogue.clean_transcript(words, levels["sounds"], duration)
         for g in ghost_lines:
             log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
-    if words is not None:
+    if not cached and words is not None:
         words = recover_words(full_wav, words, levels["sounds"], duration)
+        if words and transcript:
+            _save_cache(transcript, json.dumps({"backend": backend, "words": words}).encode())
     progress(65, f"Planning {level} cut")
     result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
                   markers if markers is not None else DEFAULT_MARKERS,
@@ -2299,6 +2351,8 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         "source": {k: info.get(k) for k in ("path", "durationSec", "fps", "width", "height", "sampleRate")},
         "level": level,
         "transcriber": backend,
+        "transcriptCached": bool(cached),
+        **({"transcriberReason": "; ".join(failures)} if failures else {}),
         "words": result["words"] or words or [],
         "cutRanges": ranges,
         "joinMetrics": result["joinMetrics"],

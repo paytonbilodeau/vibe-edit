@@ -47,6 +47,8 @@ interface CutResult {
   outputPath: string;
   outputWavPath?: string;
   transcriber?: string;
+  transcriptCached?: boolean;
+  transcriberReason?: string;
 }
 
 // One result per open store. Never trust a report loaded from a project file.
@@ -156,6 +158,7 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts${takes ? `; ${takes} take group(s)` : ""}`);
   job.signal.throwIfAborted();
   await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", []);
+  job.job.result = { transcriber: res.transcriber, transcriptCached: res.transcriptCached, transcriberReason: res.transcriberReason };
   job.progress(100, "First cut ready");
 }
 

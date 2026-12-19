@@ -71,6 +71,7 @@ export function runEngine<T = unknown>(
     }
     const detached = process.platform !== "win32";
     const token = randomBytes(16).toString("hex");
+    if (module === "cut_engine") env = { VIBE_EDIT_HOME: paths.home, ...env };
     const child = spawn(paths.python, ["-m", `engine.${module}`, ...args], {
       cwd: paths.repoRoot,
       env: { ...process.env, PYTHONPATH: paths.repoRoot, PYTHONUNBUFFERED: "1", ...env, [CONTROL_TOKEN_ENV]: token },

@@ -52,3 +52,44 @@ class TranscriptTests(unittest.TestCase):
                 found = cut.recover_words(src, words, sounds, 10)
             read.assert_called_once()
             self.assertEqual(found, [words[0], word("missed", 4, 5.2), words[1], word("also", 8, 8.5), words[2]])
+
+
+class CacheTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.src = self.root / "speech.wav"
+        with wave.open(str(self.src), "wb") as out:
+            out.setparams((1, 2, 24000, 0, "NONE", ""))
+            out.writeframes(b"\0\0" * 4800 + b"\x00\x20" * 14400 + b"\0\0" * 4800)
+        env = patch.dict(os.environ, VIBE_EDIT_HOME=str(self.root), VIBE_EDIT_TRANSCRIBER="faster-whisper",
+                         VIBE_WHISPER_MODEL="small")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_cut(self, level="balanced"):
+        return cut.first_cut(self.src, self.root / level, level, do_render=False)
+
+    def test_new_pace_reuses_speech_but_source_and_model_changes_do_not(self):
+        with patch.object(cut, "_faster_whisper_transcribe", return_value=[word("Hello", 0.2, 0.8)]) as read:
+            first = self.run_cut()
+            second = self.run_cut("tight")
+            self.assertEqual(first["words"], second["words"])
+            self.assertEqual(read.call_count, 1)
+            self.assertTrue(second["transcriptCached"])
+            os.environ["VIBE_WHISPER_MODEL"] = "medium"
+            self.run_cut()
+            self.assertEqual(read.call_count, 2)
+            os.utime(self.src, (12345, 12345))
+            self.run_cut()
+            self.assertEqual(read.call_count, 3)
+
+    def test_failure_reason_is_visible_and_failure_is_not_cached(self):
+        with patch.object(cut, "_faster_whisper_transcribe", side_effect=RuntimeError("model missing")) as read, \
+                patch.object(cut, "log") as log:
+            first = self.run_cut()
+            self.run_cut()
+            self.assertEqual(read.call_count, 2)
+            self.assertIn("model missing", first["transcriberReason"])
+            self.assertIn("model missing", str(log.call_args_list))
