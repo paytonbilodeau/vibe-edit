@@ -13,7 +13,7 @@ import { safeJoinReal } from "./media.js";
 import { PARAMS_BY_KIND, SPAN_KINDS, type mixCreateBody, type mixUpdateBody, type planEditInput } from "./schemas-plan.js";
 import { withLock, writeNew } from "./setup-files.js";
 import { assertEditCurrent, lockedMaster, nextStep, sha256File, type StoredVersion } from "./store.js";
-import { EXPORT_HOOKS, checkFinal, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, withPlanProblems, workDir, type Ctx } from "./workflows.js";
+import { EXPORT_HOOKS, checkFinal, rememberFinalQA, checkTranscript, engineLogger, ensureDiskSpace, exportPath, mustGet, stamp, withPlanProblems, workDir, type Ctx } from "./workflows.js";
 
 export const MAIN_MIX_ID = "main";
 const HISTORY_FILE = "plan-history.json";
@@ -843,8 +843,12 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   }
   signal.throwIfAborted();
   let qa: QAReport | undefined;
+  let rememberQA: ((sha256: string) => void) | undefined;
   if (final) {
-    qa = await checkFinal(ctx, p, out, job, doc.source, layout);
+    const layoutHash = await sha256File(layout);
+    const measured = await checkFinal(ctx, p, out, job, doc.source, layout);
+    rememberQA = sha256 => rememberFinalQA(ctx, p, sha256, layoutHash, measured, out);
+    qa = measured;
     for (const skip of res.skipped) {
       if (required.some((edit) => edit.id === skip.id)) problems.push(`Skipped ${skip.kind} ${skip.id}: ${skip.reason}`);
     }
@@ -870,7 +874,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
     }
     signal.throwIfAborted();
   }
-  return { res, qa, media, problems, revision, assertCurrent, checkInputs };
+  return { res, qa, media, problems, revision, assertCurrent, checkInputs, rememberQA };
 }
 
 export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
@@ -890,7 +894,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
   const layout = layoutPathFor(out);
   let exportFile: string | undefined;
   try {
-    const { res, qa, media, problems, revision, assertCurrent, checkInputs } = await composePlan(ctx, p, mix, job, opts, work, out, wav);
+    const { res, qa, media, problems, revision, assertCurrent, checkInputs, rememberQA } = await composePlan(ctx, p, mix, job, opts, work, out, wav);
     let filePath = out;
     let url = renderUrl(ctx, id, out);
     let versionId: string | undefined;
@@ -923,6 +927,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
         editsAt: editStarts(res), ...(qa ? { qa, nextStep: nextStep(qa) } : {}),
         ...(res.captionTiming ? { captionTiming: res.captionTiming } : {}),
       };
+      if (m.lastRender.sha256) rememberQA?.(m.lastRender.sha256);
       recordRenderIssues(m, res);
     };
     if (saveVersion) {

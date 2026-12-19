@@ -91,7 +91,11 @@ test("mix exports use the full portrait final even after another preview", async
     assert.equal(result.mixId, mixId);
     assert.ok(result.outputPath.endsWith("-" + path.basename(file)));
     assert.ok(result.qa);
-    if (!preset) assert.deepEqual(readFileSync(result.outputPath), readFileSync(file));
+    if (!preset) {
+      assert.deepEqual(readFileSync(result.outputPath), readFileSync(file));
+      assert.match(job.logs.join("\n"), /Reused QA/);
+      assert.deepEqual(result.qa, (final.result as { qa: unknown }).qa);
+    }
     const size = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
       "-of", "csv=p=0", result.outputPath], { encoding: "utf8" }).trim().split(",").map(Number);
     assert.ok(size[1] > size[0], size.join("x"));

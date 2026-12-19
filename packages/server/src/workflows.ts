@@ -71,6 +71,12 @@ function qaSettings(p: ProjectState, profile: string | undefined, denoiser: stri
   ])).digest("hex");
 }
 
+/** Cache only the measured report. Each export folds in its own plan problems. */
+export function rememberFinalQA(ctx: Ctx, p: ProjectState, sha256: string, layoutHash: string, report: QAReport, file: string) {
+  const settings = qaSettings(p, p.audioMetrics?.profile ?? p.config.micProfile, p.audioMetrics?.denoiser ?? "bypass", layoutHash);
+  lastQA.set(ctx.store, { sha256, settings, report, filename: path.basename(file) });
+}
+
 type Stems = Record<string, string>;
 
 export function stamp(): string {
@@ -836,7 +842,7 @@ export async function exportDeliverable(
       }
       const sha256 = opts.channels ? await sha256File(output) : video.sha256;
       signal.throwIfAborted();
-      const profile = p.audioMetrics?.profile;
+      const profile = p.audioMetrics?.profile ?? (hooked?.layout ? p.config.micProfile : undefined);
       const denoiser = p.audioMetrics?.denoiser ?? "bypass";
       const layout = hooked?.layout;
       const settings = qaSettings(p, profile, denoiser, layout ? await sha256File(layout) : undefined);
