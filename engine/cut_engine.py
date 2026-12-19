@@ -1274,9 +1274,24 @@ def unexplained_sounds(sounds: list[dict[str, Any]], words: list[dict[str, Any]]
                        breaths: list[dict[str, Any]], uncertain: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Sound islands without a transcript or an existing breath decision."""
     known = {(s["start"], s["end"]) for s in breaths + uncertain}
-    return [s for s in sounds if s["end"] - s["start"] >= 0.08
-            and (s["start"], s["end"]) not in known
-            and not _words_in(words, s["start"] - 0.05, s["end"] + 0.05)]
+    missing = []
+    for snd in sounds:
+        start, end = snd["start"], snd["end"]
+        if end - start < 0.08 or (start, end) in known:
+            continue
+        spoken = _words_in(words, start, end)
+        if not spoken:
+            missing.append(snd)
+            continue
+        # A single merged run can include an entire unrecognized phrase between two words.
+        cursor = start
+        for w in spoken:
+            if w["start"] - cursor >= 1:
+                missing.append({"start": cursor, "end": w["start"]})
+            cursor = max(cursor, w["end"])
+        if end - cursor >= 1:
+            missing.append({"start": cursor, "end": end})
+    return missing
 
 
 def _unheard_note(snd: dict[str, Any]) -> dict[str, Any]:
@@ -2102,7 +2117,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     elif not aligned_words and cfg["breaths"] != "keep":
         units = [u for u in units if not any(abs(u[0] - b["start"]) < 1e-6 for b in breaths)]
     units += [[u["start"], u["end"], False] for u in uncertain if aligned_words]
-    missing = unexplained_sounds(sounds, aligned_words, breaths, uncertain) if aligned_words else []
+    missing = unexplained_sounds(sounds, aligned_words or [], breaths, uncertain) if words is not None else []
     for snd in missing:
         units.append([snd["start"], snd["end"], False])
         notes.append(_unheard_note(snd))

@@ -92,6 +92,14 @@ def kept_air(res, left, right):
 
 
 class PacingModesTest(unittest.TestCase):
+    def test_incomplete_or_empty_transcript_never_hides_a_long_speech_gap(self):
+        full, hf = envelope(5, [(0.5, 4.5)])
+        for words in ([], [W("First", 0.5, 1), W("last.", 4, 4.5)]):
+            with self.subTest(words=words):
+                res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 5, 30, "tight", [])
+                self.assertAlmostEqual(kept_air(res, 1, 4), 3.0)
+                self.assertIn("unheard_sound", [i["kind"] for i in res["review"]["items"]])
+
     def test_missing_speech_stays_for_review(self):
         full, hf = envelope(7, [(0.4, 1), (4, 5.2), (6, 6.6)])
         for level in cut_engine.LEVELS:
