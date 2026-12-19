@@ -85,7 +85,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const shown = (previewId && p.versions.find((v) => v.id === previewId)) || version;
   const head = useMemo(() => {
     const position = places.get(p.id);
-    const source = position?.get(shown.id) ?? position?.get("") ?? sourceTime(0, shown);
+    const source = position?.get(shown.id) ?? position?.get("") ?? (p.cutsPending ? 0 : sourceTime(0, shown));
     const next = createPlayhead();
     next.update(source, recordTime(source, shown), false);
     return next;
@@ -119,7 +119,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     if (sideMode !== "audit") return;
     const rows = list.current?.querySelectorAll<HTMLElement>("[data-cut]");
     let active: HTMLElement | undefined;
-    return head.subscribe(() => {
+    const unsubscribe = head.subscribe(() => {
       let lo = 0, hi = groups.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
@@ -132,6 +132,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
       row?.setAttribute("data-current", "");
       active = row;
     });
+    return () => { unsubscribe(); active?.removeAttribute("data-current"); };
   }, [head, groups, sideMode]);
   const chosen = groups.find((g) => g.id === selected);
 
@@ -146,9 +147,11 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     const v = video.current;
     if (v) {
       v.pause();
-      const edited = recordTime(t, shown);
-      v.currentTime = v.dataset.source === "true" ? t : preview ? preview.resume(t) : edited;
-      head.update(t, edited, false);
+      const raw = v.dataset.source === "true";
+      const source = !raw && preview ? preview.resume(t) : t;
+      const edited = recordTime(source, shown);
+      v.currentTime = raw || preview ? source : edited;
+      head.update(source, edited, false);
       setAnchor(edited);
     }
   }

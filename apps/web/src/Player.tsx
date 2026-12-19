@@ -1,6 +1,7 @@
 import { notesForVersion } from "@vibe-edit/shared";
 import {
-  useEffect, useEffectEvent,
+  useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -23,7 +24,6 @@ import { ignoreShortcut, playerAction } from "./keys";
 import { guideWindow, versionTitle } from "./format";
 import { cropWindowPct } from "./finish";
 import { recordTime, sourceTime } from "./timeline";
-
 import { createScrubber, frameStep } from "./scrub";
 import type { Playhead } from "./playhead";
 import type { PreviewClock } from "./preview";
@@ -53,7 +53,6 @@ export function Player({
   overlay,
   onPause,
   onPlayingChange,
-  onSourceTime,
   command,
   preview,
   onBefore,
@@ -67,7 +66,6 @@ export function Player({
   onTime?: (t: number) => void;
   overlay?: ReactNode;
   onPause?: (t: number) => void;
-  onSourceTime?: (time: number | null) => void;
   onPlayingChange?: (playing: boolean) => void;
   command?: PlayerCommand;
   preview?: PreviewClock;
@@ -129,7 +127,7 @@ export function Player({
     pendingSeek.current = null;
     v.playbackRate = speed;
     v.currentTime = Math.min(v.duration || pending.time, pending.time);
-    if (pending.play) void v.play().catch(() => updatePlaying(false));
+    if (pending.play) void v.play().catch(() => { if (v === video.current) updatePlaying(false); });
     else updatePlaying(false);
   }
 
@@ -151,7 +149,6 @@ export function Player({
 
   useLayoutEffect(() => {
     onBefore?.(showRaw);
-    if (!sourceMedia) onSourceTime?.(null);
     const v = video.current;
     if (!v || !preview || showRaw) return;
     // One media element carries both tracks. A single seek skips audio and picture together.
@@ -222,7 +219,6 @@ export function Player({
     if (v && preview) {
       v.currentTime = nextRaw ? v.currentTime : preview.resume(v.currentTime);
       setRawTime(v.currentTime);
-      onSourceTime?.(v.currentTime);
       setShowRaw(nextRaw);
       return;
     }
@@ -235,7 +231,6 @@ export function Player({
     }
     const nextTime = pendingSeek.current?.time ?? 0;
     setRawTime(nextTime);
-    onSourceTime?.(nextRaw ? nextTime : null);
     setShowRaw(nextRaw);
     if (!nextRaw) {
       setFlashAfter(true);
@@ -254,7 +249,11 @@ export function Player({
       void v.play().catch(() => {});
       return;
     }
-    setOriginal({ end: cmd.end, back: preview ? preview.resume(cmd.start) : recordTime(cmd.start, version), label: cmd.label });
+    setOriginal({
+      end: Math.min(p.sourceDurationSec || cmd.end, cmd.end),
+      back: preview ? preview.resume(cmd.start) : recordTime(cmd.start, version),
+      label: cmd.label,
+    });
     setFlashAfter(false);
     if (sourceMedia) {
       setShowRaw(true);
@@ -264,7 +263,6 @@ export function Player({
     }
     pendingSeek.current = { time: Math.max(0, cmd.start), play: true };
     setRawTime(cmd.start);
-    onSourceTime?.(cmd.start);
     setShowRaw(true);
   }
   /** Leave the original and go back to the edit where the cut is. */
@@ -276,7 +274,6 @@ export function Player({
     if (!showRaw) return;
     if (preview && v) v.currentTime = back;
     else pendingSeek.current = { time: back, play: false };
-    onSourceTime?.(null);
     setShowRaw(false);
   }
   const commandNonce = command?.nonce;
@@ -351,8 +348,7 @@ export function Player({
     }
     if (sourceMedia) {
       if (!head) setRawTime(cur);
-      onSourceTime?.(cur);
-      if (original && cur >= original.end) {
+      if (original && (cur >= original.end || video.current?.ended)) {
         stopOriginal();
         return;
       }
@@ -557,29 +553,32 @@ export function Player({
               scrubber.current?.seek(toMedia(Number(e.currentTarget.value)));
             }}
           />
-          {!sourceMedia && duration > 0 && activeNotes.length > 0 && (
+          {!showRaw && duration > 0 && activeNotes.length > 0 && (
             <div className="scrubber-pins" aria-label="Timeline feedback notes">
               {activeNotes.map((n) => {
-                const pct = Math.min(99, Math.max(1, (n.timestampSec / duration) * 100));
+                // Notes stay attached to the rendered version even when the preview moves their pins.
+                const at = preview ? preview.toEdit(sourceTime(n.timestampSec, version)) : n.timestampSec;
+                const pct = Math.min(99, Math.max(1, (at / duration) * 100));
                 return (
                   <button
                     key={n.id}
                     type="button"
                     className="note-pin"
                     style={{ left: `${pct}%` }}
-                    aria-label={`Jump to note at ${timecode(n.timestampSec)}: ${n.text}`}
+                    aria-label={`Jump to note at ${timecode(at)}: ${n.text}`}
                     onClick={() => {
                       const v = video.current;
                       if (v) {
                         v.pause();
-                        v.currentTime = n.timestampSec;
+                        scrubber.current?.cancel();
+                        v.currentTime = toMedia(at);
                         onTime?.(n.timestampSec);
                         onPause?.(n.timestampSec);
                       }
                     }}
                   >
                     <span className="note-pin-tip">
-                      {timecode(n.timestampSec)} · {n.text.slice(0, 44)}
+                      {timecode(at)} · {n.text.slice(0, 44)}
                     </span>
                   </button>
                 );
