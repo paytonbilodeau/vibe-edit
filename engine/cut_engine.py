@@ -6,9 +6,11 @@ Pipeline
   2. Transcribe with the first installed backend (mlx-whisper, faster-whisper, whisper-cli).
      With none installed the engine runs purely acoustic on sounddet, so it always works.
   3. Realign mis-timed short/numeric words to real acoustic speech islands.
-  4. Detect spoken filming markers ("cut cut", "full stop restart", "command ... command"),
-     automatic repeated takes & false starts (grouping takes and selecting the highest-scoring
-     cleanest take), stutters, isolated verbal fillers, protected non-speech media, and breaths.
+  4. Detect spoken filming markers ("cut cut", "full stop restart", restart phrases such as
+     "let me redo that"; the single words "cut" and "again" and "command ... command" only when
+     they are listed in the markers), automatic repeated takes & false starts (grouping takes and
+     selecting the highest-scoring cleanest take), stutters, isolated verbal fillers, protected
+     non-speech media, and breaths.
   5. Articulation-safe boundary padding & stop-closure lookahead: protects soft word onsets,
      trailing consonant releases (/t/, /k/, /p/, /s/, /sh/, /ch/, /d/), and natural decay using
      room-tone-adaptive level thresholds so Tight pacing never clips word endings.
@@ -29,6 +31,7 @@ import argparse
 import bisect
 import difflib
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -36,6 +39,7 @@ import re
 import string
 import sys
 import tempfile
+import time
 import wave
 from array import array
 from pathlib import Path
@@ -104,11 +108,16 @@ RETAKE_MODES = ("auto", "propose", "remove", "off")
 FILLER_MODES = ("remove", "propose", "keep")
 
 DEFAULT_MARKERS = ["cut cut", "full stop restart"]
-# When enabled, conversational cues require stronger evidence than a custom marker.
-RESTART_CUES = ["cut", "again", "let me redo that", "let me do that again", "let me start over",
-                "let me try that again", "let me say that again"]
+# What a speaker says to take a line again. These act whenever spoken markers are on (any marker is
+# configured), under the cue rule: alone on both sides, with the line redone after them.
+RESTART_PHRASES = ["let me redo that", "let me do that again", "let me start over", "let me try that again",
+                   "let me say that again"]
+# Conversational cues need stronger evidence than a custom marker. The single words are also ordinary
+# speech, so they act only when listed in the markers.
+RESTART_CUES = ["cut", "again", *RESTART_PHRASES]
 MARKER_MAX_DROP_SEC = 6.0      # a marker never removes more speech than this without a review note
 MARKER_MAX_UNIQUE = 5          # ... or more content words that the redo does not say again
+MARKER_REDO_SIMILARITY = 0.65  # a finished line before the marker goes only when the redo says it again this closely
 TAKE_GROUP_SIMILARITY = 0.55   # two lines are takes of one thought at or above this similarity
 TAKE_APPLY_SIMILARITY = 0.75   # "auto" removes the weaker take on its own only at or above this
 TAKE_MAX_GAP_SEC = 30.0        # takes further apart than this are separate lines
@@ -120,6 +129,12 @@ BREATH_RATIO = 0.15            # a breath has at most this share of its energy a
 CONSONANT_RATIO = 0.30         # a final s or z has more than this; between the two, a person listens
 BREATH_BELOW_SPEECH_DB = 10.0  # and a breath sits at least this far under the words around it
 BREATH_MIN_SEC = 0.12
+UNHEARD_BELOW_SPEECH_DB = 20.0  # a sound with no words this far under the speech is room noise, not missed speech
+UNHEARD_AFTER_MARKER_SEC = 1.0  # after a spoken marker, a wordless sound shorter than this is the speaker resetting
+UNHEARD_MIN_SEC = 0.08               # a shorter sound with no words is never held as possible speech
+UNHEARD_MIN_TIGHT_SEC = 0.20   # check shorter sounds for knocks and clicks at tight pace
+KNOCK_HIGH_SHARE = 0.001       # under 0.1% of the energy above 5 kHz
+UNHEARD_NOTES_MAX = 3                # more notes than this fold into one
 MAX_EDGE_EXTEND = 0.40
 STOP_CLOSURE_LOOKAHEAD = 0.15  # a release burst may start this long after the speech run ends
 STOP_BURST_MAX = 0.12          # and last this long
@@ -151,13 +166,35 @@ ANALYSIS_MAX_GAIN_DB = 30.0
 ANALYSIS_PEAK_CEILING_DBFS = -1.0
 
 
+_SAMPLE_BYTES = 1 << 20
+
+
+def _content_sample(src: Path, size: int) -> str:
+    """A hash of the first and last megabyte of the file.
+
+    Path, size and modified time alone miss a file replaced by another of the same size on a
+    filesystem with coarse timestamps. Reading two megabytes costs a few milliseconds.
+    """
+    digest = hashlib.sha256()
+    try:
+        with src.open("rb") as handle:
+            digest.update(handle.read(_SAMPLE_BYTES))
+            if size > _SAMPLE_BYTES:
+                handle.seek(max(_SAMPLE_BYTES, size - _SAMPLE_BYTES))
+                digest.update(handle.read(_SAMPLE_BYTES))
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
 def _cache_file(src: Path, kind: str, *options: str) -> Path | None:
     """Library-local identity shared by independent cut, review and render processes."""
     home = os.environ.get("VIBE_EDIT_HOME")
     if not home:
         return None
     stat = src.stat()
-    key = json.dumps([str(src.resolve()), stat.st_size, stat.st_mtime_ns, *options])
+    key = json.dumps([str(src.resolve()), stat.st_size, stat.st_mtime_ns,
+                      _content_sample(src, stat.st_size), *options])
     digest = hashlib.sha256(key.encode()).hexdigest()
     return Path(home) / "cache" / "cuts" / f"{kind}-{digest}"
 
@@ -173,13 +210,94 @@ def _save_cache(path: Path, data: bytes) -> None:
         log(f"Could not cache cut data: {exc}")
 
 
-def _read_transcript(path: Path | None):
+CACHE_UNUSED_DAYS = 30.0          # an entry no cut, review or render has read for this long is removed
+# One minute of source costs about 0.2 MB (levels 3.2 KB a second, words about 0.2 KB a second), so the
+# cap holds the words and levels of roughly twenty hours of recordings.
+CACHE_MAX_BYTES = 256 * 1024 * 1024
+CACHE_IN_USE_SEC = 3600.0         # an entry read or written in the last hour is never removed for size
+CACHE_STALE_WORK_SEC = 86400.0    # a work folder a stopped job left behind is removed after a day
+_CACHE_ENTRY = re.compile(r"(words|levels)-v\d+-[0-9a-f]{64}")
+_CACHE_WORK = re.compile(r"tmp[A-Za-z0-9_]{6,12}")
+
+
+def _mark_used(path: Path) -> None:
+    """Reuse counts as use: pruning goes by this time."""
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+
+
+def _prune_folder(folder: Path, now: float, max_bytes: int) -> dict[str, int]:
+    removed = 0
+    entries: list[tuple[float, int, str]] = []
+    with os.scandir(folder) as listing:
+        found = list(listing)
+    for item in found:
+        if item.is_symlink():
+            continue
+        info = item.stat(follow_symlinks=False)
+        if item.is_file(follow_symlinks=False) and _CACHE_ENTRY.fullmatch(item.name):
+            entries.append((info.st_mtime, info.st_size, item.path))
+        elif item.is_dir(follow_symlinks=False) and _CACHE_WORK.fullmatch(item.name) \
+                and now - info.st_mtime > CACHE_STALE_WORK_SEC:
+            # a half-written entry: the folder holds at most the one file this module puts there
+            with os.scandir(item.path) as inside:
+                names = [(child.name, child.is_file(follow_symlinks=False)) for child in inside]
+            if all(name == "entry" and plain for name, plain in names):
+                for name, _ in names:
+                    os.unlink(os.path.join(item.path, name))
+                os.rmdir(item.path)
+                removed += 1
+    entries.sort()
+    total = sum(size for _, size, _ in entries)
+    for used, size, path in entries:
+        unused = now - used > CACHE_UNUSED_DAYS * 86400.0
+        if not unused and (total <= max_bytes or now - used < CACHE_IN_USE_SEC):
+            continue
+        try:
+            os.unlink(path)
+        except FileNotFoundError:  # another cut removed it first
+            pass
+        total -= size
+        removed += 1
+    return {"removed": removed, "bytes": total}
+
+
+def prune_cache(home: Path | str | None = None, now: float | None = None,
+                max_bytes: int = CACHE_MAX_BYTES) -> dict[str, int]:
+    """Remove saved words and levels nothing has used for a month, then the oldest until under the cap.
+
+    Only files this module names itself are removed (`words-v2-<hash>`, `levels-v2-<hash>` and the
+    work folders of stopped jobs). Links are never followed or removed. A failure is logged and never
+    raised: upkeep must not fail a cut.
+    """
+    result = {"removed": 0, "bytes": 0}
+    try:
+        home = home or os.environ.get("VIBE_EDIT_HOME")
+        if not home:
+            return result
+        folder = Path(home) / "cache" / "cuts"
+        if folder.is_symlink() or not folder.is_dir():
+            return result
+        result = _prune_folder(folder, time.time() if now is None else now, max_bytes)
+        if result["removed"]:
+            log(f"Cut cache tidied: {result['removed']} removed, {result['bytes'] / 1e6:.1f} MB kept")
+    except Exception as exc:  # noqa: BLE001 - upkeep never fails a cut
+        log(f"Could not tidy the cut cache: {exc}")
+    return result
+
+
+def _read_transcript(path: Path | None, backend: str):
+    """Saved words for this source, when `backend` (the one this machine would use now) made them."""
     if path:
         try:
             data = json.loads(path.read_bytes())
-            if data["backend"] in ("mlx-whisper", "faster-whisper", "whisper-cli") and isinstance(data["words"], list):
+            if data["backend"] == backend and backend in ("mlx-whisper", "faster-whisper", "whisper-cli") \
+                    and isinstance(data["words"], list):
                 words = _clean_words(data["words"])
                 if words and len(words) == len(data["words"]):
+                    _mark_used(path)
                     return words, data["backend"]
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
@@ -344,8 +462,7 @@ def _faster_whisper_transcribe(wav: Path, model_name: str) -> list[dict[str, Any
     for device, compute_type in attempts:
         try:
             fw = WhisperModel(model_name, device=device, compute_type=compute_type)
-            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False,
-                                        condition_on_previous_text=False)
+            segments, _ = fw.transcribe(str(wav), word_timestamps=True, vad_filter=False)
             words = [{"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
                      for seg in segments for w in (seg.words or [])]
             return _clean_words(words)
@@ -368,7 +485,7 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
 
     def run_once(extra: list[str]) -> list[dict[str, Any]]:
         json_out.unlink(missing_ok=True)
-        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", "-mc", "0", *extra, "-of", str(base)])
+        run([cli, "-m", cpp_model, "-f", str(wav16), "-oj", "-ml", "1", "-sow", *extra, "-of", str(base)])
         data = json.loads(json_out.read_text())
         words = [{"word": t["text"], "start": t["offsets"]["from"] / 1000.0, "end": t["offsets"]["to"] / 1000.0}
                  for t in data.get("transcription", []) if t.get("text", "").strip()]
@@ -380,6 +497,49 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
         log(f"whisper-cli failed ({type(exc).__name__}); retrying single-threaded")
         json_out.unlink(missing_ok=True)
         return run_once(["-t", "1"])
+
+
+# Decoder settings that change the words, shared by every backend. They are part of the transcript
+# cache key, so words made with other settings are never reused. Each window is decoded with the text
+# before it as context: without it the decoder drops commas and full stops unevenly, and the marker
+# and take rules read them. A decoder with context can loop on a phrase; clean_transcript drops the
+# sayings with no sound under them and loop_notes lists the rest. Temperature is left to each
+# backend's own fallback steps. No backend skips "silence before a possible hallucination": a
+# marker said alone after a pause looks like one to that check, and it took the marker and the
+# first words of the redo out of the transcript. Words with no sound under them are dropped by
+# clean_transcript instead, which measures the recording.
+TRANSCRIBE_OPTIONS = "context=on;temperature=fallback;silence-skip=off"
+
+
+MLX_DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
+FASTER_DEFAULT_MODEL = "small"
+
+
+def _installed(module: str) -> bool:
+    if module in sys.modules:
+        return sys.modules[module] is not None
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def first_choice_backend() -> tuple[str, str]:
+    """The backend `transcribe` tries first on this machine and the model it would load.
+
+    Saved transcripts are keyed by both, and only this backend's words are saved. When it fails for
+    one run and another backend answers, that answer is used once and never reused in its place.
+    """
+    choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
+    model = os.environ.get("VIBE_WHISPER_MODEL")
+    cpp_model = os.environ.get("VIBE_WHISPER_CPP_MODEL") or ""
+    if choice == "mlx-whisper" or (choice == "auto" and _installed("mlx_whisper")):
+        return "mlx-whisper", model or MLX_DEFAULT_MODEL
+    if choice == "faster-whisper" or (choice == "auto" and _installed("faster_whisper")):
+        return "faster-whisper", model or FASTER_DEFAULT_MODEL
+    if choice == "whisper-cli" or (choice == "auto" and which("whisper-cli") and cpp_model):
+        return "whisper-cli", cpp_model
+    return "acoustic", ""
 
 
 def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> tuple[list[dict[str, Any]] | None, str]:
@@ -398,19 +558,14 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> t
     if choice in ("auto", "mlx-whisper"):
         try:
             import mlx_whisper  # type: ignore
-            import inspect
-            options = {}
-            if "hallucination_silence_threshold" in inspect.signature(mlx_whisper.transcribe).parameters:
-                options["hallucination_silence_threshold"] = 1.0
-            res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or "mlx-community/whisper-large-v3-turbo",
-                                         word_timestamps=True, condition_on_previous_text=False, **options)
+            res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or MLX_DEFAULT_MODEL, word_timestamps=True)
             words = [w for seg in res.get("segments", []) for w in seg.get("words", [])]
             return _clean_words(words), "mlx-whisper"
         except Exception as exc:  # backend missing or failed: fall through
             failed("mlx-whisper", exc)
     if choice in ("auto", "faster-whisper"):
         try:
-            return _faster_whisper_transcribe(wav, model or "small"), "faster-whisper"
+            return _faster_whisper_transcribe(wav, model or FASTER_DEFAULT_MODEL), "faster-whisper"
         except Exception as exc:
             failed("faster-whisper", exc)
     cli = which("whisper-cli")
@@ -425,23 +580,57 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> t
     return None, "acoustic"
 
 
+RECOVERED_MIN_CONFIDENCE = 0.5  # a reread word the decoder is less sure of than this is not added
+
+
+def _grow_to_sound(words: list[dict[str, Any]], i: int, sounds: list[dict[str, Any]]) -> tuple[float, float]:
+    """A word's span grown to the edges of the sound it sits in.
+
+    Decoders often end a word early, especially the last word before a pause, and start one late.
+    The word takes the rest of its sound, unless another word starts or ends inside that sound:
+    then it only reaches a neighbour that is close.
+    """
+    s, e = words[i]["start"], words[i]["end"]
+    nxt = words[i + 1] if i + 1 < len(words) else None
+    prv = words[i - 1] if i > 0 else None
+    snd = _sound_at(sounds, e)
+    if snd and snd["end"] > e:
+        shared = bool(nxt and nxt["start"] < snd["end"])
+        limit = nxt["start"] if shared else snd["end"]
+        if limit - e <= (0.3 if shared else 1.0):
+            e = max(e, limit)
+    snd = _sound_at(sounds, s)
+    if snd and snd["start"] < s:
+        shared = bool(prv and prv["end"] > snd["start"])
+        limit = prv["end"] if shared else snd["start"]
+        if s - limit <= (0.2 if shared else 0.6):
+            s = min(s, limit)
+    return s, e
+
+
 def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str, Any]],
                   duration: float) -> list[dict[str, Any]]:
-    """Give unexplained speech one more read, with padding inside each word gap."""
+    """Give unexplained speech one more read, with padding inside each word gap.
+
+    A gap starts where the sound of the word before it ends, not where its label ends, so the tail
+    of a word already read is not read again as something new. A reread word is added only when the
+    decoder is sure of it and it is not a stock phrase decoders write over noise.
+    """
     if not sounds:
         return words
     speech = sounddet.percentile([s["peakDbfs"] for s in sounds], 75)
     holes = []
     cursor = 0.0
-    for w in [*words, {"start": duration, "end": duration}]:
-        end = min(duration, w["start"])
+    spans = [_grow_to_sound(words, i, sounds) for i in range(len(words))]
+    for start, stop in [*spans, (duration, duration)]:
+        end = min(duration, start)
         if end - cursor >= 1:
             runs = [(max(cursor, s["start"]), min(end, s["end"])) for s in _sounds_between(sounds, cursor, end)
                     if s["peakDbfs"] >= speech - 15]
             lengths = [b - a for a, b in runs]
             if sum(lengths) >= 0.4 and max(lengths) >= 0.25:
                 holes.extend(_merge([[max(cursor, a - 0.3), min(end, b + 0.3)] for a, b in runs]))
-        cursor = max(cursor, w["end"])
+        cursor = max(cursor, stop)
     if not holes:
         return words
 
@@ -460,7 +649,7 @@ def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str,
                 dst.writeframesraw(src.readframes(round(b * rate) - round(a * rate)))
                 offsets.append((start, dst.tell() / rate, a))
         decoded, _ = transcribe(clip, Path(folder))
-    added = []
+    found: list[list[dict[str, Any]]] = [[] for _ in offsets]
     index = 0
     for w in decoded or []:
         while index < len(offsets) and offsets[index][1] <= w["start"]:
@@ -471,8 +660,13 @@ def recover_words(wav: Path, words: list[dict[str, Any]], sounds: list[dict[str,
         if not lo <= w["start"] < w["end"] <= hi or re.fullmatch(r"\[.*\]|\(.*\)", w["word"]):
             continue
         start, end = round(a + w["start"] - lo, 3), round(a + w["end"] - lo, 3)
-        if _sounds_between(sounds, start, end):
-            added.append({**w, "start": start, "end": end})
+        if w["confidence"] >= RECOVERED_MIN_CONFIDENCE and _sounds_between(sounds, start, end):
+            found[index].append({**w, "start": start, "end": end})
+    added = []
+    for heard in found:
+        for line in dialogue.sentences(heard):
+            if not dialogue._silence_phrase(" ".join(heard[i]["word"] for i in line)):
+                added.extend(heard[i] for i in line)
     return sorted(words + added, key=lambda w: w["start"])
 
 
@@ -555,7 +749,12 @@ def align_words_to_sound(words: list[dict[str, Any]], sounds: list[dict[str, Any
 
 
 def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[str, Any]]:
-    """Spoken filming markers. Returns removal spans with reason and optional instruction."""
+    """Spoken filming markers. Returns removal spans with reason and optional instruction.
+
+    `markers` lists the phrases that act. With any marker listed, the restart phrases act too. The
+    single-word cues "cut" and "again" and the "command ... command" pair around an instruction act
+    only when listed. An empty list turns spoken markers off.
+    """
     toks = [_norm(w["word"]) for w in words]
     spans: list[dict[str, Any]] = []
     used = [False] * len(words)
@@ -580,24 +779,37 @@ def find_markers(words: list[dict[str, Any]], markers: list[str]) -> list[dict[s
         i += 1
 
     # retake markers: drop the marker and the failed attempt before it, keep the redo
+    phrases = configured + [p for p in (m.split() for m in RESTART_PHRASES) if p not in configured]
     candidates = sorted(((phrase, " ".join(phrase) not in RESTART_CUES)
-                         for phrase in configured if phrase != ["command"] and all(phrase)),
+                         for phrase in phrases if phrase != ["command"] and all(phrase)),
                         key=lambda x: -len(x[0]))
     last_end_idx = -1
     i = 0
     while i < len(toks):
         hit = None
         for phrase, explicit in candidates:
-            n = len(phrase)
-            if toks[i:i + n] == phrase and not any(used[i:i + n]):
-                hit = (phrase, explicit)
+            # a cue that is also ordinary speech is matched as written; a configured marker also in the
+            # forms a recognizer gives it
+            found = _match_marker(toks, used, i, phrase) if explicit else (
+                (len(phrase), True) if toks[i:i + len(phrase)] == phrase and not any(used[i:i + len(phrase)]) else None)
+            if found:
+                hit = (phrase, explicit, *found)
                 break
         if not hit:
             i += 1
             continue
-        phrase, explicit = hit
-        n = len(phrase)
-        span = _marker_span(words, toks, used, i, n, last_end_idx, explicit)
+        phrase, explicit, n, exact = hit
+        # said again straight after ("cut cut cut", "Cuts, cut. Cuts, cut."): still one marker, as long
+        # as the extra words do not run on into the next line
+        while explicit and i + n < len(toks):
+            more = _match_marker(toks, used, i + n, phrase)
+            if more and _stops_after(words, i + n + more[0] - 1):
+                n += more[0]
+            elif _same_marker_token(toks[i + n], phrase[-1]) and not used[i + n] and _stops_after(words, i + n):
+                n += 1
+            else:
+                break
+        span = _marker_span(words, toks, used, i, n, last_end_idx, explicit, both_sides=not exact)
         if span is None:  # said as content, not as a marker
             i += 1
             continue
@@ -624,14 +836,63 @@ def _ends_clause(word: str) -> bool:
     return word.rstrip().rstrip("\"'”’)")[-1:] in ".?!,;:—–-"
 
 
+def _breaks_off(word: str) -> bool:
+    """The recognizer's sign that the speaker stopped mid-word or mid-sentence: "mar...", "the-", "so —"."""
+    return word.rstrip().rstrip("\"'”’)").endswith(("..", "…", "-", "—", "–"))
+
+
+def _ends_line(word: str) -> bool:
+    """A full stop that closes a finished sentence, not the dots of one that broke off."""
+    return dialogue.ends_sentence(word) and not _breaks_off(word)
+
+
+# Short words a recognizer writes between the halves of a doubled marker: "cut cut" heard as "cut to cut".
+_MARKER_JOINERS = {"to", "the", "a", "and", "at", "it", "that", "uh", "um"}
+
+
+def _same_marker_token(tok: str, target: str) -> bool:
+    """`tok` is the marker word, or the marker word with a plural or possessive s."""
+    return tok == target or (not target.endswith("s") and tok in (target + "s", target + "'s", target + "’s"))
+
+
+def _match_marker(toks: list[str], used: list[bool], i: int, phrase: list[str]) -> tuple[int, bool] | None:
+    """How many words the marker `phrase` covers from word i, and whether it is written exactly.
+
+    A recognizer may add a plural or possessive s to a marker word ("cuts cut"), write one short
+    function word between two marker words ("cut to cut"), or join them with a hyphen ("cut-cut").
+    """
+    j, n, exact, joined = i, 0, True, False
+    while n < len(phrase):
+        if j >= len(toks) or used[j]:
+            return None
+        parts = toks[j].split("-") if "-" in toks[j] else [toks[j]]
+        if len(parts) <= len(phrase) - n and all(_same_marker_token(a, b) for a, b in zip(parts, phrase[n:])):
+            exact = exact and parts == phrase[n:n + 1]
+            n += len(parts)
+            joined = False
+        elif n and not joined and toks[j] in _MARKER_JOINERS:
+            exact, joined = False, True
+        else:
+            return None
+        j += 1
+    return j - i, exact
+
+
+def _stops_after(words: list[dict[str, Any]], j: int) -> bool:
+    """Word j ends a clause, comes last, or has a pause after it."""
+    return j + 1 >= len(words) or _ends_clause(words[j]["word"]) or words[j + 1]["start"] - words[j]["end"] >= 0.30
+
+
 def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool], i: int, n: int,
-                 last_end_idx: int, explicit: bool) -> tuple[int, str] | None:
+                 last_end_idx: int, explicit: bool, both_sides: bool = False) -> tuple[int, str] | None:
     """Where the failed attempt before a marker starts, and a review note when the removal was held back.
 
     A marker acts only when it stands alone (a pause or a clause break before it, a pause or a full stop
-    after it). A configured conversational cue ("cut", "again", "let me redo that") also needs a
-    redo after it: the next line says the failed attempt again, or the attempt broke off mid-sentence and
-    the next line picks up its words. Otherwise it is content and stays.
+    after it). A configured marker written exactly needs that on one side. One the recognizer wrote
+    differently (`both_sides`) needs it on both, so the same words inside a sentence stay. A configured
+    conversational cue ("cut", "again", "let me redo that") needs both and a redo after it: the next
+    line says the failed attempt again, or the attempt broke off mid-sentence and the next line picks
+    up its words. Otherwise it is content and stays.
     """
     prev = words[i - 1] if i > 0 else None
     last = words[i + n - 1]
@@ -640,8 +901,9 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
     post_gap = (nxt["start"] - last["end"]) if nxt else 9.0
     alone_before = prev is None or pre_gap >= 0.25 or _ends_clause(prev["word"])
     alone_after = nxt is None or post_gap >= 0.30 or dialogue.ends_sentence(last["word"])
-    # a configured marker needs a break on one side; a cue word that is also ordinary speech needs both
-    if not ((alone_before or alone_after) if explicit else (alone_before and alone_after)):
+    # a configured marker needs a break on one side; a loosely written one, or a cue word that is also
+    # ordinary speech, needs both
+    if not ((alone_before and alone_after) if both_sides or not explicit else (alone_before or alone_after)):
         return None
     if not explicit and (prev is None or nxt is None):
         return i, ""  # a cue said alone before the first line or after the last one is a slate, not content
@@ -653,26 +915,45 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
         if k == 0 or used[k - 1]:
             break
         before = words[k - 1]
-        if dialogue.ends_sentence(before["word"]) or words[k]["start"] - before["end"] >= 0.5:
+        # a line that broke off ("mar...") is part of the failed attempt, not the end of a good sentence
+        if _ends_line(before["word"]) or words[k]["start"] - before["end"] >= 0.5:
             break
     take_start = k
-    fragment = list(range(take_start, i))
     ne = i + n
     while ne < len(words) - 1 and ne - (i + n) < 40 and not dialogue.ends_sentence(words[ne]["word"]):
         ne += 1
+    if not dialogue.ends_sentence(words[min(ne, len(words) - 1)]["word"]):
+        # no full stop in sight: the redo ends at the first pause after its opening words
+        for j in range(i + n + 2, ne):
+            if words[j + 1]["start"] - words[j]["end"] >= 0.5:
+                ne = j
+                break
     redo = list(range(i + n, min(len(words), ne + 1)))
     redo_toks = [toks[j] for j in redo]
     redo_content = set(_content_tokens(redo_toks))
-    frag_content = _content_tokens([toks[j] for j in fragment])
-    broke_off = bool(fragment) and not dialogue.ends_sentence(words[fragment[-1]]["word"])
+
+    # The redo shows where the failed attempt starts. When it opens with words said part-way through
+    # the stretch before the marker, the speaker picked the line up from there: what comes before, if
+    # the redo does not say it, is not part of the attempt. Without this a missing full stop or pause
+    # would take an earlier finished line with it.
+    first_start = take_start
+    at = _redo_opening(toks, take_start, i, redo_toks)
+    if at > take_start and len(set(_content_tokens(toks[take_start:at])) - redo_content) >= 2:
+        take_start = at
+    fragment = list(range(take_start, i))
+    frag_toks = [toks[j] for j in fragment]
+    frag_content = _content_tokens(frag_toks)
+    broke_off = bool(fragment) and not _ends_line(words[fragment[-1]]["word"])
     repeats_fragment = bool(fragment) and bool(redo) and (
-        take_similarity([toks[j] for j in fragment], redo_toks) >= 0.4
+        take_similarity(frag_toks, redo_toks) >= 0.4
         or (frag_content and len(set(frag_content) & redo_content) >= max(1, len(set(frag_content)) // 2)))
 
     # "... support-wise. So, cut cut. I mean, I'm invested ... loyalty-wise.": when the line after the
-    # marker redoes the whole sentence before a short tail, that sentence is the failed attempt
+    # marker says the whole sentence before the fragment again, that sentence is the failed attempt too.
+    # After a short tail that is enough. After a longer fragment the redo must also be closer to that
+    # sentence than to the fragment, or it is only a second try at the fragment's own line.
     redoes_previous = False
-    if i - take_start <= 4 and redo:
+    if take_start == first_start and redo:
         prev_end = take_start - 1
         ps = prev_end
         while ps - 1 > last_end_idx and not used[ps - 1] and words[ps]["start"] - words[ps - 1]["end"] < 1.5 \
@@ -681,8 +962,11 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
         if prev_end > last_end_idx and prev_end >= 0 and not used[prev_end]:
             before_toks = set(_content_tokens(toks[ps:prev_end + 1]))
             shared = before_toks & redo_content
-            if len(shared) >= 2 and len(shared) / max(1, len(before_toks)) >= 0.5:
-                take_start, redoes_previous = ps, True
+            again = take_similarity(toks[ps:prev_end + 1], redo_toks)
+            if len(shared) >= 2 and len(shared) / max(1, len(before_toks)) >= 0.5 and again >= MARKER_REDO_SIMILARITY \
+                    and (i - take_start <= 4 or again > take_similarity(frag_toks, redo_toks)):
+                take_start = first_start = ps
+                redoes_previous = True
 
     if not explicit and not (redoes_previous or repeats_fragment or (broke_off and redo and fragment
                                                                      and toks[fragment[0]] == redo_toks[0])):
@@ -697,7 +981,7 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
 
     note = ""
     if too_much(take_start):
-        # hold back all but the last clause before the marker, and say what was kept
+        # hold back all but the last clause before the marker
         cut_from = take_start
         for j in range(i - 1, take_start, -1):
             if _ends_clause(words[j - 1]["word"]) or words[j]["start"] - words[j - 1]["end"] >= 0.25:
@@ -705,15 +989,40 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
                 break
         if words[i - 1]["end"] - words[cut_from]["start"] > MARKER_MAX_DROP_SEC:
             cut_from = i
-        held = " ".join(w["word"].strip() for w in words[take_start:cut_from]).strip()
         take_start = cut_from
-        if held:
-            note = (f"Kept the words before the marker at {words[i]['start']:.1f} s because the redo does not say "
-                    f"them again: \"{held[:120]}\". Cut them if they were part of the failed take.")
-        elif too_much(take_start):
-            note = (f"The marker at {words[i]['start']:.1f} s removed words the redo does not say again. "
-                    "Play it and put them back if they were new.")
+    # say what was kept, or that words went which the redo never says
+    held = " ".join(w["word"].strip() for w in words[first_start:take_start]).strip()
+    if held:
+        note = (f"Kept the words before the marker at {words[i]['start']:.1f} s because the redo does not say "
+                f"them again: \"{held[:120]}\". Cut them if they were part of the failed take.")
+    elif too_much(take_start):
+        note = (f"The marker at {words[i]['start']:.1f} s removed words the redo does not say again. "
+                "Play it and put them back if they were new.")
     return take_start, note
+
+
+def _redo_opening(toks: list[str], start: int, end: int, redo_toks: list[str]) -> int:
+    """Where in toks[start:end] the opening of the redo is first said, or `start` when it is not.
+
+    The opening is two words in a row with a content word among them, or three words in a row. The
+    redo may begin with a word or two the first attempt did not have ("okay", "so").
+    """
+    for skip in range(min(3, max(0, len(redo_toks) - 1))):
+        a, b = redo_toks[skip], redo_toks[skip + 1]
+        c = redo_toks[skip + 2] if skip + 2 < len(redo_toks) else None
+        if not a or not b:
+            continue
+        for j in range(start, end - 1):
+            if toks[j] != a or toks[j + 1] != b:
+                continue
+            if not _content_tokens([a, b]) and not (c and j + 2 < end and toks[j + 2] == c):
+                continue
+            # the words the redo opened with before this point, when the attempt had them too
+            back = 0
+            while back < skip and j - back - 1 >= start and toks[j - back - 1] == redo_toks[skip - back - 1]:
+                back += 1
+            return j - back
+    return start
 
 
 def _content_tokens(toks: list[str]) -> list[str]:
@@ -1210,28 +1519,44 @@ def _hf_ratio(full_db: list[float], hf_db: list[float], win: float, t0: float, t
     return min(1.0, 10 ** ((high - full) / 10.0))
 
 
-def attached_breaths(sounds, words, full_db, hf_db, win, line):
-    """Look inside merged speech runs for a quiet inhale beside a voiced word."""
+def attached_breaths(sounds, words, full_db, hf_db, win, line, unsure=None):
+    """Look inside merged speech runs for a quiet inhale that leads into a voiced word.
+
+    A quiet, dull stretch straight after a word can be that word's soft last syllable, and word labels
+    often end early. It is never removed: it is kept and, when `unsure` is given, listed there so a
+    person can listen.
+    """
     breaths = []
+    order = {id(w): i for i, w in enumerate(words)}
     for s in sounds:
-        if s["end"] - s["start"] < BREATH_MIN_SEC + 0.08 or not _words_in(words, s["start"], s["end"]):
+        inside = _words_in(words, s["start"], s["end"])
+        if s["end"] - s["start"] < BREATH_MIN_SEC + 0.08 or not inside:
             continue
+        # each word with the rest of its sound after an early label end
+        heard = [(w["start"], _grow_to_sound(words, order[id(w)], sounds)[1]) for w in inside]
         start = round(s["start"] / win)
         parts = sounddet.find_sounds(full_db[start:round(s["end"] / win)], line, win, merge_gap_sec=0.01)
+
+        def spoken(j: int) -> bool:
+            return 0 <= j < len(parts) and bool(
+                _words_in(words, s["start"] + parts[j]["start"], s["start"] + parts[j]["end"]))
+
         for i, part in enumerate(parts):
             a, b = (round(s["start"] + part[k], 4) for k in ("start", "end"))
             if not BREATH_MIN_SEC <= b - a <= 0.8 or _words_in(words, a, b):
                 continue
-            if _hf_ratio(full_db, hf_db, win, a, b) > BREATH_RATIO:
+            high = _hf_ratio(full_db, hf_db, win, a, b)
+            if high > BREATH_RATIO:
                 continue
-            for j in (i - 1, i + 1):
-                if not 0 <= j < len(parts):
-                    continue
-                adj = parts[j]
-                if adj["peakDbfs"] - part["peakDbfs"] >= 20 and _words_in(
-                        words, s["start"] + adj["start"], s["start"] + adj["end"]):
-                    breaths.append({"start": a, "end": b})
-                    break
+            below = max((parts[j]["peakDbfs"] - part["peakDbfs"] for j in (i - 1, i + 1) if spoken(j)), default=0.0)
+            if below < 20:
+                continue
+            if spoken(i - 1) or any(_overlap(a, b, w0, w1) > 0.02 for w0, w1 in heard):
+                if unsure is not None:
+                    unsure.append({"start": a, "end": b, "highShare": round(high, 3),
+                                   "belowSpeechDb": round(below, 1), "afterWord": True})
+                continue
+            breaths.append({"start": a, "end": b})
     return breaths
 
 
@@ -1271,16 +1596,35 @@ def classify_breaths(sounds: list[dict[str, Any]], words: list[dict[str, Any]] |
 
 
 def unexplained_sounds(sounds: list[dict[str, Any]], words: list[dict[str, Any]],
-                       breaths: list[dict[str, Any]], uncertain: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Sound islands without a transcript or an existing breath decision."""
+                       breaths: list[dict[str, Any]], uncertain: list[dict[str, Any]],
+                       markers: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Sound islands without a transcript or an existing breath decision that may be missed speech.
+
+    Three kinds of sound are left out, so they go with the pause they sit in:
+    - one far under the level of the speech (a tick, a rustle, room noise);
+    - one shorter than the minimum duration for missed speech;
+    - a short one between a spoken marker (`markers`) and the next word, where the speaker is
+      resetting. A long one there may be the start of the redo, and stays.
+    """
     known = {(s["start"], s["end"]) for s in breaths + uncertain}
+    peaks = [s["peakDbfs"] for s in sounds if "peakDbfs" in s and _words_in(words, s["start"], s["end"])]
+    peaks = peaks or [s["peakDbfs"] for s in sounds if "peakDbfs" in s]
+    speech = sounddet.percentile(peaks, 75) if peaks else 0.0
+    starts = _starts(words)
     missing = []
     for snd in sounds:
         start, end = snd["start"], snd["end"]
-        if end - start < 0.08 or (start, end) in known:
+        if end - start + 1e-6 < UNHEARD_MIN_SEC or (start, end) in known:
             continue
         spoken = _words_in(words, start, end)
         if not spoken:
+            if snd.get("peakDbfs", speech) <= speech - UNHEARD_BELOW_SPEECH_DB:
+                continue
+            before = bisect.bisect_right(starts, start) - 1
+            if markers and before >= 0 and end - start < UNHEARD_AFTER_MARKER_SEC:
+                mid = (words[before]["start"] + words[before]["end"]) / 2
+                if any(m["start"] - 1e-6 <= mid <= m["end"] + 1e-6 for m in markers):
+                    continue
             missing.append(snd)
             continue
         # A single merged run can include an entire unrecognized phrase between two words.
@@ -1298,6 +1642,19 @@ def _unheard_note(snd: dict[str, Any]) -> dict[str, Any]:
     return {"atSec": round(snd["start"], 3), "kind": "unheard_sound", "severity": "check",
             "message": f"Kept a {snd['end'] - snd['start']:.2f} s sound missing from the transcript. "
                        "Listen for missed speech."}
+
+
+def _unheard_notes(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One note for each kept sound with no words, or one note for all of them when there are many."""
+    if len(found) <= UNHEARD_NOTES_MAX:
+        return [_unheard_note(snd) for snd in found]
+    found = sorted(found, key=lambda snd: snd["start"])
+    times = [round(snd["start"], 3) for snd in found[:UNHEARD_NOTES_MAX]]
+    total = sum(snd["end"] - snd["start"] for snd in found)
+    first = [f"{t:.2f} s" for t in times]
+    return [{"atSec": times[0], "kind": "unheard_sound", "severity": "check", "count": len(found), "timesSec": times,
+             "message": f"Kept {len(found)} sounds missing from the transcript, {total:.1f} s in all. "
+                        f"The first are at {', '.join(first[:-1])} and {first[-1]}. Listen for missed speech."}]
 
 
 def protected_media(sounds: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> list[list[float]]:
@@ -1444,17 +1801,25 @@ def drop_subframe_keeps(ranges: list[dict[str, Any]], fps: float) -> tuple[list[
 
 
 def snap_to_frames(kept: list[list[float]], fps: float, duration: float,
-                   fences: list[tuple[float, float]] | None = None) -> list[list[float]]:
+                   fences: list[tuple[float, float]] | None = None,
+                   speech: list[tuple[float, float]] | None = None) -> list[list[float]]:
+    """Put every kept edge on a frame edge.
+
+    In a plain pause an edge moves outward, which only adds quiet. Beside a fence (a removed take,
+    marker, filler or breath) it moves inward, so the grid never brings removed sound back. The one
+    exception: when that inward frame edge would fall inside the kept speech next to it (`speech`,
+    the sound spans of the kept words), the outward one stays. A frame of the removed sound is a
+    smaller fault than a clipped word. With no fences given, every edge moves inward.
+    """
     if fps <= 0:
         return kept
-    # Round inward at exclusions. In plain pauses allow padding to protect articulation.
     # Undo six-decimal serialization error before rounding an already aligned edge.
     tolerance = fps * 0.0000005 + 1e-9
     full_frames = math.floor(duration * fps + tolerance)
     out = []
     for s, e in kept:
-        first = math.floor(s * fps + tolerance)
-        stop = math.ceil(e * fps - tolerance)
+        first = out_first = math.floor(s * fps + tolerance)
+        stop = out_stop = math.ceil(e * fps - tolerance)
         if fences is None:
             first = math.ceil(s * fps - tolerance)
             stop = math.floor(e * fps + tolerance)
@@ -1464,6 +1829,11 @@ def snap_to_frames(kept: list[list[float]], fps: float, duration: float,
                     first = max(first, math.ceil(b * fps - tolerance))
                 if a >= e - 1e-6:
                     stop = min(stop, math.floor(a * fps + tolerance))
+            inside = [(max(p0, s), min(p1, e)) for p0, p1 in speech or [] if p1 > s + 1e-6 and p0 < e - 1e-6]
+            if inside and first > out_first and first / fps > min(p0 for p0, _ in inside) + 1e-6:
+                first = out_first
+            if inside and stop < out_stop and stop / fps < max(p1 for _, p1 in inside) - 1e-6:
+                stop = out_stop
         if min(stop, full_frames) > first:
             out.append([round(first / fps, 6), round(min(duration, stop / fps), 6)])
     return _merge(out)
@@ -1687,6 +2057,7 @@ def _cached_bands(cache: Path | None) -> tuple[list[float], list[float]] | None:
         return None
     values = payload.cast("d")
     mid = len(values) // 2
+    _mark_used(cache)
     return values[:mid].tolist(), values[mid:].tolist()
 
 
@@ -2042,6 +2413,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
             notes.append({"atSec": 0.0, "kind": "piled_words", "severity": "info",
                           "message": f"The transcript had words with no length: {repaired} re-timed, {dropped} dropped."})
         aligned_words = align_words_to_sound(words, sounds) if words else None
+        notes.extend(dialogue.loop_notes(aligned_words or []))
     marker_labels = find_markers(aligned_words, markers) if aligned_words else []
     found, take_groups = (
         detect_retakes_and_mistakes(aligned_words, full_db, win, marker_labels, sounds=sounds,
@@ -2062,7 +2434,7 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     uncertain: list[dict[str, Any]] = []
     breaths = classify_breaths(sounds, aligned_words, full_db, hf_db, win, uncertain)
     if aligned_words and cfg["breaths"] == "remove":
-        breaths.extend(attached_breaths(sounds, aligned_words, full_db, hf_db, win, line))
+        breaths.extend(attached_breaths(sounds, aligned_words, full_db, hf_db, win, line, uncertain))
     protected = protected_media(sounds, aligned_words)
 
     def soft(word: str) -> bool:
@@ -2075,26 +2447,15 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         units = []
         order = {id(w): i for i, w in enumerate(aligned_words)}
         for s, e, w in spoken:
-            i = order[id(w)]
-            nxt = aligned_words[i + 1] if i + 1 < len(aligned_words) else None
-            prv = aligned_words[i - 1] if i > 0 else None
-            # Decoders often end a word early, especially the last word before a pause. Grow the
-            # word to the end of the sound it sits in, unless another word starts in that sound.
-            snd = _sound_at(sounds, e)
-            if snd and snd["end"] > e:
-                limit = nxt["start"] if nxt and nxt["start"] < snd["end"] else snd["end"]
-                if limit - e <= (1.0 if not (nxt and nxt["start"] < snd["end"]) else 0.3):
-                    e = max(e, limit)
-            snd = _sound_at(sounds, s)
-            if snd and snd["start"] < s:
-                limit = prv["end"] if prv and prv["end"] > snd["start"] else snd["start"]
-                if s - limit <= (0.6 if not (prv and prv["end"] > snd["start"]) else 0.2):
-                    s = min(s, limit)
+            # Decoders end a word early or start it late: the word takes the sound it sits in ...
+            s, e = _grow_to_sound(aligned_words, order[id(w)], sounds)
             # ... and they stretch a word across quiet before or after it: the waveform decides
             s, e = _snap_word_to_sound(s, e, sounds, full_db, win, floor, room_p99 + 8.0)
             units.append([s, e, soft(w["word"])])
+        word_units = list(zip(units, spoken))
     else:
         units = [[s["start"], s["end"], False] for s in sounds]
+        word_units = []
 
     # breaths: "remove" takes every inhale out, "most" keeps one that leads into a new thought after a
     # full stop, "keep" keeps them all. A run that may be a consonant is always kept.
@@ -2116,11 +2477,27 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         units += [[b["start"], b["end"], False] for b in kept_breaths]
     elif not aligned_words and cfg["breaths"] != "keep":
         units = [u for u in units if not any(abs(u[0] - b["start"]) < 1e-6 for b in breaths)]
+    if word_units and removed_breaths:
+        # A word that took the rest of its sound never reaches over an inhale removed beside it. Left
+        # in, the few milliseconds on the far side of the inhale would hold the pause next to it open.
+        gone = sorted(removed_breaths, key=lambda b: b["start"])
+        for unit, (label_start, label_end, _) in word_units:
+            for b in _sounds_between(gone, unit[0], unit[1]):
+                if b["end"] <= label_start + 0.02:
+                    unit[0] = min(max(unit[0], b["end"]), label_start)
+                elif b["start"] >= label_end - 0.02:
+                    unit[1] = max(min(unit[1], b["start"]), label_end)
     units += [[u["start"], u["end"], False] for u in uncertain if aligned_words]
-    missing = unexplained_sounds(sounds, aligned_words or [], breaths, uncertain) if words is not None else []
-    for snd in missing:
-        units.append([snd["start"], snd["end"], False])
-        notes.append(_unheard_note(snd))
+    spoken_markers = [m for m in marker_labels if m["reason"] == "retake"]
+    missing = unexplained_sounds(sounds, aligned_words or [], breaths, uncertain, spoken_markers) \
+        if words is not None else []
+    if level == "tight":
+        # Keep short sounds with a mix of low and high frequencies. A dull
+        # knock or a bright click in a pause has little energy in one band.
+        missing = [s for s in missing if s["end"] - s["start"] + 1e-6 >= UNHEARD_MIN_TIGHT_SEC
+                   or KNOCK_HIGH_SHARE < _hf_ratio(full_db, hf_db, win, s["start"], s["end"]) < CONSONANT_RATIO]
+    units += [[snd["start"], snd["end"], False] for snd in missing]
+    notes += _unheard_notes(missing)
     units += [[p0, p1, False] for p0, p1 in protected]
     units = [u for u in units if not any(lab["start"] - 1e-6 <= u[0] and u[1] <= lab["end"] + 1e-6 for lab in labels)]
     units.sort()
@@ -2183,7 +2560,12 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         last = kept[-1]
         limit = min([duration] + [f0 for f0, _ in fences if f0 >= last[1] - 1e-6])
         last[1] = min(limit, max(last[1], last[1] - cfg["tail"] + cfg["end_air"]))
-    kept = snap_to_frames(kept, fps, duration, gap_fences)
+    # the sound of the kept words, less any part a fence takes: frame edges beside a fence stay clear of it
+    spoken_sound = [(u[0], u[1]) for u in units]
+    for f0, f1 in gap_fences:
+        spoken_sound = [piece for p0, p1 in spoken_sound
+                        for piece in ((p0, min(p1, f0)), (max(p0, f1), p1)) if piece[1] - piece[0] > 1e-6]
+    kept = snap_to_frames(kept, fps, duration, gap_fences, spoken_sound)
 
     # every take and proposal gets a kept range of its own, cut at the quiet between words
     marks: list[dict[str, Any]] = []
@@ -2239,8 +2621,9 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
     metrics["sliversMerged"] = slivers
     metrics["proposals"] = len(proposals)
     for u in uncertain:
+        what = "the end of a word" if u.get("afterWord") else "a consonant"
         notes.append({"atSec": round(u["start"], 3), "kind": "breath_or_consonant", "severity": "check",
-                      "message": f"Kept a {u['end'] - u['start']:.2f} s sound that may be a breath or a consonant. "
+                      "message": f"Kept a {u['end'] - u['start']:.2f} s sound that may be a breath or {what}. "
                                  "Listen and cut it if it is a breath."})
     review = dialogue.review_cut(ranges, aligned_words, full_db, win, room_p99, line, duration, extra=notes)
     return {
@@ -2339,7 +2722,9 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
               do_render: bool = True, line_offset: float = sounddet.DEFAULT_LINE_OFFSET_DB,
               auto_retakes: bool | None = None, remove_fillers: bool | None = None,
               fade_ms: float = 5.0, retakes: str | None = None, fillers: str | None = None,
-              keep_repeats: bool = False) -> dict[str, Any]:
+              keep_repeats: bool = False, fresh_transcript: bool = False) -> dict[str, Any]:
+    """Plan and render the first cut. `fresh_transcript` (or VIBE_EDIT_FRESH_TRANSCRIPT=1) reads the
+    speech again instead of reusing the words saved for this source."""
     if level not in LEVELS:
         raise EngineError(f"unknown cut level {level!r}; use one of {sorted(LEVELS)}")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2347,10 +2732,10 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     info = probe(src)
     if not info["hasAudio"]:
         raise EngineError("source has no audio stream to cut on")
-    transcript = _cache_file(src, "words-v2", os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto"),
-                             os.environ.get("VIBE_WHISPER_MODEL", ""), os.environ.get("VIBE_WHISPER_CPP_MODEL", ""),
-                             str(line_offset))
-    cached = _read_transcript(transcript)
+    wanted, model = first_choice_backend()
+    transcript = _cache_file(src, "words-v2", wanted, model, str(line_offset), TRANSCRIBE_OPTIONS)
+    fresh = fresh_transcript or os.environ.get("VIBE_EDIT_FRESH_TRANSCRIPT", "").lower() in ("1", "true", "yes")
+    cached = None if fresh else _read_transcript(transcript, wanted)
     progress(12, "Reading source levels")
     disabled = os.environ.get("VIBE_EDIT_TRANSCRIBER", "").lower() in ("none", "off", "acoustic")
     wavs = None if cached or disabled else extract_analysis(src, out_dir)
@@ -2372,8 +2757,11 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
             log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
     if wavs and words is not None:
         words = recover_words(wavs[0], words, levels["sounds"], duration)
-        if words and transcript:
-            _save_cache(transcript, json.dumps({"backend": backend, "words": words}).encode())
+        # only the first-choice backend's words are saved: a stand-in that answered because it failed
+        # this once must not become the transcript for every later cut of this file
+        if words and transcript and backend == wanted:
+            _save_cache(transcript, json.dumps({"backend": backend, "model": model, "words": words}).encode())
+    prune_cache()
     for wav in wavs or ():
         wav.unlink(missing_ok=True)
     progress(65, f"Planning {level} cut")
@@ -2477,9 +2865,8 @@ def review_ranges(src: Path, ranges: list[dict[str, Any]], words: list[dict[str,
         uncertain = []
         breaths = classify_breaths(levels["sounds"], words, full_db, hf_db, win, uncertain)
         kept = _merged_kept(ranges)
-        for snd in unexplained_sounds(levels["sounds"], words, breaths, uncertain):
-            if any(_overlap(a, b, snd["start"], snd["end"]) > 0 for a, b in kept):
-                items.append(_unheard_note(snd))
+        items += _unheard_notes([snd for snd in unexplained_sounds(levels["sounds"], words, breaths, uncertain)
+                                 if any(_overlap(a, b, snd["start"], snd["end"]) > 0 for a, b in kept)])
     for j in join_edges(full_db, hf_db, win, levels, ranges, words)["joins"]:
         if not j["edgeContact"]:
             continue
@@ -2793,6 +3180,8 @@ def main() -> None:
     c.add_argument("--out", required=True)
     c.add_argument("--markers", default=",".join(DEFAULT_MARKERS))
     c.add_argument("--no-render", action="store_true")
+    c.add_argument("--fresh-transcript", action="store_true",
+                   help="read the speech again instead of reusing the words saved for this source")
     c.add_argument("--line-offset", type=float, default=sounddet.DEFAULT_LINE_OFFSET_DB)
     c.add_argument("--no-auto-retakes", action="store_true")
     c.add_argument("--remove-fillers", action="store_true")
@@ -2856,7 +3245,7 @@ def main() -> None:
             emit(first_cut(Path(args.input), Path(args.out), args.level, markers, not args.no_render,
                            args.line_offset, auto_retakes=auto_retakes, remove_fillers=remove_fillers,
                            fade_ms=args.fade_ms, retakes=args.retakes, fillers=args.fillers,
-                           keep_repeats=args.keep_repeats))
+                           keep_repeats=args.keep_repeats, fresh_transcript=args.fresh_transcript))
         elif args.cmd == "render":
             emit(render_ranges(Path(args.input), Path(args.ranges), Path(args.out), fade_ms=args.fade_ms))
         elif args.cmd == "quiet-edges":

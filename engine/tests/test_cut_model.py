@@ -35,6 +35,26 @@ class FrameEdges(unittest.TestCase):
                     self.assertEqual(cut_engine.snap_to_frames([edges], fps, 3), [rounded])
 
 
+    def test_edge_at_a_removed_sound_never_clips_the_kept_word(self):
+        # An inhale ends 15 ms before the word. The frame edge inside that gap is used when there is
+        # one; when the next frame edge falls inside the word, the edge before the gap stays.
+        for fps in (24, 25, 30, 60):
+            for k in range(10):
+                off = k * 0.005
+                breath, word = (1.7 + off, 2.005 + off), (2.02 + off, 2.6 + off)
+                with self.subTest(fps=fps, off=off):
+                    [[start, end]] = cut_engine.snap_to_frames([[breath[1] + 0.005, word[1] + 0.01]], fps, 4,
+                                                               [breath], [word])
+                    self.assertLessEqual(start, word[0] + 1e-6)
+                    self.assertAlmostEqual(start * fps, round(start * fps), places=4)
+                    if any(breath[1] <= n / fps <= word[0] for n in range(int(4 * fps))):
+                        self.assertGreaterEqual(start, breath[1] - 1e-6)  # a clean frame edge exists: use it
+                    # the same at the end of a word that runs into a removed sound
+                    [[start, end]] = cut_engine.snap_to_frames([[0.2, 1.0 + off + 0.005]], fps, 4,
+                                                               [(1.015 + off, 1.3 + off)], [(0.3, 1.0 + off)])
+                    self.assertGreaterEqual(end, 1.0 + off - 1e-6)
+
+
 def W(word, start, end):
     return {"word": word, "start": start, "end": end, "confidence": 0.9}
 
@@ -49,9 +69,9 @@ def words_from(text, t0=0.0, gaps=None, dur=0.25, gap=0.08):
     return out
 
 
-def envelope(duration, speech, breaths=()):
+def envelope(duration, speech, breaths=(), seed=7):
     """5 ms levels: room tone near -72 dBFS, speech near -22, breaths near -47 with almost no highs."""
-    rnd = random.Random(7)
+    rnd = random.Random(seed)
     n = int(duration / WIN)
     full = [-72 + rnd.uniform(-1.5, 1.5) for _ in range(n)]
     hf = [-90 + rnd.uniform(-1.5, 1.5) for _ in range(n)]
@@ -136,6 +156,35 @@ class PacingModesTest(unittest.TestCase):
         hf[330:394] = full[330:394]
         self.assertAlmostEqual(kept_air(run("tight"), 1.65, 1.97), 0.32)
 
+    def test_soft_last_syllable_is_not_a_breath(self):
+        # "button.": a loud syllable, a 50 ms closure, then a soft voiced syllable 23 dB down with almost
+        # no highs. The word label ends at the closure, as decoder labels often do.
+        full, hf = envelope(2.8, [(0.3, 0.55), (1.6, 2.2)])
+        rnd = random.Random(3)
+        for i in range(120, 156):
+            full[i], hf[i] = -45 + rnd.uniform(-1, 1), -68 + rnd.uniform(-1, 1)
+        words = [W("button.", 0.3, 0.57), W("Next", 1.6, 2.2)]
+        for level in cut_engine.LEVELS:
+            res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 2.8, 30, level, [])
+            with self.subTest(level=level):
+                self.assertAlmostEqual(kept_air(res, 0.6, 0.78), 0.18, delta=0.001)
+                self.assertEqual(res["breaths"], [])
+                self.assertFalse([r for r in res["cutRanges"] if r["reason"] == "breath"])
+
+    def test_inhale_between_two_words_with_no_pause_stays(self):
+        # one run of sound: word, a quiet low stretch, word. It may be an inhale or the first word's
+        # soft ending, so it is never cut out of running speech.
+        full, hf = envelope(3, [(0.3, 1.0), (1.34, 2.0)], [(1.02, 1.32)])
+        words = [W("Look", 0.3, 1.0), W("here.", 1.34, 2.0)]
+        res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 3, 30, "tight", [])
+        self.assertAlmostEqual(kept_air(res, 1.02, 1.32), 0.3, delta=0.001)
+        self.assertEqual(res["breaths"], [])
+        # ... and a person is asked to listen
+        self.assertEqual([(u["start"], u["end"], u["afterWord"]) for u in res["uncertainBreaths"]], [(1.02, 1.32, True)])
+        notes = [i["message"] for i in res["review"]["items"] if i["kind"] == "breath_or_consonant"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("the end of a word", notes[0])
+
     def test_breaths_per_mode(self):
         tight, balanced, conservative = (plan_level(x) for x in ("tight", "balanced", "conservative"))
         self.assertEqual([(b["start"], b["end"]) for b in tight["breaths"]], [BREATH])
@@ -184,16 +233,362 @@ class PacingModesTest(unittest.TestCase):
             self.assertGreaterEqual(b - a, cut_engine.MIN_PIECE_FRAMES / 30.0 - 1e-6)
 
 
+def lost_ms(res, a, b):
+    """Milliseconds of the sound between a and b that the cut removes."""
+    return round((b - a - kept_air(res, a, b)) * 1000, 1)
+
+
+def at(*ms):
+    """Times given in whole milliseconds, as seconds."""
+    return tuple(m / 1000 for m in ms)
+
+
+def painted(spans):
+    """The same spans nudged a tenth of a millisecond, so `envelope` paints whole 5 ms windows."""
+    return [(a + 1e-4, b + 1e-4) for a, b in spans]
+
+
+class OffGridEdgesTest(unittest.TestCase):
+    """Cuts beside a removed inhale or stutter, with the words off the frame grid."""
+
+    def test_inhale_beside_a_word_costs_the_word_nothing(self):
+        for fps in (24, 25, 30, 60):
+            for k in range(10):
+                off = 5 * k
+                speech = [at(300 + off, 1000 + off), at(2020 + off, 2600 + off)]
+                breaths = [at(1015 + off, 1300 + off), at(1700 + off, 2005 + off)]
+                full, hf = envelope(3.2, painted(speech), painted(breaths))
+                words = [W("Go", *speech[0]), W("Deep.", *speech[1])]
+                res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 3.2, fps, "tight", [])
+                with self.subTest(fps=fps, off=off):
+                    self.assertLessEqual(lost_ms(res, *speech[0]), 5.5)
+                    self.assertLessEqual(lost_ms(res, *speech[1]), 5.5)
+                    self.assertLess(kept_air(res, breaths[1][0] + 0.05, breaths[1][1] - 0.05), 0.01)
+
+    def test_removed_stutter_costs_the_kept_word_nothing(self):
+        for fps in (24, 30):
+            for k in range(10):
+                t = 300 + 5 * k
+                first, try_, again, last = at(t, t + 300), at(t + 300, t + 380), at(t + 400, t + 700), at(t + 700, t + 1100)
+                # "the" is cut short and said again: the short first try is removed without asking
+                words = [W("I", *first), W("the", *try_), W("the", *again), W("plan.", *last)]
+                full, hf = envelope(2.4, painted([(first[0], last[1])]))
+                res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 2.4, fps, "balanced", [])
+                with self.subTest(fps=fps, t=t):
+                    self.assertTrue(any(not r["kept"] and r["reason"] == "mistake" for r in res["cutRanges"]))
+                    self.assertLessEqual(lost_ms(res, *again), 5.5)
+                    self.assertLessEqual(lost_ms(res, *first), 5.5)
+
+
+class PauseBesideBreathTest(unittest.TestCase):
+    """A long pause next to an inhale that touches a word is cut at tight pace like any other pause."""
+
+    def cut(self, speech, breath, seed):
+        full, hf = envelope(4.0, painted(speech), painted([breath]), seed)
+        words = [W("Done.", *speech[0]), W("Next", *speech[1])]
+        return cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 4.0, 30, "tight", [])
+
+    def test_pause_after_an_inhale_that_follows_a_word(self):
+        for seed in range(1, 21):
+            speech = [at(300, 1000), at(2850, 3500)]
+            res = self.cut(speech, at(1015, 1300), seed)
+            with self.subTest(seed=seed):
+                self.assertLess(kept_air(res, 1.32, 2.83), 0.05)
+                for word in speech:
+                    self.assertLessEqual(lost_ms(res, *word), 5.5)
+
+    def test_pause_before_an_inhale_that_leads_into_a_word(self):
+        for seed in range(1, 21):
+            speech = [at(300, 1000), at(2815, 3500)]
+            res = self.cut(speech, at(2500, 2800), seed)
+            with self.subTest(seed=seed):
+                self.assertLess(kept_air(res, 1.02, 2.48), 0.05)
+                self.assertLess(kept_air(res, 2.52, 2.78), 0.01)
+                for word in speech:
+                    self.assertLessEqual(lost_ms(res, *word), 5.5)
+
+
+def paint(full, hf, a, b, level, high, seed=5):
+    """Paint a sound from a to b: `level` dBFS full band, `high` dBFS above 5 kHz."""
+    rnd = random.Random(seed)
+    for i in range(int(round(a / WIN)), int(round(b / WIN))):
+        full[i], hf[i] = level + rnd.uniform(-1, 1), high + rnd.uniform(-1, 1)
+
+
+def note_kinds(res):
+    return [i["kind"] for i in res["review"]["items"]]
+
+
+class UnlabelledSoundTest(unittest.TestCase):
+    """Sounds with no words: possible missed speech stays for review, room noise goes with its pause."""
+
+    SPEECH = [(0.5, 1.5), (4.0, 5.0)]
+
+    def two_lines(self, level, *sounds):
+        full, hf = envelope(5.5, self.SPEECH)
+        for a, b, loud, high in sounds:
+            paint(full, hf, a, b, loud, high)
+        words = [W("First.", *self.SPEECH[0]), W("Second.", *self.SPEECH[1])]
+        return cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 5.5, 30, level, [])
+
+    def test_faint_noise_in_a_pause_goes(self):
+        # 24 dB under the speech: a tick too short to be a breath, and a hiss too bright to be one
+        for level in cut_engine.LEVELS:
+            res = self.two_lines(level, (2.0, 2.09, -46, -62), (2.8, 2.96, -46, -50))
+            with self.subTest(level=level):
+                self.assertLess(kept_air(res, 1.95, 3.0), 0.01)
+                self.assertNotIn("unheard_sound", note_kinds(res))
+
+    def test_loud_sound_between_two_lines_stays_for_review(self):
+        for level in cut_engine.LEVELS:
+            res = self.two_lines(level, (2.4, 2.8, -20, -60))
+            with self.subTest(level=level):
+                self.assertAlmostEqual(kept_air(res, 2.4, 2.8), 0.4, delta=0.01)
+                self.assertIn("unheard_sound", note_kinds(res))
+
+    def marker_then(self, a, b, high):
+        """A broken-off line, the marker, a loud sound from a to b seconds after it, then the redo."""
+        words = words_from("We built the thing for. Cut cut. We built the editor for creators.", t0=0.5, gaps={5: 0.4, 7: 2.5})
+        end = words[6]["end"]
+        full, hf = envelope(words[-1]["end"] + 1, [(w["start"], w["end"]) for w in words])
+        paint(full, hf, end + a, end + b, -20, high)
+        res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, len(full) * WIN, 30, "balanced",
+                              cut_engine.DEFAULT_MARKERS)
+        return res, round(kept_air(res, end + a, end + b), 3)
+
+    def test_short_sound_between_a_marker_and_the_redo_goes(self):
+        # after the marker the speaker is resetting: a groan or a knock there is not part of any take
+        res, kept = self.marker_then(0.3, 0.7, -60)
+        self.assertLess(kept, 0.01)
+        self.assertNotIn("unheard_sound", note_kinds(res))
+        # a long one may be the start of the redo that the recognizer missed
+        res, kept = self.marker_then(0.3, 1.5, -34)
+        self.assertAlmostEqual(kept, 1.2, delta=0.01)
+        self.assertIn("unheard_sound", note_kinds(res))
+
+    def test_tight_keeps_short_mixed_band_speech_and_threshold_length_sound(self):
+        res = self.two_lines("tight", (2.2, 2.35, -20, -34), (3.1, 3.3, -20, -60))
+        self.assertAlmostEqual(kept_air(res, 2.2, 2.35), 0.15, delta=0.01)
+        self.assertAlmostEqual(kept_air(res, 3.1, 3.3), 0.20, delta=0.01)
+
+    def test_short_loud_knock_goes_at_tight_pace_only(self):
+        # a knock and a click as loud as the speech, both shorter than a spoken word that stands alone
+        for level in cut_engine.LEVELS:
+            res = self.two_lines(level, (2.2, 2.35, -20, -60), (3.0, 3.1, -20, -24))
+            with self.subTest(level=level):
+                if level == "tight":
+                    self.assertLess(kept_air(res, 2.15, 3.15), 0.01)
+                    self.assertNotIn("unheard_sound", note_kinds(res))
+                else:
+                    self.assertAlmostEqual(kept_air(res, 2.2, 2.35), 0.15, delta=0.01)
+                    self.assertAlmostEqual(kept_air(res, 3.0, 3.1), 0.1, delta=0.01)
+                    self.assertIn("unheard_sound", note_kinds(res))
+
+    def test_many_sounds_fold_into_one_note(self):
+        from unittest.mock import patch
+        spots = [2.0, 3.2, 4.4, 5.6, 6.8, 8.0]
+
+        def notes_for(count):
+            full, hf = envelope(11, [(0.5, 1.0), (10.0, 10.5)])
+            for t in spots[:count]:
+                paint(full, hf, t, t + 0.4, -20, -60)
+            words = [W("First.", 0.5, 1.0), W("Second.", 10.0, 10.5)]
+            levels = sounddet.analyze_levels(full, WIN)
+            res = cut_engine.plan(levels, full, hf, words, 11, 30, "balanced", [])
+            with patch.object(cut_engine, "_analysis", return_value=(full, hf, WIN, levels, 11)):
+                review = cut_engine.review_ranges(Path("source.wav"), res["cutRanges"], words)
+            return [[i for i in items if i["kind"] == "unheard_sound"]
+                    for items in (res["review"]["items"], review["items"])]
+
+        for notes in notes_for(3):
+            self.assertEqual([n["atSec"] for n in notes], spots[:3])
+        for notes in notes_for(6):
+            self.assertEqual(len(notes), 1)
+            self.assertEqual((notes[0]["atSec"], notes[0]["count"], notes[0]["timesSec"]), (2.0, 6, spots[:3]))
+            self.assertIn("6 sounds", notes[0]["message"])
+            self.assertIn("2.00 s, 3.20 s and 4.40 s", notes[0]["message"])
+
+
 class MarkerTest(unittest.TestCase):
     def markers(self, words):
         return cut_engine.find_markers(words, ["cut", "cut cut", "cut to cut", "full stop restart"])
 
     def test_only_configured_phrases_fire(self):
-        for text in ("Press Command C, then Command V", "Cut. Welcome back.", "Cut to cut. Try this.",
-                     "Again. Now listen."):
+        for text in ("Press Command C, then Command V", "Cut. Welcome back.", "Again. Now listen."):
             for markers in ([], cut_engine.DEFAULT_MARKERS):
                 with self.subTest(text=text, markers=markers):
                     self.assertEqual(cut_engine.find_markers(words_from(text), markers), [])
+        # a doubled marker written with a word between its halves is still the configured marker
+        self.assertEqual(cut_engine.find_markers(words_from("Cut to cut. Try this."), []), [])
+        spans = cut_engine.find_markers(words_from("Cut to cut. Try this."), cut_engine.DEFAULT_MARKERS)
+        self.assertEqual([(s["reason"], s["start"]) for s in spans], [("retake", 0.0)])
+
+    def default_spans(self, said, redo="We built the editor for creators."):
+        """Marker spans for: a broken-off line, `said`, then the redo. Pauses sit around what was said."""
+        n = len(said.split())
+        words = words_from(f"We built the thing for. {said} {redo}", gaps={5: 0.6, 5 + n: 0.6})
+        return words, cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+
+    def test_marker_variants_a_recognizer_writes(self):
+        for said in ("Cut cut.", "Cuts cut.", "Cut cuts.", "Cuts, cut.", "Cut's cut.", "Cut. Cut.", "Cut to cut.",
+                     "Cut the cut.", "Cut, cut, cut.", "Cut cut cut", "Cut. Cut. Cut.", "Cuts, cut. Cuts, cut.",
+                     "Cut-cut.", "Cut to cut, cut."):
+            with self.subTest(said=said):
+                words, spans = self.default_spans(said)
+                n = len(said.split())
+                self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+                # the failed line and every word of the marker go; the redo starts clean
+                self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[0]["start"], words[4]["end"]))
+                self.assertEqual((spans[1]["start"], spans[1]["end"]), (words[5]["start"], words[4 + n]["end"]))
+
+    def test_marker_words_used_as_content_stay(self):
+        for text in ("So I cut the cut scene short and moved on.", "Then the cuts cut deeper into the story.",
+                     "We go from cut to cut very quickly here.", "Every cut, cut by hand, took an hour.",
+                     "He said cut to cut down on the noise."):
+            with self.subTest(text=text):
+                self.assertEqual(cut_engine.find_markers(words_from(text), cut_engine.DEFAULT_MARKERS), [])
+        # a break on one side is not enough for a marker that is not written exactly
+        words = words_from("We trimmed the film from cut to cut. Then we added music.", gaps={8: 0.6})
+        self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+
+    def test_redo_that_starts_with_the_marker_word_keeps_it(self):
+        words, spans = self.default_spans("Cut cut.", redo="Cut the intro shorter for creators.")
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        self.assertEqual(spans[1]["end"], words[6]["end"])  # "Cut the intro ..." is the redo, not the marker
+
+    def test_broken_off_start_goes_with_the_failed_attempt(self):
+        # a start that breaks off mid-word, a second try that fails, the marker, then the good take
+        for broken in ("doz...", "doz…", "doz-", "doz —", "doz -"):
+            text = f"We ship it weekly. It costs about a {broken} It costs, well, twelve credits a month. Cut, cut. " \
+                   "It costs, well, about twelve credits each month. Then you can cancel."
+            first = 4
+            marker = text.split().index("Cut,")
+            words = words_from(text, gaps={first: 0.9, marker: 0.3, marker + 2: 0.4})
+            spans = cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+            with self.subTest(broken=broken):
+                self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+                # the broken start and the failed try both go; the finished line before them stays
+                self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[first]["start"], words[marker - 1]["end"]))
+                self.assertNotIn("reviewNote", spans[0])
+
+    def test_broken_off_start_still_stops_at_a_pause_and_at_the_limits(self):
+        # a pause after the broken words: they may be a line that trailed off, so they stay
+        text = "I like this tool... It makes editing so, cut cut. It makes editing so easy."
+        words = words_from(text, gaps={4: 0.8, 8: 0.3, 10: 0.5})
+        spans = cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+        self.assertEqual(spans[0]["start"], words[4]["start"])
+        # too many words the redo never says: all but the last clause stay, with a note
+        text = "First we cover pricing models, revenue targets, onboarding flows and client contr... " \
+               "Then reporting dashboards for everyone, cut cut. Then reporting dashboards for the team."
+        marker = text.split().index("cut")
+        words = words_from(text, gaps={marker: 0.3, marker + 2: 0.5})
+        spans = cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+        self.assertEqual(spans[0]["start"], words[text.split().index("Then")]["start"])
+        self.assertIn("contr...", spans[0]["reviewNote"])
+
+    def flub_spans(self, text, gaps):
+        """Marker spans for `text`; `gaps` maps a word of the text (its first use) or an index to the pause before it."""
+        parts = text.split()
+        at_index = {(parts.index(k) if isinstance(k, str) else k): v for k, v in gaps.items()}
+        words = words_from(text, gaps=at_index)
+        return words, parts, cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+
+    def test_no_punctuation_a_pause_marks_where_the_flub_starts(self):
+        text = "we ship every week the price is ten dollars per cut cut the price is ten dollars per month so most teams win"
+        words, parts, spans = self.flub_spans(text, {4: 0.7, "cut": 0.3, 12: 0.5, "so": 0.7})
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[4]["start"], words[9]["end"]))
+        self.assertEqual(spans[1]["end"], words[11]["end"])
+
+    def test_no_punctuation_and_no_pause_the_redo_marks_where_the_flub_starts(self):
+        text = "we ship every week the price is ten dollars per cut cut the price is ten dollars per month so most teams win"
+        words, parts, spans = self.flub_spans(text, {"cut": 0.3, 12: 0.5, "so": 0.7})
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        # the line the redo never says stays, and the note names it
+        self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[4]["start"], words[9]["end"]))
+        self.assertIn("we ship every week", spans[0]["reviewNote"])
+        # the redo may open with a word the flub did not have
+        text = "we ship every week the price is ten dollars per cut cut okay the price is ten dollars per month"
+        words, parts, spans = self.flub_spans(text, {"cut": 0.3, 12: 0.5})
+        self.assertEqual(spans[0]["start"], words[4]["start"])
+
+    def test_restart_inside_a_sentence_keeps_the_part_the_redo_does_not_say(self):
+        words, parts, spans = self.flub_spans("So we ship weekly and the price is, cut cut. The price is ten dollars.", {"cut": 0.3, 9: 0.5})
+        self.assertEqual(spans[0]["start"], words[5]["start"])
+        self.assertIn("we ship weekly", spans[0]["reviewNote"])
+        # a slip of a word or two before the restart is part of the flub
+        words, parts, spans = self.flub_spans("The prize, the price is, cut cut. The price is ten dollars.", {"cut": 0.3, 7: 0.5})
+        self.assertEqual(spans[0]["start"], words[0]["start"])
+
+    def test_no_punctuation_ramble_is_never_dropped_without_a_note(self):
+        ramble = ("first we talk about pricing models and revenue targets for agencies then onboarding flows client "
+                  "contracts and weekly reporting dashboards for everyone involved in the launch")
+        n = len(ramble.split())
+        # the redo says the last words again: only those go
+        words, parts, spans = self.flub_spans(ramble + " the price is ten per cut cut the price is ten per month", {"cut": 0.3, n + 7: 0.5})
+        mistake = spans[0]
+        self.assertEqual((mistake["reason"], mistake["start"]), ("mistake", words[n]["start"]))
+        self.assertIn("reviewNote", mistake)
+        # the redo says none of it: nothing is taken but the marker, and a person is told
+        words, parts, spans = self.flub_spans(ramble + " cut cut pricing matters most", {"cut": 0.3, n + 2: 0.5})
+        self.assertEqual([s["reason"] for s in spans], ["retake"])
+        self.assertIn("reviewNote", spans[0])
+        for s in spans:
+            self.assertLessEqual(s["end"] - s["start"], cut_engine.MARKER_MAX_DROP_SEC)
+
+    def test_redo_that_starts_at_the_line_before_a_broken_fragment(self):
+        # the speaker finishes a line, breaks off in the next one, and after the marker says both again
+        text = "It mixes well. Step three is the mixer. The mixer comes with nine... Cut cut. Step three is the mixer. " \
+               "The mixer comes with nine clean presets."
+        words, parts, spans = self.flub_spans(text, {3: 0.4, "Cut": 2.0, 15: 0.4})
+        self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+        self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[3]["start"], words[12]["end"]))
+
+    def test_line_before_the_marker_that_the_redo_only_echoes_stays(self):
+        text = "The pricing model is simple. The pricing model... Cut cut. The pricing model has three tiers."
+        words, parts, spans = self.flub_spans(text, {5: 0.4, "Cut": 0.5, 10: 0.5})
+        self.assertEqual((spans[0]["reason"], spans[0]["start"]), ("mistake", words[5]["start"]))
+        text = "The price is ten dollars. The price for teams is twenty, cut cut. The price for teams is twenty dollars."
+        words, parts, spans = self.flub_spans(text, {5: 0.4, "cut": 0.3, 13: 0.5})
+        self.assertEqual((spans[0]["reason"], spans[0]["start"]), ("mistake", words[5]["start"]))
+
+    def test_restart_phrases_act_without_being_configured(self):
+        for phrase in cut_engine.RESTART_PHRASES:
+            said = phrase.capitalize() + "."
+            with self.subTest(phrase=phrase):
+                words, spans = self.default_spans(said)
+                n = len(said.split())
+                self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+                self.assertEqual((spans[0]["start"], spans[1]["end"]), (words[0]["start"], words[4 + n]["end"]))
+                # an empty list turns spoken markers off, restart phrases included
+                self.assertEqual(cut_engine.find_markers(words, []), [])
+
+    def test_restart_phrase_needs_to_stand_alone_with_a_redo_after_it(self):
+        # nothing is redone after it: the speaker means the words
+        words = words_from("We film it all in one go. Let me start over. That is the whole trick.", gaps={7: 0.6, 11: 0.6})
+        self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+        # inside a sentence it is content
+        words = words_from("When a line fails I say let me redo that and keep going.")
+        self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+
+    def test_single_words_and_instructions_are_opt_in(self):
+        again = words_from("We built the thing for. Again. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        cut = words_from("We built the thing for. Cut. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        note = words_from("That is right. Command zoom in here command. Done.", gaps={3: 0.6, 8: 0.6})
+        for words in (again, cut, note):
+            self.assertEqual(cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS), [])
+        on = [*cut_engine.DEFAULT_MARKERS, "again", "cut", "command"]
+        self.assertEqual([s["reason"] for s in cut_engine.find_markers(again, on)], ["mistake", "retake"])
+        self.assertEqual([s["reason"] for s in cut_engine.find_markers(cut, on)], ["mistake", "retake"])
+        spans = cut_engine.find_markers(note, on)
+        self.assertEqual([(s["reason"], s["instruction"]) for s in spans], [("command", "zoom in here")])
+
+    def test_single_word_cue_is_matched_exactly(self):
+        # "cut" as a cue is opt-in and never matched loosely
+        words = words_from("We built the thing for. Cuts. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        self.assertEqual(cut_engine.find_markers(words, ["cut"]), [])
+        words = words_from("We built the thing for. Cut. We built the thing for creators.", gaps={5: 0.6, 6: 0.6})
+        self.assertEqual([s["reason"] for s in cut_engine.find_markers(words, ["cut"])], ["mistake", "retake"])
 
     def test_content_mention_stays(self):
         self.assertEqual(self.markers(words_from("So we cut the video here and move on.")), [])

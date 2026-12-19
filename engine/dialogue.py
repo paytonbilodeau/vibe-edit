@@ -28,6 +28,10 @@ GHOST_WORD_SEC = 0.025          # a word shorter than this carries no acoustic e
 MIN_SEC_PER_SYLLABLE = 0.055    # fastest plausible speech
 SENTENCE_GAP_SEC = 0.45
 SLIVER_SEC = 0.08               # a kept piece shorter than this plays as a flash between two cuts
+LOOP_MIN_REPEATS = 3            # a phrase said this often back to back may be a decoder loop
+LOOP_MAX_PHRASE_WORDS = 12
+LOOP_FLAG_REPEATS = 4           # with speech under it, a phrase said this often in a row is listed for review
+LOOP_FLAG_SINGLE_WORD = 6       # ... and a single word this often ("no no no no" is ordinary speech)
 _OPENERS = {"so", "and", "the", "a", "an", "i", "but", "now", "then", "okay", "ok", "alright", "well", "um", "uh",
             "like", "yeah", "you", "it", "this", "that", "to", "of", "in"}
 _STOP = {"a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "is", "it", "that", "this",
@@ -126,17 +130,70 @@ def _silence_phrase(text: str) -> bool:
     return (not phrase or phrase in {"you", "please subscribe", "like and subscribe", "see you next time"}
             or bool(re.fullmatch(r"(?:thanks|thank you)(?: (?:very much|so much|for watching|for viewing|for listening))?",
                                  phrase))
-            or bool(re.match(r"(?:subtitles|captions|translated|transcribed) by\b", phrase)))
+            or bool(re.match(r"(?:subtitles|captions|translated|transcribed|transcription) by\b", phrase)))
+
+
+def repeated_phrases(words: list[dict[str, Any]], min_repeats: int = LOOP_MIN_REPEATS) -> list[dict[str, int]]:
+    """Phrases said `min_repeats` or more times back to back, as {"start": word index, "length": words
+    in the phrase, "count": times said}. The shortest repeating unit wins and runs never overlap.
+
+    A decoder that carries its earlier text can get stuck on one phrase. Real speech repeats too
+    ("no, no, no"), so the caller decides from the sound under each saying.
+    """
+    toks = [norm(w["word"]) for w in words]
+    out: list[dict[str, int]] = []
+    i, n = 0, len(toks)
+    while i < n:
+        found = None
+        for length in range(1, LOOP_MAX_PHRASE_WORDS + 1):
+            if i + length * min_repeats > n or not toks[i + length - 1]:
+                break
+            phrase = toks[i:i + length]
+            count, k = 1, i + length
+            while toks[k:k + length] == phrase:
+                count += 1
+                k += length
+            if count >= min_repeats:
+                found = {"start": i, "length": length, "count": count}
+                break
+        if found:
+            out.append(found)
+            i += found["length"] * found["count"]
+        else:
+            i += 1
+    return out
+
+
+def loop_notes(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Review notes for a phrase the transcript says many times in a row with sound under it.
+
+    The speaker may have said it, or the decoder may have looped over other words. Only a person
+    can tell, so the words stay and the stretch is listed.
+    """
+    notes = []
+    for run in repeated_phrases(words, LOOP_FLAG_REPEATS):
+        if run["length"] == 1 and run["count"] < LOOP_FLAG_SINGLE_WORD:
+            continue
+        first = words[run["start"]]
+        last = words[run["start"] + run["length"] * run["count"] - 1]
+        phrase = " ".join(w["word"].strip() for w in words[run["start"]:run["start"] + run["length"]])
+        notes.append({"atSec": round(first["start"], 3), "kind": "transcript_loop", "severity": "check",
+                      "message": f"The transcript says \"{phrase[:60]}\" {run['count']} times in a row from "
+                                 f"{first['start']:.1f} to {last['end']:.1f} s. Play it. If the speaker did not repeat "
+                                 "it, the transcript is wrong here: cut by time, not by words."})
+    return notes
 
 
 def clean_transcript(words: list[dict[str, Any]], sounds: list[dict[str, Any]], duration: float
                      ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Remove decoder ghosts. Returns (kept_words, dropped_lines).
 
-    A decoder can pile a whole sentence onto one timestamp or repeat the last line over room
-    tone at the end of a file. Those words have no sound under them, and treating them as a
-    "later take" throws away the real line. A line is dropped when most of its words have no
-    length, or when the sound under it is far shorter than its syllables need.
+    A decoder can pile a whole sentence onto one timestamp, repeat the last line over room
+    tone at the end of a file, or loop on one phrase through a quiet stretch. Those words have no
+    sound under them, and treating them as a "later take" throws away the real line. A line is
+    dropped when most of its words have no length, or when the sound under it is far shorter than
+    its syllables need. In a phrase said three or more times back to back, each saying needs its
+    own sound.
     """
     if not words:
         return words, []
@@ -166,8 +223,26 @@ def clean_transcript(words: list[dict[str, Any]], sounds: list[dict[str, Any]], 
                 keep[i] = False
             dropped.append({"start": round(span0, 3), "end": round(span1, 3), "reason": reason,
                             "text": " ".join(w["word"] for w in ws).strip()})
+    for run in repeated_phrases(words) if sounds else []:
+        gone: list[list[int]] = []
+        for r in range(run["count"] + 1):
+            idx = list(range(run["start"] + r * run["length"], run["start"] + (r + 1) * run["length"]))
+            ws = [words[i] for i in idx] if r < run["count"] else []
+            need = MIN_SEC_PER_SYLLABLE * sum(syllables(w["word"]) for w in ws)
+            if ws and all(keep[i] for i in idx) \
+                    and _sound_overlap(sounds, ws[0]["start"] - 0.05, ws[-1]["end"] + 0.05) < 0.35 * need:
+                gone.append(idx)
+                continue
+            if gone:  # one entry for each unbroken stretch of sayings with no sound
+                first, last = words[gone[0][0]], words[gone[-1][-1]]
+                dropped.append({"start": round(first["start"], 3), "end": round(last["end"], 3),
+                                "reason": "repeated phrase with no speech under it", "count": len(gone),
+                                "text": " ".join(words[i]["word"] for i in gone[0]).strip()})
+                for i in (i for group in gone for i in group):
+                    keep[i] = False
+                gone = []
     out = [dict(w) for w, k in zip(words, keep) if k]
-    return out, dropped
+    return out, sorted(dropped, key=lambda d: d["start"])
 
 
 # --------------------------------------------------------------------------- pauses and joins

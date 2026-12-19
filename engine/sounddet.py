@@ -2,7 +2,7 @@
 
 Method (clean-room, MIT):
   1. Split mono audio into 5 ms windows and take each window's RMS level in dBFS.
-  2. Room tone = the quietest fifth of all windows. Its median and 99th percentile
+  2. Room tone = the quietest fifth of nonzero windows. Its median and 99th percentile
      describe the noise floor of this recording, whatever the mic or room.
   3. Sound line = room-tone p99 + 16.3 dB (default). Windows above it are "sound".
      Footage with no pause takes its line from the speech level instead; digital
@@ -120,12 +120,19 @@ def percentile(values: Sequence[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (k - lo)
 
 
-def room_tone(dbs: Sequence[float]) -> tuple[float, float]:
-    """Median and p99 of the quietest fifth of windows."""
-    if not dbs:
+def room_tone(dbs: Sequence[float], win_sec: float = WINDOW_MS / 1000) -> tuple[float, float]:
+    """Measure the quietest fifth of nonzero windows, excluding digital padding."""
+    ordered = sorted(v for v in dbs if v > FLOOR_DB)
+    if not ordered:
         return FLOOR_DB, FLOOR_DB
-    quiet = sorted(dbs)[: max(1, len(dbs) // 5)]
-    return percentile(quiet, 50), percentile(quiet, 99)
+    quiet = ordered[:max(1, len(ordered) // 5)]
+    p99 = percentile(quiet, 99)
+    # Gated speech may have only digital pauses. Do not use the voice itself
+    # as room tone. A quiet floor at or below -45 dBFS is plausible room noise.
+    if len(ordered) < len(dbs) and p99 > -45.0 and has_pause(dbs, FLOOR_DB, win_sec):
+        if ordered[-1] <= p99 + DEFAULT_LINE_OFFSET_DB or not has_pause(dbs, p99 + 3, win_sec, exclude_zeros=True):
+            return FLOOR_DB, FLOOR_DB
+    return percentile(quiet, 50), p99
 
 
 def find_sounds(dbs: Sequence[float], line: float, win_sec: float, *, merge_gap_sec: float = 0.06,
@@ -181,7 +188,8 @@ def level_between(dbs: Sequence[float], win_sec: float, t0: float, t1: float, ho
     return 10 * math.log10(max(energy, 1e-12))
 
 
-def has_pause(dbs: Sequence[float], level: float, win_sec: float, run_sec: float = PAUSE_RUN_SEC) -> bool:
+def has_pause(dbs: Sequence[float], level: float, win_sec: float, run_sec: float = PAUSE_RUN_SEC,
+              *, exclude_zeros: bool = False) -> bool:
     """True when the level stays at or under `level`, and steady like room tone, for `run_sec` somewhere.
 
     Speech, even soft speech, rises and falls by more than PAUSE_SPREAD_DB from syllable to syllable;
@@ -190,7 +198,7 @@ def has_pause(dbs: Sequence[float], level: float, win_sec: float, run_sec: float
     need = max(2, int(round(run_sec / win_sec)))
     start = 0
     for i, v in enumerate(list(dbs) + [math.inf]):
-        if v <= level:
+        if v <= level and (not exclude_zeros or v > FLOOR_DB):
             continue
         for j in range(start, i - need + 1, need // 2):
             block = sorted(dbs[j:j + need])
@@ -210,7 +218,7 @@ def sound_line(dbs: Sequence[float], win_sec: float,
     to calibrate against, so nothing in it is sound. The line is never lowered below
     LOWEST_LINE_DBFS, so a short clip of faint noise is not read as speech.
     """
-    median, p99 = room_tone(dbs)
+    median, p99 = room_tone(dbs, win_sec)
     line = p99 + line_offset_db
     silent = not dbs or max(dbs) <= SILENCE_DBFS
     short = len(dbs) < max(2, int(round(PAUSE_RUN_SEC / win_sec)))
