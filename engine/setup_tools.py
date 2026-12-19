@@ -377,7 +377,7 @@ TOOLS: list[dict[str, Any]] = [
       docs="https://ffmpeg.org/ffprobe.html", license="Ships with FFmpeg",
       pm={"macos": ("brew", "ffmpeg-full"), "windows": ("winget", "Gyan.FFmpeg"), "linux": ("apt", "ffmpeg")},
       verify="ffprobe -version"),
-    T("python3", "Python 3", "core", required=True, kind="python-runtime", min_version="3.9",
+    T("python3", "Python 3", "core", required=True, kind="python-runtime", min_version="3.10",
       unlocks="Runs the Vibe Edit engine: cutting, audio, color, inspection and QA.",
       docs="https://www.python.org/downloads/", license="PSF",
       pm={"macos": ("brew", "python@3.12"), "windows": ("winget", "Python.Python.3.12"),
@@ -1732,11 +1732,18 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
         row = by_id[tid]
         if tid == "ffmpeg" and row["status"] == "outdated":
             why = "This FFmpeg cannot draw captions or titles."
+        elif tid in ("ffmpeg", "ffprobe") and row["status"] == "inactive":
+            why = f"{row['name']} is outside PATH. Setup will check for a working pair before installing."
         elif row["status"] == "missing":
             why = f"{row['name']} is not installed."
         else:
             why = row.get("detail") or f"{row['name']} needs attention."
         cmd = FIX_COMMANDS.get(tid, f"vibe-edit setup {tid} --confirm")
+        if tid in ("ffmpeg", "ffprobe") and sx.env.get("VIBE_" + tid.upper()):
+            key = "VIBE_" + tid.upper()
+            if sx.env[key] != media_pins(app_data_dir(sx)).get(tid):
+                why = f"{key} selects a build that does not work."
+                cmd = f"Remove-Item Env:{key}" if sx.os == "windows" else f"unset {key}"
         if tid == "node":
             why = row.get("detail") or why
             cmd = None

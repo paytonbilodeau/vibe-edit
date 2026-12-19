@@ -754,6 +754,10 @@ class ReadinessTest(unittest.TestCase):
         self.assertIn("captions or titles", s["nextFix"]["message"])
         self.assertEqual(s["nextFix"]["command"], "vibe-edit setup ffmpeg --confirm")
 
+    def test_broken_override_needs_to_be_unset_before_an_install(self) -> None:
+        sx = mac_with(env={"VIBE_FFMPEG": "/invalid/ffmpeg"})
+        self.assertEqual(st.check_report(sx)["summary"]["nextFix"]["command"], "unset VIBE_FFMPEG")
+
     def test_ffmpeg_full_is_installed_not_reinstalled(self) -> None:
         sx = mac_with()
         sx.outputs[("/opt/homebrew/bin/ffmpeg", "-hide_banner", "-filters")] = (0, FILTERS_SLIM)
