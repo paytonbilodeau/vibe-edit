@@ -66,7 +66,8 @@ describe("edit plan tools", () => {
     assert.equal(api.calls.at(-1)!.path, "/api/projects/p1/plan/edits?mixId=short&filter=needs_review");
 
     const render = await client.callTool({ name: "vibe_render_plan", arguments: { projectId: "p1", range: "2-5" } });
-    assert.match(text(render), /"id": "j9"/);
+    assert.equal(JSON.parse(text(render)).job.id, "j9");
+    assert.equal(text(render), JSON.stringify(JSON.parse(text(render))));
     assert.deepEqual(api.calls.at(-1)!.body, { mode: "preview", range: "2-5" });
 
     await client.callTool({ name: "vibe_preview_edit", arguments: { projectId: "p1", editId: "e/1" } });
