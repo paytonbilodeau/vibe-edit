@@ -2541,7 +2541,8 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         if copy_picture:
             args += ["-map", "0:v:0", "-c:v", "copy"]
         else:
-            args += ["-map", "[vout]", *video_encoder_args(W, H, fps, prefer_hw=prefer_hw), "-r", rate, "-fps_mode", "cfr"]
+            args += ["-map", "[vout]", *video_encoder_args(W, H, fps, prefer_hw=prefer_hw, src=ctx.media, info=ctx.info),
+                     "-r", rate, "-fps_mode", "cfr"]
         args += ["-map", "[aout]", *audio_encoder_args("320k"), "-ar", str(SR),
                  "-movflags", "+faststart", str(out)]
         if wav:
