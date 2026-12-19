@@ -62,6 +62,8 @@ Installed by `vibe-edit setup` and by `vibe-edit install-skills`. Together they 
 
 | Skill (slash name) | What it does | Studio |
 | --- | --- | --- |
+| [`vibe-edit-find-sources`](vibe-edit-find-sources/SKILL.md) | Check a claim against the original source and keep its attribution visible. | |
+| [`vibe-edit-frame-screen`](vibe-edit-frame-screen/SKILL.md) | Frame the action and result in a screen recording at a readable size. | |
 | [`vibe-edit-punch-in`](vibe-edit-punch-in/SKILL.md) | Subtle punch-ins that pivot on the eyes and land on existing cuts or strong lines. | `/punch-in` |
 | [`vibe-edit-b-roll-pip`](vibe-edit-b-roll-pip/SKILL.md) | B-roll, picture in picture and split screens that cover no text, face or action. | `/b-roll` |
 | [`vibe-edit-transitions`](vibe-edit-transitions/SKILL.md) | Transitions only at real shifts, with full-frame wipes kept rare. | `/transition` |
