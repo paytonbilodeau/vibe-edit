@@ -3,8 +3,7 @@ import { probeMedia } from "./media.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
 import { mediaTool } from "./toolchain.js";
 import { keptRangeForWord, MIN_WORD_OVERLAP_SEC, notesForVersion } from "@vibe-edit/shared";
-import { createReadStream, createWriteStream, existsSync, promises as fs } from "node:fs";
-import { pipeline } from "node:stream/promises";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type {
   AgentRuntimeId,
@@ -834,7 +833,9 @@ export async function exportDeliverable(
       if (!video) throw new Error("Render a version before exporting MP4.");
       job.progress(10, "Staging MP4");
       const staged = opts.channels ? path.join(stage, "input.mp4") : output;
-      await pipeline(createReadStream(video.videoPath), createWriteStream(staged, { flags: "wx" }), { signal });
+      signal.throwIfAborted();
+      await fs.copyFile(video.videoPath, staged, fs.constants.COPYFILE_FICLONE | fs.constants.COPYFILE_EXCL);
+      signal.throwIfAborted();
       if (await sha256File(staged) !== video.sha256) throw new Error("qa_checks: checksum mismatch. Restore or render the version again.");
       if (opts.channels) {
         await runEngine(ctx.paths, "video_ops", ["channels", staged, "--out", output, "--channels", opts.channels],
