@@ -37,6 +37,7 @@ import string
 import sys
 import tempfile
 import wave
+from array import array
 from pathlib import Path
 from typing import Any
 
@@ -1661,17 +1662,44 @@ def _level_strip(full_db: list[float], win: float, t: float, span: float = 0.24,
     return " ".join(left) + " | " + " ".join(right)
 
 
-def _analysis_levels(src: Path, workdir: Path) -> tuple[list[float], list[float], float, dict[str, Any]]:
-    """Window levels of the analysis audio (full band and high band), the window length and room tone."""
-    full_wav, hf_wav = extract_analysis(src, workdir)
-    raw, sr = sounddet.read_wav_int16(full_wav)
-    full_db = sounddet.window_db(raw, sr)
-    raw_h, _ = sounddet.read_wav_int16(hf_wav)
-    hf_db = sounddet.window_db(raw_h, sr)
-    for p in (full_wav, hf_wav):
-        p.unlink(missing_ok=True)
+def _cached_bands(cache: Path | None) -> tuple[list[float], list[float]] | None:
+    if cache is None:
+        return None
+    try:
+        data = cache.read_bytes()
+    except OSError:
+        return None
+    payload = memoryview(data)[32:]
+    if not payload or len(payload) % 16 or hashlib.sha256(payload).digest() != data[:32]:
+        return None
+    values = payload.cast("d")
+    mid = len(values) // 2
+    return values[:mid].tolist(), values[mid:].tolist()
+
+
+def _analysis_levels(src: Path, workdir: Path, wavs: tuple[Path, Path] | None = None,
+                     line_offset: float = sounddet.DEFAULT_LINE_OFFSET_DB
+                     ) -> tuple[list[float], list[float], float, dict[str, Any]]:
+    """Keep the measured bands, recomputing the sound line for each requested threshold."""
     win = sounddet.WINDOW_MS / 1000.0
-    return full_db, hf_db, win, sounddet.analyze_levels(full_db, win)
+    cache = _cache_file(src, "levels-v1", sys.byteorder, str(win))
+    bands = _cached_bands(cache)
+    if bands is None:
+        full, high = wavs or extract_analysis(src, workdir)
+        try:
+            full_db = sounddet.window_db(*sounddet.read_wav_int16(full))
+            hf_db = sounddet.window_db(*sounddet.read_wav_int16(high))
+        finally:
+            if not wavs:
+                full.unlink(missing_ok=True)
+                high.unlink(missing_ok=True)
+        if cache and len(full_db) == len(hf_db):
+            data = array("d", full_db)
+            data.extend(hf_db)
+            _save_cache(cache, hashlib.sha256(data).digest() + data.tobytes())
+    else:
+        full_db, hf_db = bands
+    return full_db, hf_db, win, sounddet.analyze_levels(full_db, win, line_offset)
 
 
 def join_edges(full_db: list[float], hf_db: list[float], win: float, levels: dict[str, Any],
@@ -2302,22 +2330,19 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     info = probe(src)
     if not info["hasAudio"]:
         raise EngineError("source has no audio stream to cut on")
-    progress(12, "Extracting analysis audio")
-    full_wav, hf_wav = extract_analysis(src, out_dir)
     transcript = _cache_file(src, "words-v1", os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto"),
                              os.environ.get("VIBE_WHISPER_MODEL", ""), os.environ.get("VIBE_WHISPER_CPP_MODEL", ""),
                              str(line_offset))
     cached = _read_transcript(transcript)
+    progress(12, "Reading source levels")
+    disabled = os.environ.get("VIBE_EDIT_TRANSCRIBER", "").lower() in ("none", "off", "acoustic")
+    wavs = None if cached or disabled else extract_analysis(src, out_dir)
+    full_db, hf_db, _, levels = _analysis_levels(src, out_dir, wavs, line_offset)
     failures: list[str] = []
     progress(25, "Reusing transcript" if cached else "Transcribing")
-    words, backend = cached or transcribe(full_wav, out_dir, failures)
+    words, backend = cached or (transcribe(wavs[0], out_dir, failures) if wavs else (None, "acoustic"))
     log(f"transcriber: {backend} ({len(words or [])} words)")
-    progress(55, "Detecting sound against room tone")
-    raw, sr = sounddet.read_wav_int16(full_wav)
-    full_db = sounddet.window_db(raw, sr)
-    raw_h, _ = sounddet.read_wav_int16(hf_wav)
-    hf_db = sounddet.window_db(raw_h, sr)
-    levels = sounddet.analyze_levels(full_db, sounddet.WINDOW_MS / 1000.0, line_offset)
+    progress(55, "Checking transcript against sound")
     duration = info["durationSec"] or levels["durationSec"]
     ghost_lines: list[dict[str, Any]] = []
     if words:
@@ -2328,10 +2353,12 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         words, ghost_lines = dialogue.clean_transcript(words, levels["sounds"], duration)
         for g in ghost_lines:
             log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
-    if not cached and words is not None:
-        words = recover_words(full_wav, words, levels["sounds"], duration)
+    if wavs and words is not None:
+        words = recover_words(wavs[0], words, levels["sounds"], duration)
         if words and transcript:
             _save_cache(transcript, json.dumps({"backend": backend, "words": words}).encode())
+    for wav in wavs or ():
+        wav.unlink(missing_ok=True)
     progress(65, f"Planning {level} cut")
     result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
                   markers if markers is not None else DEFAULT_MARKERS,
@@ -2345,8 +2372,6 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         ext = ".mp4" if info["hasVideo"] else ".m4a"
         output = render(src, ranges, out_dir / f"cut{ext}", info, wav_out=out_dir / "cut_audio.wav", fade_ms=fade_ms)
         out_dur = probe(output)["durationSec"]
-    for p in (full_wav, hf_wav):
-        p.unlink(missing_ok=True)
     data = {
         "source": {k: info.get(k) for k in ("path", "durationSec", "fps", "width", "height", "sampleRate")},
         "level": level,

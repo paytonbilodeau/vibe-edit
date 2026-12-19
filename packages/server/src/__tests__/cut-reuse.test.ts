@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -21,6 +21,7 @@ test("first cut reports why it used sound alone in the job result", async () => 
     const job = ctx.jobs.start(id, "first_cut", j => firstCut(ctx, id, j));
     const done = await ctx.jobs.wait(job.id);
     assert.equal(done.status, "succeeded", done.error);
+    assert.ok(readdirSync(path.join(home, "cache", "cuts")).some(name => name.startsWith("levels-")));
     const result = done.result as Record<string, unknown>;
     assert.equal(result.transcriber, "acoustic");
     assert.equal(result.transcriptCached, false);

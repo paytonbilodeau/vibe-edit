@@ -93,3 +93,23 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(read.call_count, 2)
             self.assertIn("model missing", first["transcriberReason"])
             self.assertIn("model missing", str(log.call_args_list))
+
+    def test_first_cut_populates_levels_for_every_consumer(self):
+        with patch.object(cut, "_faster_whisper_transcribe", return_value=[word("Hello", 0.2, 0.8)]), \
+                patch.object(cut, "extract_analysis", wraps=cut.extract_analysis) as extract:
+            initial = self.run_cut()
+            self.run_cut("tight")
+            ranges, words = initial["cutRanges"], initial["words"]
+            first = cut.audit_joins(self.src, ranges, words)
+            cut.review_ranges(self.src, ranges, words)
+            cut.tighten_range(self.src, ranges, words, 0, 1)
+            cut.recut_join_metrics(self.src, ranges, words, self.root)
+            self.assertEqual(extract.call_count, 1)
+            entry = next((self.root / "cache" / "cuts").glob("levels-*"))
+            entry.write_bytes(entry.read_bytes()[:32])
+            self.assertEqual(cut.audit_joins(self.src, ranges, words), first)
+            self.assertEqual(extract.call_count, 2)
+            self.src.touch()
+            os.utime(self.src, (23456, 23456))
+            cut.audit_joins(self.src, ranges, words)
+            self.assertEqual(extract.call_count, 3)
