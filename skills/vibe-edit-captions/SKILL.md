@@ -10,7 +10,7 @@ Use this on a locked cut, or on a cut that will not change again. Tools that are
 ## 1. Fix the words first
 
 1. `vibe_call` with `vibe_check_transcript { projectId }` lists hidden characters, empty words, two words in one slot, a comma before a capital at a cut, a missing period where a sentence ends, and words that were hard to hear. Each comes with the word index and a one-line fix.
-2. Fix them with `vibe_call` and `vibe_fix_transcript { projectId, replacements }`, using `sourceIndex` from `vibe_get_transcript { projectId, format: "words" }` as the index. Read the transcript again after each fix.
+2. Fix them with `vibe_call` and `vibe_fix_transcript { projectId, replacements }`, using `sourceIndex` from `vibe_get_transcript { projectId, format: "words" }` as the index. Take the number from the word object; do not count words inside a phrase line, because an empty word shifts the count. Read the transcript again after each fix.
 3. Spell names, products and numbers the way the speaker means them. Never caption a word that was not said.
 
 A final render with captions fails QA while the transcript check still lists a problem.

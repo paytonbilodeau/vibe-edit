@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CutRange, ProjectState, WordTiming } from "@vibe-edit/shared";
-import { applySpan, applySpanWithBounds, cutChange, rejectTakeInState, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle } from "../cut-span.js";
+import { applySpan, applySpanWithBounds, cutChange, cutTimeOf, rejectTakeInState, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordIndicesFor } from "../cut-span.js";
 
 const ranges: CutRange[] = [
   { id: "r1", srcStart: 0, srcEnd: 4, recStart: 0, duration: 4, kept: true, reason: "speech", text: "one two three four" },
@@ -236,4 +236,26 @@ test("a word cut measured again keeps its start at or before the first middle an
   for (const w of strict) assert.ok(w.lo <= w.t && w.t <= w.hi && w.lo <= w.center && w.center <= w.hi, JSON.stringify(w));
   // No room past the middle: the cut ends where the cut list does.
   assert.equal(wordEdgeWindowsPastMiddle(ws, 1, 1, { lo: 0, hi: 1 }), null);
+});
+
+test("a phrase is counted in the recording unless the caller counts the copies still in the cut", () => {
+  const said: WordTiming[] = ["go", "now", "go", "really", "now", "go", "now"].map((word, i) => ({ word, start: i, end: i + 0.5 }));
+  const cut: CutRange[] = [
+    { id: "a", srcStart: 0, srcEnd: 2, recStart: 0, duration: 2, kept: false },
+    { id: "b", srcStart: 2, srcEnd: 3, recStart: 0, duration: 1, kept: true },
+    { id: "c", srcStart: 3, srcEnd: 4, recStart: 1, duration: 1, kept: false },
+    { id: "d", srcStart: 4, srcEnd: 7, recStart: 1, duration: 3, kept: true },
+  ];
+  // In the recording "go now" is said at words 0 and 5; the cut ranges change nothing.
+  assert.deepEqual(wordIndicesFor(said, { phrase: "go now", occurrence: 2 }, cut), { startWord: 5, endWord: 6, text: "go now" });
+  assert.throws(() => wordIndicesFor(said, { phrase: "go now", occurrence: 3 }, cut), /said 2 time\(s\)\. Pick/);
+  // The cut plays "go now go now": the first copy runs across the removed "really".
+  const kept = { phrase: "go now", occurrenceIn: "kept" as const };
+  assert.deepEqual(wordIndicesFor(said, { ...kept, occurrence: 1 }, cut), { startWord: 2, endWord: 4, text: "go now" });
+  assert.deepEqual(wordIndicesFor(said, { ...kept, nearSec: 6 }, cut), { startWord: 5, endWord: 6, text: "go now" });
+  assert.throws(() => wordIndicesFor(said, kept, cut), /said 2 times in the current cut \(at 2\.0 s, 5\.0 s\)/);
+  assert.throws(() => wordIndicesFor(said, { phrase: "really", occurrenceIn: "kept" }, cut), /not in the current cut/);
+  assert.equal(cutTimeOf(cut, { srcStart: 5, srcEnd: 6.5 }), 2);
+  assert.equal(cutTimeOf(cut, { srcStart: 3.2, srcEnd: 4.5 }), 1);
+  assert.equal(cutTimeOf(cut, { srcStart: 0.5, srcEnd: 1.5 }), null);
 });

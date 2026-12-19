@@ -21,7 +21,7 @@ function applySummary(save: boolean, res: { applied: boolean }) {
 export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_cut_batch",
-    description: "Preview up to 100 removals in order. Each cut takes {phrase, occurrence? or nearSec?}, {startWord, endWord?} or {srcStart, srcEnd, snap?}. Times are source seconds. Set dryRun false to save valid cuts together. Check failed indices before rendering.",
+    description: "Preview up to 100 removals in order. Each cut takes {phrase, occurrence? or nearSec?, occurrenceIn?}, {startWord, endWord?} or {srcStart, srcEnd, snap?}. Times are source seconds. occurrence counts copies in the recording, cut ones too; occurrenceIn \"kept\" counts only copies still in the cut before this call. Each result gives startWord, endWord, srcStart, srcEnd and cutSec (its place in that cut): check they name the copy you mean, then set dryRun false to save valid cuts together. Check failed indices before rendering.",
     inputSchema: {
       projectId: id,
       cuts: z.array(z.record(z.string(), z.unknown())).min(1).max(100)
@@ -33,12 +33,13 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_cut_words",
-    description: "Remove or restore a phrase or inclusive source word indices. Check edge warnings, then render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
+    description: "Remove or restore a phrase or inclusive source word indices. occurrence counts copies in the recording, cut ones too. The reply's span gives startWord, endWord, srcStart, srcEnd and cutSec. Check edge warnings, then render with vibe_apply_cut_feedback or undo with vibe_reset_cuts.",
     inputSchema: {
       projectId: id,
       phrase: z.string().min(1).max(400).optional().describe("The words to cut, as spoken"),
       occurrence: z.number().int().min(1).optional().describe("Repeated phrase, 1 = first"),
       nearSec: z.number().min(0).optional().describe("Source seconds near the phrase, instead of occurrence"),
+      occurrenceIn: z.enum(["recording", "kept"]).optional().describe("kept counts only copies still in the cut. Default recording"),
       startWord: z.number().int().min(0).optional().describe("First source index, starting at 0"),
       endWord: z.number().int().min(0).optional().describe("Last source index, default startWord"),
       keep: z.boolean().optional().describe("true puts the words back instead of cutting them"),
@@ -46,7 +47,7 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
     annotations: write("Cut words"),
     handler: async (api, a) =>
       short(await api.request("POST", post(a.projectId, "cuts/words"), compact({
-        phrase: a.phrase, occurrence: a.occurrence, nearSec: a.nearSec, startWord: a.startWord, endWord: a.endWord, keep: a.keep,
+        phrase: a.phrase, occurrence: a.occurrence, nearSec: a.nearSec, occurrenceIn: a.occurrenceIn, startWord: a.startWord, endWord: a.endWord, keep: a.keep,
       }))),
   },
   {

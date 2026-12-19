@@ -20,9 +20,9 @@ import { ensureSfx } from "./sfx.js";
 import { DamagedProject, ProjectStore, SOURCE_CHANGED, sourceChanged } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
-import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
+import { applySpanWithBounds, cutTimeOf, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
 import {
-  cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, middlesLeftByCut, placeQuietEdges, silentPiecesFor, wordsLeftByCut,
+  cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, placeEdgesPastMiddles, placeQuietEdges, silentPiecesFor, wordsLeftByCut,
   type PlacedEdge,
 } from "./cut-edges.js";
 import * as W from "./workflows.js";
@@ -460,22 +460,18 @@ export function createApp(ctx: AppContext): Hono {
     if (!before.cutRanges.length) throw new HTTPException(400, { message: "This project has no cut yet. Make the first cut first." });
     let picked: ReturnType<typeof wordSpanFor>;
     try {
-      picked = wordSpanFor(before.words ?? [], q);
+      if (q.keep && q.occurrenceIn === "kept") throw new Error("To put words back, count copies in the recording: leave out occurrenceIn.");
+      picked = wordSpanFor(before.words ?? [], q, before.cutRanges);
     } catch (e) {
       throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
     }
     const kept = q.keep ?? false;
     const bounds = cutBounds(before.cutRanges);
     let { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, bounds));
-    // On whole frames a cut must take the middle of every word it names. When the quietest pair
-    // leaves one in, measure again past those middles: an edge in sound that removes the word is
-    // listed as edge_in_sound, which beats a quiet edge that removes only the pause.
-    if (!kept && middlesLeftByCut(before, picked.startWord, picked.endWord, [placed[0].t, placed[1].t]).length) {
-      const strict = wordEdgeWindowsPastMiddle(before.words, picked.startWord, picked.endWord, bounds);
-      const again = strict ? await placeQuietEdges(wf, before, strict) : undefined;
-      if (again && !middlesLeftByCut(before, picked.startWord, picked.endWord, [again.edges[0].t, again.edges[1].t]).length) {
-        ({ edges: placed, note } = again);
-      }
+    // A cut that would leave the middle of a word it names is measured again past it; the batch does the same.
+    if (!kept) {
+      const again = await placeEdgesPastMiddles(wf, before, bounds, [{ ...picked, edges: [placed[0], placed[1]] }]);
+      if (again.moved[0]) ({ edges: placed, note } = { edges: again.edges[0], note: again.note });
     }
     // Never save, or report as done, a span that misses the words asked for.
     const miss = wordEdgesMiss(before.words, picked.startWord, picked.endWord, [placed[0].t, placed[1].t], before.sourceFps);
@@ -534,7 +530,9 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({
       project: updated,
       ...summary,
-      span: { startWord: picked.startWord, endWord: picked.endWord, text: picked.text, ...summary.span },
+      // cutSec: where the span began in the cut before this edit (null when none of it was in the cut).
+      span: { startWord: picked.startWord, endWord: picked.endWord, text: picked.text, ...summary.span,
+        cutSec: cutTimeOf(prior, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd }) },
     });
   });
 

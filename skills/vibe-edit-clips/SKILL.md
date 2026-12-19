@@ -16,7 +16,7 @@ Each clip must stand on its own:
 - It ends on the word that completes the point, then an action for the viewer or a clean end.
 - Start and end on clean speech edges, never inside a word.
 
-Read the kept text with `vibe_get_transcript { projectId }` and `vibe_call` with `vibe_find_hooks { projectId }` for strong standalone lines.
+Read all of the kept text with `vibe_get_transcript { projectId }`, passing each `nextOffset` as `offset` until it is null, and `vibe_call` with `vibe_find_hooks { projectId }` for strong standalone lines.
 
 ## Two routes
 

@@ -1,13 +1,17 @@
 import { execFile } from "node:child_process";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { mediaTool } from "@vibe-edit/server/live";
 import { z } from "zod";
 import type { VibeApi } from "./client.js";
 
+/** A larger saved image goes out as the preview: base64 of a 4K frame or a big download floods a reply. */
+export const FULL_SIZE_MAX_BYTES = 4 * 1024 * 1024;
+
 export const pictureOptions = {
   includeImage: z.boolean().optional().describe("Attach a JPEG in MCP (default true). Use false for text only."),
-  fullSize: z.boolean().optional().describe("Attach the saved image without resizing. Default preview fits 1024 px."),
+  fullSize: z.boolean().optional().describe("Attach the saved image unresized when it is 4 MB or less. Default preview fits 1024 px."),
 };
 
 const run = promisify(execFile);
@@ -59,17 +63,23 @@ export async function toolContent(api: VibeApi, name: string, args: Record<strin
       if (wav.length > 1_000_000 || wav.toString("ascii", 8, 12) !== "WAVE") throw new Error("Invalid WAV");
       return [text(facts), { type: "audio" as const, mimeType: "audio/wav", data: wav.toString("base64") }];
     }
+    let note: string | undefined;
     if (args.fullSize) {
-      const mimeType = png ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-      return [text(facts), { type: "image" as const, mimeType, data: await readFile(resolved, "base64") }];
+      const { size } = await stat(resolved);
+      if (size <= FULL_SIZE_MAX_BYTES) {
+        const mimeType = png ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+        return [text(facts), { type: "image" as const, mimeType, data: await readFile(resolved, "base64") }];
+      }
+      note = `The saved image is ${(size / 1048576).toFixed(1)} MB, over the 4 MB limit for an attached image, so this is the 1024 px preview. Open the saved file for full size.`;
     }
-    const jpeg = (await run(process.env.VIBE_FFMPEG || "ffmpeg", [
+    // The same FFmpeg the server runs: an app started outside a terminal may have none on its PATH.
+    const jpeg = (await run(mediaTool("ffmpeg"), [
       "-v", "error", "-nostdin", "-f", png ? "png_pipe" : ext === ".webp" ? "webp_pipe" : "mjpeg", "-i", resolved, "-frames:v", "1",
       "-vf", "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease",
       "-q:v", "3", "-f", "mjpeg", "pipe:1",
     ], { encoding: "buffer", maxBuffer: 8 * 1024 * 1024, timeout: 15000 })).stdout;
     if (!jpeg.length) throw new Error("Empty preview");
-    return [text(facts), { type: "image" as const, mimeType: "image/jpeg", data: jpeg.toString("base64") }];
+    return [text(note ? { ...facts, note } : facts), { type: "image" as const, mimeType: "image/jpeg", data: jpeg.toString("base64") }];
   } catch {
     return [text({ ...facts, warning: "Could not attach the preview. Open the saved file locally." })];
   }

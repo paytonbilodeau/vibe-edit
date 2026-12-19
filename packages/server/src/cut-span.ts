@@ -1,5 +1,5 @@
 import { NotFoundError } from "./errors.js";
-import type { CutRange, ProjectState, TakeGroup, WordTiming } from "@vibe-edit/shared";
+import { keptRangeForWord, type CutRange, type ProjectState, type TakeGroup, type WordTiming } from "@vibe-edit/shared";
 
 /** The shortest span when the frame rate is unknown: a little under one frame at 60 fps. */
 export const MIN_SPAN_SEC = 0.015;
@@ -123,13 +123,29 @@ export function snapSpanToWords(span: { srcStart: number; srcEnd: number }, word
   return { srcStart: snap(span.srcStart), srcEnd: snap(span.srcEnd) };
 }
 
+/** How a tool names words: by their numbers, or by a phrase and which copy of it. */
+export interface WordQuery {
+  phrase?: string;
+  occurrence?: number;
+  nearSec?: number;
+  startWord?: number;
+  endWord?: number;
+  /** Which copies of a phrase count: every one in the recording (default) or only those still in the cut. */
+  occurrenceIn?: "recording" | "kept";
+}
+
 /**
  * Resolve word indices (startWord, endWord, text) by word numbers or phrase without computing
  * cut boundaries, so plan anchors do not fail on adjacent overlapping Whisper labels.
+ *
+ * A phrase is looked up in the whole recording, so occurrence 2 is the second time it was said even
+ * when the first is already cut. With occurrenceIn "kept" and the cut ranges, it is looked up in
+ * the words still in the cut, in the order the kept transcript reads.
  */
 export function wordIndicesFor(
   words: WordTiming[],
-  q: { phrase?: string; occurrence?: number; nearSec?: number; startWord?: number; endWord?: number },
+  q: WordQuery,
+  ranges: CutRange[] = [],
 ): { startWord: number; endWord: number; text: string } {
   if (!words.length) throw new Error("This project has no transcript yet. Make the first cut first.");
   let a: number;
@@ -142,26 +158,37 @@ export function wordIndicesFor(
   } else {
     const want = (q.phrase ?? "").split(/\s+/).map(norm).filter(Boolean);
     if (!want.length) throw new Error("Give the words to cut.");
-    const toks = words.map((w) => norm(w.word));
+    const inCut = q.occurrenceIn === "kept";
+    const kept = ranges.filter((r) => r.kept);
+    // The word numbers the phrase is matched in: all of them, or only the words the cut still plays.
+    const pool = words.map((_, i) => i).filter((i) => !inCut || keptRangeForWord(kept, words[i]));
+    const toks = pool.map((i) => norm(words[i].word));
     const hits: number[] = [];
     for (let i = 0; i + want.length <= toks.length; i++) {
       if (want.every((t, k) => toks[i + k] === t)) hits.push(i);
     }
-    if (!hits.length) throw new Error("That phrase is not in the transcript. Check the exact words with vibe_get_transcript.");
+    const where = inCut ? " in the current cut" : "";
+    if (!hits.length) {
+      throw new Error(inCut
+        ? "That phrase is not in the current cut. Check the kept words with vibe_get_transcript, or leave out occurrenceIn to count the whole recording."
+        : "That phrase is not in the transcript. Check the exact words with vibe_get_transcript.");
+    }
+    const start = (hit: number) => words[pool[hit]].start;
     let pick: number;
     if (q.occurrence !== undefined) {
-      if (q.occurrence > hits.length) throw new Error(`That phrase is said ${hits.length} time(s). Pick an occurrence from 1 to ${hits.length}.`);
+      if (q.occurrence > hits.length) throw new Error(`That phrase is said ${hits.length} time(s)${where}. Pick an occurrence from 1 to ${hits.length}.`);
       pick = hits[q.occurrence - 1];
     } else if (q.nearSec !== undefined) {
-      pick = hits.reduce((best, i) => (Math.abs(words[i].start - q.nearSec!) < Math.abs(words[best].start - q.nearSec!) ? i : best), hits[0]);
+      pick = hits.reduce((best, i) => (Math.abs(start(i) - q.nearSec!) < Math.abs(start(best) - q.nearSec!) ? i : best), hits[0]);
     } else if (hits.length > 1) {
-      const at = hits.slice(0, 5).map((i) => `${words[i].start.toFixed(1)} s`).join(", ");
-      throw new Error(`That phrase is said ${hits.length} times (at ${at}). Pass occurrence or nearSec to pick one.`);
+      const at = hits.slice(0, 5).map((i) => `${start(i).toFixed(1)} s`).join(", ");
+      throw new Error(`That phrase is said ${hits.length} times${where} (at ${at}). Pass occurrence or nearSec to pick one.`);
     } else {
       pick = hits[0];
     }
-    a = pick;
-    b = pick + want.length - 1;
+    a = pool[pick];
+    b = pool[pick + want.length - 1];
+    if (inCut) return { startWord: a, endWord: b, text: pool.slice(pick, pick + want.length).map((i) => words[i].word).join(" ").trim() };
   }
   return {
     startWord: a,
@@ -176,9 +203,10 @@ export function wordIndicesFor(
  */
 export function wordSpanFor(
   words: WordTiming[],
-  q: { phrase?: string; occurrence?: number; nearSec?: number; startWord?: number; endWord?: number },
+  q: WordQuery,
+  ranges: CutRange[] = [],
 ): { startWord: number; endWord: number; srcStart: number; srcEnd: number; text: string } {
-  const { startWord: a, endWord: b, text } = wordIndicesFor(words, q);
+  const { startWord: a, endWord: b, text } = wordIndicesFor(words, q, ranges);
   return {
     startWord: a,
     endWord: b,
@@ -186,6 +214,22 @@ export function wordSpanFor(
     srcEnd: Number(edgeAfter(words, b).toFixed(6)),
     text,
   };
+}
+
+/**
+ * Where a source span begins in a cut: the cut time of its first kept moment, on the clock the kept
+ * transcript uses. Null when none of the span is in that cut.
+ */
+export function cutTimeOf(ranges: CutRange[], span: { srcStart: number; srcEnd: number }): number | null {
+  let played = 0;
+  for (const r of [...ranges].sort((x, y) => x.srcStart - y.srcStart)) {
+    if (!r.kept) continue;
+    if (r.srcEnd > span.srcStart + 1e-6 && r.srcStart < span.srcEnd - 1e-6) {
+      return Number((played + Math.max(0, span.srcStart - r.srcStart)).toFixed(6));
+    }
+    played += r.srcEnd - r.srcStart;
+  }
+  return null;
 }
 
 /** A decision on a suggested range keeps the reason but retires the suggestion. */

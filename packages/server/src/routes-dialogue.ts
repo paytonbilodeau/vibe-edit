@@ -12,10 +12,12 @@ import type { RouteDeps } from "./extensions.js";
 import { checkRepeats, mustGet, workDir } from "./workflows.js";
 import { applyJoinDismissals, updateDismissals, type ReviewItem } from "./review-dismiss.js";
 import {
-  applySpanWithBounds, cutChange, keptSeconds, rejectTakeInState, sameCut, spanEdgeWindow,
+  applySpanWithBounds, cutChange, cutTimeOf, keptSeconds, rejectTakeInState, sameCut, spanEdgeWindow,
   wordEdgesMiss, wordEdgeWindows, wordSpanFor, type EdgeWindow,
 } from "./cut-span.js";
-import { changeReview, cutBounds, edgesAfterMerge, placeQuietEdges, silentPiecesFor, cutSilentPieces, wordsLeftByCut } from "./cut-edges.js";
+import {
+  changeReview, cutBounds, edgesAfterMerge, placeEdgesPastMiddles, placeQuietEdges, silentPiecesFor, cutSilentPieces, wordsLeftByCut,
+} from "./cut-edges.js";
 
 /**
  * Dialogue and story tools on the current cut: pre-export review, tighten pauses in a range,
@@ -223,7 +225,10 @@ const removeBody = requestObject({ cuts: z.array(z.unknown()).min(1).max(100), d
 const index = z.number().int().nonnegative();
 const seconds = z.number().nonnegative();
 const span = z.strictObject({ srcStart: seconds, srcEnd: seconds, snap: z.enum(["none", "words"]).optional() });
-const phrase = z.strictObject({ phrase: z.string().min(1).max(400), occurrence: index.min(1).optional(), nearSec: seconds.optional() });
+const phrase = z.strictObject({
+  phrase: z.string().min(1).max(400), occurrence: index.min(1).optional(), nearSec: seconds.optional(),
+  occurrenceIn: z.enum(["recording", "kept"]).optional(),
+});
 const indices = z.strictObject({ startWord: index, endWord: index.optional() });
 
 /** Measure requested edges in one pass. Simulate each edit on the preceding successes before saving once. */
@@ -239,15 +244,27 @@ async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
     const left = words[k - 1].end, right = words[k].start;
     if (left <= right && left >= bounds.lo && right <= bounds.hi) gaps.push((left + right) / 2);
   }
-  const fail = (i: number, error: unknown, near: number) => {
+  /** What a result says about the copy it looked at, on the source clock and on the cut the caller read. */
+  const where = (q: { startWord?: number; endWord?: number; srcStart: number; srcEnd: number }) => ({
+    ...(q.startWord === undefined ? {} : { startWord: q.startWord, endWord: q.endWord }),
+    srcStart: Number(q.srcStart.toFixed(6)), srcEnd: Number(q.srcEnd.toFixed(6)),
+    cutSec: cutTimeOf(p.cutRanges, q),
+  });
+  /** `near` is the source time the item named. A lookup that found nothing names no place, so it suggests no edge. */
+  const fail = (i: number, error: unknown, near?: number, looked?: Parameters<typeof where>[0]) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    if (near === undefined) {
+      results[i] = { index: i, ok: false, reason, advice: "Check the words and their numbers with vibe_get_transcript before retrying." };
+      return;
+    }
     const edge = gaps.reduce((best, t) => Math.abs(t - near) < Math.abs(best - near) ? t : best);
-    results[i] = { index: i, ok: false, reason: error instanceof Error ? error.message : String(error),
+    results[i] = { index: i, ok: false, reason, ...(looked ? where(looked) : {}),
       suggestedEdgeSec: Number(edge.toFixed(6)), advice: "Check this source boundary by ear before retrying." };
   };
   const planned = cuts.map((raw, i) => {
     const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-    const word = typeof item.startWord === "number" ? item.startWord : -1;
-    let hint = item.srcStart ?? item.nearSec ?? (word >= words.length ? bounds.hi : words[word]?.start);
+    // Only a span names a place before the lookup: its own times.
+    let hint = item.srcStart;
     if (typeof item.srcEnd === "number" && item.srcEnd > bounds.hi) hint = bounds.hi;
     try {
       const schema = "srcStart" in item || "srcEnd" in item ? span : "phrase" in item ? phrase : indices;
@@ -264,14 +281,22 @@ async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
         return { ...q, offset: snap ? offset : undefined };
       }
       if ("occurrence" in q && q.nearSec !== undefined) throw new Error("Use occurrence or nearSec, not both.");
-      const picked = wordSpanFor(words, q);
+      // Copies are counted in the cut as it was before this call, the one the caller read.
+      const picked = wordSpanFor(words, q, p.cutRanges);
       windows.push(...wordEdgeWindows(words, picked.startWord, picked.endWord, false, bounds));
       return { ...picked, offset };
     } catch (error) {
-      fail(i, error, typeof hint === "number" ? hint : bounds.lo);
+      fail(i, error, typeof hint === "number" ? hint : undefined);
     }
   });
-  const { edges, note } = await placeQuietEdges(deps.wf, p, windows);
+  const first = await placeQuietEdges(deps.wf, p, windows);
+  const edges = first.edges;
+  // The second measurement a single word cut gets, shared by every word item in one pass.
+  const wordCuts = planned.flatMap((q) => q && "startWord" in q
+    ? [{ startWord: q.startWord, endWord: q.endWord, offset: q.offset, edges: [edges[q.offset], edges[q.offset + 1]] as [typeof edges[number], typeof edges[number]] }] : []);
+  const again = await placeEdgesPastMiddles(deps.wf, p, bounds, wordCuts);
+  wordCuts.forEach((w, k) => { [edges[w.offset], edges[w.offset + 1]] = again.edges[k]; });
+  const note = first.note ?? again.note;
   let ranges = p.cutRanges;
   let passed = 0;
   for (const [i, q] of planned.entries()) {
@@ -304,12 +329,15 @@ async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
         lastWord: reversed.find(w => w.start < left && keptRangeForWord(after, w))?.word ?? null,
         nextWord: words.find(w => w.end > right && keptRangeForWord(after, w))?.word ?? null,
       };
-      results[i] = { index: i, ok: true, words: removed.map(w => w.word).join(" "),
+      // A span names the words it takes; a word cut names the words it was asked for.
+      const taken = "startWord" in q ? q : removed.length
+        ? { startWord: words.indexOf(removed[0]), endWord: words.indexOf(removed[removed.length - 1]) } : {};
+      results[i] = { index: i, ok: true, ...where({ ...taken, srcStart: edit.srcStart, srcEnd: edit.srcEnd }), words: removed.map(w => w.word).join(" "),
         removedSec: Number((keptSeconds(before) - keptSeconds(after)).toFixed(3)), join, review: silent.review };
       ranges = next;
       passed++;
     } catch (error) {
-      fail(i, error, q.srcStart);
+      fail(i, error, q.srcStart, q);
     }
   }
   return { ranges, results, passed, note };

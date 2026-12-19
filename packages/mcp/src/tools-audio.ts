@@ -24,9 +24,9 @@ export const AUDIO_TOOLS: ToolDef[] = [
     annotations: { title: "Hear a join or span", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     handler: async (api, a) => {
       let startSec = a.startSec, endSec = a.endSec;
+      const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
       if (typeof a.atSec === "number") {
         if (startSec !== undefined || endSec !== undefined) throw new Error("Choose atSec or startSec and endSec.");
-        const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
         const version = project.versions.find(v => v.id === (a.versionId ?? project.activeVersionId));
         const duration = version?.durationSec ?? project.sourceDurationSec;
         if (a.atSec > duration) throw new Error(`Join is past the end. Choose at most ${duration} seconds.`);
@@ -37,7 +37,11 @@ export const AUDIO_TOOLS: ToolDef[] = [
       if (typeof startSec !== "number" || typeof endSec !== "number" || endSec <= startSec || endSec - startSec > 10) {
         throw new Error("Choose a join with atSec or a span up to 10 seconds long with startSec and endSec.");
       }
-      return api.request("POST", post(a.projectId, "audio/clip"), compact({ startSec, endSec, versionId: a.versionId }));
+      const clip = await api.request<Record<string, unknown>>("POST", post(a.projectId, "audio/clip"), compact({ startSec, endSec, versionId: a.versionId }));
+      // The clip is cut from a rendered file. While cuts are pending, vibe_map_time counts on another clock.
+      if (!project.cutsPending || a.versionId === "source") return clip;
+      return { ...clip, cutsPending: true,
+        note: `Cuts are pending. This clip plays the rendered version ${a.versionId ?? project.activeVersionId ?? "source"}, from before those cuts, so a cutSec from vibe_map_time is a different moment here. Render with vibe_apply_cut_feedback, then listen again.` };
     },
   },
   {

@@ -17,7 +17,7 @@ export { TOOL_NAMES, TOOLS, type ToolDef } from "./tools.js";
 
 export const INSTRUCTIONS = `Vibe Edit is a local video editor. Every tool works on projects in one shared library on this computer, the same one the Studio and desktop app show. Paths are absolute local paths; nothing is uploaded.
 
-Use vibe_list_tools { names } for schemas. For tools outside the default list, "Read" below means vibe_read { name, arguments }. "Call" means vibe_call { name, arguments }.
+Use vibe_list_tools { names } for schemas, and for the type and help of an input shown as {}. For tools outside the default list, "Read" below means vibe_read { name, arguments }. "Call" means vibe_call { name, arguments }.
 
 1. Start with vibe_status and vibe_list_projects. Use vibe_create_project with an absolute sourceVideoPath, or Call vibe_create_sample for a demo.
 2. Start vibe_run_first_cut. Repeated takes and fillers stay as proposals until reviewed.

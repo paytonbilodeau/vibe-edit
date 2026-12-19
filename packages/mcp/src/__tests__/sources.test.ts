@@ -42,7 +42,7 @@ const call = async (c: Client, name: string, args: Record<string, unknown>) => {
 };
 
 const READ_ONLY = new Set(["vibe_assets_list", "vibe_find_images", "vibe_narration_voices", "vibe_export_estimate"]);
-const OPEN_WORLD = new Set(["vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip"]);
+const OPEN_WORLD = new Set(["vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip", "vibe_narration_voices"]);
 
 describe("sources tools", () => {
   test("registered with honest annotations", async () => {
