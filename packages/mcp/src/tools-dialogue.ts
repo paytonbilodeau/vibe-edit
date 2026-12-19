@@ -14,6 +14,10 @@ const short = (res: unknown) => {
   return rest;
 };
 
+function applySummary(save: boolean, res: { applied: boolean }) {
+  return { ...short(res) as Record<string, unknown>, outcome: res.applied ? "pending" : save ? "unchanged" : "preview" };
+}
+
 export const DIALOGUE_TOOLS: ToolDef[] = [
   {
     name: "vibe_cut_batch",
@@ -101,11 +105,11 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
       startSec: z.number().min(0).optional().describe("Source start; default 0"),
       endSec: z.number().min(0).optional().describe("Source end; default end of file"),
       maxPauseSec: z.number().min(0.05).max(2).optional().describe("Shorten longer pauses to this many seconds; leave out to cut them to 10 ms margins"),
-      apply: z.boolean().optional(),
+      apply: z.boolean().optional().describe("Default true saves pending trims. False previews. Check applied for actual changes."),
     },
     annotations: write("Tighten pauses in a range"),
     handler: async (api, a) =>
-      short(await api.request("POST", post(a.projectId, "cuts/tighten"), compact({ startSec: a.startSec, endSec: a.endSec, maxPauseSec: a.maxPauseSec, apply: a.apply }))),
+      applySummary(a.apply !== false, await api.request("POST", post(a.projectId, "cuts/tighten"), compact({ startSec: a.startSec, endSec: a.endSec, maxPauseSec: a.maxPauseSec, apply: a.apply }))),
   },
   {
     name: "vibe_fit_length",
@@ -116,11 +120,11 @@ export const DIALOGUE_TOOLS: ToolDef[] = [
       targetSec: z.number().positive().describe("Target output length in seconds"),
       keepFirst: z.number().int().min(0).max(20).optional().describe("Opening sentences to protect (default 2)"),
       keepLast: z.number().int().min(0).max(20).optional().describe("Closing sentences to protect (default 1)"),
-      apply: z.boolean().optional(),
+      apply: z.boolean().optional().describe("Default false previews drops. True saves pending edits. Check applied for actual changes."),
     },
     annotations: write("Fit cut to length"),
     handler: async (api, a) =>
-      short(await api.request("POST", post(a.projectId, "story/fit"), compact({ targetSec: a.targetSec, keepFirst: a.keepFirst, keepLast: a.keepLast, apply: a.apply }))),
+      applySummary(a.apply === true, await api.request("POST", post(a.projectId, "story/fit"), compact({ targetSec: a.targetSec, keepFirst: a.keepFirst, keepLast: a.keepLast, apply: a.apply }))),
   },
   {
     name: "vibe_find_hooks",

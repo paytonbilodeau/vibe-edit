@@ -26,6 +26,12 @@ test("stdio sees sample cut previews, jobs and omitted proposals", async () => {
     const projectId = (await call("vibe_create_sample")).project.id;
     const page = await call("vibe_read", { name: "vibe_get_transcript", arguments: { projectId, limit: 1 } });
     assert.equal(page.nextOffset, 1);
+    const fit = await call("vibe_fit_length", { projectId, targetSec: 5 });
+    assert.equal(fit.applied, false);
+    assert.equal(fit.outcome, "preview");
+    const trim = await call("vibe_tighten_range", { projectId, apply: false });
+    assert.equal(trim.applied, false);
+    assert.equal(trim.outcome, "preview");
     const cuts = [{ phrase: "after the rain" }, { startWord: 999 }];
     const preview = await call("vibe_cut_batch", { projectId, cuts });
     assert.equal(preview.passed, 1, JSON.stringify(preview));
