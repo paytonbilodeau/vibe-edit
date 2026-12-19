@@ -138,8 +138,8 @@ export function catalog(tools: ToolDef[]): ToolDef[] {
       };
       if (t.name === "vibe_cut_words") {
         only("startWord", ["projectId", "startWord", "endWord", "keep"]);
-        only("phrase", ["projectId", "phrase", "nearSec", "occurrence", "keep"]);
-        only("occurrence", ["projectId", "phrase", "occurrence", "keep"]);
+        only("phrase", ["projectId", "phrase", "nearSec", "occurrence", "occurrenceIn", "keep"]);
+        only("occurrence", ["projectId", "phrase", "occurrence", "occurrenceIn", "keep"]);
       }
       if (t.name === "vibe_import_url" || t.name === "vibe_setup_check") only("jobId", ["jobId"]);
       if (conflicts.length) throw new Error(`${t.name}: ${conflicts.join(" ")} Fix these arguments and retry.`);

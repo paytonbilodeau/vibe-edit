@@ -125,8 +125,11 @@ Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 122 MCP tools
 - `vibe_delete_project` previews deletion. Only `confirm: true` deletes the project directory. The direct HTTP DELETE route is unchanged.
 - `vibe_render_plan` jobs report `omittedProposed`. Keep the edits or set `includeProposed: true` to render proposals.
 
+### Word cuts
+`vibe_cut_words` calls `POST /api/projects/:id/cuts/words` with `{ phrase, occurrence?, nearSec?, occurrenceIn?, keep? }` or `{ startWord, endWord?, keep? }`. `occurrence` and `occurrenceIn` count as in the batch below. The reply's `span` gives `startWord`, `endWord`, `text`, `srcStart`, `srcEnd` and `cutSec` for the copy that was cut or put back.
+
 ### Batch dialogue preview
-`vibe_cut_batch` calls `POST /api/projects/:id/cuts/remove` with 1 to 100 cuts and optional `dryRun` (default true). Give a phrase, source word indices or increasing source seconds (`srcStart`, `srcEnd`). Results describe each successive join and newly removed words. With `dryRun: false` valid cuts become one pending update. Check failed indices and listen at suggested boundaries before retrying.
+`vibe_cut_batch` calls `POST /api/projects/:id/cuts/remove` with 1 to 100 cuts and optional `dryRun` (default true). Give a phrase, source word indices or increasing source seconds (`srcStart`, `srcEnd`). `occurrence` counts copies of a phrase in the recording, including copies an earlier cut removed, so the second copy still in the cut may be `occurrence: 3`. Add `occurrenceIn: "kept"` to count only the copies still in the cut before the call. Every result, in a dry run and when saved, carries `srcStart` and `srcEnd` (the frame edges of the removal), `startWord` and `endWord` when words are involved, and `cutSec`: where the removal begins in the cut before the call, or null when none of it was in that cut. A failure after the lookup carries the same fields for the copy it looked at. Results also describe each successive join and newly removed words. With `dryRun: false` valid cuts become one pending update. Check failed indices and listen at suggested boundaries before retrying.
 
 ## 10. Sources and Deliverables
 Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).

@@ -20,7 +20,7 @@ import { ensureSfx } from "./sfx.js";
 import { DamagedProject, ProjectStore, SOURCE_CHANGED, sourceChanged } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
-import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
+import { applySpanWithBounds, cutTimeOf, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
 import {
   cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, middlesLeftByCut, placeQuietEdges, silentPiecesFor, wordsLeftByCut,
   type PlacedEdge,
@@ -460,7 +460,8 @@ export function createApp(ctx: AppContext): Hono {
     if (!before.cutRanges.length) throw new HTTPException(400, { message: "This project has no cut yet. Make the first cut first." });
     let picked: ReturnType<typeof wordSpanFor>;
     try {
-      picked = wordSpanFor(before.words ?? [], q);
+      if (q.keep && q.occurrenceIn === "kept") throw new Error("To put words back, count copies in the recording: leave out occurrenceIn.");
+      picked = wordSpanFor(before.words ?? [], q, before.cutRanges);
     } catch (e) {
       throw new HTTPException(400, { message: e instanceof Error ? e.message : String(e) });
     }
@@ -534,7 +535,9 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({
       project: updated,
       ...summary,
-      span: { startWord: picked.startWord, endWord: picked.endWord, text: picked.text, ...summary.span },
+      // cutSec: where the span began in the cut before this edit (null when none of it was in the cut).
+      span: { startWord: picked.startWord, endWord: picked.endWord, text: picked.text, ...summary.span,
+        cutSec: cutTimeOf(prior, { srcStart: applied!.srcStart, srcEnd: applied!.srcEnd }) },
     });
   });
 
