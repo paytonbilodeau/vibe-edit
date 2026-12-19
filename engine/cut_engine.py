@@ -1024,6 +1024,7 @@ def detect_retakes_and_mistakes(
                     claimed.add(k)
             take_groups.append(group_record)
 
+    grammatical = {"that", "had", "is", "in", "do", "on"}
     # Step C: single-word stutters ("the the", "I I"). Deliberate repetition stays: three or more in a row,
     # a pause or a comma between them, or a word people repeat for emphasis.
     if retake_mode != "off" and not keep_repeats:
@@ -1034,12 +1035,18 @@ def detect_retakes_and_mistakes(
             while j + 1 < len(words) and toks[j + 1] == a and a:
                 j += 1
             run = j - i + 1
-            if run == 2 and i not in claimed and j not in claimed and a not in _EMPHASIS_REPEATS:
+            if run == 2 and i not in claimed and j not in claimed and a not in _EMPHASIS_REPEATS and a not in grammatical:
                 gap = words[j]["start"] - words[i]["end"]
                 if 0.0 <= gap < 0.30 and not _ends_clause(words[i]["word"]):
                     span = {"start": words[i]["start"], "end": words[i]["end"], "reason": "mistake", "instruction": "",
                             "takeReason": f"Word stutter ('{a} {a}')"}
-                    if retake_mode == "propose":
+                    # Two sustained, similarly voiced tokens may be intentional emphasis.
+                    pair = words[i:j + 1]
+                    db = [_speech_level(full_db, win, w["start"], w["end"], max(-45, speech_p80 - 15))
+                          for w in pair]
+                    clear_pair = (all(w["end"] - w["start"] >= 0.15 for w in pair)
+                                  and None not in db and abs(db[0] - db[1]) <= 6)
+                    if retake_mode == "propose" or (retake_mode == "auto" and clear_pair):
                         span.update({"proposed": True, "proposal": f"Repeated word '{a} {a}'. Kept for you to check."})
                     spans.append(span)
                     claimed.add(i)

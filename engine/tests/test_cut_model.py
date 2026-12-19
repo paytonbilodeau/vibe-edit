@@ -273,6 +273,20 @@ class RepeatTest(unittest.TestCase):
         spans, groups = self.detect(words_from("Do it. Do it. Do it. Then rest."), retakes="auto")
         self.assertEqual((spans, groups), ([], []))
 
+    def test_grammatical_doubles_stay(self):
+        for text in ("that that matters", "checked in in Boston", "she had had enough",
+                     "what it is is clear", "they do do that", "turn it on on Monday"):
+            with self.subTest(text=text):
+                self.assertEqual(self.detect(words_from(text))[0], [])
+
+    def test_two_full_strength_words_are_reviewed(self):
+        words = words_from("the the plan")
+        spans, _ = cut_engine.detect_retakes_and_mistakes(words, [-18] * 200, WIN, [])
+        self.assertTrue(spans[0].get("proposed"))
+        words[0]["end"] = 0.08
+        spans, _ = cut_engine.detect_retakes_and_mistakes(words, [-18] * 200, WIN, [])
+        self.assertFalse(spans[0].get("proposed"))
+
     def test_stutter_goes_unless_repeats_are_kept(self):
         words = words_from("I think the the plan works.", gap=0.05)
         spans, _ = self.detect(words, retakes="auto")
