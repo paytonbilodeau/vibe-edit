@@ -1384,6 +1384,7 @@ html[data-keyboard="true"] *::before {
   font-size: 11px;
 }
 .export-list {
+  grid-template-columns: minmax(0, 1fr);
   border-top: 1px solid var(--line);
   padding: 14px 21px 18px;
   display: grid;
@@ -1411,7 +1412,8 @@ html[data-keyboard="true"] *::before {
   min-width: 0;
 }
 .export-actions { flex-wrap: wrap; }
-.export-estimate { display: block; padding-top: 0; }
+.export-estimate { display: block; padding-block: 0; }
+.export-meta small { flex: none; }
 .export-meta code {
   overflow: hidden;
   text-overflow: ellipsis;

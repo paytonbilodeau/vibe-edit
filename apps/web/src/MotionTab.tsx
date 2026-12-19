@@ -684,7 +684,7 @@ function MotionStage({
               <div className="export-row" key={item.name}>
                 <div className="export-meta">
                   <small className="tag">{item.format.toUpperCase()}</small>
-                  <code>{item.name}</code>
+                  <code title={item.name}>{item.name}</code>
                   <small>{formatBytes(item.sizeBytes)}</small>
                 </div>
                 <div className="export-actions">
