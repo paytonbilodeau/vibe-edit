@@ -712,7 +712,9 @@ const CASES = [
     return JSON.stringify(r).slice(0, 60);
   }],
   ["vibe_delete_project", async () => {
-    const r = await call("vibe_delete_project", { projectId: S() });
+    const preview = await call("vibe_delete_project", { projectId: S() });
+    if (!preview.dryRun || preview.id !== S()) throw new Error("Missing deletion preview");
+    const r = await call("vibe_delete_project", { projectId: S(), confirm: true });
     if (!r.ok) throw new Error("delete failed");
     return `deleted ${S()}`;
   }],

@@ -282,7 +282,11 @@ describe("live server round trip", () => {
     assert.equal(dry.dryRun, true);
     const lib = JSON.parse(text(await client.callTool({ name: "vibe_list_motion_library", arguments: { kind: "sfx" } })));
     assert.equal(lib.sfx.length, 5);
-    const del = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id } })));
+    const preview = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id } })));
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.name, "Clip");
+    assert.equal(JSON.parse(text(await client.callTool({ name: "vibe_list_projects" }))).projects.length, 1);
+    const del = JSON.parse(text(await client.callTool({ name: "vibe_delete_project", arguments: { projectId: created.project.id, confirm: true } })));
     assert.equal(del.ok, true);
   });
 });

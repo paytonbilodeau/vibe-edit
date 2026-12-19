@@ -469,10 +469,20 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_delete_project",
-    description: "Permanently delete a Vibe Edit project and its workspace directory (source file outside workspace is untouched).",
-    inputSchema: { projectId: id },
+    description: "Preview permanent project deletion. Confirm only after reviewing the project and files with the user.",
+    inputSchema: { projectId: id, confirm: z.boolean().default(false).describe("True permanently deletes this project folder.") },
     annotations: destructive("Delete project"),
-    handler: async (api, a) => api.request("DELETE", `/api/projects/${enc(String(a.projectId))}`),
+    handler: async (api, a) => {
+      const route = `/api/projects/${enc(String(a.projectId))}`;
+      if (a.confirm) return api.request("DELETE", route);
+      const { project } = await api.request<{ project: ProjectState }>("GET", route);
+      return {
+        dryRun: true, id: project.id, name: project.name, versions: project.versions.length, notes: project.notes.length,
+        sourceVideoPath: project.sourceVideoPath,
+        removes: `projects/${project.id}/ including versions, notes, local media, work files and exports. Files outside this folder stay in place.`,
+        next: "Review the folder with the user. Pass confirm true only if they approve permanent deletion.",
+      };
+    },
   },
   {
     name: "vibe_update_config",
