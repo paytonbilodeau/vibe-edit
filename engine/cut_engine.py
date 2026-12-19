@@ -45,7 +45,7 @@ from array import array
 from pathlib import Path
 from typing import Any
 
-from engine import dialogue, encode_choice, sounddet
+from engine import dialogue, encode_choice, sounddet, speech_blocks
 from engine.common import (FFMPEG, EngineError, audio_encoder_args, emit, ffmpeg, log, probe, progress, run,
                            video_encoder_args, which, write_json)
 
@@ -288,7 +288,7 @@ def prune_cache(home: Path | str | None = None, now: float | None = None,
     return result
 
 
-def _read_transcript(path: Path | None, backend: str, details=None):
+def _read_transcript(path: Path | None, backend: str, details=None, *, allow_empty=False):
     """Saved words for this source, when `backend` (the one this machine would use now) made them."""
     if path:
         try:
@@ -296,7 +296,7 @@ def _read_transcript(path: Path | None, backend: str, details=None):
             if data["backend"] == backend and backend in ("command", "mlx-whisper", "faster-whisper", "whisper-cli") \
                     and isinstance(data["words"], list):
                 words = _clean_words(data["words"])
-                if words and len(words) == len(data["words"]):
+                if (words or allow_empty) and len(words) == len(data["words"]):
                     _mark_used(path)
                     if details is not None:
                         details["language"] = data.get("language")
@@ -598,6 +598,39 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None, *,
     elif choice == "whisper-cli":
         failed("whisper-cli", RuntimeError("Install whisper-cli and set VIBE_WHISPER_CPP_MODEL."))
     return None, "acoustic"
+
+
+def recognize_recording(wav, workdir, failures, language, details, db, win, transcript, wanted, fresh):
+    with wave.open(str(wav)) as source:
+        duration = source.getnframes() / source.getframerate()
+        if duration <= speech_blocks.THRESHOLD or wanted == "acoustic":
+            return transcribe(wav, workdir, failures, language=language, details=details)
+        edges = speech_blocks.boundaries(duration, db, win)
+        joined = []
+        backend = wanted
+        with tempfile.TemporaryDirectory(dir=workdir) as tmp:
+            clip = Path(tmp) / "block.wav"
+            for i, seam, start, end in speech_blocks.spans(edges):
+                progress(25 + 30*i//(len(edges)-1), f"Transcribing block {i+1} of {len(edges)-1}")
+                path = speech_blocks.cache_path(transcript, start, end)
+                block = {}
+                cached = None if fresh else _read_transcript(path, wanted, block, allow_empty=True)
+                if cached:
+                    words, actual = cached
+                else:
+                    speech_blocks.write_clip(source, clip, start, end)
+                    words, actual = transcribe(clip, Path(tmp), failures, language=language, details=block)
+                    if words is None:
+                        return None, "acoustic"
+                    if actual == wanted and path:
+                        _save_cache(path, json.dumps(dict(backend=actual, words=words, **block)).encode())
+                if actual != wanted:
+                    backend = actual  # Never cache a mixed transcript under the preferred model.
+                if words and block.get("language"):
+                    details.setdefault("language", block["language"])
+                incoming = list(speech_blocks.absolute(words, start, end, duration))
+                joined = speech_blocks.join(joined, incoming, seam)
+        return joined, backend
 
 
 RECOVERED_MIN_CONFIDENCE = 0.5  # a reread word the decoder is less sure of than this is not added
@@ -2765,10 +2798,12 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     progress(12, "Reading source levels")
     disabled = os.environ.get("VIBE_EDIT_TRANSCRIBER", "").lower() in ("none", "off", "acoustic")
     wavs = None if cached or disabled else extract_analysis(src, out_dir)
-    full_db, hf_db, _, levels = _analysis_levels(src, out_dir, wavs, line_offset)
+    full_db, hf_db, win, levels = _analysis_levels(src, out_dir, wavs, line_offset)
     failures: list[str] = []
     progress(25, "Reusing transcript" if cached else "Transcribing")
-    words, backend = cached or (transcribe(wavs[0], out_dir, failures, language=language, details=details) if wavs else (None, "acoustic"))
+    words, backend = cached or (recognize_recording(
+        wavs[0], out_dir, failures, language, details, full_db, win, transcript, wanted, fresh
+    ) if wavs else (None, "acoustic"))
     log(f"transcriber: {backend} ({len(words or [])} words)")
     progress(55, "Checking transcript against sound")
     duration = info["durationSec"] or levels["durationSec"]
