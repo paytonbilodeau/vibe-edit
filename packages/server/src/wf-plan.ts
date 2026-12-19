@@ -828,7 +828,7 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   const { value: marker, leftover } = await withLock(path.join(root, ".prune.lock"),
     { busy: "The render cache is busy. Try again in a moment." }, async () => {
       const cache = await renderCache(root, mediaKey.slice(0, 16));
-      args.push("--cache", cache);
+      args.push("--cache", cache, "--analysis-cache", path.join(root, "analysis"));
       const file = path.join(cache, `in-use-${randomUUID()}`);
       await writeNew(file, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
       return file;
@@ -1001,7 +1001,8 @@ export async function previewEdit(
     const res = await runEngine<{ afterRange: [number, number]; beforeRange: [number, number]; skipped: ComposeResult["skipped"] }>(
       ctx.paths, "compose",
       ["preview-edit", await writeDoc(work, doc), "--edit", editId, "--before", before, "--after", after,
-        "--pad", String(opts.padSec), "--preview", String(opts.previewHeight), "--cache", path.join(rendersDir(ctx, id), "cache")],
+        "--pad", String(opts.padSec), "--preview", String(opts.previewHeight), "--cache", path.join(rendersDir(ctx, id), "cache"),
+        "--analysis-cache", path.join(rendersDir(ctx, id), "cache", "analysis")],
       engineLogger(job, 0, 95), {}, job.signal,
     );
     job.signal.throwIfAborted();

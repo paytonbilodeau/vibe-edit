@@ -150,6 +150,10 @@ def _level(path: Path) -> dict[str, Any]:
     return {"lufs": lufs, "peakDb": peak, "reason": None if lufs is not None else "silent"}
 
 
+def _analysis_dir(ctx: "Ctx") -> Path:
+    return getattr(ctx, "analysis_cache", None) or ctx.cache
+
+
 def _cached_level(path: Path, cache: Path) -> dict[str, Any]:
     """_level of a file, cached by path, size and modified time."""
     st = path.stat()
@@ -184,7 +188,7 @@ def voice_lufs(ctx: "Ctx") -> float:
     audio = ctx.doc.get("audio") or {}
     if isinstance(audio.get("voiceLufs"), (int, float)) and math.isfinite(float(audio["voiceLufs"])):
         return float(audio["voiceLufs"])
-    measured = _cached_level(ctx.media, ctx.cache)["lufs"] if ctx.info.get("hasAudio") else None
+    measured = _cached_level(ctx.media, _analysis_dir(ctx))["lufs"] if ctx.info.get("hasAudio") else None
     return float(measured) if measured is not None else _target(ctx)
 
 
@@ -194,7 +198,7 @@ def relative_gain_db(ctx: "Ctx", path: Path, lu_under: float, peak_ceiling: bool
     With peak_ceiling (sound effects), the gain also keeps the file's peak within
     SFX_PEAK_ABOVE_TARGET_DB of its loudness target. A silent file gets no gain.
     """
-    level = _cached_level(path, ctx.cache)
+    level = _cached_level(path, _analysis_dir(ctx))
     if level["lufs"] is None:
         return 0.0
     target = voice_lufs(ctx) - lu_under
@@ -555,6 +559,7 @@ class Ctx:
     kept: list[tuple[float, float]]
     master_map: list[tuple[float, float, float]] | None
     words: list[dict[str, Any]]
+    analysis_cache: Path | None = None
     px: float = 1.0  # output pixels per plan pixel (below 1 for preview renders)
 
     @property
@@ -624,7 +629,7 @@ def make_ctx(doc: dict[str, Any], source: Path | None, cache: Path | None, tmp: 
     cache_dir.mkdir(parents=True, exist_ok=True)
     return Ctx(doc, media, info, rate, width, height, str(mix.get("reframe") or "face"),
                _platform(mix, width, height), cache_dir, tmp, kept, master_map,
-               [w for w in doc.get("words") or [] if isinstance(w, dict)], px)
+               [w for w in doc.get("words") or [] if isinstance(w, dict)], px=px)
 
 
 # --------------------------------------------------------------------------- expressions
@@ -656,6 +661,32 @@ def _between(ctx: Ctx, f0: int, f1: int) -> str:
 
 # --------------------------------------------------------------------------- faces and reframing
 
+def _face_key(ctx: Ctx, tag: str, at: float) -> str:
+    return hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
+
+
+def _face_cache(ctx: Ctx) -> dict[str, Any]:
+    if "_known_faces" not in ctx.__dict__:
+        try:
+            data = json.loads((_analysis_dir(ctx) / "faces.json").read_text())
+        except (OSError, ValueError):
+            data = {}
+        ctx.__dict__["_known_faces"] = data if isinstance(data, dict) else {}
+    return ctx.__dict__["_known_faces"]
+
+
+def _save_faces(ctx: Ctx) -> None:
+    if not ctx.__dict__.pop("_faces_changed", False):
+        return
+    store = _analysis_dir(ctx) / "faces.json"
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=store.parent, delete=False) as f:
+            json.dump(_face_cache(ctx), f)
+        Path(f.name).replace(store)
+    except OSError:
+        pass
+
+
 def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
     """The face anchor at media time ``at``, or None for a fixed center.
 
@@ -667,18 +698,16 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
         return None
     seen = ctx.__dict__.setdefault("_face_looks", {"samples": 0, "failed": 0, "found": 0, "error": None})
     seen["samples"] += 1
-    key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
-    store = ctx.cache / "faces.json"
-    try:
-        known = json.loads(store.read_text()) if store.is_file() else {}
-    except (OSError, ValueError):
-        known = {}
+    key = _face_key(ctx, tag, at)
+    known = _face_cache(ctx)
     cached = known.get(key, "missing")
     # Older caches stored only the anchor. Look again so the crop can keep the face box.
     stale = isinstance(cached, list) and len(cached) == 2
     if cached == "missing" or stale:
         try:
-            det = inspect_media.detect_faces(ctx.media, max(0.0, at))
+            frame = ctx.__dict__.get("_face_frames", {}).get(at)
+            det = (inspect_media.detect_frame_faces(frame, at, ctx.info) if frame else
+                   inspect_media.detect_faces(ctx.media, max(0.0, at)))
         except EngineError as exc:
             # The frame itself could not be read: a failed look with its reason, never a face-free answer.
             seen["failed"] += 1
@@ -689,10 +718,7 @@ def _faces(ctx: Ctx, at: float) -> tuple[float, float] | None:
             seen["error"] = seen["error"] or det.get("detectorError") or det.get("detectorProblem")
             return None
         known[key] = _stored_face(det)
-        try:
-            store.write_text(json.dumps(known))
-        except OSError:
-            pass
+        ctx.__dict__["_faces_changed"] = True
     value = known.get(key)
     anchor = _cached_anchor(value)
     if anchor is None:
@@ -727,13 +753,7 @@ def _face_box(ctx: Ctx, at: float) -> tuple[float, float, float, float] | None:
     tag = inspect_media.face_detector_tag()
     if tag is None:
         return None
-    key = hashlib.sha1(f"{tag}|{ctx.media.resolve()}|{ctx.media.stat().st_mtime_ns}|{round(at, 1)}".encode()).hexdigest()[:16]
-    store = ctx.cache / "faces.json"
-    try:
-        known = json.loads(store.read_text()) if store.is_file() else {}
-    except (OSError, ValueError):
-        return None
-    value = known.get(key)
+    value = _face_cache(ctx).get(_face_key(ctx, tag, at))
     box = value.get("box") if isinstance(value, dict) else (value[2:6] if isinstance(value, list) and len(value) >= 6 else None)
     if not isinstance(box, list) or len(box) < 4:
         return None
@@ -845,24 +865,31 @@ def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | N
     # (output t, x, y, media t, piece start in output seconds or None when not a piece's first sample)
     targets: list[tuple[float, float, float, float, float | None]] = []
     pieces = sorted((p for p in tl.pieces), key=lambda p: p.out0)
-    for k, p in enumerate(pieces):
-        dur = p.media1 - p.media0
-        if ctx.reframe == "face":
+    samples = []
+    if ctx.reframe == "face":
+        for k, p in enumerate(pieces):
+            dur = p.media1 - p.media0
             count = 1 if dur <= 6.0 else min(8, int(dur // 3.0) + 1)
-            # A piece that does not continue the one before it may show a different shot.
             hard = k > 0 and abs(pieces[k - 1].media1 - p.media0) > 1e-3
             for i in range(count):
-                local = dur * (i + 0.5) / count
-                found = _faces(ctx, p.media0 + local)
-                if found:
-                    x, y, clipped = crop_origin_for_face(
-                        found[0], found[1], _face_box(ctx, p.media0 + local),
-                        float(cw), float(ch), float(ctx.width), float(ctx.height))
-                    if clipped:
-                        clips = ctx.__dict__.setdefault("_face_clips", [])
-                        clips.append(round(p.media0 + local, 3))
-                    targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
-                                    tl.sec(p.out0) if hard and i == 0 else None))
+                samples.append((p, dur * (i + 0.5) / count, hard and i == 0))
+    tag = inspect_media.face_detector_tag() if samples else None
+    if tag:
+        missing = list(dict.fromkeys(p.media0 + local for p, local, _ in samples
+                                     if _face_key(ctx, tag, p.media0 + local) not in _face_cache(ctx)))
+        if len(missing) > 1:
+            ctx.__dict__["_face_frames"] = inspect_media.face_frames(ctx.media, missing, ctx.info, ctx.tmp)
+    for p, local, first_after_cut in samples:
+        found = _faces(ctx, p.media0 + local)
+        if found:
+            x, y, clipped = crop_origin_for_face(
+                found[0], found[1], _face_box(ctx, p.media0 + local),
+                float(cw), float(ch), float(ctx.width), float(ctx.height))
+            if clipped:
+                clips = ctx.__dict__.setdefault("_face_clips", [])
+                clips.append(round(p.media0 + local, 3))
+            targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
+                            tl.sec(p.out0) if first_after_cut else None))
     if not targets:
         x, y = min(max(0.5 * cw - ctx.width / 2.0, 0.0), float(span_x)), min(max(0.42 * ch - 0.38 * ctx.height, 0.0), float(span_y))
         cache[id(tl)] = [(0.0, x, y)]
@@ -1902,11 +1929,14 @@ def render_plan(doc: dict[str, Any], out: Path, *, source: Path | None = None, w
                 range_sec: tuple[float, float] | None = None, preview_height: int | None = None,
                 include_proposed: bool = False, cache: Path | None = None, force: tuple[str, ...] = (),
                 exclude: tuple[str, ...] = (), quiet: bool = False, layout_out: Path | None = None,
-                target_lufs: float | None = None) -> dict[str, Any]:
+                target_lufs: float | None = None, analysis_cache: Path | None = None) -> dict[str, Any]:
     """Render the plan in one pass. With target_lufs, the encoded mix is measured and corrected to it."""
     with tempfile.TemporaryDirectory(prefix="vibe-compose-") as tmpd:
         tmp = Path(tmpd)
         ctx = make_ctx(doc, source, cache, tmp, preview_height)
+        if analysis_cache:
+            analysis_cache.mkdir(parents=True, exist_ok=True)
+            ctx.analysis_cache = analysis_cache
         _guard_outputs(ctx, out, wav)
         edits = active_edits(doc, include_proposed, force, exclude)
         plan = resolve(ctx, edits)
@@ -2489,6 +2519,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         layout_out.write_text(json.dumps({"width": W, "height": H, "platform": ctx.platform,
                                           "boxes": layout_boxes, "unmeasured": unmeasured}))
     loudness = _loudness_report(out, target_lufs, before, gain, passes) if target_lufs is not None else None
+    _save_faces(ctx)
     oinfo = probe(out)
     expected = total_frames / fps
     v_dur = float(oinfo.get("videoDuration") or 0.0)
@@ -2601,13 +2632,16 @@ def _face_in_mix(ctx: Ctx, face: tuple[float, float]) -> tuple[float, float]:
 
 def preview_edit(doc: dict[str, Any], edit_id: str, before: Path, after: Path, *, source: Path | None = None,
                  pad: float = 1.0, preview_height: int | None = 540, include_proposed: bool = True,
-                 cache: Path | None = None) -> dict[str, Any]:
+                 cache: Path | None = None, analysis_cache: Path | None = None) -> dict[str, Any]:
     edit = next((e for e in doc.get("edits") or [] if str(e.get("id")) == edit_id), None)
     if not edit:
         raise EngineError(f"edit {edit_id} not found in the plan")
     with tempfile.TemporaryDirectory(prefix="vibe-before-after-") as tmpd:
         tmp = Path(tmpd)
         ctx = make_ctx(doc, source, cache, tmp, preview_height)
+        if analysis_cache:
+            analysis_cache.mkdir(parents=True, exist_ok=True)
+            ctx.analysis_cache = analysis_cache
         _guard_outputs(ctx, before, after)
         with_edit = resolve(ctx, active_edits(doc, include_proposed, force=(edit_id,)))
         without = resolve(ctx, active_edits(doc, include_proposed, exclude=(edit_id,)))
@@ -2931,6 +2965,7 @@ def main() -> None:
     r.add_argument("--preview", type=int)
     r.add_argument("--include-proposed", action="store_true")
     r.add_argument("--cache")
+    r.add_argument("--analysis-cache", type=Path)
     r.add_argument("--layout", help="write the caption and title boxes this render drew (for QA)")
     r.add_argument("--target-lufs", type=float, help="measure the encoded mix and correct it to this loudness")
     pe = sub.add_parser("preview-edit")
@@ -2942,6 +2977,7 @@ def main() -> None:
     pe.add_argument("--pad", type=float, default=1.0)
     pe.add_argument("--preview", type=int, default=540)
     pe.add_argument("--cache")
+    pe.add_argument("--analysis-cache", type=Path)
     t = sub.add_parser("timeline")
     t.add_argument("plan")
     t.add_argument("--source")
@@ -2965,11 +3001,11 @@ def main() -> None:
         if args.cmd == "render":
             emit(render_plan(doc, Path(args.out), source=source, wav=Path(args.wav) if args.wav else None,
                              range_sec=_parse_range(args.range), preview_height=args.preview,
-                             include_proposed=args.include_proposed, cache=Path(args.cache) if args.cache else None,
+                             include_proposed=args.include_proposed, analysis_cache=args.analysis_cache, cache=Path(args.cache) if args.cache else None,
                              layout_out=Path(args.layout) if args.layout else None, target_lufs=args.target_lufs))
         elif args.cmd == "preview-edit":
             emit(preview_edit(doc, args.edit, Path(args.before), Path(args.after), source=source, pad=args.pad,
-                              preview_height=args.preview, cache=Path(args.cache) if args.cache else None))
+                              preview_height=args.preview, analysis_cache=args.analysis_cache, cache=Path(args.cache) if args.cache else None))
         elif args.cmd == "timeline":
             emit(timeline_report(doc, source=source, include_proposed=args.include_proposed))
         elif args.cmd == "captions":
