@@ -22,7 +22,7 @@ export interface RouteDeps {
   wf: W.Ctx;
   project: (id: string) => Promise<ProjectState>;
   body: (c: { req: { json: () => Promise<unknown> } }) => Promise<unknown>;
-  startJob: (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => JobStatus;
+  startJob: (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2], previewMix?: string) => JobStatus;
 }
 
 export type RouteModule = (app: Hono, deps: RouteDeps) => void;

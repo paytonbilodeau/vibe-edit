@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import type { CutRange, ProjectState, TakeGroup, WordTiming } from "@vibe-edit/shared";
 
 /** The shortest span when the frame rate is unknown: a little under one frame at 60 fps. */
@@ -12,6 +13,11 @@ export const SLIVER_SEC = 0.08;
  * a frame. 0.6 ms covers millisecond rounding at any frame rate up to 120 fps.
  */
 const FRAME_TOLERANCE_SEC = 0.0006;
+
+export function edgeFrame(time: number, fps: number, down: boolean): number {
+  const tolerance = fps * FRAME_TOLERANCE_SEC + 1e-9;
+  return down ? Math.floor(time * fps + tolerance) : Math.ceil(time * fps - tolerance);
+}
 
 /** True when two cuts keep and remove exactly the same source time. */
 export function sameCut(a: CutRange[], b: CutRange[]): boolean {
@@ -237,11 +243,8 @@ export function applySpanWithBounds(
   let end = Math.min(hi, Math.max(span.srcStart, span.srcEnd));
   if (fps) {
     // Recover frame indices from rounded seconds before rounding inward or outward.
-    const tolerance = fps * FRAME_TOLERANCE_SEC + 1e-9;
-    const down = (time: number) => Math.floor(time * fps + tolerance);
-    const up = (time: number) => Math.ceil(time * fps - tolerance);
-    const first = span.kept ? down(start) : up(start);
-    const stop = span.kept ? up(end) : down(end);
+    const first = edgeFrame(start, fps, span.kept);
+    const stop = edgeFrame(end, fps, !span.kept);
     if (stop <= first) throw new Error(`Select a longer span. It must be at least ${frameText}.`);
     start = Math.max(lo, first / fps);
     end = Math.min(hi, stop / fps);
@@ -590,7 +593,7 @@ export function spanEdgeWindow(words: WordTiming[], t: number, side: "start" | "
 export function rejectTakeInState(p: ProjectState, groupId: string): { cutRanges: CutRange[]; takeGroups: TakeGroup[]; restored: number } {
   const groups = (p.takeGroups ?? []).map((g) => ({ ...g, takes: g.takes.map((t) => ({ ...t })) }));
   const group = groups.find((g) => g.id === groupId);
-  if (!group) throw new Error(`take group ${groupId} not found. List groups with vibe_get_project { include: ["takeGroups"] }.`);
+  if (!group) throw new NotFoundError(`take group ${groupId} not found. List groups with vibe_get_project { include: ["takeGroups"] }.`);
   if (group.rejected) throw new Error(`take group ${groupId} is already rejected: every take is in the cut.`);
   let restored = 0;
   const ranges = p.cutRanges.map((r) => ({ ...r }));

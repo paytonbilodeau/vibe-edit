@@ -67,7 +67,7 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     const b = S.previewEditBody.parse(await body(c));
     P.findEdit(P.findMix(P.mixesOf(p), b.mixId), c.req.param("editId"));
     const editId = c.req.param("editId");
-    return c.json({ job: startJob(id, "render_plan", (j) => P.previewEdit(wf, id, j, editId, b).then(() => undefined)) }, 202);
+    return c.json({ job: startJob(id, "render_plan", (j) => P.previewEdit(wf, id, j, editId, b).then(() => undefined), b.mixId ?? P.MAIN_MIX_ID) }, 202);
   });
 
   app.post(`${base}/plan/render`, async (c) => {
@@ -78,7 +78,7 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     // A final after the cut changed since the lock would carry the unmastered sound: say so now.
     const gap = b.mode === "final" ? P.masterGap(p) : null;
     if (gap) return c.json(gap, 409);
-    return c.json({ job: startJob(id, "render_plan", (j) => P.renderPlan(wf, id, j, b).then(() => undefined)) }, 202);
+    return c.json({ job: startJob(id, "render_plan", (j) => P.renderPlan(wf, id, j, b).then(() => undefined), b.mode === "preview" ? b.mixId ?? P.MAIN_MIX_ID : undefined) }, 202);
   });
 
   app.post(`${base}/plan/validate`, async (c) => {

@@ -195,7 +195,13 @@ export async function collectDiagnostics(ctx: AppContext, opts: { outPath?: stri
     .map((j) => `[${j.finishedAt ?? j.startedAt}] ${j.kind} ${j.id}: ${j.error ?? "failed"}`);
   const missingRequired = setup.tools.filter((t) => t.required && !t.installed).map((t) => t.id);
 
+  // Only the desktop's bounded startup codes belong in a shareable report.
+  const desktop = await fs.readFile(path.join(paths.home, "logs", "desktop-server.log"), "utf8").catch(() => "");
+  const desktopServer = desktop.split("\n").filter((line) =>
+    /^(Server stopped|EADDRINUSE|ENOENT|EACCES|EPERM|ENOSPC|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|SyntaxError|TypeError|out of memory|Startup timed out)$/.test(line)
+  ).slice(-17);
   const summary = {
+    desktopServer,
     generatedAt: now.toISOString(),
     vibeEdit: version,
     node: process.version,

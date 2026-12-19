@@ -1,3 +1,4 @@
+import { NotFoundError } from "./errors.js";
 import { createHash, randomUUID } from "node:crypto";
 import { probeMedia } from "./media.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
@@ -22,7 +23,7 @@ import type {
   TakeGroup,
   WordTiming,
 } from "@vibe-edit/shared";
-import { assignDecisions, decideRange, edgeAfter, edgeBefore, splitAt } from "./cut-span.js";
+import { assignDecisions, decideRange, edgeAfter, edgeBefore, edgeFrame, splitAt } from "./cut-span.js";
 import { runEngine } from "./engine.js";
 import type { JobContext } from "./jobs.js";
 import type { Library } from "./library.js";
@@ -31,7 +32,7 @@ import { detectAgents, extractJson, runAgent } from "./runners.js";
 import { cutPatch, motionBeatPatch } from "./schemas.js";
 import { applyRepeatDismissals, liveJoinDismissals, sameJoin, type RepeatItem } from "./review-dismiss.js";
 import { wordsForCheck } from "./transcript.js";
-import { nextStep, assertEditCurrent, lockedMaster, sha256File, type ProjectStore } from "./store.js";
+import { nextStep, assertEditCurrent, lockedMaster, sha256File, sourceChanged, sourceIdentity, SOURCE_CHANGED, type ProjectStore } from "./store.js";
 
 export interface Ctx {
   paths: Paths;
@@ -165,18 +166,29 @@ export function engineLogger(job: JobContext, from = 0, to = 100) {
 
 export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
   const p = await ctx.store.get(id);
-  if (!p) throw new Error(`project ${id} not found`);
+  if (!p) throw new NotFoundError(`project ${id} not found`);
   return p;
 }
 
-async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[]): Promise<void> {
+async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[], fresh?: ProjectState["sourceIdentity"]): Promise<void> {
   const wav = res.outputWavPath;
   const stem = wav ? path.join(ctx.store.dir(source.id), "versions", "objects", `stem-${randomUUID()}.wav`) : undefined;
   await ctx.store.addVersion(source.id, {
     source,
     stem,
-    // Move only after the store accepts the source revision, before it records the stem.
-    onCommit: async () => { if (wav && stem) await fs.rename(wav, stem); },
+    onCommit: async (project) => {
+      if (fresh) project.sourceIdentity = fresh;
+      if (await sourceChanged(project)) throw new Error(SOURCE_CHANGED);
+      if (fresh) {
+        const info = await probeMedia(project.sourceVideoPath);
+        project.sourceWidth = info.width;
+        project.sourceHeight = info.height;
+        project.sourceDurationSec = info.durationSec;
+        project.sourceFps = info.fps;
+      }
+      // Move only after the store accepts the source revision, before it records the stem.
+      if (wav && stem) await fs.rename(wav, stem);
+    },
     filePath: res.outputPath,
     stage: "first_cut",
     title,
@@ -193,6 +205,7 @@ async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: st
 export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<void> {
   const p = await mustGet(ctx, id);
   await ensureDiskSpace(ctx.store.dir(id));
+  const identity = await sourceIdentity(p.sourceVideoPath);
   await using scratch = await versionWork(ctx, id, "first-cut");
   const out = scratch.dir;
   job.log(`Cut level: ${p.config.cutLevel}`);
@@ -213,7 +226,7 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   const takes = res.takeGroups?.length ?? 0;
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts${takes ? `; ${takes} take group(s)` : ""}`);
   job.signal.throwIfAborted();
-  await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", []);
+  await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", [], identity);
   job.job.result = { transcriber: res.transcriber, transcriptCached: res.transcriptCached, transcriberReason: res.transcriberReason };
   job.progress(100, "First cut ready");
 }
@@ -222,9 +235,9 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
 export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: number): { cutRanges: CutRange[]; takeGroups: TakeGroup[] } {
   const groups = (p.takeGroups ?? []).map((g) => ({ ...g, takes: g.takes.map((t) => ({ ...t })) }));
   const group = groups.find((g) => g.id === groupId);
-  if (!group) throw new Error(`take group ${groupId} not found`);
+  if (!group) throw new NotFoundError(`take group ${groupId} not found`);
   const chosen = group.takes.find((t) => t.takeIndex === takeIndex);
-  if (!chosen) throw new Error(`take ${takeIndex} not found in group ${groupId}`);
+  if (!chosen) throw new NotFoundError(`take ${takeIndex} not found in group ${groupId}`);
 
   group.selectedIndex = takeIndex;
   group.selectedTake = takeIndex;
@@ -269,16 +282,20 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
 }
 
 /** Apply a handle trim or put-it-back toggle to one range; ranges stay contiguous. */
-export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { kept?: boolean; srcStart?: number; srcEnd?: number }): CutRange[] {
+export function applyRangePatch(ranges: CutRange[], rangeId: string, patch: { kept?: boolean; srcStart?: number; srcEnd?: number }, fps = 0): CutRange[] {
   const parsed = cutPatch.parse(patch);
   const list = ranges.map((r) => ({ ...r }));
   const i = list.findIndex((r) => r.id === rangeId);
-  if (i < 0) throw new Error(`range ${rangeId} not found`);
+  if (i < 0) throw new NotFoundError(`range ${rangeId} not found`);
   const r = list[i];
   if ((!i && parsed.srcStart !== undefined && parsed.srcStart !== r.srcStart) ||
       (i === list.length - 1 && parsed.srcEnd !== undefined && parsed.srcEnd !== r.srcEnd))
     throw new Error("The outer edges of the source are fixed. Adjust an interior cut instead.");
   if (parsed.kept !== undefined) decideRange(r, parsed.kept);
+  if (Number.isFinite(fps) && fps > 1) {
+    if (i > 0 && parsed.srcStart !== undefined) parsed.srcStart = edgeFrame(parsed.srcStart, fps, r.kept) / fps;
+    if (i + 1 < list.length && parsed.srcEnd !== undefined) parsed.srcEnd = edgeFrame(parsed.srcEnd, fps, !r.kept) / fps;
+  }
   const used = new Set(list.map((x) => x.id));
   // Trimming a kept range next to another kept range opens a cut between them: the neighbour never
   // grows into the trimmed part.
@@ -356,7 +373,7 @@ export async function applyCutFeedback(
       });
       const parsed = extractJson<{ edits?: Array<{ rangeId: string; kept?: boolean; srcStart?: number; srcEnd?: number }>; summary?: string }>(reply);
       if (!parsed?.edits) throw new Error("agent reply had no edits JSON");
-      for (const { rangeId, ...patch } of parsed.edits) ranges = applyRangePatch(ranges, rangeId, patch);
+      for (const { rangeId, ...patch } of parsed.edits) ranges = applyRangePatch(ranges, rangeId, patch, p.sourceFps);
       resolved = notes.map((n) => n.id);
       job.log(`Agent: ${parsed.summary ?? `${parsed.edits.length} edits`}`);
     }
@@ -1028,7 +1045,7 @@ export function targetVideoPath(p: ProjectState, versionId?: string): string {
   if (versionId === "source") return p.sourceVideoPath;
   if (versionId) {
     const v = p.versions.find((x) => x.id === versionId);
-    if (!v) throw new Error(`version ${versionId} not found`);
+    if (!v) throw new NotFoundError(`version ${versionId} not found`);
     return v.videoPath;
   }
   const active = p.versions.find((x) => x.id === p.activeVersionId);
@@ -1041,13 +1058,13 @@ export async function exportPath(ctx: Ctx, id: string, filename: string): Promis
   return path.join(dir, filename);
 }
 
-export async function auditJoins(ctx: Ctx, id: string): Promise<unknown> {
+export async function auditJoins(ctx: Ctx, id: string, signal?: AbortSignal): Promise<unknown> {
   const p = await mustGet(ctx, id);
   if (!p.cutRanges.length) throw new Error("run the first cut before auditing joins");
   const dir = await workDir(ctx, id, "audit");
   const rf = path.join(dir, "ranges.json");
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
-  return runEngine(ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf]);
+  return runEngine(ctx.paths, "cut_engine", ["audit", p.sourceVideoPath, "--ranges", rf], undefined, {}, signal);
 }
 
 /** Transcript problems that would show in captions (hidden characters, empty words, missing periods at cuts). */
@@ -1078,14 +1095,14 @@ export interface TranscriptCheck {
   truncated: boolean;
 }
 
-export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45) {
+export async function checkRepeats(ctx: Ctx, id: string, minSilence = 1.5, minClip = 0.45, signal?: AbortSignal) {
   const p = await mustGet(ctx, id);
   if (!p.cutRanges.length) throw new Error("run the first cut before checking repeats");
   const dir = await workDir(ctx, id, "repeats");
   const rf = path.join(dir, "ranges.json");
   await fs.writeFile(rf, JSON.stringify({ cutRanges: p.cutRanges, words: p.words }));
   const res = await runEngine<{ repeats?: RepeatItem[]; shortClips?: unknown[] }>(ctx.paths, "cut_engine",
-    ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)]);
+    ["check-repeats", "--ranges", rf, "--min-silence", String(minSilence), "--min-clip", String(minClip)], undefined, {}, signal);
   // Repeats a person dismissed are listed apart and no longer fail the check.
   return applyRepeatDismissals(res, p);
 }
@@ -1221,7 +1238,7 @@ async function reviewVideoPath(p: ProjectState, opts: Parameters<typeof checkPro
   }
   if (opts.versionId !== undefined) throw new Error("Choose either mixId or versionId.");
   const mix = p.mixes?.find(m => m.id === opts.mixId);
-  if (!mix) throw new Error("Mix not found. Choose a mix from vibe_mix_list.");
+  if (!mix) throw new NotFoundError("Mix not found. Choose a mix from vibe_mix_list.");
   const file = mix.lastRender?.path;
   if (!file || !existsSync(file)) throw new Error("No render found for this mix. Run vibe_render_plan first.");
   checkTimes(opts, (await probeMedia(file)).durationSec);
@@ -1232,6 +1249,7 @@ export async function contactSheet(
   ctx: Ctx,
   id: string,
   opts: { startSec: number; endSec?: number; count: number; mode: string; focusSec?: number; columns: number; versionId?: string; mixId?: string; includeBase64: boolean },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "sheet");
@@ -1244,13 +1262,14 @@ export async function contactSheet(
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
   if (opts.focusSec !== undefined) args.push("--focus", String(opts.focusSec));
   if (opts.includeBase64) args.push("--base64");
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
 export async function extractFrame(
   ctx: Ctx,
   id: string,
   opts: { atSec: number; crop?: [number, number, number, number]; maxWidth: number; versionId?: string; mixId?: string; includeBase64: boolean },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "frame");
@@ -1258,13 +1277,14 @@ export async function extractFrame(
   const args = ["frame", media, "--at", String(opts.atSec), "--out", out, "--max-width", String(opts.maxWidth)];
   if (opts.crop) args.push("--crop", opts.crop.join(","));
   if (opts.includeBase64) args.push("--base64");
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
 export async function soundPicture(
   ctx: Ctx,
   id: string,
   opts: { atSec: number; windowSec: number; count: number; versionId?: string; mixId?: string },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const media = await reviewVideoPath(await mustGet(ctx, id), opts);
   const dir = await workDir(ctx, id, "soundpic");
@@ -1272,30 +1292,31 @@ export async function soundPicture(
   return runEngine(ctx.paths, "inspect_media", [
     "sound-picture", media, "--at", String(opts.atSec),
     "--window", String(opts.windowSec), "--count", String(opts.count), "--out", out,
-  ]);
+  ], undefined, {}, signal);
 }
 
-export async function detectFaces(ctx: Ctx, id: string, atSec?: number, versionId?: string): Promise<unknown> {
+export async function detectFaces(ctx: Ctx, id: string, atSec?: number, versionId?: string, signal?: AbortSignal): Promise<unknown> {
   const p = await mustGet(ctx, id);
   const args = ["faces", targetVideoPath(p, versionId)];
   if (atSec !== undefined) args.push("--at", String(atSec));
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
 export async function detectScreenActivity(
   ctx: Ctx,
   id: string,
   opts: { startSec?: number; endSec?: number; threshold?: number; versionId?: string },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const p = await mustGet(ctx, id);
   const args = ["screen-activity", targetVideoPath(p, opts.versionId), "--start", String(opts.startSec ?? 0), "--threshold", String(opts.threshold ?? 24)];
   if (opts.endSec !== undefined) args.push("--end", String(opts.endSec));
-  return runEngine(ctx.paths, "inspect_media", args);
+  return runEngine(ctx.paths, "inspect_media", args, undefined, {}, signal);
 }
 
-export async function checkLipSync(ctx: Ctx, id: string, versionId?: string): Promise<unknown> {
+export async function checkLipSync(ctx: Ctx, id: string, versionId?: string, signal?: AbortSignal): Promise<unknown> {
   const p = await mustGet(ctx, id);
-  return runEngine(ctx.paths, "inspect_media", ["lip-sync", targetVideoPath(p, versionId)]);
+  return runEngine(ctx.paths, "inspect_media", ["lip-sync", targetVideoPath(p, versionId)], undefined, {}, signal);
 }
 
 /**
@@ -1303,7 +1324,7 @@ export async function checkLipSync(ctx: Ctx, id: string, versionId?: string): Pr
  * with, join edges in sound) plus caption and title safe zones when the render left a layout record.
  * The reply lists what it checked and each check it skipped, with the reason.
  */
-export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<QAReport & { checked: string[]; skipped: string[] }> {
+export async function runQa(ctx: Ctx, id: string, versionId?: string, signal?: AbortSignal): Promise<QAReport & { checked: string[]; skipped: string[] }> {
   const p = await mustGet(ctx, id);
   const media = targetVideoPath(p, versionId);
   const which = versionId === "source" ? undefined : p.versions.find((v) => v.id === (versionId ?? p.activeVersionId));
@@ -1326,13 +1347,13 @@ export async function runQa(ctx: Ctx, id: string, versionId?: string): Promise<Q
   } else {
     skipped.push("caption and title safe zones: this file has no layout record. vibe_render_plan in final mode checks them.");
   }
-  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", args);
+  const qa = await runEngine<QAReport>(ctx.paths, "qa_checks", args, undefined, {}, signal);
   if (versionId === "source" || !which) {
     skipped.push("join edges: the source has no cuts.");
   } else if (versionId && versionId !== p.activeVersionId) {
     skipped.push("join edges: they are checked on the active version only.");
   } else if (p.cutRanges.length) {
-    foldJoinContacts(qa, await joinContacts(ctx, p));
+    foldJoinContacts(qa, await joinContacts(ctx, p, signal));
     checked.push("join edges in sound");
   }
   if (skipped.length) qa.notes.push(`Not checked: ${skipped.join(" ")}`);

@@ -2,3 +2,8 @@
 identifier = "studio-updates"
 description = "Let the Studio check the configured feeds and install a verified download."
 commands.allow = ["update_settings", "check_update", "install_update"]
+
+[[permission]]
+identifier = "studio-reveal"
+description = "Reveal finished project files in the local file manager."
+commands.allow = ["show_in_folder"]

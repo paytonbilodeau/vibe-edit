@@ -8,6 +8,7 @@ import { ensureLauncher } from "./launcher.js";
 import { openUrl, probeHealth } from "./live.js";
 import { legacyHomeHint } from "./migrate.js";
 import { getSkill, listSkills } from "./runners.js";
+import { ProjectStore } from "./store.js";
 import { startServer } from "./server.js";
 import {
   CLIENT_IDS, connectClients, genericEntry, installClientSkills, listClients, repairClients, setupPrompt,
@@ -285,8 +286,13 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
     usage: "doctor [--json] [--all]                      check the editing stack, encoders and AI clients",
     run: async (rest, ctx) => {
       const r = await SW.setupReport(ctx.paths);
-      if (ctx.asJson) outJson(r);
-      else printDoctor(r, rest.includes("--all"));
+      const store = new ProjectStore(ctx.paths);
+      await store.list();
+      if (ctx.asJson) outJson({ ...r, projectWarnings: Object.fromEntries(store.damage) });
+      else {
+        printDoctor(r, rest.includes("--all"));
+        for (const warning of store.damage.values()) console.log(`!! ${warning}`);
+      }
       if (r.error || !r.summary.ready) process.exitCode = 1;
     },
   },

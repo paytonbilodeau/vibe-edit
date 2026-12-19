@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
@@ -6,16 +6,18 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { z, ZodError } from "zod";
 import type { JobStatus, ProjectConfig, WordTiming } from "@vibe-edit/shared";
+import { NotFoundError } from "./errors.js";
 import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
 import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
-import { extractWaveform, probeMedia, safeJoinReal, serveFile } from "./media.js";
+import mediaExtensions from "./media-extensions.json" with { type: "json" };
+import { extractWaveform, probeMedia, safeJoinReal, serveFile, waveformWindow } from "./media.js";
 import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
-import { ProjectStore } from "./store.js";
+import { DamagedProject, ProjectStore, SOURCE_CHANGED, sourceChanged } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
@@ -87,12 +89,20 @@ export function createApp(ctx: AppContext): Hono {
     await next();
   });
 
+  class JobConflict extends Error {
+    constructor(readonly jobId: string) {
+      super(`This job is already running. Follow job ${jobId} or wait for it to finish.`);
+    }
+  }
+
   app.onError((err, c) => {
+    if (err instanceof DamagedProject) return c.json({ error: err.message, projectId: err.id }, 409);
+    if (err instanceof JobConflict) return c.json({ error: err.message, jobId: err.jobId }, 409);
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
     if (err instanceof ZodError) return c.json({ error: S.invalidRequestMessage(err.issues), issues: err.issues }, 400);
     const msg = err instanceof Error ? err.message : String(err);
     if (msg === CLOSING_MESSAGE) return c.json({ error: msg }, 503);
-    return c.json({ error: msg }, /not found/i.test(msg) ? 404 : 400);
+    return c.json({ error: msg }, err instanceof NotFoundError ? 404 : 400);
   });
 
   const project = async (id: string) => {
@@ -109,22 +119,24 @@ export function createApp(ctx: AppContext): Hono {
       throw new HTTPException(400, { message: "Send a valid JSON body." });
     }
   };
-  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => {
+  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2], previewMix?: string) => {
     if (jobs.closed) throw new HTTPException(503, { message: CLOSING_MESSAGE });
-    return jobs.start(id, kind, fn);
+    const running = jobs.activeWrite(id, kind, previewMix);
+    if (running) throw new JobConflict(running.id);
+    return jobs.start(id, kind, fn, previewMix);
   };
 
   // ------------------------------------------------------------------ projects and media
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, port: ctx.port, workspaceRoot: paths.home }));
 
-  app.get("/api/projects", async (c) => c.json({ projects: await store.list() }));
+  app.get("/api/projects", async (c) => c.json({ projects: await store.list(), projectWarnings: Object.fromEntries(store.damage) }));
 
   // A browser File is already a stream. Bound disk writes, preserve backpressure and
   // never serve an incomplete copy. The original name is display metadata only.
   async function importStream(input: unknown, stream: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
     const { filename, size, name, config } = S.uploadMeta.parse(input);
     const ext = path.extname(filename).toLowerCase();
-    if (!stream || !/^\.(mp4|m4v|mov|mkv|webm|avi|mxf|mts|m2ts|mpg|mpeg|ogv|wav|m4a|mp3|aac|flac|ogg|opus)$/.test(ext))
+    if (!stream || !mediaExtensions.includes(ext.slice(1)))
       throw new HTTPException(400, { message: "Choose a video or audio file, such as MP4, MOV, WebM or WAV." });
     const uploads = path.join(paths.home, "uploads");
     await fs.mkdir(uploads, { recursive: true });
@@ -152,7 +164,7 @@ export function createApp(ctx: AppContext): Hono {
         await file.close();
       }
       signal.throwIfAborted();
-      return await store.create({ name, sourceVideoPath: dest, config: config as Partial<ProjectConfig> });
+      return await store.create({ name, sourceVideoPath: dest, ownedUpload: true, config: config as Partial<ProjectConfig> });
     } catch (err) {
       await fs.unlink(dest).catch(() => {});
       throw err;
@@ -199,7 +211,24 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: p }, 201);
   });
 
-  app.get("/api/projects/:id", async (c) => c.json({ project: await project(c.req.param("id")) }));
+  // Saved renders remain playable even when their recording was replaced or moved.
+  app.use("/api/projects/:id/*", async (c, next) => {
+    const id = c.req.param("id");
+    const action = c.req.path.split("/").slice(4).join("/");
+    if (action && action !== "first-cut" && !/^(notes|versions|exports)(\/|$)/.test(action)
+        && (!action.startsWith("media/") || action === "media/source")
+        && !(action === "waveform" && c.req.query("versionId") && c.req.query("versionId") !== "source")) {
+      const p = await store.get(id);
+      if (p && await sourceChanged(p)) return c.json({ error: SOURCE_CHANGED, sourceChanged: true }, 409);
+    }
+    await next();
+  });
+
+  app.get("/api/projects/:id", async (c) => {
+    const p = await project(c.req.param("id"));
+    const changed = await sourceChanged(p);
+    return c.json({ project: p, sourceChanged: changed, warning: store.damage.get(p.id) ?? (changed ? SOURCE_CHANGED : undefined) });
+  });
 
   app.delete("/api/projects/:id", async (c) => {
     const id = c.req.param("id");
@@ -245,41 +274,52 @@ export function createApp(ctx: AppContext): Hono {
     // A project also stores private state, logs and intermediate exports.
     // Only expose media explicitly referenced by this project.
     const url = prefix + rest;
-    if (rest !== "source" &&
-        !p.versions.some(v => v.videoUrl === url) &&
+    const version = p.versions.find((v) => v.videoUrl === url);
+    if (rest !== "source" && !version &&
         !p.beats.some(b => b.previewStillUrl === url) &&
         !p.notes.some(n => n.annotatedFrameUrl === url)) {
       throw new HTTPException(403, { message: "Not a published project preview" });
     }
     const file = rest === "source" ? p.sourceVideoPath : await safeJoinReal(store.dir(p.id), rest);
     if (!file) throw new HTTPException(403, { message: "path outside project" });
-    return serveFile(file, c.req.header("range"));
+    return serveFile(file, c.req.header("range"), version ? {
+      ETag: `"${version.sha256}"`,
+      "Cache-Control": "private, max-age=31536000, immutable",
+    } : {}, c.req.raw.headers);
   });
 
   app.get("/api/projects/:id/waveform", async (c) => {
     const p = await project(c.req.param("id"));
     const versionId = c.req.query("versionId");
     const v = versionId ? p.versions.find((x) => x.id === versionId) : null;
+    if (versionId && versionId !== "source" && !v) throw new HTTPException(404, { message: "Version not found." });
     const file = v?.videoPath ?? p.sourceVideoPath;
-    const key = v ? v.sha256 : "source";
-    const cache = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
-    if (cache[key]) return c.json(cache[key]);
+    const key = v?.sha256 ?? (p.sourceIdentity ? `source:${p.sourceIdentity.size}:${p.sourceIdentity.mtimeMs}` : "source");
+    const duration = v?.durationSec ?? p.sourceDurationSec;
+    const { from, to, points } = z.object({
+      from: z.coerce.number().min(0).default(0),
+      to: z.coerce.number().positive().max(duration).default(duration),
+      points: z.coerce.number().int().min(1).max(10000).default(1000),
+    }).parse(c.req.query());
+    if (from >= to) throw new HTTPException(400, { message: "Choose a waveform start before the end." });
     const flightKey = `${p.id}:${key}`;
     let pending = waveformInFlight.get(flightKey);
     if (!pending) {
-      pending = extractWaveform(file, 1000)
-        .then(async (wave) => {
-          const latest = await store.readSide<Record<string, unknown>>(p.id, "waveforms.json", {});
-          latest[key] = wave;
-          await store.writeSide(p.id, "waveforms.json", latest);
-          return wave;
-        })
-        .finally(() => {
-          waveformInFlight.delete(flightKey);
-        });
+      const name = `waveforms/${createHash("sha256").update(key).digest("hex")}.json`;
+      pending = (async () => {
+        const cached = await store.readSide<Awaited<ReturnType<typeof extractWaveform>> | null>(p.id, name, null);
+        if (cached?.peaks?.length && cached.durationSec > 0) return cached;
+        // Aim for 10 ms per peak. Bound memory on multi-hour recordings.
+        const wave = await extractWaveform(file, Math.max(1000, Math.min(2_000_000, Math.ceil(duration * 100))));
+        await store.writeSide(p.id, name, wave);
+        return wave;
+      })().finally(() => waveformInFlight.delete(flightKey));
       waveformInFlight.set(flightKey, pending);
     }
-    return c.json(await pending);
+    const wave = await pending;
+    const result = waveformWindow(wave, from, to, points);
+    return c.json(c.req.query("from") === undefined && c.req.query("to") === undefined
+      ? { ...wave, peaks: result.peaks } : result);
   });
 
   // ------------------------------------------------------------------ cutting, review, mastering
@@ -287,13 +327,13 @@ export function createApp(ctx: AppContext): Hono {
     const id = c.req.param("id");
     await project(id);
     const b = S.firstCut.parse(await body(c));
-    if (b.config) {
-      const patch = S.projectConfigPatch.parse(b.config);
-      await store.update(id, (proj) => {
+    const patch = b.config && S.projectConfigPatch.parse(b.config);
+    return c.json({ job: startJob(id, "first_cut", async (j) => {
+      if (patch) await store.update(id, (proj) => {
         proj.config = { ...proj.config, ...(patch as Partial<ProjectConfig>) };
       });
-    }
-    return c.json({ job: startJob(id, "first_cut", (j) => W.firstCut(wf, id, j)) }, 202);
+      await W.firstCut(wf, id, j);
+    }) }, 202);
   });
 
   app.patch("/api/projects/:id/cuts/:rangeId", async (c) => {
@@ -302,7 +342,7 @@ export function createApp(ctx: AppContext): Hono {
     const updated = await store.update(id, async (proj) => {
       if (jobs.list(id).some(j => j.status === "running" || j.status === "queued"))
         throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
-      const ranges = W.applyRangePatch(proj.cutRanges, c.req.param("rangeId"), patch);
+      const ranges = W.applyRangePatch(proj.cutRanges, c.req.param("rangeId"), patch, proj.sourceFps);
       if (!ranges.some(r => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
       if (!proj.cutsPending) {
         await store.writeSide(id, "pending-base.json", { version: proj.activeVersionId, ranges: proj.cutRanges, locked: proj.cutLocked, joinMetrics: proj.joinMetrics });
@@ -325,7 +365,7 @@ export function createApp(ctx: AppContext): Hono {
       }
       let ranges = proj.cutRanges;
       for (const { rangeId, ...patch } of edits) {
-        ranges = W.applyRangePatch(ranges, rangeId, patch);
+        ranges = W.applyRangePatch(ranges, rangeId, patch, proj.sourceFps);
       }
       if (!ranges.some((r) => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
       if (!proj.cutsPending) {
@@ -522,12 +562,12 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/audit-joins", async (c) => {
     S.noArgs.parse(await body(c));
-    return c.json(await W.auditJoins(wf, c.req.param("id")));
+    return c.json(await W.auditJoins(wf, c.req.param("id"), c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/check-repeats", async (c) => {
     const b = S.checkRepeats.parse(await body(c));
-    return c.json(await W.checkRepeats(wf, c.req.param("id"), b.minSilence, b.minClip));
+    return c.json(await W.checkRepeats(wf, c.req.param("id"), b.minSilence, b.minClip, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/reset-cuts", async (c) => {
@@ -723,39 +763,39 @@ export function createApp(ctx: AppContext): Hono {
 
   app.post("/api/projects/:id/inspect/sheet", async (c) => {
     const opts = S.inspectSheetBody.parse(await body(c));
-    return c.json(await W.contactSheet(wf, c.req.param("id"), opts));
+    return c.json(await W.contactSheet(wf, c.req.param("id"), opts, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/frame", async (c) => {
     const opts = S.inspectFrameBody.parse(await body(c));
-    return c.json(await W.extractFrame(wf, c.req.param("id"), opts));
+    return c.json(await W.extractFrame(wf, c.req.param("id"), opts, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/sound-picture", async (c) => {
     const opts = S.inspectSoundPictureBody.parse(await body(c));
-    return c.json(await W.soundPicture(wf, c.req.param("id"), opts));
+    return c.json(await W.soundPicture(wf, c.req.param("id"), opts, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/faces", async (c) => {
     const b = S.facesBody.parse(await body(c));
     checkProjectTimes(await project(c.req.param("id")), b);
-    return c.json(await W.detectFaces(wf, c.req.param("id"), b.atSec, b.versionId));
+    return c.json(await W.detectFaces(wf, c.req.param("id"), b.atSec, b.versionId, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/screen-activity", async (c) => {
     const b = S.activityBody.parse(await body(c));
     checkProjectTimes(await project(c.req.param("id")), b);
-    return c.json(await W.detectScreenActivity(wf, c.req.param("id"), b));
+    return c.json(await W.detectScreenActivity(wf, c.req.param("id"), b, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/inspect/lip-sync", async (c) => {
     const b = S.versionBody.parse(await body(c));
-    return c.json(await W.checkLipSync(wf, c.req.param("id"), b.versionId));
+    return c.json(await W.checkLipSync(wf, c.req.param("id"), b.versionId, c.req.raw.signal));
   });
 
   app.post("/api/projects/:id/qa", async (c) => {
     const b = S.versionBody.parse(await body(c));
-    return c.json({ qa: await W.runQa(wf, c.req.param("id"), b.versionId) });
+    return c.json({ qa: await W.runQa(wf, c.req.param("id"), b.versionId, c.req.raw.signal) });
   });
 
   app.post("/api/projects/:id/ops/punch-in", async (c) => {
