@@ -2156,8 +2156,10 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
             # ... and they stretch a word across quiet before or after it: the waveform decides
             s, e = _snap_word_to_sound(s, e, sounds, full_db, win, floor, room_p99 + 8.0)
             units.append([s, e, soft(w["word"])])
+        word_units = list(zip(units, spoken))
     else:
         units = [[s["start"], s["end"], False] for s in sounds]
+        word_units = []
 
     # breaths: "remove" takes every inhale out, "most" keeps one that leads into a new thought after a
     # full stop, "keep" keeps them all. A run that may be a consonant is always kept.
@@ -2179,6 +2181,16 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
         units += [[b["start"], b["end"], False] for b in kept_breaths]
     elif not aligned_words and cfg["breaths"] != "keep":
         units = [u for u in units if not any(abs(u[0] - b["start"]) < 1e-6 for b in breaths)]
+    if word_units and removed_breaths:
+        # A word that took the rest of its sound never reaches over an inhale removed beside it. Left
+        # in, the few milliseconds on the far side of the inhale would hold the pause next to it open.
+        gone = sorted(removed_breaths, key=lambda b: b["start"])
+        for unit, (label_start, label_end, _) in word_units:
+            for b in _sounds_between(gone, unit[0], unit[1]):
+                if b["end"] <= label_start + 0.02:
+                    unit[0] = min(max(unit[0], b["end"]), label_start)
+                elif b["start"] >= label_end - 0.02:
+                    unit[1] = max(min(unit[1], b["start"]), label_end)
     units += [[u["start"], u["end"], False] for u in uncertain if aligned_words]
     missing = unexplained_sounds(sounds, aligned_words or [], breaths, uncertain) if words is not None else []
     for snd in missing:

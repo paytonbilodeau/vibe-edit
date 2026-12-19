@@ -69,9 +69,9 @@ def words_from(text, t0=0.0, gaps=None, dur=0.25, gap=0.08):
     return out
 
 
-def envelope(duration, speech, breaths=()):
+def envelope(duration, speech, breaths=(), seed=7):
     """5 ms levels: room tone near -72 dBFS, speech near -22, breaths near -47 with almost no highs."""
-    rnd = random.Random(7)
+    rnd = random.Random(seed)
     n = int(duration / WIN)
     full = [-72 + rnd.uniform(-1.5, 1.5) for _ in range(n)]
     hf = [-90 + rnd.uniform(-1.5, 1.5) for _ in range(n)]
@@ -278,6 +278,34 @@ class OffGridEdgesTest(unittest.TestCase):
                     self.assertTrue(any(not r["kept"] and r["reason"] == "mistake" for r in res["cutRanges"]))
                     self.assertLessEqual(lost_ms(res, *again), 5.5)
                     self.assertLessEqual(lost_ms(res, *first), 5.5)
+
+
+class PauseBesideBreathTest(unittest.TestCase):
+    """A long pause next to an inhale that touches a word is cut at tight pace like any other pause."""
+
+    def cut(self, speech, breath, seed):
+        full, hf = envelope(4.0, painted(speech), painted([breath]), seed)
+        words = [W("Done.", *speech[0]), W("Next", *speech[1])]
+        return cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 4.0, 30, "tight", [])
+
+    def test_pause_after_an_inhale_that_follows_a_word(self):
+        for seed in range(1, 21):
+            speech = [at(300, 1000), at(2850, 3500)]
+            res = self.cut(speech, at(1015, 1300), seed)
+            with self.subTest(seed=seed):
+                self.assertLess(kept_air(res, 1.32, 2.83), 0.05)
+                for word in speech:
+                    self.assertLessEqual(lost_ms(res, *word), 5.5)
+
+    def test_pause_before_an_inhale_that_leads_into_a_word(self):
+        for seed in range(1, 21):
+            speech = [at(300, 1000), at(2815, 3500)]
+            res = self.cut(speech, at(2500, 2800), seed)
+            with self.subTest(seed=seed):
+                self.assertLess(kept_air(res, 1.02, 2.48), 0.05)
+                self.assertLess(kept_air(res, 2.52, 2.78), 0.01)
+                for word in speech:
+                    self.assertLessEqual(lost_ms(res, *word), 5.5)
 
 
 class MarkerTest(unittest.TestCase):
