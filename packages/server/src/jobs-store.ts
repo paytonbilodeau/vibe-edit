@@ -1,6 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { JobStatus } from "@vibe-edit/shared";
+import { pidAlive } from "./live.js";
 
 /**
  * The job record: one small file in the library folder, so a client that polls a job id after a
@@ -23,6 +24,9 @@ const LOCK_TRIES = 40;
 const LOCK_WAIT_MS = 5;
 /** The lock is held for a few milliseconds. One this old belongs to a process that died holding it. */
 const LOCK_STALE_MS = 5000;
+/** A reader on Windows can hold the file for a moment, which makes the rename fail. */
+const RENAME_TRIES = 4;
+const RENAME_WAIT_MS = 15;
 const FILE_VERSION = 1;
 
 /** The process that runs a job: its pid plus a token made new for every runner. */
@@ -42,16 +46,6 @@ export const isTerminal = (s: JobStatus["status"]) => s === "succeeded" || s ===
 
 /** Runners alive in this process. A record with this pid and another token is from an earlier start that reused the pid. */
 const LIVE_TOKENS = new Set<string>();
-
-function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
 
 /** Whether the process that owns a record can still finish it. A record without an owner cannot be finished by anyone. */
 export function ownerAlive(owner?: JobOwner): boolean {
@@ -159,6 +153,8 @@ export class JobStore {
   private stamp = "";
   private warnedRead = false;
   private warnedWrite = false;
+  /** Records of this runner's finished jobs. A finished job no longer changes, so its record is built once. */
+  private finished = new WeakMap<JobStatus, JobRecord>();
   /** How many times this store has written the file. */
   writes = 0;
 
@@ -218,6 +214,9 @@ export class JobStore {
       changed ||= next !== r;
       return next;
     });
+    const kept = pruneRecords(this.others, now);
+    changed ||= kept.length !== this.others.length;
+    this.others = kept;
     return changed;
   }
 
@@ -225,6 +224,13 @@ export class JobStore {
   read(): JobRecord[] {
     if (this.refresh()) this.save();
     return this.others;
+  }
+
+  private recordOf(job: JobStatus): JobRecord {
+    if (!isTerminal(job.status)) return toRecord(job, this.opts.owner);
+    let record = this.finished.get(job);
+    if (!record) this.finished.set(job, (record = toRecord(job, this.opts.owner)));
+    return record;
   }
 
   private acquire(): boolean {
@@ -257,12 +263,20 @@ export class JobStore {
       if (!locked) throw new Error("the job record file is busy");
       const now = Date.now();
       const others = this.load().map((r) => settle(r, now));
-      const own = this.opts.own().map((j) => toRecord(j, this.opts.owner));
+      const own = this.opts.own().map((j) => this.recordOf(j));
       const jobs = pruneRecords([...others, ...own], now).sort((a, b) => a.startedAt.localeCompare(b.startedAt));
       const tmp = `${this.file}.${process.pid}.${this.opts.owner.token.slice(0, 8)}.tmp`;
       try {
         writeFileSync(tmp, JSON.stringify({ version: FILE_VERSION, jobs }) + "\n", { mode: 0o600 });
-        renameSync(tmp, this.file);
+        for (let i = 1; ; i++) {
+          try {
+            renameSync(tmp, this.file);
+            break;
+          } catch (err) {
+            if (i >= RENAME_TRIES || !["EPERM", "EACCES", "EBUSY"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+            pause(RENAME_WAIT_MS);
+          }
+        }
       } catch (err) {
         rmSync(tmp, { force: true });
         throw err;
@@ -281,7 +295,13 @@ export class JobStore {
       }
       return false;
     } finally {
-      if (locked) rmSync(this.lock, { force: true });
+      if (locked) {
+        try {
+          rmSync(this.lock, { force: true });
+        } catch {
+          this.opts.warn("The job record lock could not be removed. If saves keep failing, check library permissions.");
+        }
+      }
     }
   }
 }
@@ -318,7 +338,7 @@ export function readJobRecords(home: string): JobStatus[] {
     const data = JSON.parse(readFileSync(jobsFilePath(home), "utf8")) as { jobs?: unknown };
     if (!Array.isArray(data?.jobs)) return [];
     const now = Date.now();
-    return data.jobs.filter(validRecord).map((r) => recordToJob(settle(r, now)));
+    return pruneRecords(data.jobs.filter(validRecord).map((r) => settle(r, now)), now).map(recordToJob);
   } catch {
     return [];
   }

@@ -122,6 +122,10 @@ The doctor lists each encoder family FFmpeg was built with and encodes one test 
 
 "Compiled" means the FFmpeg build includes it; "usable" means the test frame encoded.
 
+### Heavy jobs
+
+Each server runs one heavy job at a time by default. Renders and speech passes wait their turn. To run more at once, set `VIBE_EDIT_MAX_HEAVY_JOBS` to a whole number from 1 to 4 before starting the server. Other values fall back to 1.
+
 ### Which encoder a render uses
 
 On macOS Vibe Edit times a short test before it picks between the hardware encoder (VideoToolbox) and the software encoder (libx264). The faster one depends on the computer and on the picture: on a Mac with many cores the software encoder is often two times faster on a clean 4K recording, and close to level on camera footage with grain. Cuts, plan renders, grades, reframes and clip exports are tested on two seconds of the recording they read, and the answer is kept for that kind of recording for a month in `<library>/cache/encoder-choice.json`. Other renders use the answer from a generated test clip of the same size. Both encoders are set for constant quality, so a file from either one is about the same size and sharpness: clean footage stays small, and heavy grain makes a large file on both. If a hardware encoder refuses a render, the render runs again on the software encoder and that hardware encoder is left out for a day.

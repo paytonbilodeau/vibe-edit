@@ -254,8 +254,9 @@ export class JobRunner extends EventEmitter {
    * process is still running is answered by `get` only: callers stop, cancel and guard on this list.
    */
   list(projectId?: string): JobStatus[] {
-    const past = (this.store?.read() ?? []).filter((r) => isTerminal(r.status) && !this.jobs.has(r.id)).map(recordToJob);
-    return [...past, ...this.jobs.values()].filter((j) => !projectId || j.projectId === projectId);
+    const wanted = (j: JobStatus) => !projectId || j.projectId === projectId;
+    const past = (this.store?.read() ?? []).filter((r) => isTerminal(r.status) && wanted(r) && !this.jobs.has(r.id)).map(recordToJob);
+    return [...past, ...[...this.jobs.values()].filter(wanted)];
   }
 
   activeWrite(projectId: string, kind: JobStatus["kind"], previewMix?: string): JobStatus | undefined {

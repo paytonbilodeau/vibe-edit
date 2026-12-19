@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import type { JobStatus } from "@vibe-edit/shared";
 import { createApp, createContext } from "../app.js";
 import { JobRunner } from "../jobs.js";
-import { INTERRUPTED_MESSAGE, jobsFilePath, type JobRecord } from "../jobs-store.js";
+import { INTERRUPTED_MESSAGE, JobStore, jobsFilePath, readJobRecords, type JobRecord } from "../jobs-store.js";
 import { resolvePaths } from "../paths.js";
 import { startServer } from "../server.js";
 
@@ -233,6 +235,8 @@ test("the file keeps at most 200 jobs, drops the oldest finished first and forge
   }));
   const ancient = record({ id: "ancient", status: "failed", startedAt: at(15 * day), finishedAt: at(15 * day), owner: { pid: 1, token: "gone" } });
   seed(home, [ancient, ...old]);
+  assert.equal(readJobRecords(home).length, 200);
+  assert.equal(new JobRunner({ home }).get("ancient"), undefined);
   const runner = new JobRunner({ home });
   const job = runner.start("p", "analysis", async () => undefined);
   await runner.wait(job.id, 2000);
@@ -337,4 +341,78 @@ test("a clean close records running jobs as cancelled, not interrupted", async (
   const again = new JobRunner({ home }).get(job.id);
   assert.equal(again?.status, "cancelled");
   assert.equal(again?.interrupted, undefined);
+});
+
+test("list(projectId) checks output files only for the requested project and includes its live jobs", async (t) => {
+  const home = freshHome("filter");
+  const other = path.join(home, "other.mp4");
+  seed(home, [
+    record({ id: "mine", status: "succeeded", result: { outputPath: path.join(home, "mine.mp4") } }),
+    record({ id: "other", projectId: "other", status: "succeeded", result: { outputPath: other } }),
+  ]);
+  const runner = new JobRunner({ home });
+  const live = runner.start("demo", "inspect", async () => undefined);
+  const unrelated = runner.start("other", "inspect", async () => undefined);
+  const check = t.mock.method(fs, "existsSync");
+  syncBuiltinESMExports();
+  try {
+    const jobs = runner.list("demo");
+    assert.deepEqual(jobs.map((j) => j.id), ["mine", live.id]);
+    assert.ok(jobs[0].outputMissing);
+    assert.ok(!check.mock.calls.some((c) => c.arguments[0] === other));
+  } finally {
+    check.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await Promise.all([runner.wait(live.id), runner.wait(unrelated.id)]);
+});
+
+test("busy renames retry within bounds, preserve the last good file and clean up", (t) => {
+  const home = freshHome("rename");
+  const warnings: string[] = [];
+  const job = record({});
+  const store = new JobStore({ home, owner: { pid: process.pid, token: "rename" }, own: () => [job], warn: (m) => warnings.push(m) });
+  const rename = fs.renameSync;
+  let failures = ["EPERM", "EACCES", "EBUSY"];
+  const swap = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    const code = failures.shift();
+    if (code) throw Object.assign(new Error(code), { code });
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.ok(store.save());
+    assert.equal(swap.mock.callCount(), 4);
+    assert.equal(warnings.length, 0);
+    job.status = "succeeded";
+    failures = Array(5).fill("EBUSY");
+    assert.equal(store.save(), false);
+    assert.equal(swap.mock.callCount(), 8);
+    failures = ["EIO"];
+    assert.equal(store.save(), false);
+    assert.equal(swap.mock.callCount(), 9);
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(fs.readdirSync(home), ["jobs.json"]);
+    assert.equal(readFile(home).jobs[0].status, "running");
+    assert.ok(store.save());
+    assert.equal(readFile(home).jobs[0].status, "succeeded");
+  } finally {
+    swap.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("a lock cleanup error warns without escaping the store", (t) => {
+  const home = freshHome("cleanup");
+  const warnings: string[] = [];
+  const store = new JobStore({ home, owner: { pid: process.pid, token: "cleanup" }, own: () => [], warn: (m) => warnings.push(m) });
+  const remove = t.mock.method(fs, "rmSync", () => { throw new Error("locked"); });
+  syncBuiltinESMExports();
+  try {
+    assert.ok(store.save());
+    assert.equal(warnings.length, 1);
+  } finally {
+    remove.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
