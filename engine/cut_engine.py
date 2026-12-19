@@ -2561,13 +2561,18 @@ QUIET_EDGE_TIE_DB = 1.5           # frames this close to the quietest one count 
 LABEL_OFF_MAX_SOUND_SEC = 0.1     # an edge may move past this much sound when the word labels are off
 
 
-def _window_levels(src: Path, t0: float, t1: float) -> list[float]:
-    import tempfile
+def _edge_bands(src: Path, spans: list[tuple[int, int]], win: float) -> list[list[float]]:
+    """Decode a bounded batch of disjoint source windows with one FFmpeg process."""
     with tempfile.TemporaryDirectory(prefix="vibe-edge-") as tmpd:
-        wav = Path(tmpd) / "edge.wav"
-        ffmpeg(["-ss", f"{max(0.0, t0):.6f}", "-t", f"{max(0.05, t1 - t0):.6f}", "-i", str(src), "-vn",
-                "-map", "0:a:0", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(wav)])
-        return sounddet.wav_levels(wav)[0]
+        paths = [Path(tmpd) / f"edge-{i}.wav" for i in range(len(spans))]
+        args = []
+        for a, b in spans:
+            args.extend(["-ss", f"{a * win:.6f}", "-t", f"{max(0.05, (b - a) * win):.6f}", "-i", str(src)])
+        for i, path in enumerate(paths):
+            args.extend(["-map", f"{i}:a:0", "-ac", "1", "-af", "aresample=24000:async=1:first_pts=0",
+                         "-c:a", "pcm_s16le", str(path)])
+        ffmpeg(args)
+        return [sounddet.wav_levels(path)[0] for path in paths]
 
 
 def _edge_window(e: dict[str, Any], dur: float) -> tuple[float, float, float]:
@@ -2661,14 +2666,33 @@ def quiet_edges(src: Path, edges: list[dict[str, Any]], fps: float) -> list[dict
     gave), the edge never lands on a louder frame than the one at that time.
     """
     dur = float(probe(src).get("durationSec") or 0.0)
-    out = []
-    for e in edges:
+    win = sounddet.WINDOW_MS / 1000.0
+    windows = []
+    for idx, e in enumerate(edges):
         _, lo, hi = _edge_window(e, dur)
         reach = float(e.get("reach") or 0.0)
         if e.get("from") is not None:
             lo, hi = min(lo, float(e["from"])), max(hi, float(e["from"]))
-        a = max(0.0, lo - reach - QUIET_EDGE_CONTEXT_SEC)
-        out.append(_place_quiet_edge(_window_levels(src, a, hi + reach + QUIET_EDGE_CONTEXT_SEC), a, e, fps, dur))
+        a = max(0, math.floor((lo - reach - QUIET_EDGE_CONTEXT_SEC) / win))
+        b = math.ceil((hi + reach + QUIET_EDGE_CONTEXT_SEC) / win)
+        windows.append((a, b, idx))
+
+    # Share overlapping reads, then restore each edge's own speech and floor context.
+    spans: list[tuple[int, int]] = []
+    groups: list[list[tuple[int, int, int]]] = []
+    for a, b, idx in sorted(windows):
+        if spans and a <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(b, spans[-1][1]))
+        else:
+            spans.append((a, b))
+            groups.append([])
+        groups[-1].append((a, b, idx))
+    out: list[dict[str, Any]] = [{} for _ in edges]
+    for i in range(0, len(spans), 12):
+        for j, band in enumerate(_edge_bands(src, spans[i:i + 12], win), i):
+            start = spans[j][0]
+            for a, b, idx in groups[j]:
+                out[idx] = _place_quiet_edge(band[a - start:b - start], a * win, edges[idx], fps, dur)
     return out
 
 

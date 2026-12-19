@@ -124,3 +124,13 @@ class CacheTests(unittest.TestCase):
             self.assertLess(max(band[:120]), -80)
             self.assertGreater(max(band[150:170]), -40)
         self.assertAlmostEqual(levels["sounds"][0]["start"], 0.7, delta=win + 1e-9)
+
+    def test_edge_batch_keeps_order_and_local_thresholds(self):
+        src = self.root / "levels.wav"
+        cut.ffmpeg(["-f", "lavfi", "-i", "sine=d=1,adelay=1400,apad=pad_dur=2,aloop=loop=1:size=194040", str(src)])
+        edges = [{"t": t, "lo": t - 0.2, "hi": t + 0.2, "reach": 0.08, "from": t - 0.3}
+                 for t in (6.1, 1.35, 2.36, 1.35)]
+        expected = [cut.quiet_edges(src, [e], 30)[0] for e in edges]
+        with patch.object(cut, "ffmpeg", wraps=cut.ffmpeg) as ff:
+            self.assertEqual(cut.quiet_edges(src, edges, 30), expected)
+            self.assertEqual(ff.call_count, 1)
