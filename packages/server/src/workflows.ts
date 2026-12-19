@@ -47,6 +47,8 @@ interface CutResult {
   outputPath: string;
   outputWavPath?: string;
   transcriber?: string;
+  transcriptCached?: boolean;
+  transcriberReason?: string;
 }
 
 // One result per open store. Never trust a report loaded from a project file.
@@ -156,6 +158,7 @@ export async function firstCut(ctx: Ctx, id: string, job: JobContext): Promise<v
   job.log(`Transcriber: ${res.transcriber ?? "unknown"}; ${res.cutRanges.filter((r) => !r.kept).length} cuts${takes ? `; ${takes} take group(s)` : ""}`);
   job.signal.throwIfAborted();
   await saveCut(ctx, p, res, `First cut (${p.config.cutLevel})`, "", []);
+  job.job.result = { transcriber: res.transcriber, transcriptCached: res.transcriptCached, transcriberReason: res.transcriberReason };
   job.progress(100, "First cut ready");
 }
 
@@ -177,10 +180,11 @@ export function selectTakeInState(p: ProjectState, groupId: string, takeIndex: n
   for (const t of group.takes) {
     if (ranges.some((r) => r.takeGroupId === groupId && r.takeIndex === t.takeIndex)) continue;
     // No range of its own yet: split one out in the quiet around the take's words.
-    const first = words.findIndex((w) => w.end > t.start + 0.01);
+    // Use word centres so an overlapping neighbour does not join this take.
+    const first = words.findIndex((w) => (w.start + w.end) / 2 >= t.start);
     let last = -1;
     words.forEach((w, k) => {
-      if (w.start < t.end - 0.01) last = k;
+      if ((w.start + w.end) / 2 < t.end) last = k;
     });
     const a = first >= 0 && words[first].start <= t.start + 0.05 ? edgeBefore(words, first) : t.start;
     const b = last >= 0 && words[last].end >= t.end - 0.05 ? edgeAfter(words, last) : t.end;

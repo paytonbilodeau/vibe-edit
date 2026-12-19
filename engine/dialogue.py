@@ -121,6 +121,14 @@ def _sound_overlap(sounds: list[dict[str, Any]], t0: float, t1: float) -> float:
 
 # --------------------------------------------------------------------------- transcript hygiene
 
+def _silence_phrase(text: str) -> bool:
+    phrase = " ".join(re.findall(r"[^\W_]+", text.casefold()))
+    return (not phrase or phrase in {"you", "please subscribe", "like and subscribe", "see you next time"}
+            or bool(re.fullmatch(r"(?:thanks|thank you)(?: (?:very much|so much|for watching|for viewing|for listening))?",
+                                 phrase))
+            or bool(re.match(r"(?:subtitles|captions|translated|transcribed) by\b", phrase)))
+
+
 def clean_transcript(words: list[dict[str, Any]], sounds: list[dict[str, Any]], duration: float
                      ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Remove decoder ghosts. Returns (kept_words, dropped_lines).
@@ -140,10 +148,17 @@ def clean_transcript(words: list[dict[str, Any]], sounds: list[dict[str, Any]], 
         ghost = sum(1 for w in ws if w["end"] - w["start"] < GHOST_WORD_SEC)
         span0, span1 = ws[0]["start"], ws[-1]["end"]
         need = MIN_SEC_PER_SYLLABLE * sum(syllables(w["word"]) for w in ws)
-        heard = _sound_overlap(sounds, span0 - 0.05, span1 + 0.05) if sounds else need
+        heard = _sound_overlap(sounds, span0 - 0.05, span1 + 0.05)
+        # Even a one-word echo can look like a retake. Require silence before dropping it.
+        tail = line[-1] == len(words) - 1 and len(ws) <= 4 and line[0] >= len(ws)
+        previous = words[line[0] - len(ws):line[0]] if tail else []
+        echo = tail and span0 >= previous[-1]["end"] and all(
+            norm(a["word"]) == norm(b["word"]) for a, b in zip(previous, ws))
         reason = None
         if len(ws) >= 3 and ghost / len(ws) >= 0.5:
             reason = "words have no length"
+        elif not heard and (echo or _silence_phrase(" ".join(w["word"] for w in ws))):
+            reason = "repeated ending over silence" if echo else "decoder phrase over silence"
         elif len(ws) >= 3 and sounds and heard < 0.35 * need:
             reason = "no speech under the words"
         if reason:

@@ -34,6 +34,21 @@ class ShortAndSilentClips(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_streaming_levels_match_whole_windows_and_ignore_partial_tail(self):
+        from unittest.mock import patch
+        samples = [0, 12000, -32768, 1] * 70001
+        wav = write_pcm(self.tmp / "blocks.wav", samples)
+        raw, sr = sounddet.read_wav_int16(wav)
+        expected = sounddet.window_db(raw, sr, use_numpy=False)
+        with patch.object(wave.Wave_read, "readframes", autospec=True,
+                          side_effect=wave.Wave_read.readframes) as read:
+            _, actual = sounddet.detect_wav(wav)
+        self.assertGreater(read.call_count, 1)
+        self.assertLess(max(c.args[1] for c in read.call_args_list), len(samples))
+        self.assertEqual(len(actual), len(expected))
+        for a, b in zip(actual, expected):
+            self.assertAlmostEqual(a, b, places=6)
+
     def test_short_digital_silence_has_no_sound(self) -> None:
         wav = write_pcm(self.tmp / "zero.wav", [0] * 4800)  # 200 ms, shorter than the pause window
         res = sounddet.detect(wav)
