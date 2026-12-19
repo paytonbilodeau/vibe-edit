@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { VibeApi } from "../client.js";
+import { TOOLS } from "../tools.js";
+
+const tool = (name: string) => TOOLS.find(t => t.name === name)!;
+
+test("wait, status, list, legacy poll and cancel keep replies small", async () => {
+  const calls: string[] = [];
+  let status = "running";
+  const api: VibeApi = { async request<T>(method: string, path: string) {
+    calls.push(method + " " + path);
+    const job = { id: "j", logs: ["a", "b", "c", "d"], status: method === "POST" ? "cancelled" : status };
+    return (path.includes("?") ? { jobs: [job] } : { job }) as T;
+  } };
+  const call = (action: string) => tool("vibe_job").handler(api, { action, jobId: "j", timeoutSec: action === "wait" ? 0.05 : undefined });
+  assert.match(JSON.stringify(await call("wait")), /Still running/);
+  status = "succeeded";
+  assert.deepEqual(await call("wait"), await call("status"));
+  const before = calls.length;
+  const poll = await tool("vibe_get_project").handler(api, { projectId: "p", jobId: "j" });
+  assert.equal(calls.length, before + 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(poll)), { job: { id: "j", logs: ["b", "c", "d"], status } });
+  await tool("vibe_job").handler(api, { action: "list", projectId: "p", active: true });
+  assert.equal(calls.at(-1), "GET /api/jobs?projectId=p&active=1");
+  assert.match(JSON.stringify(await call("cancel")), /cancelled/);
+  assert.equal(calls.at(-1), "POST /api/jobs/j/cancel");
+});

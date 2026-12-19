@@ -1,7 +1,7 @@
 {
   "name": "@vibe-edit/mcp",
   "version": "1.0.0",
-  "description": "Vibe Edit MCP server: 118 MCP tools and 32 portable skills for local video editing.",
+  "description": "Vibe Edit MCP server: 119 MCP tools and 32 portable skills for local video editing.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

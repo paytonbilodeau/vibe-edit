@@ -1,3 +1,4 @@
+import { JOB_HINT } from "./tools-job.js";
 import { z } from "zod";
 import type { ToolDef } from "./tools.js";
 
@@ -18,7 +19,7 @@ export const AUDIO_TOOLS: ToolDef[] = [
   {
     name: "vibe_even_levels",
     description:
-      "Even out the spoken level phrase by phrase, like riding a fader: quiet asides come up and loud bursts come down toward one reference, with each gain change placed in the pause between phrases so nothing pumps. Writes a new file to exports (video stream copied) and reports the spread before and after. Run it on the locked cut before mastering loudness. Background job: check it with vibe_get_project { projectId, jobId }.",
+      "Even out the spoken level phrase by phrase, like riding a fader: quiet asides come up and loud bursts come down toward one reference, with each gain change placed in the pause between phrases so nothing pumps. Writes a new file to exports (video stream copied) and reports the spread before and after. Run it on the locked cut before mastering loudness. Wait with vibe_job.",
     inputSchema: {
       projectId: id,
       versionId: z.string().optional(),
@@ -31,7 +32,7 @@ export const AUDIO_TOOLS: ToolDef[] = [
       const res = (await api.request("POST", post(a.projectId, "audio/even-levels"), compact({
         versionId: a.versionId, maxBoostDb: a.maxBoostDb, maxCutDb: a.maxCutDb, strength: a.strength,
       }))) as { job?: { id?: string } };
-      return { ...res, next: `Poll vibe_get_project { projectId: "${String(a.projectId)}", jobId: "${res.job?.id ?? ""}" } until it succeeds; the result has outputPath and the before/after spread.` };
+      return { ...res, next: JOB_HINT };
     },
   },
 ];

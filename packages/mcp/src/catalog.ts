@@ -6,7 +6,7 @@ export const LEAN_TOOLS = new Set([
   "vibe_get_transcript", "vibe_cut_words", "vibe_cut_span", "vibe_select_take", "vibe_review_cut",
   "vibe_open_studio", "vibe_import_feedback", "vibe_apply_cut_feedback", "vibe_lock_cut_and_master",
   "vibe_plan_get", "vibe_edit_add", "vibe_edit_review", "vibe_render_plan", "vibe_run_qa", "vibe_export_deliverable",
-  "vibe_call", "vibe_list_tools",
+  "vibe_job", "vibe_call", "vibe_list_tools",
 ]);
 
 function group(name: string): string {

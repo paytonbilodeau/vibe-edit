@@ -164,7 +164,7 @@ describe("tool behaviour against the API", () => {
     const res = await client.callTool({ name: "vibe_run_first_cut", arguments: { projectId: "p1", cutLevel: "tight", autoRetakes: true } });
     const out = JSON.parse(text(res));
     assert.equal(out.job.id, "j1");
-    assert.match(out.next, /vibe_get_project/);
+    assert.match(out.next, /vibe_job.*wait/);
     assert.deepEqual(api.calls[0].body, { config: { cutLevel: "tight", autoRetakes: true } });
     const status = JSON.parse(text(await client.callTool({ name: "vibe_get_project", arguments: { projectId: "p1", jobId: "j1", include: ["cutRanges", "takeGroups"] } })));
     assert.equal(status.job.status, "running");
@@ -291,7 +291,7 @@ test("lean discovery leaves the full catalog callable with the same validation",
   const api = new StubApi();
   const client = await connect(api, "lean");
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 22);
+  assert.equal(tools.length, 23);
   for (const name of ["vibe_cut_words", "vibe_cut_span", "vibe_list_tools"]) assert.ok(tools.some(t => t.name === name));
   const call = tools.find(t => t.name === "vibe_call")!;
   const hidden = TOOLS.filter(t => !tools.some(v => v.name === t.name));

@@ -1,3 +1,4 @@
+import { JOB_HINT } from "./tools-job.js";
 import type { JobStatus } from "@vibe-edit/shared";
 import { z } from "zod";
 import type { VibeApi } from "./client.js";
@@ -15,7 +16,7 @@ const destructive = (title: string): ToolAnnotations => ({
   title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false,
 });
 
-const JOB_HINT = "Started in the background. Check progress with vibe_get_project { projectId, jobId }; do not wait in a loop.";
+
 const jobReply = (r: { job: JobStatus }) => ({ job: { id: r.job.id, kind: r.job.kind, status: r.job.status }, next: JOB_HINT });
 
 function compact(obj: Record<string, unknown>): Record<string, unknown> {

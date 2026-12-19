@@ -1,3 +1,4 @@
+import { JOB_HINT, readJob } from "./tools-job.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createNote, exportBody, exportSource, transcriptIssueKind } from "@vibe-edit/server/schemas";
@@ -85,7 +86,7 @@ const destructive = (title: string): ToolAnnotations => ({
   title, readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false,
 });
 
-const JOB_HINT = "Started in the background. Check progress with vibe_get_project { projectId, jobId }; do not wait in a loop.";
+
 const jobReply = (r: { job: JobStatus }) => ({ job: { id: r.job.id, kind: r.job.kind, status: r.job.status }, next: JOB_HINT });
 
 function compact(obj: Record<string, unknown>): Record<string, unknown> {
@@ -158,13 +159,11 @@ const CORE_TOOLS: ToolDef[] = [
     },
     annotations: read("Get project"),
     handler: async (api, a) => {
+      if (a.jobId && !(a.include as string[] | undefined)?.length) return { job: await readJob(api, String(a.jobId)) };
       const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
-      const out: Record<string, unknown> = { project: summary(project), joinMetrics: project.joinMetrics, audioMetrics: project.audioMetrics, colorMetrics: project.colorMetrics };
+      const out: Record<string, unknown> = a.jobId ? { project: summary(project) } : { project: summary(project), joinMetrics: project.joinMetrics, audioMetrics: project.audioMetrics, colorMetrics: project.colorMetrics };
       for (const part of (a.include as string[] | undefined) ?? []) out[part] = project[part as (typeof PROJECT_PARTS)[number]];
-      if (a.jobId) {
-        const { job } = await api.request<{ job: JobStatus }>("GET", `/api/jobs/${enc(String(a.jobId))}`);
-        out.job = { ...job, logs: job.logs.slice(-20) };
-      }
+      if (a.jobId) out.job = await readJob(api, String(a.jobId));
       return out;
     },
   },

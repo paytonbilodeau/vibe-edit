@@ -1,3 +1,4 @@
+import { JOB_HINT, readJob } from "./tools-job.js";
 import type { Asset, JobStatus } from "@vibe-edit/shared";
 import { z } from "zod";
 import type { ToolAnnotations, ToolDef } from "./tools.js";
@@ -9,7 +10,7 @@ const ann = (title: string, o: Partial<Omit<ToolAnnotations, "title">> = {}): To
   title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false, ...o,
 });
 
-const JOB_HINT = "Started in the background. Check progress with vibe_get_project { projectId, jobId }; do not wait in a loop.";
+
 const jobReply = (r: { job: JobStatus }, next = JOB_HINT) => ({ job: { id: r.job.id, kind: r.job.kind, status: r.job.status }, next });
 
 function compact(obj: Record<string, unknown>): Record<string, unknown> {
@@ -90,8 +91,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
     annotations: ann("Import from link", { openWorldHint: true }),
     handler: async (api, a) => {
       if (a.jobId) {
-        const { job } = await api.request<{ job: JobStatus }>("GET", `/api/jobs/${enc(String(a.jobId))}`);
-        return { job: { ...job, logs: job.logs.slice(-10) } };
+        return { job: await readJob(api, String(a.jobId)) };
       }
       if (!a.url) throw new Error("Give url to start an import, or jobId to check one.");
       const body = compact({ url: a.url, name: a.name, maxMb: a.maxMb });
@@ -99,7 +99,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
         return jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/assets/import-url`, body));
       }
       return jobReply(await api.request("POST", "/api/import-url", body),
-        "Started in the background. Check with vibe_import_url { jobId }; the result has the new projectId.");
+        JOB_HINT + " The result has the new projectId.");
     },
   },
   {
