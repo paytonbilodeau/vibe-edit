@@ -1,6 +1,6 @@
 import { notesForVersion } from "@vibe-edit/shared";
 import {
-  useEffect,
+  useEffect, useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -280,28 +280,28 @@ export function Player({
     sync();
     return () => cancelAnimationFrame(raf);
   }, [compare, against, version, video, refVer, sourceMedia]);
-  useEffect(() => {
-    function key(e: KeyboardEvent) {
-      if (ignoreShortcut(e)) return;
-      const v = video.current;
-      if (!v) return;
-      const action = playerAction(e);
-      if (!action) return;
-      e.preventDefault();
-      if (action === "toggle") toggle();
-      else if (action === "prevFrame") step(-1);
-      else if (action === "nextFrame") step(1);
-      else if (action === "pause") v.pause();
-      else if (action === "backSec") step(-fps);
-      else if (action === "play") void v.play().catch(() => {});
-      else if (action === "flipRaw") {
-        setOriginal(null);
-        flipRaw();
-      }
+  const key = useEffectEvent((e: KeyboardEvent) => {
+    if (ignoreShortcut(e)) return;
+    const v = video.current;
+    if (!v) return;
+    const action = playerAction(e);
+    if (!action) return;
+    e.preventDefault();
+    if (action === "toggle") toggle();
+    else if (action === "prevFrame") step(-1);
+    else if (action === "nextFrame") step(1);
+    else if (action === "pause") v.pause();
+    else if (action === "backSec") step(-fps);
+    else if (action === "play") void v.play().catch(() => {});
+    else if (action === "flipRaw") {
+      setOriginal(null);
+      flipRaw();
     }
+  });
+  useEffect(() => {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  });
+  }, []);
 
   function handleTimeUpdate(cur: number) {
     if (!sourceMedia && version?.cutMap?.removedSpans?.length) {

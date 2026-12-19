@@ -1,5 +1,5 @@
 import { notesForVersion } from "@vibe-edit/shared";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { RotateCcw, Play, Scissors, FileText, Layers, ShieldCheck, Eye, X } from "lucide-react";
 import type { ProjectState, TakeGroup, VersionRecord } from "@vibe-edit/shared";
 import { useStudio, api, timecode } from "./studio";
@@ -187,31 +187,31 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     );
   }
 
-  useEffect(() => {
-    function shortcut(e: KeyboardEvent) {
-      if (e.repeat || ignoreShortcut(e)) return;
-      if (!["q", "w", "s"].includes(e.key) || sideMode !== "audit" || !groups.length) return;
-      const at = head.source;
-      const idx = groups.findIndex((g) => g.id === selected);
-      const group =
-        e.key === "q"
-          ? groups[idx > 0 ? idx - 1 : groups.length - 1]
-          : e.key === "w"
-            ? groups[(idx + 1) % groups.length]
-            : chosen || groups.find((g) => g.srcStart <= at && at < g.srcEnd);
-      if (!group) return;
-      e.preventDefault();
-      setSelected(group.id);
-      if (e.key === "s") {
-        if (!busy && !previewing) toggleGroup(group);
-      } else {
-        seek(group.srcStart);
-        requestAnimationFrame(() => document.querySelector(".audit-row.selected")?.scrollIntoView({ block: "nearest" }));
-      }
+  const shortcut = useEffectEvent((e: KeyboardEvent) => {
+    if (e.repeat || ignoreShortcut(e)) return;
+    if (!["q", "w", "s"].includes(e.key) || sideMode !== "audit" || !groups.length) return;
+    const at = head.source;
+    const idx = groups.findIndex((g) => g.id === selected);
+    const group =
+      e.key === "q"
+        ? groups[idx > 0 ? idx - 1 : groups.length - 1]
+        : e.key === "w"
+          ? groups[(idx + 1) % groups.length]
+          : chosen || groups.find((g) => g.srcStart <= at && at < g.srcEnd);
+    if (!group) return;
+    e.preventDefault();
+    setSelected(group.id);
+    if (e.key === "s") {
+      if (!busy && !previewing) toggleGroup(group);
+    } else {
+      seek(group.srcStart);
+      requestAnimationFrame(() => document.querySelector(".audit-row.selected")?.scrollIntoView({ block: "nearest" }));
     }
+  });
+  useEffect(() => {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  });
+  }, []);
 
   const rows = useMemo(() => groups.map((g) => (
     <article key={g.id} data-cut={g.id} className={selected === g.id ? "audit-row selected" : "audit-row"}>
