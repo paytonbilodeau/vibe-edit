@@ -20,7 +20,8 @@ export async function toolContent(api: VibeApi, name: string, args: Record<strin
     name = String(args.name);
     args = (args.arguments ?? {}) as Record<string, unknown>;
   }
-  if (!pictures.has(name) || !result || typeof result !== "object") return [text(result)];
+  const audio = name === "vibe_hear" && args.includeAudio === true;
+  if ((!audio && !pictures.has(name)) || !result || typeof result !== "object") return [text(result)];
   const { base64: _encoded, ...facts } = result as Record<string, unknown>;
   const file = facts.outputPath ?? facts.sheetPath;
   if (args.includeImage === false || typeof file !== "string") return [text(facts)];
@@ -28,8 +29,13 @@ export async function toolContent(api: VibeApi, name: string, args: Record<strin
     const resolved = await realpath(file);
     const home = (await api.connection?.())?.home;
     const id = String(args.projectId);
-    if (!home || !/^[\w-]+$/.test(id) || !resolved.startsWith(path.join(await realpath(home), "projects", id, "work") + path.sep)
-        || !resolved.endsWith(".jpg")) throw new Error("Invalid preview path");
+    if (!home || !/^[\w-]+$/.test(id) || !resolved.startsWith(path.join(await realpath(home), "projects", id, audio ? "exports" : "work") + path.sep)
+        || !resolved.endsWith(audio ? ".wav" : ".jpg")) throw new Error("Invalid preview path");
+    if (audio) {
+      const wav = await readFile(resolved);
+      if (wav.length > 1_000_000 || wav.toString("ascii", 8, 12) !== "WAVE") throw new Error("Invalid WAV");
+      return [text(facts), { type: "audio" as const, mimeType: "audio/wav", data: wav.toString("base64") }];
+    }
     const jpeg = args.fullSize ? await readFile(resolved) : (await run(process.env.VIBE_FFMPEG || "ffmpeg", [
       "-v", "error", "-nostdin", "-f", "mjpeg", "-i", resolved, "-frames:v", "1",
       "-vf", "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease",
@@ -38,6 +44,6 @@ export async function toolContent(api: VibeApi, name: string, args: Record<strin
     if (!jpeg.length) throw new Error("Empty preview");
     return [text(facts), { type: "image" as const, mimeType: "image/jpeg", data: jpeg.toString("base64") }];
   } catch {
-    return [text({ ...facts, warning: "Could not attach the preview. Open the saved JPEG locally." })];
+    return [text({ ...facts, warning: "Could not attach the preview. Open the saved file locally." })];
   }
 }

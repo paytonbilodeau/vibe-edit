@@ -264,6 +264,10 @@ const CASES = [
     if (r.lines.length !== 1) throw new Error("Expected one phrase");
     return r.lines[0];
   }],
+  ["vibe_hear", async () => {
+    const clip = await call("vibe_hear", { projectId: S(), atSec: 2.65 });
+    return fileOk(clip.outputPath);
+  }],
   ["vibe_map_time", async () => {
     const r = await call("vibe_map_time", { projectId: S(), sourceSec: 4 });
     if (!r.kept || r.cutSec >= 4) throw new Error("Expected a kept moment after a cut");

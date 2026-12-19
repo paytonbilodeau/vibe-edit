@@ -1,4 +1,5 @@
 import { JOB_HINT } from "./tools-job.js";
+import type { ProjectState } from "@vibe-edit/shared";
 import { z } from "zod";
 import type { ToolDef } from "./tools.js";
 
@@ -8,6 +9,37 @@ const post = (projectId: unknown, route: string) => `/api/projects/${enc(String(
 const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
 export const AUDIO_TOOLS: ToolDef[] = [
+  {
+    name: "vibe_hear",
+    description: "Save up to 10 seconds of mono WAV around a join or span. Use rendered version times. Pending edits must be rendered first.",
+    inputSchema: {
+      projectId: id,
+      versionId: z.string().optional().describe("Defaults to the active version. Use source for the original."),
+      atSec: z.number().nonnegative().optional().describe("Center of a join instead of startSec and endSec"),
+      windowSec: z.number().min(0.1).max(10).optional().describe("Total seconds around atSec, default 2"),
+      startSec: z.number().nonnegative().optional(),
+      endSec: z.number().positive().optional(),
+      includeAudio: z.boolean().default(false).describe("Attach WAV audio only for clients that support MCP audio."),
+    },
+    annotations: { title: "Hear a join or span", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    handler: async (api, a) => {
+      let startSec = a.startSec, endSec = a.endSec;
+      if (typeof a.atSec === "number") {
+        if (startSec !== undefined || endSec !== undefined) throw new Error("Choose atSec or startSec and endSec.");
+        const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
+        const version = project.versions.find(v => v.id === (a.versionId ?? project.activeVersionId));
+        const duration = version?.durationSec ?? project.sourceDurationSec;
+        if (a.atSec > duration) throw new Error(`Join is past the end. Choose at most ${duration} seconds.`);
+        const half = Number(a.windowSec ?? 2) / 2;
+        startSec = Math.max(0, a.atSec - half);
+        endSec = Math.min(duration, a.atSec + half);
+      } else if (a.windowSec !== undefined) throw new Error("Use windowSec only with atSec.");
+      if (typeof startSec !== "number" || typeof endSec !== "number" || endSec <= startSec || endSec - startSec > 10) {
+        throw new Error("Choose a join with atSec or a span up to 10 seconds long with startSec and endSec.");
+      }
+      return api.request("POST", post(a.projectId, "audio/clip"), compact({ startSec, endSec, versionId: a.versionId }));
+    },
+  },
   {
     name: "vibe_measure_levels",
     description:

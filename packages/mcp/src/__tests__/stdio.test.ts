@@ -32,6 +32,17 @@ test("stdio sees sample cut previews, jobs and omitted proposals", async () => {
     const trim = await call("vibe_tighten_range", { projectId, apply: false });
     assert.equal(trim.applied, false);
     assert.equal(trim.outcome, "preview");
+    const span = await client.callTool({ name: "vibe_hear", arguments: { projectId, startSec: 0, endSec: 0.5 } });
+    const paths = span.content as { text: string }[];
+    assert.equal(paths.length, 1);
+    assert.match(JSON.parse(paths[0].text).outputPath, /\.wav$/);
+    const clip = await client.callTool({ name: "vibe_hear", arguments: { projectId, atSec: 2.65, includeAudio: true } });
+    const [facts, audio] = clip.content as { type: string; text: string; data: string }[];
+    assert.equal(audio?.type, "audio", facts.text);
+    const wav = Buffer.from(audio.data, "base64");
+    assert.equal(wav.toString("ascii", 8, 12), "WAVE");
+    assert.equal(wav.readUInt32LE(24), 48000);
+    assert.ok(wav.length >= 192000 && wav.length < 193000);
     const removed = await call("vibe_map_time", { projectId, sourceSec: 3 });
     assert.equal(removed.kept, false);
     assert.equal(removed.cutSec, null);
