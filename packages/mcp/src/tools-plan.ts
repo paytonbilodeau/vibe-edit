@@ -72,7 +72,7 @@ const planPath = (projectId: unknown, rest = "") => `/api/projects/${enc(String(
 export const PLAN_TOOLS: ToolDef[] = [
   {
     name: "vibe_plan_get",
-    description: "Read the edit plan of one mix: every reviewable edit (zoom, B-roll, captions, transitions, music and more) with its status, plus the mix list and undo depth. Use it before adding, reviewing or rendering edits.",
+    description: "Read one mix's edit plan: every edit (zoom, B-roll, captions, music and more) with its status, plus the mix list and undo depth. Use it before adding, reviewing or rendering edits.",
     inputSchema: { projectId: id, mixId },
     annotations: read("Read the edit plan"),
     handler: async (api, a) => api.request("GET", planPath(a.projectId, a.mixId ? `?mixId=${enc(String(a.mixId))}` : "")),
@@ -88,6 +88,8 @@ export const PLAN_TOOLS: ToolDef[] = [
       edits: z.array(editShape).min(1).max(100),
     },
     annotations: write("Add plan edits"),
+    detail: ["link", "edits.id", "edits.label", "edits.reason", "edits.status", "edits.linkedTo", "edits.needsReview",
+      "edits.atWord.occurrence", "edits.atWord.nearSec", "edits.atWord.startWord", "edits.atWord.endWord", "edits.atWord.span"],
     handler: async (api, a) => {
       const edits = (a.edits as Record<string, unknown>[]).map((e) => ({ ...compact(e), createdBy: "agent" }));
       return api.request("POST", planPath(a.projectId, "/edits"), compact({ mixId: a.mixId, timeBase: a.timeBase, link: a.link, edits }));
@@ -119,7 +121,7 @@ export const PLAN_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_edit_review",
-    description: "Keep, reject or reopen plan edits. Linked edits move together. Use it when the user decides on edits, or to reopen a rejected one for another look.",
+    description: "Keep, reject or reopen plan edits when the user decides. Linked edits move together.",
     inputSchema: {
       projectId: id,
       mixId,
@@ -161,6 +163,7 @@ export const PLAN_TOOLS: ToolDef[] = [
       channels: z.enum(["mono", "stereo"]).optional().describe("Leave out to keep the input channel layout."),
     },
     annotations: write("Render the edit plan"),
+    detail: ["previewHeight", "saveVersion", "channels"],
     handler: async (api, a) => {
       const { projectId, ...rest } = a;
       return jobReply(await api.request("POST", planPath(projectId, "/render"), compact(rest)));

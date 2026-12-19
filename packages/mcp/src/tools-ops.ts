@@ -8,11 +8,11 @@ export const OPS_TOOLS: ToolDef[] = [
   {
     name: "vibe_open_studio",
     description:
-      "Open the Vibe Edit Studio in the user's browser, optionally on one project, so they can watch your edits arrive live and review them. " +
-      "Starts the local server for the shared library if none is running. Returns the Studio URL; pass launch=false to get the URL without opening a browser.",
+      "Open the Studio in the user's browser, optionally on one project, so they can watch edits arrive and review them. " +
+      "Starts the local server if none is running. Returns the Studio URL.",
     inputSchema: {
       projectId: z.string().min(1).optional().describe("Project to show, from vibe_list_projects"),
-      launch: z.boolean().default(true).describe("Open the browser (default true)"),
+      launch: z.boolean().default(true).describe("False returns the URL without opening a browser"),
     },
     annotations: { title: "Open Studio", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler: async (api, a) => {

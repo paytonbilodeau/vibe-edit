@@ -6,6 +6,7 @@ import { findRepoRoot } from "@vibe-edit/server/live";
 import { HttpVibeClient, requestTimeoutMs, timeoutAdvice, type VibeApi } from "../client.js";
 import { advertised } from "../catalog.js";
 import { TOOLS } from "../tools.js";
+import { INSTRUCTIONS } from "../index.js";
 
 const tool = (name: string) => TOOLS.find(t => t.name === name)!;
 
@@ -156,6 +157,68 @@ test("local read routing rejects writes, external calls and nesting, catalog sup
 test("default listing stays below the original size and full edit help appears once", () => {
   assert.ok(JSON.stringify(advertised(TOOLS, undefined)).length < 30275);
   assert.equal(JSON.stringify(advertised(TOOLS, "full")).split("Params by kind.").length, 2);
+});
+
+test("the default listing fits in 18 KB, still names every input and leaves the full schema to vibe_list_tools", async () => {
+  type Schema = { properties?: Record<string, Schema>; required?: string[]; items?: Schema; enum?: unknown[]; type?: unknown; description?: string };
+  const lean = advertised(TOOLS, undefined);
+  const bytes = Buffer.byteLength(JSON.stringify(lean));
+  assert.ok(bytes < 18_000, `the default listing is ${bytes} bytes`);
+  assert.equal(lean.length, 24);
+  const calls: unknown[] = [];
+  const api: VibeApi = { async request<T>(_method: string, _path: string, body?: unknown) { calls.push(body); return { job: { id: "j", status: "queued" } } as T; } };
+  // Inputs shown as {}: named, with the type and help one call away.
+  const untyped = (schema: Schema, at = ""): string[] => Object.entries(schema.properties ?? {}).flatMap(([key, value]) =>
+    Object.keys(value).length === 0 ? [at + key] : [...untyped(value, `${at}${key}.`), ...untyped(value.items ?? {}, `${at}${key}.`)]);
+  const node = (schema: Schema, at: string) => at.split(".").reduce((s, key) => (s.properties ?? s.items?.properties ?? {})[key], schema);
+  const shortened: string[] = [];
+  for (const brief of lean) {
+    const short = brief.inputSchema as Schema;
+    const whole = (await tool("vibe_list_tools").handler(api, { name: brief.name }) as { inputSchema: Schema; description: string }).inputSchema;
+    assert.deepEqual(Object.keys(short.properties ?? {}), Object.keys(whole.properties ?? {}), brief.name);
+    assert.deepEqual(short.required ?? [], whole.required ?? [], brief.name);
+    const hidden = untyped(short);
+    for (const at of hidden) {
+      assert.ok(!(short.required ?? []).includes(at), `${brief.name} hides the required input ${at}`);
+      assert.ok(Object.keys(node(whole, at)).length > 0, `${brief.name} ${at} has no full schema`);
+    }
+    if (hidden.length) shortened.push(brief.name);
+    // A hint left out is the protocol default, and a read-only tool needs no destructive hint.
+    const real = tool(brief.name).annotations;
+    const hints = { readOnlyHint: false, destructiveHint: !real.readOnlyHint, idempotentHint: false, openWorldHint: true, ...brief.annotations };
+    assert.deepEqual(hints, { ...real, destructiveHint: real.readOnlyHint ? false : real.destructiveHint }, brief.name);
+    assert.ok(!("$schema" in short), brief.name);
+  }
+  assert.ok(shortened.includes("vibe_edit_add") && shortened.includes("vibe_lock_cut_and_master"));
+  // The listing and the server instructions both say where an input shown as {} is described.
+  assert.match(lean.find(t => t.name === "vibe_list_tools")!.description, /name or names.*shown as \{\}/);
+  assert.match(INSTRUCTIONS, /vibe_list_tools \{ names \}.*shown as \{\}/);
+  // A first cut, a review, a lock and an export need no second call for the inputs that choose the result.
+  const props = (name: string) => (lean.find(t => t.name === name)!.inputSchema as Schema).properties!;
+  assert.deepEqual(untyped({ properties: props("vibe_cut_words") }), []);
+  assert.deepEqual(untyped({ properties: props("vibe_export_deliverable") }), []);
+  assert.deepEqual(untyped({ properties: props("vibe_review_cut") }), []);
+  assert.equal(props("vibe_create_project").sourceVideoPath.type, "string");
+  assert.deepEqual(props("vibe_run_first_cut").cutLevel.enum, ["tight", "balanced", "conservative"]);
+  assert.ok(props("vibe_lock_cut_and_master").micProfile.enum?.includes("wireless"));
+  assert.ok(props("vibe_lock_cut_and_master").colorGrade.enum?.includes("normal"));
+  assert.equal(props("vibe_lock_cut_and_master").targetLufs.type, "number");
+  for (const key of ["format", "preset", "source", "channels"]) assert.ok(props("vibe_export_deliverable")[key].enum, key);
+  const edit = props("vibe_edit_add").edits.items!.properties!;
+  assert.ok(edit.kind.enum?.includes("captions"));
+  for (const key of ["srcStart", "srcEnd", "params"]) assert.ok(edit[key].type, key);
+  assert.equal(edit.atWord.properties!.phrase.type, "string");
+  // An input shown as {} is still checked by its full schema when it is sent.
+  calls.length = 0;
+  await tool("vibe_lock_cut_and_master").handler(api, { projectId: "p", colorLook: { exposure: 0.2 }, declick: true });
+  assert.deepEqual(calls.at(-1), { colorLook: { exposure: 0.2 }, declick: true });
+  await assert.rejects(tool("vibe_lock_cut_and_master").handler(api, { projectId: "p", colorLook: { exposure: 9 } }), /colorLook: exposure/);
+  const added = { kind: "zoom", atWord: { phrase: "hello", occurrence: 2 }, reason: "Lands on the point", status: "kept" };
+  await tool("vibe_edit_add").handler(api, { projectId: "p", link: true, edits: [added] });
+  assert.deepEqual(calls.at(-1), { link: true, edits: [{ ...added, params: {}, createdBy: "agent" }] });
+  await assert.rejects(tool("vibe_edit_add").handler(api, { projectId: "p", edits: [{ kind: "zoom", status: "done" }] }), /edits: 0: status/);
+  await assert.rejects(tool("vibe_edit_add").handler(api, { projectId: "p", edits: [{ kind: "zoom", atWord: { phrase: "a", typo: 1 } }] }), /typo.*Accepted/);
+  assert.equal(calls.length, 2);
 });
 
 test("time mapping resolves a join to the right and handles the final endpoint", async () => {

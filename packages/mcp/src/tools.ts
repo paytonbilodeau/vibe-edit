@@ -23,6 +23,8 @@ export interface ToolDef {
   description: string;
   inputSchema: ZodRawShape;
   annotations: ToolAnnotations;
+  /** Inputs the default listing shows as {}, with the schema left to vibe_list_tools. Dot paths; "edits.id" is id in each item of edits. */
+  detail?: string[];
   /** For a read tool that leaves this computer only on request: true when these arguments make it do so. */
   openWorldWhen?: (args: Record<string, unknown>) => boolean;
   handler: (api: VibeApi, args: Record<string, unknown>) => Promise<unknown>;
@@ -48,6 +50,11 @@ const colorLook = z
     highlightTint: z.array(z.number()).length(3).optional(),
   })
   .describe("Parametric color look controls");
+const retakeOptions = {
+  autoRetakes: z.boolean().optional().describe("Find repeated takes (default true). False starts are removed; a complete line said twice is listed for you to pick"),
+  removeFillers: z.boolean().optional().describe("Remove every isolated um or uh. Left out, fillers are listed for review and stay in the cut"),
+  keepRepeats: z.boolean().optional().describe("Never treat a repeated word or phrase as a stutter (\"yes, yes, yes\")"),
+};
 const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional().describe("AI time limit in milliseconds. Default 600000.");
 const renderEngine = z.enum(["hyperframes", "remotion", "canvas", "threejs", "blender"]);
 const enc = encodeURIComponent;
@@ -119,25 +126,25 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Core 18 tools (backward-compatible)
   {
     name: "vibe_list_projects",
-    description: "List Vibe Edit projects with their stage, active version, take group count, and open note count.",
+    description: "List projects with their stage, active version, take group count and open note count.",
     inputSchema: {},
     annotations: read("List projects"),
     handler: async (api) => ({ projects: (await api.request<{ projects: ProjectState[] }>("GET", "/api/projects")).projects.map(summary) }),
   },
   {
     name: "vibe_create_project",
-    description: "Create a project from a video file already on this computer (absolute path). Nothing is copied or uploaded.",
+    description: "Create a project from a video file already on this computer. Nothing is copied or uploaded.",
     inputSchema: {
       name: z.string().min(1).max(120),
       sourceVideoPath: z.string().min(1).describe("Absolute path to the raw recording"),
       cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
       micProfile: micProfile.optional(),
       aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:5"]).optional(),
-      autoRetakes: z.boolean().optional().describe("Find repeated takes (default true). False starts are removed; a complete line said twice is listed for you to pick"),
-      removeFillers: z.boolean().optional().describe("Remove every isolated um or uh. Left out, fillers are listed for review and stay in the cut"),
-      keepRepeats: z.boolean().optional().describe("Never treat a repeated word or phrase as a stutter (\"yes, yes, yes\")"),
+      ...retakeOptions,
     },
     annotations: write("Create project"),
+    // Cut and sound settings are typed on the steps that use them: vibe_run_first_cut and vibe_lock_cut_and_master.
+    detail: ["cutLevel", "micProfile", "autoRetakes", "removeFillers", "keepRepeats"],
     handler: async (api, a) => {
       const config = compact({
         cutLevel: a.cutLevel,
@@ -175,13 +182,12 @@ const CORE_TOOLS: ToolDef[] = [
     inputSchema: {
       projectId: id,
       cutLevel: z.enum(["tight", "balanced", "conservative"]).optional().describe("Pause thresholds in seconds. Tight 0.15, balanced 0.3, conservative 1."),
-      spokenMarkers: z.array(z.string()).optional(),
-      autoRetakes: z.boolean().optional(),
-      removeFillers: z.boolean().optional(),
-      keepRepeats: z.boolean().optional(),
+      spokenMarkers: z.array(z.string()).optional().describe("Spoken phrases that mark a redo, such as \"cut cut\". The failed attempt and the marker are removed"),
+      ...retakeOptions,
       joinFadeMs: z.number().min(1).max(25).optional().describe("Audio fade at each join in milliseconds"),
     },
     annotations: write("Run first cut"),
+    detail: ["spokenMarkers", "autoRetakes", "removeFillers", "keepRepeats", "joinFadeMs"],
     handler: async (api, a) => {
       const config = compact({
         cutLevel: a.cutLevel,
@@ -221,6 +227,7 @@ const CORE_TOOLS: ToolDef[] = [
       dereverb: z.boolean().optional(),
     },
     annotations: write("Lock cut and master"),
+    detail: ["colorLook", "fromLog", "customLutPath"],
     handler: async (api, a) =>
       jobReply(
         await api.request(
@@ -441,7 +448,7 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
   {
     name: "vibe_status",
-    description: "Check the Vibe Edit server: version, the shared library folder (home), the server URL this client is attached to and how it was found, and the project count. Call it first if tools fail.",
+    description: "Check the server: version, the shared library folder (home), the server URL and how it was found, and the project count. Call it first if tools fail.",
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
@@ -703,7 +710,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_select_take",
-    description: "Swap which take is kept inside an automatically detected multi-take group (non-destructive). Render changes with vibe_apply_cut_feedback or vibe_lock_cut_and_master.",
+    description: "Choose which take of a detected take group is kept. Render with vibe_apply_cut_feedback or vibe_lock_cut_and_master.",
     inputSchema: { projectId: id, groupId: z.string().min(1), takeIndex: z.number().int().min(1) },
     annotations: write("Select best take", true),
     handler: async (api, a) => {
@@ -731,9 +738,10 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_apply_cut_feedback",
-    description: "Re-render pending cut range / take edits into a new version, optionally resolving review notes with the configured agent.",
+    description: "Render pending cut and take edits into a new version, optionally resolving review notes with the configured agent.",
     inputSchema: { projectId: id, noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs },
     annotations: write("Apply cut feedback"),
+    detail: ["timeoutMs"],
     handler: async (api, a) => jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/apply-cut-feedback`, compact({ noteIds: a.noteIds, prompt: a.prompt, timeoutMs: a.timeoutMs }))),
   },
   {

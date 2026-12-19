@@ -29,6 +29,7 @@ export const JOB_TOOLS: ToolDef[] = [{
     active: z.boolean().optional().describe("List queued and running jobs only"),
   },
   annotations: { title: "Manage jobs", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  detail: ["includeImage", "fullSize"],
   handler: async (api, a) => {
     if (a.action !== "wait" && a.timeoutSec !== undefined) throw new Error("Use timeoutSec only with wait.");
     if (a.action === "list") {

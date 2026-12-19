@@ -65,8 +65,53 @@ function describe(tool: ToolDef) {
     inputSchema: { ...inputSchema, type: "object" as const } };
 }
 
+type Json = Record<string, unknown>;
+const PROJECT_ID_HELP = "Project id from vibe_list_projects";
+
+/**
+ * Schema lines the default listing leaves out: the dialect, length limits and patterns, the safe-integer ceiling,
+ * string keys, the closed-object marker and the shared project id help. The handler still checks all of them.
+ */
+const LIMITS = new Set(["$schema", "propertyNames", "minLength", "maxLength", "minItems", "maxItems", "pattern"]);
+function slim(node: unknown, input?: string): unknown {
+  if (Array.isArray(node)) return node.map(n => slim(n));
+  if (!node || typeof node !== "object") return node;
+  const out: Json = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (LIMITS.has(key) || (key === "additionalProperties" && value === false)) continue;
+    if (key === "maximum" && value === Number.MAX_SAFE_INTEGER) continue;
+    if (key === "description" && input === "projectId" && value === PROJECT_ID_HELP) continue;
+    if (key === "default" || key === "enum" || key === "const") out[key] = value;
+    else if (key === "properties") out[key] = Object.fromEntries(Object.entries(value as Json).map(([name, prop]) => [name, slim(prop, name)]));
+    else out[key] = slim(value);
+  }
+  return out;
+}
+
+/**
+ * The default listing's entry for a tool. Every input is still named and required inputs keep their schema.
+ * The inputs a tool lists in `detail` are shown as {}; vibe_list_tools { name } returns the full schema, as its
+ * description and the server instructions say, and the handler checks every call against it. A hint is sent only when it differs from the protocol default
+ * (read-only false, destructive true, idempotent false, open world true); a read-only tool needs no destructive hint.
+ */
+function brief(tool: ToolDef) {
+  const { name, description, annotations: a, inputSchema } = describe(tool);
+  const schema = slim(inputSchema) as Json & { type: "object" };
+  for (const at of tool.detail ?? []) {
+    const keys = at.split(".");
+    const last = keys.pop()!;
+    const inside = (node: Json | undefined) => (node?.properties ?? (node?.items as Json | undefined)?.properties) as Record<string, Json> | undefined;
+    const owner = inside(keys.reduce<Json | undefined>((node, key) => inside(node)?.[key], schema));
+    if (!owner?.[last]) throw new Error(`${name} has no input ${at}`);
+    owner[last] = {};
+  }
+  const annotations = { title: a.title, ...(a.readOnlyHint ? { readOnlyHint: true } : a.destructiveHint ? {} : { destructiveHint: false }),
+    ...(a.idempotentHint ? { idempotentHint: true } : {}), ...(a.openWorldHint ? {} : { openWorldHint: false }) };
+  return { name, description, annotations, inputSchema: schema };
+}
+
 export function advertised(tools: ToolDef[], profile: string | undefined) {
-  return tools.filter(t => profile === "full" || LEAN_TOOLS.has(t.name)).map(describe);
+  return profile === "full" ? tools.map(describe) : tools.filter(t => LEAN_TOOLS.has(t.name)).map(brief);
 }
 
 export function catalog(tools: ToolDef[]): ToolDef[] {
@@ -103,7 +148,7 @@ export function catalog(tools: ToolDef[]): ToolDef[] {
   }
   const all: ToolDef[] = [...tools, router(false), router(true), {
     name: "vibe_list_tools",
-    description: "List tools. Give name or names for input schemas, or brief for one line per tool.",
+    description: "List tools. Give name or names for full input schemas, with the type and help of any input shown as {} in this listing, or brief for one line per tool.",
     inputSchema: { name: z.string().min(1).optional(), names: z.array(z.string().min(1)).min(1).max(20).optional(), brief: z.boolean().optional() },
     annotations: { title: "List tools", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     handler: async (_, args) => {
