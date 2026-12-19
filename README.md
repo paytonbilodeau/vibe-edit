@@ -109,7 +109,7 @@ Recipes for shorts, talking-head videos, tutorials, podcasts and more are in the
 ## MCP and CLI
 
 <!-- vibe-counts:start -->
-Vibe Edit includes 117 MCP tools and 32 portable skills. The default list shows 22 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
+Vibe Edit includes 122 MCP tools and 32 portable skills. The default list shows 24 tools, including `vibe_list_tools` and `vibe_call`. Every tool works by name in MCP and the CLI. Set `VIBE_EDIT_MCP=full` to list them all.
 <!-- vibe-counts:end -->
 
 The default list holds the core editing tools. Your AI calls any other tool with `vibe_call { name, arguments }` and reads its inputs with `vibe_list_tools`. Inputs are checked strictly: a misspelled key returns the list of accepted keys.

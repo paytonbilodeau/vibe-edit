@@ -945,7 +945,10 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
       const old = renderFileFromUrl(ctx, id, previous.url);
       if (old) await fs.rm(old, { force: true }).catch(() => undefined);
     }
+    const omittedProposed = opts.includeProposed ? 0 : mix.plan.edits.filter(e => e.status === "proposed").length;
     const result = {
+      omittedProposed,
+      ...(omittedProposed ? { proposalNotice: `${omittedProposed} proposed ${omittedProposed === 1 ? "edit was" : "edits were"} not rendered. Keep the edits or pass includeProposed.` } : {}),
       mixId: mix.id, mode: opts.mode, media, url, path: filePath, versionId: versionId ?? null,
       wavPath: wav, wavUrl: wav ? renderUrl(ctx, id, wav) : null,
       width: res.width, height: res.height, fps: res.fps, frames: res.frames, durationSec: res.videoDurationSec,

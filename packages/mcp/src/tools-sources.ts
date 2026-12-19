@@ -1,3 +1,5 @@
+import { pictureOptions } from "./media.js";
+import { JOB_HINT, readJob } from "./tools-job.js";
 import type { Asset, JobStatus } from "@vibe-edit/shared";
 import { z } from "zod";
 import type { ToolAnnotations, ToolDef } from "./tools.js";
@@ -9,7 +11,7 @@ const ann = (title: string, o: Partial<Omit<ToolAnnotations, "title">> = {}): To
   title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false, ...o,
 });
 
-const JOB_HINT = "Started in the background. Check progress with vibe_get_project { projectId, jobId }; do not wait in a loop.";
+
 const jobReply = (r: { job: JobStatus }, next = JOB_HINT) => ({ job: { id: r.job.id, kind: r.job.kind, status: r.job.status }, next });
 
 function compact(obj: Record<string, unknown>): Record<string, unknown> {
@@ -17,7 +19,7 @@ function compact(obj: Record<string, unknown>): Record<string, unknown> {
 }
 
 function split(a: Record<string, unknown>): [string, Record<string, unknown>] {
-  const { projectId: pid, ...rest } = a;
+  const { projectId: pid, includeImage, fullSize, ...rest } = a;
   return [enc(String(pid)), compact(rest)];
 }
 
@@ -90,8 +92,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
     annotations: ann("Import from link", { openWorldHint: true }),
     handler: async (api, a) => {
       if (a.jobId) {
-        const { job } = await api.request<{ job: JobStatus }>("GET", `/api/jobs/${enc(String(a.jobId))}`);
-        return { job: { ...job, logs: job.logs.slice(-10) } };
+        return { job: await readJob(api, String(a.jobId)) };
       }
       if (!a.url) throw new Error("Give url to start an import, or jobId to check one.");
       const body = compact({ url: a.url, name: a.name, maxMb: a.maxMb });
@@ -99,7 +100,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
         return jobReply(await api.request("POST", `/api/projects/${enc(String(a.projectId))}/assets/import-url`, body));
       }
       return jobReply(await api.request("POST", "/api/import-url", body),
-        "Started in the background. Check with vibe_import_url { jobId }; the result has the new projectId.");
+        JOB_HINT + " The result has the new projectId.");
     },
   },
   {
@@ -153,6 +154,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
     name: "vibe_asset_download",
     description: "Download a Wikimedia Commons image (by title or URL from vibe_find_images) into the project's assets with its license and attribution line.",
     inputSchema: {
+      ...pictureOptions,
       projectId,
       title: z.string().min(3).max(1000).describe("File title (File:Name.jpg) or its Commons URL"),
       maxWidth: z.number().int().min(320).max(8192).default(3840),
@@ -167,6 +169,7 @@ export const SOURCES_TOOLS: ToolDef[] = [
     name: "vibe_brand_icon",
     description: "Add a product logo to the project's assets. Looks up the vector logo on Simple Icons (CC0) by product name, then falls back to the site's own icon (an SVG when it has one) when you pass site. Records the license and source; site icons are marked for review and small ones say so.",
     inputSchema: {
+      ...pictureOptions,
       projectId,
       name: z.string().max(120).default("").describe("Product name or Simple Icons slug, such as Node.js or nodedotjs"),
       site: z.string().min(3).max(2000).optional().describe("The product's site, used when Simple Icons has no icon"),

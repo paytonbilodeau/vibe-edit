@@ -8,6 +8,7 @@ import { advertised, unknownTool } from "./catalog.js";
 import { z } from "zod";
 import { HttpVibeClient, type VibeApi } from "./client.js";
 import { skillPromptText, skillPrompts } from "./prompts.js";
+import { toolContent } from "./media.js";
 import { TOOLS } from "./tools.js";
 
 export { ApiError, HttpVibeClient, type Connection, type VibeApi } from "./client.js";
@@ -16,22 +17,21 @@ export { TOOL_NAMES, TOOLS, type ToolDef } from "./tools.js";
 
 export const INSTRUCTIONS = `Vibe Edit is a local video editor. Every tool works on projects in one shared library on this computer, the same one the Studio and desktop app show. Paths are absolute local paths; nothing is uploaded.
 
-Use vibe_list_tools { name } for the inputs of an unlisted tool. Run it with vibe_call { name, arguments }.
+Use vibe_list_tools { names } for schemas. For tools outside the default list, "Read" below means vibe_read { name, arguments }. "Call" means vibe_call { name, arguments }.
 
-Flow for a talking video:
-1. vibe_status, then vibe_list_projects. To start, vibe_create_project { name, sourceVideoPath } (absolute path to the recording). vibe_create_sample makes a demo project.
-2. vibe_run_first_cut { projectId }: transcribes, removes silences, breaths and false starts, and renders version v1. Repeated takes and fillers are proposals: the cut keeps them until you decide.
-3. Review: vibe_review_cut lists joins inside sound, the same word on both sides of a join, tiny kept pieces and endings. vibe_get_project { include: ["takeGroups"] } shows take proposals. Also vibe_get_transcript, vibe_audit_joins, vibe_check_repeats, vibe_contact_sheet, vibe_sound_picture. vibe_open_studio lets the user watch and leave notes; vibe_import_feedback brings in notes from a review page.
-4. Fix: vibe_cut_words { phrase } or { startWord, endWord } removes exact words; vibe_cut_span removes a time span; vibe_select_take chooses a take. Then vibe_apply_cut_feedback renders the next version. vibe_reset_cuts discards unrendered edits.
-5. Lock and master: vibe_lock_cut_and_master { projectId, micProfile } sets loudness, colour and QA and makes the locked master. Any cut change after the lock ends it: run vibe_lock_cut_and_master again before a final render.
-6. On the locked master use vibe_plan_get, vibe_edit_add and vibe_edit_review for captions, zooms, graphics, music and effects. vibe_list_sfx gives local WAV paths. For a Short, create a vertical mix with vibe_mix_create { projectId, name: "Short", aspect: "9:16" }. Pass its mixId to every edit and to vibe_render_plan { projectId, mixId, mode: "preview" }, then render the full mix with mode: "final".
-7. For a Short or other mix, check the final render's QA and use vibe_export_deliverable { projectId, format: "mp4", mixId }. Keep mixId for phone and review presets. For the active version use vibe_run_qa and export with source: "active" and no mixId. Other formats include fcpxml, otio, edl, srt, vtt, wav_stem and prores_alpha_plates. vibe_export_notes writes notes back for the review page.
+1. Start with vibe_status and vibe_list_projects. Use vibe_create_project with an absolute sourceVideoPath, or Call vibe_create_sample for a demo.
+2. Start vibe_run_first_cut. Repeated takes and fillers stay as proposals until reviewed.
+3. Check vibe_review_cut, vibe_get_project with include ["takeGroups"], and vibe_get_transcript. Read vibe_audit_joins, vibe_check_repeats, vibe_contact_sheet, vibe_extract_frame or vibe_sound_picture for details. Set includeImage false for text only. Use vibe_open_studio to watch or vibe_import_feedback for notes.
+4. Fix with vibe_cut_words, vibe_cut_span and vibe_select_take. Call vibe_cut_batch to preview several cuts together. Use vibe_apply_cut_feedback to render pending changes or Call vibe_reset_cuts to discard them.
+5. Master with vibe_lock_cut_and_master. After any cut change, run vibe_lock_cut_and_master again.
+6. Use vibe_plan_get, vibe_edit_add and vibe_edit_review. Call vibe_list_sfx for sound effects or vibe_mix_create for a vertical mix. Pass its mixId to every edit, vibe_render_plan (preview then final) and vibe_export_deliverable.
+7. Check the mix render's QA. For the active version, use vibe_run_qa and export with source "active" and no mixId. Read vibe_export_notes to get review notes.
 
-Background jobs: tools that render return { job: { id } } right away. Check with vibe_get_project { projectId, jobId } every 10 to 30 seconds; do not call it in a tight loop. A finished job has status "succeeded" and result.outputPath; a failed one has error and the last log lines.
+Background jobs return { job: { id } }. Use vibe_job { action: "wait", jobId } instead of sleeping or polling. Repeat wait if still running. Check result or error before continuing.
 
-Where outputs land: the library folder is in vibe_status (home). Each project lives in <home>/projects/<projectId>/. Cut, master and motion renders become versions (vibe_list_versions) stored in versions/objects/. Deliverables, effect renders (grade, reframe, burned captions, transitions, speed, picture in picture, multicam), clips, audio clips, LUTs and Blender renders are written to <home>/projects/<projectId>/exports/. Frames, contact sheets and sound-picture images are review files in work/. The job result or tool reply gives the exact path.
+Where outputs land: the library folder is in vibe_status (home). Each project lives in <home>/projects/<projectId>/. Cut, master and motion renders become versions (Read vibe_list_versions) stored in versions/objects/. Deliverables, effect renders (grade, reframe, burned captions, transitions, speed, picture in picture, multicam), clips, audio clips, LUTs and Blender renders are written to <home>/projects/<projectId>/exports/. Frames, contact sheets and sound-picture images are review files in work/. The job result or tool reply gives the exact path.
 
-Skills: vibe_list_skills and vibe_get_skill { name } load step-by-step playbooks (vibe-edit-short for vertical Shorts, vibe-edit-feedback for review notes, vibe-edit-final-review before delivery, captions, dialogue pass, color grade and more); clients with prompts can run them directly. Missing tools: vibe_setup_check, then vibe_setup_install. Something broken: vibe_status, then vibe_diagnostics for a report the user can share.`;
+Read vibe_list_skills and vibe_get_skill { name } load step-by-step playbooks (vibe-edit-short for vertical Shorts, vibe-edit-feedback for review notes, vibe-edit-final-review before delivery, captions, dialogue pass, color grade and more); clients with prompts can run them directly. For missing tools, Read vibe_setup_check, then Call vibe_setup_install. For problems, check vibe_status, then Call vibe_diagnostics for a report the user can share.`;
 
 /**
  * The version of this Vibe Edit build: the root package.json, which release builds stamp (3.2.1-edge.4 and so on).
@@ -58,7 +58,7 @@ export function createMcpServer(api: VibeApi = new HttpVibeClient(), profile = p
       const tool = TOOLS.find(t => t.name === params.name);
       if (!tool) throw new Error(unknownTool(params.name, TOOLS.map(t => t.name)));
       const result = await tool.handler(api, params.arguments ?? {});
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: await toolContent(api, params.name, params.arguments ?? {}, result) };
     } catch (err) {
       return { content: [{ type: "text" as const, text: `Error: ${err instanceof Error ? err.message : String(err)}` }], isError: true };
     }

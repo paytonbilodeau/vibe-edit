@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **117-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **122-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -110,8 +110,22 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
-## 9. MCP Tool Index (117 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 117 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (122 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 122 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+
+### Agent calls
+
+- Use `vibe_list_tools` with `brief: true` for one line per tool, `name` for one schema or `names` for up to 20 schemas. Use `vibe_read` for local read-only calls. Use `vibe_call` for writes and external tools. Both take `name` and `arguments`.
+- `vibe_job` accepts `wait`, `status` or `cancel` with a `jobId`. Wait returns after 50 seconds by default. Set `timeoutSec` up to 240 seconds and repeat while running. Use `list` with optional `projectId` and `active` to find jobs. The job summary includes the last three log lines.
+- `vibe_get_transcript` returns up to 60 timed phrases by default. Brackets show source word indices. A leading `|` marks a join in the kept cut. Pass `nextOffset` as `offset` until null. Use `format: "words"` for individual timings. Set `limit` to page word objects too.
+- `vibe_map_time` takes either `sourceSec` or `cutSec` on the dialogue cut, including pending changes. A removed source time has `cutSec: null` and a nearby `boundaryCutSec`. Plan changes such as speed ramps have a separate clock.
+- `vibe_contact_sheet`, `vibe_extract_frame` and `vibe_sound_picture` attach a JPEG of up to 1024 pixels on its long side. Use `fullSize: true` for the saved JPEG or `includeImage: false` for text only. The path and dimensions describe the saved file. Image downloads and completed `vibe_job` wait or status calls also support these options for JPEG, PNG and WebP previews.
+- `vibe_hear` saves a WAV of up to ten seconds. Give `atSec` and optional `windowSec` around a join or a range with `startSec` and `endSec`. The clock belongs to the selected rendered version. Set `includeAudio: true` only for clients that accept audio blocks.
+- `vibe_delete_project` previews deletion. Only `confirm: true` deletes the project directory. The direct HTTP DELETE route is unchanged.
+- `vibe_render_plan` jobs report `omittedProposed`. Keep the edits or set `includeProposed: true` to render proposals.
+
+### Batch dialogue preview
+`vibe_cut_batch` calls `POST /api/projects/:id/cuts/remove` with 1 to 100 cuts and optional `dryRun` (default true). Give a phrase, source word indices or increasing source seconds (`srcStart`, `srcEnd`). Results describe each successive join and newly removed words. With `dryRun: false` valid cuts become one pending update. Check failed indices and listen at suggested boundaries before retrying.
 
 ## 10. Sources and Deliverables
 Assets, link import, watch folders, web capture, free images, clips, narration, caption import, Premiere XML, chapters, size estimates and `.3dl` LUTs: see [SOURCES.md](SOURCES.md).

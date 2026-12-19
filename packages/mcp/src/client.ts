@@ -15,6 +15,13 @@ export class ApiError extends Error {
   }
 }
 
+/** Inline media scans can take several minutes. Older servers ignore the async preference. */
+export function requestTimeoutMs(path: string) {
+  if (/\/(qa|audit-joins|check-repeats|cuts\/(review|remove|tighten)|inspect\/(screen-activity|lip-sync)|audio\/(levels|loudness))$/.test(path)) return 270_000;
+  if (/\/inspect\/(sound-picture|faces|sheet)$/.test(path)) return 180_000;
+  return 120_000;
+}
+
 /** Only a refused connection is retried: the request never reached a server. */
 const refused = (err: unknown) => (err as { cause?: { code?: string } })?.cause?.code === "ECONNREFUSED";
 
@@ -74,15 +81,25 @@ export class HttpVibeClient implements VibeApi {
 
   async request<T = unknown>(method: string, apiPath: string, body?: unknown, retry = true): Promise<T> {
     const { url } = await this.ensureServer();
+    const timeout = requestTimeoutMs(apiPath);
+    const signal = AbortSignal.timeout(timeout);
     let res: Response;
+    let text: string;
     try {
       res = await fetch(`${url}${apiPath}`, {
         method,
-        headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+        headers: body === undefined ? undefined : {
+          "Content-Type": "application/json",
+          ...(timeout > 120_000 ? { Prefer: "respond-async" } : {}),
+        },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(120_000),
+        signal,
       });
+      text = await res.text();
     } catch (err) {
+      if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
+        throw new ApiError(504, `${apiPath} timed out after ${timeout / 1000}s. Work may still be running on the server. Check vibe_job list before retrying.`);
+      }
       // The server we attached to quit (for example the desktop app closed): find or start another once.
       if (retry && refused(err)) {
         this.ready = null;
@@ -91,7 +108,6 @@ export class HttpVibeClient implements VibeApi {
       }
       throw err;
     }
-    const text = await res.text();
     let data: T & { error?: string };
     try {
       data = text ? (JSON.parse(text) as T & { error?: string }) : ({} as T & { error?: string });

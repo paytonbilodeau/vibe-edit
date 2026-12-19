@@ -80,10 +80,10 @@ describe("sources tools", () => {
     const fresh = await call(c, "vibe_import_url", { url: "https://example.com/a.mp4", name: "Clip" });
     assert.deepEqual(api.calls.at(-1), { method: "POST", path: "/api/import-url", body: { url: "https://example.com/a.mp4", name: "Clip" } });
     assert.equal(fresh.out.job.id, "j1");
-    assert.match(fresh.out.next, /vibe_import_url \{ jobId \}/);
+    assert.match(fresh.out.next, /vibe_job.*wait/);
     const into = await call(c, "vibe_import_url", { url: "https://example.com/a.mp4", projectId: "p1" });
     assert.equal(api.calls.at(-1)!.path, "/api/projects/p1/assets/import-url");
-    assert.match(into.out.next, /vibe_get_project/);
+    assert.match(into.out.next, /vibe_job.*wait/);
     const status = await call(c, "vibe_import_url", { jobId: "j9" });
     assert.equal(status.out.job.result.projectId, "new-1");
     const bad = await call(c, "vibe_import_url", {});

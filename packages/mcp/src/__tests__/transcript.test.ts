@@ -31,7 +31,7 @@ test("filtered transcript edits use the original source index", async t => {
     p.words = ["intro", "start", "main"].map((word, i) => ({ word, start: i, end: i + 0.7 }));
     p.cutRanges = [{ id: "r", srcStart: 1, srcEnd: 3, duration: 2, kept: true, recStart: 0 }];
   });
-  const { words } = await read.handler(api, { projectId, startSec: 1 }) as { words: { word: string; sourceIndex: number }[] };
+  const { words } = await read.handler(api, { format: "words", projectId, startSec: 1 }) as { words: { word: string; sourceIndex: number }[] };
   assert.equal(words.length, 1);
   assert.equal(words[0].sourceIndex, 2);
   await fix.handler(api, { projectId, replacements: [{ index: words[0].sourceIndex, replace: "end" }] });

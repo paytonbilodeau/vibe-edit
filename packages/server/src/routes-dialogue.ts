@@ -2,16 +2,20 @@ import { checkTimes } from "./time-input.js";
 import { requestObject } from "./schemas.js";
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import type { CutRange, ProjectState } from "@vibe-edit/shared";
+import { keptRangeForWord, type CutRange, type ProjectState } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import type { RouteDeps } from "./extensions.js";
 import { checkRepeats, mustGet, workDir } from "./workflows.js";
 import { applyJoinDismissals, updateDismissals, type ReviewItem } from "./review-dismiss.js";
-import { cutChange, rejectTakeInState, sameCut } from "./cut-span.js";
-import { changeReview } from "./cut-edges.js";
+import {
+  applySpanWithBounds, cutChange, keptSeconds, rejectTakeInState, sameCut, spanEdgeWindow,
+  wordEdgesMiss, wordEdgeWindows, wordSpanFor, type EdgeWindow,
+} from "./cut-span.js";
+import { changeReview, cutBounds, edgesAfterMerge, placeQuietEdges, silentPiecesFor, cutSilentPieces, wordsLeftByCut } from "./cut-edges.js";
 
 /**
  * Dialogue and story tools on the current cut: pre-export review, tighten pauses in a range,
@@ -48,11 +52,15 @@ async function rangesFile(deps: RouteDeps, p: ProjectState, label: string): Prom
 }
 
 /** Save proposed ranges as pending cut edits, exactly like a batch of hand edits. */
-async function savePending(deps: RouteDeps, id: string, ranges: CutRange[], note: string): Promise<ProjectState> {
+async function savePending(deps: RouteDeps, id: string, ranges: CutRange[], note: string, expected?: ProjectState): Promise<ProjectState> {
   const { store, jobs } = deps.ctx;
   const updated = await store.update(id, async (proj) => {
     if (jobs.list(id).some((j) => j.status === "running" || j.status === "queued")) {
       throw new HTTPException(409, { message: "Wait for the current job before editing cuts." });
+    }
+    if (expected && (expected.activeVersionId !== proj.activeVersionId || !isDeepStrictEqual(expected.cutRanges, proj.cutRanges)
+        || !isDeepStrictEqual(expected.words, proj.words))) {
+      throw new HTTPException(409, { message: "The cut or transcript changed. Preview the batch again." });
     }
     if (!ranges.some((r) => r.kept)) throw new HTTPException(400, { message: "Keep at least one range." });
     if (!proj.cutsPending) {
@@ -69,6 +77,16 @@ async function savePending(deps: RouteDeps, id: string, ranges: CutRange[], note
 
 export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
   const { ctx, body } = deps;
+
+  app.post("/api/projects/:id/cuts/remove", async (c) => {
+    const { cuts, dryRun } = removeBody.parse(await body(c));
+    const p = await mustGet(deps.wf, c.req.param("id"));
+    if (!p.cutRanges.length) throw new HTTPException(400, { message: "Run the first cut first." });
+    const { ranges, results, passed, note } = await planRemovals(deps, p, cuts);
+    const applied = !dryRun && passed > 0;
+    if (applied) await savePending(deps, p.id, ranges, `Removed ${passed} spans in one batch`, p);
+    return c.json({ dryRun, applied, passed, failed: cuts.length - passed, durationSec: keptSeconds(ranges), results, note });
+  });
 
   app.post("/api/projects/:id/cuts/review", async (c) => {
     reviewBody.parse(await body(c));
@@ -205,4 +223,100 @@ export function registerDialogueRoutes(app: Hono, deps: RouteDeps): void {
     const rf = await rangesFile(deps, p, "sponsor");
     return c.json(await runEngine(ctx.paths, "story", ["sponsor", "--ranges", rf]));
   });
+}
+
+const removeBody = requestObject({ cuts: z.array(z.unknown()).min(1).max(100), dryRun: z.boolean().default(true) });
+const index = z.number().int().nonnegative();
+const seconds = z.number().nonnegative();
+const span = z.strictObject({ srcStart: seconds, srcEnd: seconds, snap: z.enum(["none", "words"]).optional() });
+const phrase = z.strictObject({ phrase: z.string().min(1).max(400), occurrence: index.min(1).optional(), nearSec: seconds.optional() });
+const indices = z.strictObject({ startWord: index, endWord: index.optional() });
+
+/** Measure requested edges in one pass. Simulate each edit on the preceding successes before saving once. */
+async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
+  const bounds = cutBounds(p.cutRanges);
+  const words = p.words ?? [];
+  const reversed = [...words].reverse();
+  const windows: EdgeWindow[] = [];
+  const results: unknown[] = [];
+  // Suggestions are transcript gaps, not a promise that an unmeasured frame is silent.
+  const gaps = [bounds.lo, bounds.hi];
+  for (let k = 1; k < words.length; k++) {
+    const left = words[k - 1].end, right = words[k].start;
+    if (left <= right && left >= bounds.lo && right <= bounds.hi) gaps.push((left + right) / 2);
+  }
+  const fail = (i: number, error: unknown, near: number) => {
+    const edge = gaps.reduce((best, t) => Math.abs(t - near) < Math.abs(best - near) ? t : best);
+    results[i] = { index: i, ok: false, reason: error instanceof Error ? error.message : String(error),
+      suggestedEdgeSec: Number(edge.toFixed(6)), advice: "Check this source boundary by ear before retrying." };
+  };
+  const planned = cuts.map((raw, i) => {
+    const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    const word = typeof item.startWord === "number" ? item.startWord : -1;
+    let hint = item.srcStart ?? item.nearSec ?? (word >= words.length ? bounds.hi : words[word]?.start);
+    if (typeof item.srcEnd === "number" && item.srcEnd > bounds.hi) hint = bounds.hi;
+    try {
+      const schema = "srcStart" in item || "srcEnd" in item ? span : "phrase" in item ? phrase : indices;
+      const parsed = schema.safeParse(item);
+      if (!parsed.success) throw new Error(parsed.error.issues.map(e => [...e.path, e.message].join(" ")).join(". "));
+      const q = parsed.data;
+      const offset = windows.length;
+      if ("srcStart" in q) {
+        if (q.srcStart >= q.srcEnd || q.srcStart < bounds.lo || q.srcEnd > bounds.hi + 0.000001) {
+          throw new Error(`Give increasing source times between ${bounds.lo} and ${bounds.hi} seconds.`);
+        }
+        const snap = q.snap === "words" && words.length > 0;
+        if (snap) windows.push(spanEdgeWindow(words, q.srcStart, "start", false, bounds), spanEdgeWindow(words, q.srcEnd, "end", false, bounds));
+        return { ...q, offset: snap ? offset : undefined };
+      }
+      if ("occurrence" in q && q.nearSec !== undefined) throw new Error("Use occurrence or nearSec, not both.");
+      const picked = wordSpanFor(words, q);
+      windows.push(...wordEdgeWindows(words, picked.startWord, picked.endWord, false, bounds));
+      return { ...picked, offset };
+    } catch (error) {
+      fail(i, error, typeof hint === "number" ? hint : bounds.lo);
+    }
+  });
+  const { edges, note } = await placeQuietEdges(deps.wf, p, windows);
+  let ranges = p.cutRanges;
+  let passed = 0;
+  for (const [i, q] of planned.entries()) {
+    if (!q) continue;
+    try {
+      let { srcStart, srcEnd } = q;
+      if (q.offset !== undefined) {
+        const a = edges[q.offset].t, b = edges[q.offset + 1].t;
+        if ("startWord" in q || b - a >= 1 / (p.sourceFps || 1000) - 1e-6) [srcStart, srcEnd] = [a, b];
+      }
+      if ("startWord" in q) {
+        const miss = wordEdgesMiss(words, q.startWord, q.endWord, [srcStart, srcEnd], p.sourceFps);
+        if (miss) throw new Error(`Edges miss requested words (${miss}). Try a source span.`);
+      }
+      const remove = { srcStart, srcEnd, kept: false };
+      const edit = applySpanWithBounds(ranges, remove, words, { fps: p.sourceFps });
+      if (sameCut(edit.ranges, ranges)) throw new Error("Already cut. Check the previous edits.");
+      const silent = await silentPiecesFor(deps.wf, { ...p, cutRanges: ranges }, remove);
+      const next = cutSilentPieces(edit.ranges, silent, words, p.sourceFps).ranges;
+      if (!next.some(r => r.kept)) throw new Error("Keep at least one range.");
+      if ("startWord" in q && wordsLeftByCut(next, words, q.startWord, q.endWord, "heard").length) {
+        throw new Error("Some requested words would still play. Check the source times.");
+      }
+      const [left, right] = edgesAfterMerge(next, { srcStart: edit.srcStart, srcEnd: edit.srcEnd, kept: false });
+      const before = ranges.filter(r => r.kept), after = next.filter(r => r.kept);
+      const removed = words.filter(w => w.end >= left && w.start <= right && keptRangeForWord(before, w) && !keptRangeForWord(after, w));
+      const join = {
+        leftSrcEnd: left, rightSrcStart: right,
+        atSec: keptSeconds(after.filter(r => r.srcEnd <= left + 1e-6)),
+        lastWord: reversed.find(w => w.start < left && keptRangeForWord(after, w))?.word ?? null,
+        nextWord: words.find(w => w.end > right && keptRangeForWord(after, w))?.word ?? null,
+      };
+      results[i] = { index: i, ok: true, words: removed.map(w => w.word).join(" "),
+        removedSec: Number((keptSeconds(before) - keptSeconds(after)).toFixed(3)), join, review: silent.review };
+      ranges = next;
+      passed++;
+    } catch (error) {
+      fail(i, error, q.srcStart);
+    }
+  }
+  return { ranges, results, passed, note };
 }
