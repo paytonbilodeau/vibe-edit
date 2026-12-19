@@ -355,6 +355,36 @@ class MarkerTest(unittest.TestCase):
         self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
         self.assertEqual(spans[1]["end"], words[6]["end"])  # "Cut the intro ..." is the redo, not the marker
 
+    def test_broken_off_start_goes_with_the_failed_attempt(self):
+        # a start that breaks off mid-word, a second try that fails, the marker, then the good take
+        for broken in ("doz...", "doz…", "doz-", "doz —", "doz -"):
+            text = f"We ship it weekly. It costs about a {broken} It costs, well, twelve credits a month. Cut, cut. " \
+                   "It costs, well, about twelve credits each month. Then you can cancel."
+            first = 4
+            marker = text.split().index("Cut,")
+            words = words_from(text, gaps={first: 0.9, marker: 0.3, marker + 2: 0.4})
+            spans = cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+            with self.subTest(broken=broken):
+                self.assertEqual([s["reason"] for s in spans], ["mistake", "retake"])
+                # the broken start and the failed try both go; the finished line before them stays
+                self.assertEqual((spans[0]["start"], spans[0]["end"]), (words[first]["start"], words[marker - 1]["end"]))
+                self.assertNotIn("reviewNote", spans[0])
+
+    def test_broken_off_start_still_stops_at_a_pause_and_at_the_limits(self):
+        # a pause after the broken words: they may be a line that trailed off, so they stay
+        text = "I like this tool... It makes editing so, cut cut. It makes editing so easy."
+        words = words_from(text, gaps={4: 0.8, 8: 0.3, 10: 0.5})
+        spans = cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+        self.assertEqual(spans[0]["start"], words[4]["start"])
+        # too many words the redo never says: all but the last clause stay, with a note
+        text = "First we cover pricing models, revenue targets, onboarding flows and client contr... " \
+               "Then reporting dashboards for everyone, cut cut. Then reporting dashboards for the team."
+        marker = text.split().index("cut")
+        words = words_from(text, gaps={marker: 0.3, marker + 2: 0.5})
+        spans = cut_engine.find_markers(words, cut_engine.DEFAULT_MARKERS)
+        self.assertEqual(spans[0]["start"], words[text.split().index("Then")]["start"])
+        self.assertIn("contr...", spans[0]["reviewNote"])
+
     def test_restart_phrases_act_without_being_configured(self):
         for phrase in cut_engine.RESTART_PHRASES:
             said = phrase.capitalize() + "."

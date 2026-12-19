@@ -694,6 +694,16 @@ def _ends_clause(word: str) -> bool:
     return word.rstrip().rstrip("\"'”’)")[-1:] in ".?!,;:—–-"
 
 
+def _breaks_off(word: str) -> bool:
+    """The recognizer's sign that the speaker stopped mid-word or mid-sentence: "mar...", "the-", "so —"."""
+    return word.rstrip().rstrip("\"'”’)").endswith(("..", "…", "-", "—", "–"))
+
+
+def _ends_line(word: str) -> bool:
+    """A full stop that closes a finished sentence, not the dots of one that broke off."""
+    return dialogue.ends_sentence(word) and not _breaks_off(word)
+
+
 # Short words a recognizer writes between the halves of a doubled marker: "cut cut" heard as "cut to cut".
 _MARKER_JOINERS = {"to", "the", "a", "and", "at", "it", "that", "uh", "um"}
 
@@ -763,7 +773,8 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
         if k == 0 or used[k - 1]:
             break
         before = words[k - 1]
-        if dialogue.ends_sentence(before["word"]) or words[k]["start"] - before["end"] >= 0.5:
+        # a line that broke off ("mar...") is part of the failed attempt, not the end of a good sentence
+        if _ends_line(before["word"]) or words[k]["start"] - before["end"] >= 0.5:
             break
     take_start = k
     fragment = list(range(take_start, i))
@@ -774,7 +785,7 @@ def _marker_span(words: list[dict[str, Any]], toks: list[str], used: list[bool],
     redo_toks = [toks[j] for j in redo]
     redo_content = set(_content_tokens(redo_toks))
     frag_content = _content_tokens([toks[j] for j in fragment])
-    broke_off = bool(fragment) and not dialogue.ends_sentence(words[fragment[-1]]["word"])
+    broke_off = bool(fragment) and not _ends_line(words[fragment[-1]]["word"])
     repeats_fragment = bool(fragment) and bool(redo) and (
         take_similarity([toks[j] for j in fragment], redo_toks) >= 0.4
         or (frag_content and len(set(frag_content) & redo_content) >= max(1, len(set(frag_content)) // 2)))
