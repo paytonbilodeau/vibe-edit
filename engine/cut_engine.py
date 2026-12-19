@@ -127,6 +127,8 @@ BREATH_RATIO = 0.15            # a breath has at most this share of its energy a
 CONSONANT_RATIO = 0.30         # a final s or z has more than this; between the two, a person listens
 BREATH_BELOW_SPEECH_DB = 10.0  # and a breath sits at least this far under the words around it
 BREATH_MIN_SEC = 0.12
+UNHEARD_BELOW_SPEECH_DB = 20.0  # a sound with no words this far under the speech is room noise, not missed speech
+UNHEARD_AFTER_MARKER_SEC = 1.0  # after a spoken marker, a wordless sound shorter than this is the speaker resetting
 MAX_EDGE_EXTEND = 0.40
 STOP_CLOSURE_LOOKAHEAD = 0.15  # a release burst may start this long after the speech run ends
 STOP_BURST_MAX = 0.12          # and last this long
@@ -1455,9 +1457,20 @@ def classify_breaths(sounds: list[dict[str, Any]], words: list[dict[str, Any]] |
 
 
 def unexplained_sounds(sounds: list[dict[str, Any]], words: list[dict[str, Any]],
-                       breaths: list[dict[str, Any]], uncertain: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Sound islands without a transcript or an existing breath decision."""
+                       breaths: list[dict[str, Any]], uncertain: list[dict[str, Any]],
+                       markers: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Sound islands without a transcript or an existing breath decision that may be missed speech.
+
+    Two kinds of sound are left out, so they go with the pause they sit in:
+    - one far under the level of the speech (a tick, a rustle, room noise);
+    - a short one between a spoken marker (`markers`) and the next word, where the speaker is
+      resetting. A long one there may be the start of the redo, and stays.
+    """
     known = {(s["start"], s["end"]) for s in breaths + uncertain}
+    peaks = [s["peakDbfs"] for s in sounds if "peakDbfs" in s and _words_in(words, s["start"], s["end"])]
+    peaks = peaks or [s["peakDbfs"] for s in sounds if "peakDbfs" in s]
+    speech = sounddet.percentile(peaks, 75) if peaks else 0.0
+    starts = _starts(words)
     missing = []
     for snd in sounds:
         start, end = snd["start"], snd["end"]
@@ -1465,6 +1478,13 @@ def unexplained_sounds(sounds: list[dict[str, Any]], words: list[dict[str, Any]]
             continue
         spoken = _words_in(words, start, end)
         if not spoken:
+            if snd.get("peakDbfs", speech) <= speech - UNHEARD_BELOW_SPEECH_DB:
+                continue
+            before = bisect.bisect_right(starts, start) - 1
+            if markers and before >= 0 and end - start < UNHEARD_AFTER_MARKER_SEC:
+                mid = (words[before]["start"] + words[before]["end"]) / 2
+                if any(m["start"] - 1e-6 <= mid <= m["end"] + 1e-6 for m in markers):
+                    continue
             missing.append(snd)
             continue
         # A single merged run can include an entire unrecognized phrase between two words.
@@ -2314,7 +2334,9 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
                 elif b["start"] >= label_end - 0.02:
                     unit[1] = max(min(unit[1], b["start"]), label_end)
     units += [[u["start"], u["end"], False] for u in uncertain if aligned_words]
-    missing = unexplained_sounds(sounds, aligned_words or [], breaths, uncertain) if words is not None else []
+    spoken_markers = [m for m in marker_labels if m["reason"] == "retake"]
+    missing = unexplained_sounds(sounds, aligned_words or [], breaths, uncertain, spoken_markers) \
+        if words is not None else []
     for snd in missing:
         units.append([snd["start"], snd["end"], False])
         notes.append(_unheard_note(snd))

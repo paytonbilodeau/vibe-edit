@@ -308,6 +308,65 @@ class PauseBesideBreathTest(unittest.TestCase):
                     self.assertLessEqual(lost_ms(res, *word), 5.5)
 
 
+def paint(full, hf, a, b, level, high, seed=5):
+    """Paint a sound from a to b: `level` dBFS full band, `high` dBFS above 5 kHz."""
+    rnd = random.Random(seed)
+    for i in range(int(round(a / WIN)), int(round(b / WIN))):
+        full[i], hf[i] = level + rnd.uniform(-1, 1), high + rnd.uniform(-1, 1)
+
+
+def note_kinds(res):
+    return [i["kind"] for i in res["review"]["items"]]
+
+
+class UnlabelledSoundTest(unittest.TestCase):
+    """Sounds with no words: possible missed speech stays for review, room noise goes with its pause."""
+
+    SPEECH = [(0.5, 1.5), (4.0, 5.0)]
+
+    def two_lines(self, level, *sounds):
+        full, hf = envelope(5.5, self.SPEECH)
+        for a, b, loud, high in sounds:
+            paint(full, hf, a, b, loud, high)
+        words = [W("First.", *self.SPEECH[0]), W("Second.", *self.SPEECH[1])]
+        return cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 5.5, 30, level, [])
+
+    def test_faint_noise_in_a_pause_goes(self):
+        # 24 dB under the speech: a tick too short to be a breath, and a hiss too bright to be one
+        for level in cut_engine.LEVELS:
+            res = self.two_lines(level, (2.0, 2.09, -46, -62), (2.8, 2.96, -46, -50))
+            with self.subTest(level=level):
+                self.assertLess(kept_air(res, 1.95, 3.0), 0.01)
+                self.assertNotIn("unheard_sound", note_kinds(res))
+
+    def test_loud_sound_between_two_lines_stays_for_review(self):
+        for level in cut_engine.LEVELS:
+            res = self.two_lines(level, (2.4, 2.8, -20, -60))
+            with self.subTest(level=level):
+                self.assertAlmostEqual(kept_air(res, 2.4, 2.8), 0.4, delta=0.01)
+                self.assertIn("unheard_sound", note_kinds(res))
+
+    def marker_then(self, a, b, high):
+        """A broken-off line, the marker, a loud sound from a to b seconds after it, then the redo."""
+        words = words_from("We built the thing for. Cut cut. We built the editor for creators.", t0=0.5, gaps={5: 0.4, 7: 2.5})
+        end = words[6]["end"]
+        full, hf = envelope(words[-1]["end"] + 1, [(w["start"], w["end"]) for w in words])
+        paint(full, hf, end + a, end + b, -20, high)
+        res = cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, len(full) * WIN, 30, "balanced",
+                              cut_engine.DEFAULT_MARKERS)
+        return res, round(kept_air(res, end + a, end + b), 3)
+
+    def test_short_sound_between_a_marker_and_the_redo_goes(self):
+        # after the marker the speaker is resetting: a groan or a knock there is not part of any take
+        res, kept = self.marker_then(0.3, 0.7, -60)
+        self.assertLess(kept, 0.01)
+        self.assertNotIn("unheard_sound", note_kinds(res))
+        # a long one may be the start of the redo that the recognizer missed
+        res, kept = self.marker_then(0.3, 1.5, -34)
+        self.assertAlmostEqual(kept, 1.2, delta=0.01)
+        self.assertIn("unheard_sound", note_kinds(res))
+
+
 class MarkerTest(unittest.TestCase):
     def markers(self, words):
         return cut_engine.find_markers(words, ["cut", "cut cut", "cut to cut", "full stop restart"])
