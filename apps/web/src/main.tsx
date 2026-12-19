@@ -378,7 +378,7 @@ function App() {
               <details>
                 <summary>Latest operation</summary>
                 <p>{job.stageLabel}</p>
-                <pre>{job.logs.join("\n")}</pre>
+                <details><summary>Details</summary><pre>{job.logs.join("\n")}</pre></details>
               </details>
             )}
             {error && <p role="alert">{error}</p>}

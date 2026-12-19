@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { JobStatus } from "@vibe-edit/shared";
 import { X, CircleCheck, CircleAlert, LoaderCircle } from "lucide-react";
-import { useStudio } from "./studio";
+import { api, useStudio } from "./studio";
 import { elapsed } from "./format";
 export function Sheet({
   title,
@@ -73,6 +73,15 @@ export function JobBar({ job, compact = false }: { job: JobStatus; compact?: boo
   const isStopping = active && !!stopping[job.id];
   const seconds = useElapsed(job);
   const line = latestLine(job);
+  const [stalled, setStalled] = useState(false);
+  const [report, setReport] = useState("");
+  useEffect(() => {
+    setStalled(false);
+    if (!active) return;
+    const timer = setTimeout(() => setStalled(true), 60000);
+    return () => clearTimeout(timer);
+  }, [active, job.id, job.progressPct, job.stageLabel, line]);
+  useEffect(() => setReport(""), [job.id]);
   const label = isStopping
     ? "Stopping…"
     : job.status === "cancelled"
@@ -91,6 +100,15 @@ export function JobBar({ job, compact = false }: { job: JobStatus; compact?: boo
       )}
       <div className="job-text">
         <span>{label}</span>
+        {active && stalled && !report && (
+          <span>Taking longer than expected?{" "}
+            <button type="button" title="Save a local diagnostic report" onClick={() => void run(async () => {
+              const result = await api<{ path: string }>("diagnostics", "POST", {});
+              setReport(result.path);
+            })}>Diagnose</button>
+          </span>
+        )}
+        {report && <span style={{ overflowWrap: "anywhere" }}>Report saved at {report}</span>}
         {active && !compact && line && line !== job.stageLabel && <small title={line}>{line}</small>}
       </div>
       {(active || job.status === "succeeded") && (
@@ -109,17 +127,19 @@ export function JobBar({ job, compact = false }: { job: JobStatus; compact?: boo
   );
 }
 export function Progress() {
-  const { job } = useStudio();
+  const { job, notice } = useStudio();
   if (!job) return null;
-  if (job.status === "succeeded" && job.kind !== "export_nle") return null;
+  const message = notice && <p className="inset" role="status">{notice}</p>;
+  if (job.status === "succeeded" && job.kind !== "export_nle") return message;
   return (
     <>
+      {message}
       <JobBar job={job} />
       {job.kind === "export_nle" &&
         job.status === "succeeded" &&
         !!job.logs.length && (
-          <details open className="export-result">
-            <summary>Export result</summary>
+          <details className="export-result">
+            <summary>Details</summary>
             <pre>{job.logs.slice(-5).join("\n")}</pre>
           </details>
         )}

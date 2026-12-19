@@ -70,6 +70,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
     video = useRef<HTMLVideoElement>(null);
   const [before, setBefore] = useState(false),
     [anchor, setAnchor] = useState(0),
+    [allVersions, setAllVersions] = useState(false),
     [all, setAll] = useState(false),
     [sideMode, setSideMode] = useState<"audit" | "takes" | "transcript" | "checks">("audit"),
     [joinAudit, setJoinAudit] = useState<JoinAudit | null>(null),
@@ -267,7 +268,7 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
   const rows = useMemo(() => groups.map((g) => (
     <article key={g.id} data-cut={g.id} className={selected === g.id ? "audit-row selected" : "audit-row"}>
       <div className="between">
-        <button className="cut-time" onClick={() => selectGroup(g)} title="Minutes:seconds:frames">
+        <button className="cut-time" aria-pressed={selected === g.id} onClick={() => selectGroup(g)} title="Minutes:seconds:frames">
           {frameTimecode(g.srcStart, fps)} <span>· {g.duration.toFixed(2)}s</span>
         </button>
         <small className="tag">{g.kept ? "kept" : g.label}</small>
@@ -447,7 +448,12 @@ function Review({ p, version }: { p: ProjectState; version: VersionRecord }) {
           <header>
             <h2>{p.name}</h2>
             <div className="version-strip" aria-label="Versions">
-              {p.versions.slice(-5).map((v) => {
+              {p.versions.length > 5 && (
+                <button type="button" aria-expanded={allVersions} onClick={() => setAllVersions(!allVersions)}>
+                  {allVersions ? "Show latest" : "Show all"}
+                </button>
+              )}
+              {(allVersions ? p.versions : p.versions.slice(-5)).map((v) => {
                 const isActive = v.id === version.id;
                 const savedPct =
                   p.sourceDurationSec > 0

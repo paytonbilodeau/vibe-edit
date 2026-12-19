@@ -230,10 +230,27 @@ function useStudioState() {
     };
   }, [activeIds]);
   // Act once when a job ends: refresh its project, show its error, open the next step.
+  const jobTabs = useRef(new Map<string, Tab>());
+  const [notice, setNotice] = useState<{ projectId: string; text: string }>();
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(undefined), 7000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const settled = useRef(new Set<string>());
   useEffect(() => {
     for (const j of Object.values(jobs)) {
-      if (jobActive(j) || settled.current.has(j.id)) continue;
+      if (jobActive(j)) {
+        if (!jobTabs.current.has(j.id)) jobTabs.current.set(j.id, tab);
+        continue;
+      }
+      if (settled.current.has(j.id)) continue;
+      const origin = jobTabs.current.get(j.id);
+      jobTabs.current.delete(j.id);
+      if (origin && origin !== tab && j.projectId === id && ["succeeded", "failed"].includes(j.status)) {
+        const name = j.kind === "export_nle" ? "Export" : j.kind.replaceAll("_", " ");
+        setNotice({ projectId: id, text: name[0].toUpperCase() + name.slice(1) + (j.status === "failed" ? " failed." : " done.") });
+      }
       settled.current.add(j.id);
       remember(jobKey(j), null);
       if (j.status === "failed" && (jobKey(j) === currentId.current || jobKey(j) === SETUP_JOB))
@@ -260,12 +277,12 @@ function useStudioState() {
           .then(({ project: p }) => {
             merge(p);
             if (currentId.current === p.id && ["first_cut", "master_audio_color"].includes(j.kind))
-              setTab(j.kind === "first_cut" ? "review" : "motion");
+              setTab(current => current === origin ? (j.kind === "first_cut" ? "review" : "motion") : current);
           })
           .catch(() => undefined);
       }
     }
-  }, [jobs]);
+  }, [jobs, tab, id]);
   const endpoint = (suffix: string) =>
     "projects/" + encodeURIComponent(id) + "/" + suffix;
   async function patch(suffix: string, body: unknown) {
@@ -323,12 +340,13 @@ function useStudioState() {
     job,
     setupJob,
     jobs,
+    notice: notice?.projectId === id ? notice.text : undefined,
     running: activeJobs(jobsById),
     stopping,
     captionTiming,
     previewingId,
     setPreviewingId,
-  }), [projects, id, tab, busy, setupBusy, error, jobs, jobsById, stopping, timings, previewingId]);
+  }), [projects, id, tab, busy, setupBusy, error, jobs, jobsById, stopping, timings, previewingId, notice]);
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState> | null>(
   null,
