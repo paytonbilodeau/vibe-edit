@@ -764,6 +764,9 @@ select option {
   padding: 15px 20px;
   border-top: 1px solid var(--line);
 }
+.wave-track { position: relative; }
+.wave-marker { position: absolute; inset-block: 0; width: 2px; background: var(--ink); pointer-events: none; transform: translateX(-1px); }
+.audit-row[data-current] .cut-time { color: var(--accent); }
 .wave canvas {
   display: block;
   width: 100%;
@@ -1381,6 +1384,7 @@ html[data-keyboard="true"] *::before {
   font-size: 11px;
 }
 .export-list {
+  grid-template-columns: minmax(0, 1fr);
   border-top: 1px solid var(--line);
   padding: 14px 21px 18px;
   display: grid;
@@ -1407,6 +1411,9 @@ html[data-keyboard="true"] *::before {
   gap: 8px;
   min-width: 0;
 }
+.export-actions { flex-wrap: wrap; }
+.export-estimate { display: block; padding-block: 0; }
+.export-meta small { flex: none; }
 .export-meta code {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1556,7 +1563,7 @@ html[data-keyboard="true"] *::before {
 .transcript-words { line-height: 2; }
 .transcript-words button { background: none; border: 0; padding: 3px; font-weight: 500; }
 .transcript-words button[data-match="true"], .transcript-words button:hover { background: var(--selected); color: var(--accent); }
-.transcript-words button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: 4px; }
+.transcript-words button[aria-current="true"] { text-decoration: underline; text-underline-offset: 4px; }
 @media (max-width: 900px) {
   .review-grid, .submit-grid { grid-template-columns: minmax(0,1fr); }
   .review-grid .audit { max-height: 420px; }

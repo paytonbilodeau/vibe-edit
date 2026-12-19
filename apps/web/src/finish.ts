@@ -255,3 +255,11 @@ export function insetParam(on: boolean, position: InsetCorner, scale: number, pr
   const keep = previous && typeof previous === "object" ? (previous as Record<string, unknown>) : {};
   return { ...keep, position, scale };
 }
+
+/** Job progress is stage-based, so round the remaining time and avoid guessing before work starts. */
+export function exportRemaining(elapsedSec: number, percent: number): string {
+  if (!Number.isFinite(elapsedSec) || elapsedSec < 1 || !(percent > 0 && percent < 100)) return "";
+  const remaining = elapsedSec * (100 - percent) / percent;
+  if (remaining < 45) return "Less than a minute left";
+  return `About ${Math.round(remaining / 60)} min left`;
+}

@@ -2,13 +2,14 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { timingKeys, type CaptionTiming } from "./finish";
-import { activeJobs, indexJob } from "./jobIndex";
+import { activeJobs, indexJob, requestStop } from "./jobIndex";
 
 export type Tab = ProjectState["currentTab"];
 export async function api<T>(
@@ -229,10 +230,27 @@ function useStudioState() {
     };
   }, [activeIds]);
   // Act once when a job ends: refresh its project, show its error, open the next step.
+  const jobTabs = useRef(new Map<string, Tab>());
+  const [notice, setNotice] = useState<{ projectId: string; text: string }>();
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(undefined), 7000);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const settled = useRef(new Set<string>());
   useEffect(() => {
     for (const j of Object.values(jobs)) {
-      if (jobActive(j) || settled.current.has(j.id)) continue;
+      if (jobActive(j)) {
+        if (!jobTabs.current.has(j.id)) jobTabs.current.set(j.id, tab);
+        continue;
+      }
+      if (settled.current.has(j.id)) continue;
+      const origin = jobTabs.current.get(j.id);
+      jobTabs.current.delete(j.id);
+      if (origin && origin !== tab && j.projectId === id && ["succeeded", "failed"].includes(j.status)) {
+        const name = j.kind === "export_nle" ? "Export" : j.kind.replaceAll("_", " ");
+        setNotice({ projectId: id, text: name[0].toUpperCase() + name.slice(1) + (j.status === "failed" ? " failed." : " done.") });
+      }
       settled.current.add(j.id);
       remember(jobKey(j), null);
       if (j.status === "failed" && (jobKey(j) === currentId.current || jobKey(j) === SETUP_JOB))
@@ -259,12 +277,12 @@ function useStudioState() {
           .then(({ project: p }) => {
             merge(p);
             if (currentId.current === p.id && ["first_cut", "master_audio_color"].includes(j.kind))
-              setTab(j.kind === "first_cut" ? "review" : "motion");
+              setTab(current => current === origin ? (j.kind === "first_cut" ? "review" : "motion") : current);
           })
           .catch(() => undefined);
       }
     }
-  }, [jobs]);
+  }, [jobs, tab, id]);
   const endpoint = (suffix: string) =>
     "projects/" + encodeURIComponent(id) + "/" + suffix;
   async function patch(suffix: string, body: unknown) {
@@ -286,11 +304,9 @@ function useStudioState() {
   /** Ask the service to stop a job. The bar says "Stopping" until the service reports it stopped. */
   async function cancelJob(target: JobStatus | undefined = job) {
     if (!target?.id) return;
-    setStopping((s) => ({ ...s, [target.id]: true }));
-    const { job: j } = await api<{ job: JobStatus }>(
-      "jobs/" + encodeURIComponent(target.id) + "/cancel",
-      "POST",
-      {},
+    const { job: j } = await requestStop(
+      () => api<{ job: JobStatus }>("jobs/" + encodeURIComponent(target.id) + "/cancel", "POST", {}),
+      value => setStopping(s => ({ ...s, [target.id]: value })),
     );
     track(j);
   }
@@ -303,7 +319,7 @@ function useStudioState() {
     for (const k of timingKeys(key)) if (forProject[k]) return forProject[k];
     return undefined;
   };
-  return {
+  return useMemo(() => ({
     projects,
     project,
     id,
@@ -324,12 +340,13 @@ function useStudioState() {
     job,
     setupJob,
     jobs,
+    notice: notice?.projectId === id ? notice.text : undefined,
     running: activeJobs(jobsById),
     stopping,
     captionTiming,
     previewingId,
     setPreviewingId,
-  };
+  }), [projects, id, tab, busy, setupBusy, error, jobs, jobsById, stopping, timings, previewingId, notice]);
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState> | null>(
   null,
