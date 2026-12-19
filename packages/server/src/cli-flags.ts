@@ -45,7 +45,7 @@ const flags: Record<string, string> = {
   "captions-export": "project format start end track / no-rebase", "captions-parse": "offset",
   "premiere-xml": "project cut out name", chapters: "project words out-dir min-sec min-count max-count",
   "export-estimate": "project version / sample", "lut-convert": "out", "lut-import": "project name",
-  make: "out level mic name / no-master open",
+  make: "out level mic name / no-master open", watch: "level / make once",
 };
 
 // These commands hand local files straight to the engine. Check access before stat or a media probe.

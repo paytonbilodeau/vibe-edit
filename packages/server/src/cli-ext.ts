@@ -8,6 +8,7 @@ import { SOURCES_COMMANDS } from "./cli-sources.js";
 import { SETUP_COMMANDS } from "./cli-setup.js";
 import { MAKE_COMMANDS } from "./cli-make.js";
 import { BENCH_COMMANDS } from "./cli-bench.js";
+import { WATCH_COMMANDS } from "./cli-watch.js";
 import type { Connection } from "./live.js";
 
 export interface CliApi {
@@ -65,6 +66,7 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...SETUP_COMMANDS,
   ...MAKE_COMMANDS,
   ...BENCH_COMMANDS,
+  ...WATCH_COMMANDS,
 };
 
 export function extensionHelp(): string {
