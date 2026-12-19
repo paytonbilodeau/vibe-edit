@@ -505,17 +505,25 @@ class InstallFlowTest(unittest.TestCase):
         res = st.install("nope", sx=mac_system())
         self.assertFalse(res["ok"])
 
-    def test_dry_run_skips_checks_that_cannot_change_the_plan(self) -> None:
+    def test_preview_checks_the_requested_tool_and_skips_unrelated_probes(self) -> None:
         sx = mac_system()
         sx.files.add(st.env_python(sx, st.python_env_dir(sx)))
         seen: list[str] = []
         sx.env_dists = lambda python: seen.append(python) or {}
-        for tid in ("hw-encoders", "blender", "imagemagick"):
-            res = st.install(tid, sx=sx)
-            self.assertTrue(res["dryRun"], res)
-            self.assertIsNone(res.get("tool"), res)
-        self.assertEqual(sx.calls, [], "no encoder test, version probe or Node check")
+        for tid in ("blender", "resolve", "chromium", "node", "python3", "ffmpeg", "ffprobe", "hw-encoders"):
+            with self.subTest(tid=tid):
+                res = st.install(tid, sx=sx)
+                self.assertTrue(res["dryRun"])
+                self.assertTrue(res["skipped"])
+                self.assertIn("already installed", res["message"])
+                self.assertFalse(res["manual"])
+                self.assertFalse(res.get("downloadUrl"))
+                self.assertEqual(res["commandLines"], [])
         self.assertEqual(seen, [], "no managed Python check")
+        sx.calls.clear()
+        res = st.install("imagemagick", sx=sx)
+        self.assertTrue(res["commandLines"])
+        self.assertFalse(sx.calls, "no encoder or Node probe for a missing executable")
 
 
 @unittest.skipUnless(os.name == "posix", "process-group behaviour is POSIX")

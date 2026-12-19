@@ -2200,25 +2200,17 @@ def execute_plan(sx: System, plan: dict[str, Any], on_line: Callable[[str], None
     return {"ok": True, "completedSteps": len(steps), "log": logs}
 
 
-def _state_changes_plan(sx: System, tool: dict[str, Any], method: str) -> bool:
-    """True when the tool's current state changes what a confirmed install runs: OpenCV, whose repair also
-    removes the build in place, and any tool whose repair plan differs from a plain install."""
-    if tool["id"] == "opencv":
-        return True
-    plain, fix = plan_for(sx, tool, method), plan_for(sx, tool, method, repair=True)
-    return {**plain, "action": None} != {**fix, "action": None}
-
-
 def verify_tool(tool_id: str, sx: System | None = None) -> dict[str, Any]:
     fresh = sx.fresh() if sx else System()
     tool = TOOL_BY_ID[tool_id]
     ctx: dict[str, Any] = {}
     if tool_id == "hw-encoders":
         ctx["encoders"] = detect_encoders(fresh)
-    if not engine_uses_env(fresh) and fresh.is_file(env_python(fresh, python_env_dir(fresh))):
+    if (tool.get("kind") == "python" or tool_id == "yt-dlp") and not engine_uses_env(fresh) and fresh.is_file(
+            env_python(fresh, python_env_dir(fresh))):
         ctx["env_dists"] = fresh.env_dists(env_python(fresh, python_env_dir(fresh)))
     node = fresh.which("node")
-    if node:
+    if node and tool.get("min_node"):
         ctx["node_version"] = parse_version(fresh.run([node, "--version"])[1])
     ok, why = applicable(fresh, tool)
     res = _detect_tool(fresh, tool, ctx) if ok else found("not_applicable", detail=why)
@@ -2241,11 +2233,22 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
     if tool is None:
         return {"ok": False, "toolId": tool_id, "dryRun": not confirm, "commands": [], "commandLines": [],
                 "message": f"Unknown tool {tool_id}. Run vibe-edit doctor to see the tool ids."}
-    # A dry run checks the tool only when its state changes the plan, so it shows the same steps the confirmed
-    # run will take without slow checks that cannot change them.
-    check = tool_id in ("ffmpeg", "ffprobe") or confirm or (not rebuild and _state_changes_plan(sx, tool, method))
-    current = verify_tool(tool_id, sx) if check else None
-    repair = rebuild or bool(current and current["status"] in ("broken", "outdated", "inactive"))
+    current = verify_tool(tool_id, sx)
+    repair = rebuild or current["status"] in ("broken", "outdated", "inactive")
+    pair = tool_id in ("ffmpeg", "ffprobe")
+    skip = current["status"] == "ok" and method == "auto" and not rebuild
+    if pair and current["status"] == "ok":
+        partner = verify_tool("ffprobe" if tool_id == "ffmpeg" else "ffmpeg", sx)
+        skip = partner["status"] == "ok"
+    if skip:
+        if confirm and pair:
+            ensure_pinned(sx)
+        version = current.get("version")
+        suffix = f" ({version})" if version and version != "installed" else ""
+        message = f"{tool['name']} is already installed{suffix}."
+        return {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, "ok": True, "skipped": True,
+                "tool": current, "steps": [], "commands": [], "commandLines": [], "notes": [], "action": "none",
+                "manual": False, "needsSudo": False, "message": message if confirm else message + " Nothing would run."}
     plan = plan_preview(plan_for(sx, tool, method, repair=repair))
     base = {"toolId": tool_id, "platform": sx.os, "dryRun": not confirm, **plan}
     if not plan["steps"]:
@@ -2254,20 +2257,6 @@ def install(tool_id: str, confirm: bool = False, method: str = "auto", sx: Syste
             msg = f"Download from {plan['downloadUrl']}. " + msg
         return {**base, "ok": not confirm or bool(current and current["status"] == "ok"), "manual": True,
                 "message": msg, "tool": current}
-    pair = tool_id in ("ffmpeg", "ffprobe")
-    if pair and current["status"] == "ok":
-        partner = verify_tool("ffprobe" if tool_id == "ffmpeg" else "ffmpeg", sx)
-        pair_ready = partner["status"] == "ok"
-    else:
-        pair_ready = False
-    if current and current["status"] == "ok" and (pair_ready if pair else method == "auto" and not rebuild):
-        if confirm and pair:
-            ensure_pinned(sx)
-        done = f"{tool['name']} is already installed ({current.get('version')})."
-        if not confirm:
-            return {**base, "ok": True, "skipped": True, "tool": current, "steps": [], "commands": [],
-                    "commandLines": [], "message": f"{done} Nothing would run."}
-        return {**base, "ok": True, "dryRun": False, "skipped": True, "tool": current, "message": done}
     if not confirm:
         return {**base, "ok": True,
                 "message": "Dry run. Nothing was installed. Run again with confirm to execute these commands."}
