@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-talking-head
-description: Edit a long talking-head video in Vibe Edit. Protect the opening, compare whole takes, make a second pass inside every phrase, send a fast review copy, then master the voice once and build punch-ins, captions and graphics on the locked timing, with the camera as the spine.
+description: Edit a long solo presentation from take selection through review and finishing.
 ---
 
 # Vibe Edit: Talking-Head Video
@@ -9,7 +9,7 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
 
 ## 1. Protect the opening
 
-Before choosing takes, find the hook, the reason it matters and its payoff in `vibe_get_transcript { projectId, scope: "all" }`. Write down their source times. Confirm all three survive every later cut.
+Once step 2 has produced a transcript and before choosing takes, find the hook, the reason it matters and its payoff in `vibe_get_transcript { projectId, scope: "all" }`. Write down their source times. Confirm all three survive every later cut.
 
 ## 2. First cut
 
@@ -32,7 +32,7 @@ Most of a careful edit is small cuts inside phrases and across joins, not long s
 - Fix every `fix` item in `vibe_review_cut` by moving the cut.
 - Let the last clip run until the mouth closes after the final word.
 
-Render with `vibe_apply_cut_feedback { projectId }`.
+For multiple removals, preview the list once with `vibe_cut_batch { projectId, cuts, dryRun: true }`. Check the words and joins before saving with `dryRun: false`. Render with `vibe_apply_cut_feedback { projectId }`.
 
 ## 5. Fast review, then lock
 
@@ -44,7 +44,7 @@ Render with `vibe_apply_cut_feedback { projectId }`.
 Add finishing work as edits on the main mix with `vibe_edit_add { projectId, edits }`, keep the approved ones with `vibe_edit_review`, and render once with `vibe_render_plan`.
 
 - **Punch-ins:** a `zoom` edit on an existing cut or a strong line, about 1.10 to 1.14 on a wide frame. The zoom pivots on the eyes by default. Hold it until a later cut; never zoom in and out inside a phrase.
-- **Graphics:** each one shows an action or relationship that helps the exact spoken point, settles fully, then gives way to the speaker. The camera is the spine of the video. As a starting point, about one visual change every 2.5 s or slower, one move at a time, and a hold of about 0.7 s after the last word a graphic illustrates. Full-frame wipes stay rare, about one a minute at most. An earlier video's density is a reference, not a quota.
+- **Graphics:** each one shows an action or relationship that helps the exact spoken point, settles fully, then gives way to the speaker. The camera is the spine of the video. As a starting point, consider a visual change every 8 to 9 s, one move at a time, and a hold of about 0.7 s after the last word a graphic illustrates. Full-frame wipes stay rare, about one a minute at most. An earlier video's density is a reference, not a quota.
 - **Captions:** follow `vibe-edit-captions`.
 - **Music:** long videos usually need no bed. If the user wants one, add a `music` edit with no `gainDb`; it sits about 27 LU under the voice.
 - **Numbers on screen** were said in the video or come from a source.
@@ -53,7 +53,7 @@ Preview with `vibe_render_plan { projectId, mode: "preview" }`. The final render
 
 ## 7. Deliver
 
-`vibe_export_deliverable { projectId, format: "mp4" }`, plus `fcpxml`, `otio`, `srt` or `vtt` when the user finishes elsewhere.
+`vibe_export_deliverable { projectId, format: "mp4", mixId }`, plus `fcpxml`, `otio`, `srt` or `vtt` when the user finishes elsewhere.
 
 ## Before you call it done
 

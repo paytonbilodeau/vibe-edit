@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-clips
-description: Pull standalone vertical clips from a finished long video in Vibe Edit without touching the main edit. Each clip answers one question, opens on its hook, ends on its point, and keeps captions in the 9:16 safe zone.
+description: Pick self-contained vertical clips from a finished long video without changing the original edit.
 ---
 
 # Vibe Edit: Clips From a Long Video

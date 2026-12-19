@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-hook-fit
-description: Open a Vibe Edit cut on a strong hook and fit it to a target length by dropping whole low-value sentences, while keeping the hook, its setup and its payoff.
+description: Choose a cold open or shorten a cut to a requested duration while preserving the payoff.
 ---
 
 # Vibe Edit: Hook and Fit to Length

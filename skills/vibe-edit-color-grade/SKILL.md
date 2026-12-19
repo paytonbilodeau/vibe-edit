@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-color-grade
-description: Professional camera Log conversion, digital scope analysis, parametric grading, .cube LUT generation, and shot-to-shot matching in Vibe Edit.
+description: Correct exposure or a color cast, convert Log or HDR, or match camera angles.
 ---
 
 # Vibe Edit: Color Grading and Shot Matching

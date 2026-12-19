@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-split-edits
-description: Create natural J-cuts and L-cuts between dialogue, interviews, and B-roll in Vibe Edit.
+description: Join two clips so the next voice starts early or the previous voice carries over.
 ---
 
 # Vibe Edit: Split Edits (J and L Cuts)

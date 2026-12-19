@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-multicam
-description: Sync multiple cameras and external microphones by audio and cut between active angles in Vibe Edit.
+description: Sync recordings of the same conversation and switch between camera angles.
 ---
 
 # Vibe Edit: Multi-Camera Editing

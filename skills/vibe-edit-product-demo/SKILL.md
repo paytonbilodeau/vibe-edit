@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-product-demo
-description: Produce a tight, benefit-first product demo or launch video in Vibe Edit with beat-synced reveals and crisp motion callouts.
+description: Edit a product walkthrough or launch video that opens on the result.
 ---
 
 # Vibe Edit: Product Demo and Launch

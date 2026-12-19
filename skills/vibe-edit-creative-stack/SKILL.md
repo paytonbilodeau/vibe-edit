@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-creative-stack
-description: Check, install and verify the local editing stack for Vibe Edit (FFmpeg, the managed Python environment, Whisper variants, Silero VAD, DeepFilterNet, Demucs, HyperFrames, Remotion, Three.js, Playwright, Blender, OpenCV, MediaPipe, yt-dlp, DaVinci Resolve, hardware encoders) and connect Vibe Edit's MCP server and skills to an AI client.
+description: Set up Vibe Edit, connect your AI app or repair a missing local editing tool.
 ---
 
 # Vibe Edit: Creative Stack Setup
@@ -18,7 +18,7 @@ Call `vibe_setup_check` (or run `vibe-edit doctor`). Each row has a status (`ok`
 ## 2. Install, with the user's approval
 
 1. Preview: `vibe_setup_install { toolId }` with no `confirm`. This is a dry run and changes nothing. Show the user the commands.
-2. After the user agrees: `vibe_setup_install { toolId, confirm: true }`. It returns a job id. Follow it with `vibe_setup_check { jobId }` until it finishes.
+2. After the user agrees: `vibe_setup_install { toolId, confirm: true }`. It returns a job id. Wait with `vibe_job { action: "wait", jobId }`. Repeat if still running, then check the result.
 3. If the result has `needsUser: true`, give the user `userCommand` to run in their own terminal. Never retry with sudo and never ask for a password.
 4. Blender, DaVinci Resolve and CUDA return the official download link and a verify step. Only pass `method: "package_manager"` if the user asks for a package-manager install.
 
@@ -26,11 +26,11 @@ Use `toolId: "recommended"` for the core set (FFmpeg, Node.js, the managed Pytho
 
 ## 3. Prove a renderer works
 
-`vibe_scaffold_starter { template }` (`html`, `threejs`, `blender`, `hyperframes`, `remotion`), then `vibe_render_starter { dir, projectId? }`. The job renders a 3 second ProRes 4444 alpha plate and checks it with ffprobe. With `projectId` the plate is copied into that project's exports.
+`vibe_scaffold_starter { template }` (`html`, `threejs`, `blender`, `hyperframes`, `remotion`), then `vibe_render_starter { dir, projectId }`. The job renders a 3 second ProRes 4444 alpha plate and checks it with ffprobe. With `projectId` the plate is copied into that project's exports.
 
 ## 4. Connect an AI client
 
-`vibe_connect_agent { target, dryRun: true }` shows the entry and file first. Then run it without `dryRun`. Targets: `claude`, `claude-desktop`, `codex`, `antigravity`, `gemini`, `cursor`, `opencode`, `grok`, `vscode`, `windsurf`, `zed`, `detected`, `all`. It only adds or updates the `vibe-edit` entry, backs up the file first and copies the skills. Tell the user how to restart the client (the result's `restart` field).
+`vibe_connect_agent { target, dryRun: true }` shows the entry and file first. Select the requested app from `vibe-edit clients` and apply only after approval. It only adds or updates the `vibe-edit` entry, backs up the file first and copies the skills. Tell the user how to restart the client (the result's `restart` field).
 
 From a terminal: `vibe-edit connect <client> --dry-run`, `vibe-edit connect <client>`, `vibe-edit clients`, `vibe-edit setup-prompt`.
 
@@ -39,3 +39,7 @@ From a terminal: `vibe-edit connect <client> --dry-run`, `vibe-edit connect <cli
 When an AI app stops starting Vibe Edit (often after a Node.js update), `vibe-edit doctor` prints a `Repair:` line. `vibe-edit setup-mcp --repair` refreshes the launcher and rewrites every `vibe-edit` entry that is out of date, after a backup. MCP: `vibe_connect_agent { repair: true }`.
 
 Reference: `docs/SETUP.md` in the Vibe Edit repo.
+
+## Before you call it done
+
+Run `vibe-edit-final-review` on the sample if rendered. For setup alone, report what passed, what still needs attention and any restart steps.

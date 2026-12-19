@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-speed-waits
-description: Speed through slow installs, builds, renders and loading screens in Vibe Edit while every spoken explanation stays at normal speed.
+description: Shorten a visible wait in a screen recording while preserving normal speech speed.
 ---
 
 # Vibe Edit: Speed Through Waits

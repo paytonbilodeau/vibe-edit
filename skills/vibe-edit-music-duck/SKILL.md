@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-music-duck
-description: Mix music and sound effects under a locked, mastered voice in Vibe Edit. Set levels for phone playback, keep single-mic speech mono and check loudness on the final mix.
+description: Mix licensed music and sound effects under speech without hiding a word.
 ---
 
 # Vibe Edit: Music Under Speech

@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-video-essay
-description: Edit a narrated documentary or video essay in Vibe Edit with deliberate pacing, filmic color, J/L transitions, and chapter cards.
+description: Edit a narrated essay or documentary with interviews, archival footage and chapter cards.
 ---
 
 # Vibe Edit: Documentary and Video Essay

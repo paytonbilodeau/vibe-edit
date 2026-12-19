@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-motion-3d
-description: Build and render deterministic HTML/CSS/JS, Three.js WebGL, and headless Blender 3D motion graphics with ProRes 4444 alpha transparency in Vibe Edit.
+description: Build and preview transparent motion graphics in HTML, Three.js or Blender for an edit.
 ---
 
 # Vibe Edit: HTML, Three.js and Blender 3D Graphics

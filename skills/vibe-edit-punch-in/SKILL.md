@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-punch-in
-description: Add subtle punch-ins to a single-camera talking-head video in Vibe Edit. Frame once, pivot on the measured eye line, change scale only on existing cuts or strong lines, and return on a later cut, never inside a phrase.
+description: Reframe a talking head for emphasis while keeping the eyes steady across cuts.
 ---
 
 # Vibe Edit: Punch-Ins

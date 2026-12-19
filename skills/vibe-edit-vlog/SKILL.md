@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-vlog
-description: Edit a vlog or lifestyle story in Vibe Edit with location color matching, natural pacing, B-roll transitions, and ducked music.
+description: Edit a personal story across locations while keeping reactions and natural sound.
 ---
 
 # Vibe Edit: Vlog and Lifestyle Story

@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-feedback
-description: Turn review notes into the next version in Vibe Edit. Import a vibe-note file from Vibe Feedback or the Studio, sort each note into a cut, audio, caption, picture or graphic change, apply it with the right tool, check every noted moment again, resolve the notes and save lasting rules.
+description: Apply review notes to a cut or mix and verify each correction before resolving it.
 ---
 
 # Vibe Edit: Apply Review Notes
@@ -38,7 +38,7 @@ If a note is unclear, ask one question instead of guessing.
 | Level or noise | `vibe-edit-audio-cleanup` skill (only before the master, or by locking again) |
 | Colour | `vibe_call` with `vibe_apply_grade` or `vibe_match_color` |
 
-Notes use output time; cut tools use source time. Map one to the other with `vibe_get_project { projectId, include: ["cutRanges"] }`: a kept range plays from `recStart` for its `duration` and covers `srcStart` to `srcEnd`. Or pass `timeBase: "output"` to `vibe_edit_add`.
+Notes use output time; cut tools use source time. For dialogue use `vibe_map_time { projectId, cutSec }` before edits. A mix with speed changes or moved clips needs its own timing check. Preview multiple removals with `vibe_cut_batch { projectId, cuts, dryRun: true }` and verify every join before saving with `dryRun: false`. Or pass `timeBase: "output"` to `vibe_edit_add`.
 
 Change only what the notes ask for. Never drop spoken words the user asked to keep.
 
@@ -52,7 +52,7 @@ Change only what the notes ask for. Never drop spoken words the user asked to ke
 
 - Look again at each noted time on the new version (`vibe_call` with `vibe_extract_frame` or `vibe_sound_picture`; pass `mixId` to look at the latest render of a mix). Confirm the change is there and nothing new broke near it: no clipped word, no flash frame, no caption moved into the face.
 - `vibe_review_cut { projectId }` after any cut change.
-- Mark each note done: `vibe_call` with `vibe_resolve_note { projectId, noteId }`. Tell the user which notes you changed, which you could not, and why.
+- Resolve only notes whose changes you verified: `vibe_call` with `vibe_resolve_note { projectId, noteId }`. Tell the user which notes you changed, which you could not, and why.
 - Export the notes after applying them: `vibe_call` with `vibe_export_notes { projectId }` returns every note with its resolution, placed on the active cut, in the same vibe-note format. Give that file to the user for the reviewer, so they can check each change at the right moment.
 
 ## 6. Save lasting rules

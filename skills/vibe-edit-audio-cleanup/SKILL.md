@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-audio-cleanup
-description: Clean and master the voice in Vibe Edit with free local tools. Measure first, even out phrases if needed, master once after the cut is locked to -16 LUFS and a true peak at or below -1 dBTP in mono, and check the encoded file.
+description: Check a voice recording for noise and uneven speech before mastering the approved cut.
 ---
 
 # Vibe Edit: Audio Cleanup and Mastering

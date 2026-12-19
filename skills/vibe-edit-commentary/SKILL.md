@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-commentary
-description: Edit a reaction or commentary video in Vibe Edit with PiP choreography, audio balancing, and punch-ins.
+description: Edit a reaction video so viewers can follow the original clip and the speaker's response.
 ---
 
 # Vibe Edit: Commentary and Reaction

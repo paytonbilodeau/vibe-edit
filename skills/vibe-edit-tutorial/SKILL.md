@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-tutorial
-description: Edit a screen-recording tutorial or walkthrough in Vibe Edit. Show each action and its result on the spoken beat at a readable size, cut or speed up waiting and housekeeping, keep reading time only where it is needed, and check the screen for private details before export.
+description: Edit a screen tutorial so viewers can see each step and its result as it is explained.
 ---
 
 # Vibe Edit: Tutorial and Walkthrough
@@ -26,8 +26,8 @@ Tools that are not in the default MCP list are called through `vibe_call { name,
 5. **Frame the action:** a `zoom` edit with `vibe_edit_add` that anchors on the active box (`params: { scale, anchor: { x, y } }`, 0 to 1). Change framing on a cut or as the speaker names the thing, not on a timer.
 6. **Presenter:** with a separate camera file, `vibe_call` with `vibe_compose_pip { projectId, overlayPath, layout: "corner_br" }` puts the speaker in a corner that the action does not use. For a 9:16 version, `layout: "split_tb"` stacks the screen above the speaker. Each half is cropped to fill, so check that the action and its text stay in frame and that no caption covers them.
 7. **Readability:** `vibe_call` with `vibe_extract_frame { projectId, atSec, crop }` at every key step. Labels, code and results must be readable at the size the viewer sees them.
-8. **Private details:** look at every frame where the screen changes (`vibe_call` with `vibe_contact_sheet { projectId, mode: "scene" }`) for notifications, email addresses, keys, tokens and personal data. Cut or cover them before export.
-9. **Lock and master:** `vibe_lock_cut_and_master { projectId, micProfile }`. The master processes the whole sound track as voice. If the demo plays sound on purpose (for example a before and after of an audio change), listen to those spans after the master and tell the user if they changed.
+8. **Private details:** sample scene changes (`vibe_call` with `vibe_contact_sheet { projectId, mode: "scene" }`) for notifications, email addresses, keys, tokens and personal data. A sheet can miss a single frame. Cut or cover sensitive details and have the creator check the full review copy before sharing.
+9. **Render pending cuts** with `vibe_apply_cut_feedback`, then lock the approved timing and master with `vibe_lock_cut_and_master { projectId, micProfile }`. The master processes the whole sound track as voice. If the demo plays sound on purpose (for example a before and after of an audio change), listen to those spans after the master and tell the user if they changed.
 
 ## Before you call it done
 

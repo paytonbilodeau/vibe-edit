@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-final-review
-description: The check before you call a Vibe Edit video done. Twelve lines (joins, takes, breaths, opening, ending, captions, safe zones, framing, motion, audio, picture and file, length), each run with the tool that measures it, then reported as checked, fixed or not checked, with what a person still has to watch or hear.
+description: Check a finished video before delivery and report the evidence and remaining review work.
 ---
 
 # Vibe Edit: Final Review

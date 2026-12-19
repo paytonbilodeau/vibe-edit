@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-b-roll-pip
-description: Composite B-roll, screen demos, and picture-in-picture speaker insets in Vibe Edit without blocking key on-screen content.
+description: Plan and place relevant footage or picture in picture alongside a speaker.
 ---
 
 # Vibe Edit: B-Roll and Picture in Picture
