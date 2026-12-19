@@ -617,6 +617,9 @@ def main() -> None:
     except EngineError as exc:
         log(f"ERROR {exc}")
         raise SystemExit(1)
+    except Exception as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+        raise SystemExit(f"ERROR Could not inspect the media. Check the inputs and try again. {cause}") from None
 
 
 if __name__ == "__main__":

@@ -349,12 +349,15 @@ def main() -> None:
     ap.add_argument("--source", help="the media this file was made from; a blank output only fails when it was not blank")
     ap.add_argument("--no-audio-expected", action="store_true", help="do not fail a file for silent or missing audio")
     args = ap.parse_args()
-    layout = json.loads(Path(args.layout).read_text()) if args.layout and Path(args.layout).exists() else None
     try:
+        layout = json.loads(Path(args.layout).read_text()) if args.layout and Path(args.layout).exists() else None
         emit(run_qa(Path(args.input), layout, args.target, args.mic, args.denoiser, not args.skip_loudness,
                     Path(args.source) if args.source else None, False if args.no_audio_expected else None))
     except EngineError as exc:
         raise SystemExit(f"ERROR {exc}")
+    except Exception as exc:
+        cause = " ".join(str(exc).split()) or type(exc).__name__
+        raise SystemExit(f"ERROR Could not check the file. Check the inputs and try again. {cause}") from None
 
 
 if __name__ == "__main__":
