@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { HttpVibeClient, requestTimeoutMs, type VibeApi } from "../client.js";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { findRepoRoot } from "@vibe-edit/server/live";
+import { HttpVibeClient, requestTimeoutMs, timeoutAdvice, type VibeApi } from "../client.js";
 import { advertised } from "../catalog.js";
 import { TOOLS } from "../tools.js";
 
@@ -28,22 +31,60 @@ test("wait, status, list, legacy poll and cancel keep replies small", async () =
   assert.equal(calls.at(-1), "POST /api/jobs/j/cancel");
 });
 
-test("media scans allow longer waits, accept a job and never replay a timeout", async t => {
+test("media scans allow longer waits, reply inline and never replay a timeout", async t => {
   assert.equal(requestTimeoutMs("/api/projects"), 120000);
   assert.equal(requestTimeoutMs("/api/projects/p/qa"), 270000);
   assert.equal(requestTimeoutMs("/api/projects/p/inspect/sheet"), 180000);
   let attempts = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     if (url.endsWith("/health")) return Response.json({ ok: true, workspaceRoot: "/lib" });
-    assert.equal(new Headers(init.headers).get("prefer"), "respond-async");
     attempts++;
-    if (attempts === 1) return Response.json({ job: { id: "j" } }, { status: 202 });
+    // QA answers in the same request, as the server does: there is no job to wait for.
+    if (attempts === 1) {
+      assert.equal(new Headers(init.headers).get("prefer"), "respond-async");
+      return Response.json({ qa: { passed: true } });
+    }
     throw new DOMException("Timed out", "TimeoutError");
   });
   const api = new HttpVibeClient("http://localhost", false);
-  assert.deepEqual(await tool("vibe_run_qa").handler(api, { projectId: "p" }), { job: { id: "j" } });
-  await assert.rejects(tool("vibe_audit_joins").handler(api, { projectId: "p" }), /still be running.*vibe_job/);
-  assert.equal(attempts, 2);
+  assert.deepEqual(await tool("vibe_run_qa").handler(api, { projectId: "p" }), { qa: { passed: true } });
+  // A scan that timed out is not in the job list: say so, and do not send the agent looking there.
+  const scan = await tool("vibe_audit_joins").handler(api, { projectId: "p" }).catch((e: Error) => e.message) as string;
+  assert.match(scan, /audit-joins timed out after 270s\. This call is not a job/);
+  assert.doesNotMatch(scan, /vibe_job list/);
+  // A batch of cuts may still save after the client gave up: look at the project, not the job list.
+  const cuts = await tool("vibe_cut_batch").handler(api, { projectId: "p", cuts: [{ startWord: 0 }], dryRun: false }).catch((e: Error) => e.message) as string;
+  assert.match(cuts, /not a job.*cutsPending.*vibe_get_project.*before retrying/);
+  assert.doesNotMatch(cuts, /vibe_job list/);
+  // A call that starts a job keeps the job advice.
+  await assert.rejects(tool("vibe_run_first_cut").handler(api, { projectId: "p" }), /still be running.*vibe_job list/);
+  assert.equal(attempts, 4);
+});
+
+test("timeout advice names the job list only for routes that start a job", () => {
+  // Read every route the built server registers and whether its handler starts a job.
+  const dist = path.join(findRepoRoot(), "packages/server/dist");
+  const routes = new Map<string, boolean>();
+  for (const file of readdirSync(dist).filter(f => /^(app|routes-[\w-]+)\.js$/.test(f))) {
+    const parts = readFileSync(path.join(dist, file), "utf8").split(/\bapp\.(?:post|patch|put|delete)\(\s*"/).slice(1);
+    for (const part of parts) routes.set(part.slice(0, part.indexOf('"')), /\bstart\w*Job\(/.test(part));
+  }
+  const sample = (route: string) => route.replace(/:\w+/g, "x");
+  const starters = [...routes].filter(([, job]) => job).map(([route]) => route);
+  assert.ok(starters.length > 20, String(starters.length));
+  for (const route of starters) assert.match(timeoutAdvice(sample(route)), /vibe_job list/, route);
+  // Every route told "not a job" exists and starts none.
+  const inline = ["qa", "audit-joins", "check-repeats", "cuts/review", "cuts/remove", "cuts/tighten", "cuts/words", "cuts/span", "cuts/batch",
+    "story/fit", "inspect/screen-activity", "inspect/lip-sync", "inspect/sound-picture", "inspect/faces", "inspect/sheet", "audio/levels", "audio/loudness"];
+  for (const tail of inline) {
+    const route = `/api/projects/:id/${tail}`;
+    assert.equal(routes.get(route), false, `${route} is a route that starts no job`);
+    assert.match(timeoutAdvice(sample(route)), /This call is not a job/, route);
+    assert.doesNotMatch(timeoutAdvice(sample(route)), /vibe_job list/, route);
+  }
+  for (const tail of ["cuts/remove", "cuts/tighten", "cuts/words", "cuts/span", "cuts/batch", "story/fit"]) {
+    assert.match(timeoutAdvice(`/api/projects/p/${tail}`), /cutsPending/, tail);
+  }
 });
 
 test("transcript pages preserve join marks and source indices without duplicate prose", async () => {
