@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { JobStatus, ProjectState } from "@vibe-edit/shared";
 import { timingKeys, type CaptionTiming } from "./finish";
+import { jobNotice } from "./friendly";
 import { activeJobs, indexJob, requestStop } from "./jobIndex";
 import { mergeFresh, mergeProject } from "./projects";
 
@@ -286,8 +287,7 @@ function useStudioState() {
       const origin = jobTabs.current.get(j.id);
       jobTabs.current.delete(j.id);
       if (origin && origin !== tab && j.projectId === id && ["succeeded", "failed"].includes(j.status)) {
-        const name = j.kind === "export_nle" ? "Export" : j.kind.replaceAll("_", " ");
-        setNotice({ projectId: id, text: name[0].toUpperCase() + name.slice(1) + (j.status === "failed" ? " failed." : " done.") });
+        setNotice({ projectId: id, text: jobNotice(j.kind, j.status) });
       }
       settled.current.add(j.id);
       remember(jobKey(j), null);

@@ -62,3 +62,27 @@ export function friendlyError(message: string): FriendlyError {
     return { text: "The Vibe Edit service is not answering. Restart Vibe Edit, then try again.", raw };
   return { text: m, raw };
 }
+
+/** What each background job is called in the Studio, for the notice shown when it ends on another tab. */
+const JOB_NAMES: Record<string, string> = {
+  first_cut: "First cut",
+  apply_cut_feedback: "Cut render",
+  master_audio_color: "Sound and color master",
+  plan_beats: "Beat plan",
+  render_motion: "Motion render",
+  render_plan: "Edit render",
+  export_nle: "Export",
+  setup_tool: "Setup install",
+  agent_run: "Assistant run",
+  video_op: "Video effect",
+  color_op: "Color grade",
+  audio_op: "Sound pass",
+  inspect: "Check",
+  import_media: "Import",
+  generate_media: "Media",
+  analysis: "Analysis",
+};
+
+export function jobNotice(kind: string, status: string): string {
+  return (JOB_NAMES[kind] ?? "Job") + (status === "failed" ? " failed." : " done.");
+}
