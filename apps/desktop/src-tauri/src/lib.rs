@@ -13,6 +13,8 @@ use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 struct ServerProcess(Mutex<Option<OwnedServer>>);
 #[derive(Default)]
 struct Closing(AtomicBool);
+#[derive(Default)]
+struct QuitPending(AtomicBool);
 struct StudioOrigin(String);
 
 const SPLASH: &str = r#"
@@ -435,6 +437,48 @@ fn stop_server(app: &tauri::AppHandle) {
     }
 }
 
+fn quit_warning(body: Option<&serde_json::Value>) -> Option<String> {
+    let Some(jobs) = body.and_then(|b| b["jobs"].as_array()) else {
+        return Some("Vibe Edit could not check running jobs. Quitting may stop unfinished work.".into());
+    };
+    let names: Vec<_> = jobs.iter()
+        .filter(|j| matches!(j["status"].as_str(), Some("running" | "queued")))
+        .map(|j| match j["kind"].as_str() {
+            Some("master_audio_color") => "locking and mastering the cut".into(),
+            Some("render_plan") => "rendering the edit".into(),
+            Some("export_nle") => "exporting a file".into(),
+            Some("first_cut") => "making the first cut".into(),
+            _ => j["kind"].as_str().unwrap_or("a job").replace('_', " "),
+        }).collect();
+    if names.is_empty() { return None; }
+    Some(format!("Quitting will stop {}. Keep Vibe Edit open to let the work finish.", names.join(", ")))
+}
+
+fn request_quit(app: &tauri::AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    if app.state::<QuitPending>().0.swap(true, Ordering::AcqRel) { return; }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        // An attached server belongs to another process and stays running after this app closes.
+        let owned = handle.state::<ServerProcess>().0.lock().unwrap().is_some();
+        if owned {
+            let body = handle.try_state::<LocalServer>().and_then(|port|
+                local_json(port.0, "/api/jobs?active=1", 4 << 20, Duration::from_secs(3)));
+            if let Some(warning) = quit_warning(body.as_ref()) {
+                let confirmed = handle.dialog().message(warning).title("Quit Vibe Edit?")
+                    .buttons(MessageDialogButtons::OkCancelCustom("Stop and quit".into(), "Keep open".into()))
+                    .blocking_show();
+                if !confirmed {
+                    handle.state::<QuitPending>().0.store(false, Ordering::Release);
+                    return;
+                }
+            }
+        }
+        handle.state::<Closing>().0.store(true, Ordering::Release);
+        handle.exit(0);
+    });
+}
+
 fn startup_error(app: &tauri::AppHandle, message: &str) {
     use tauri_plugin_dialog::DialogExt;
     let handle = app.clone();
@@ -528,6 +572,7 @@ pub fn run() {
         ])
         .manage(ServerProcess(Mutex::new(None)))
         .manage(Closing::default())
+        .manage(QuitPending::default())
         .setup(|app| {
             menu::install(app)?;
             let handle = app.handle().clone();
@@ -564,6 +609,12 @@ pub fn run() {
             }
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && !window.state::<Closing>().0.load(Ordering::Acquire) {
+                    api.prevent_close();
+                    request_quit(window.app_handle());
+                }
+            }
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 if let Some(video_path) = paths.iter().find(|p| is_video_file(p)) {
                     if let Ok(json_path) = serde_json::to_string(&video_path.to_string_lossy()) {
@@ -581,6 +632,14 @@ pub fn run() {
         .expect("error while building Vibe Edit desktop shell");
 
     app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = &event {
+            if *code != Some(tauri::RESTART_EXIT_CODE) && *code != Some(1)
+                && !app_handle.state::<Closing>().0.load(Ordering::Acquire) {
+                api.prevent_exit();
+                request_quit(app_handle);
+                return;
+            }
+        }
         if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
             // Hide the main window immediately so closing feels instantaneous while child server stops
             if let Some(window) = app_handle.get_webview_window("main") {
@@ -595,6 +654,19 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
+
+    #[test]
+    fn quit_names_only_unfinished_work_and_handles_an_unreachable_server() {
+        let body = serde_json::json!({"jobs": [
+            {"kind":"first_cut", "status":"queued"}, {"kind":"export_nle", "status":"running"},
+            {"kind":"analysis", "status":"succeeded"}
+        ]});
+        let warning = quit_warning(Some(&body)).unwrap();
+        assert!(warning.contains("first cut") && warning.contains("exporting"));
+        assert!(!warning.contains("analysis"));
+        assert!(quit_warning(None).is_some());
+        assert!(quit_warning(Some(&serde_json::json!({"jobs": []}))).is_none());
+    }
 
     #[test]
     fn startup_tail_and_retries_are_bounded() {
