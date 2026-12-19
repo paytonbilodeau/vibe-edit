@@ -15,7 +15,9 @@ import {
   applySpanWithBounds, cutChange, cutTimeOf, keptSeconds, rejectTakeInState, sameCut, spanEdgeWindow,
   wordEdgesMiss, wordEdgeWindows, wordSpanFor, type EdgeWindow,
 } from "./cut-span.js";
-import { changeReview, cutBounds, edgesAfterMerge, placeQuietEdges, silentPiecesFor, cutSilentPieces, wordsLeftByCut } from "./cut-edges.js";
+import {
+  changeReview, cutBounds, edgesAfterMerge, placeEdgesPastMiddles, placeQuietEdges, silentPiecesFor, cutSilentPieces, wordsLeftByCut,
+} from "./cut-edges.js";
 
 /**
  * Dialogue and story tools on the current cut: pre-export review, tighten pauses in a range,
@@ -287,7 +289,14 @@ async function planRemovals(deps: RouteDeps, p: ProjectState, cuts: unknown[]) {
       fail(i, error, typeof hint === "number" ? hint : undefined);
     }
   });
-  const { edges, note } = await placeQuietEdges(deps.wf, p, windows);
+  const first = await placeQuietEdges(deps.wf, p, windows);
+  const edges = first.edges;
+  // The second measurement a single word cut gets, shared by every word item in one pass.
+  const wordCuts = planned.flatMap((q) => q && "startWord" in q
+    ? [{ startWord: q.startWord, endWord: q.endWord, offset: q.offset, edges: [edges[q.offset], edges[q.offset + 1]] as [typeof edges[number], typeof edges[number]] }] : []);
+  const again = await placeEdgesPastMiddles(deps.wf, p, bounds, wordCuts);
+  wordCuts.forEach((w, k) => { [edges[w.offset], edges[w.offset + 1]] = again.edges[k]; });
+  const note = first.note ?? again.note;
   let ranges = p.cutRanges;
   let passed = 0;
   for (const [i, q] of planned.entries()) {

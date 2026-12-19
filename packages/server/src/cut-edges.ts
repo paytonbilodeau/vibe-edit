@@ -3,7 +3,7 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { keptRangeForWord, type CutRange, type ProjectState, type WordTiming } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
-import { applySpanWithBounds, cutChange, frameTime, SLIVER_SEC, sliversNear, type EdgeWindow } from "./cut-span.js";
+import { applySpanWithBounds, cutChange, frameTime, SLIVER_SEC, sliversNear, wordEdgeWindowsPastMiddle, type EdgeWindow } from "./cut-span.js";
 import { workDir, type Ctx } from "./workflows.js";
 
 /** A cut edge after measuring: the frame it sits on and how loud the sound is there. */
@@ -247,6 +247,41 @@ export function middlesLeftByCut(p: ProjectState, a: number, b: number, edges: [
   } catch {
     return [];
   }
+}
+
+/**
+ * On whole frames a cut must take the middle of every word it names. When the quietest pair of edges
+ * leaves one in, measure again past those middles: an edge in sound that removes the word is listed
+ * as edge_in_sound, which beats a quiet edge that removes only the pause. Every word cut handed in
+ * shares one extra measurement, so a single cut and a batch decide alike. `moved` marks the cuts
+ * whose edges were replaced; the others keep the pair they came with.
+ */
+export async function placeEdgesPastMiddles(
+  ctx: Ctx,
+  p: ProjectState,
+  bounds: { lo: number; hi: number },
+  cuts: Array<{ startWord: number; endWord: number; edges: [PlacedEdge, PlacedEdge] }>,
+): Promise<{ edges: Array<[PlacedEdge, PlacedEdge]>; moved: boolean[]; note?: string }> {
+  const edges = cuts.map((c) => c.edges);
+  const moved = cuts.map(() => false);
+  const retry: Array<{ k: number; at: number }> = [];
+  const windows: EdgeWindow[] = [];
+  cuts.forEach((c, k) => {
+    if (!middlesLeftByCut(p, c.startWord, c.endWord, [c.edges[0].t, c.edges[1].t]).length) return;
+    const strict = wordEdgeWindowsPastMiddle(p.words, c.startWord, c.endWord, bounds);
+    if (!strict) return;
+    retry.push({ k, at: windows.length });
+    windows.push(...strict);
+  });
+  if (!retry.length) return { edges, moved };
+  const again = await placeQuietEdges(ctx, p, windows);
+  for (const { k, at } of retry) {
+    const pair: [PlacedEdge, PlacedEdge] = [again.edges[at], again.edges[at + 1]];
+    if (middlesLeftByCut(p, cuts[k].startWord, cuts[k].endWord, [pair[0].t, pair[1].t]).length) continue;
+    edges[k] = pair;
+    moved[k] = true;
+  }
+  return { edges, moved, note: moved.some(Boolean) ? again.note : undefined };
 }
 
 /**

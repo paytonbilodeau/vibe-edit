@@ -328,6 +328,28 @@ describe("word cuts that must cover their words, and edges with nothing kept bes
     assert.doesNotMatch(body.message, /Both edges sit on the quietest frame/);
   });
 
+  test("a batch saves the same word cut a single word cut saves, with the same second measurement", async () => {
+    // The scenario above: the quietest end frame is the middle of "it", so the edges are measured again past it.
+    const file = clip("mid-batch", [[0.5, 0.85], [1.02, 1.5]]);
+    const words: WordTiming[] = [
+      { word: "Then", start: 0.5, end: 0.85 }, { word: "it", start: 0.95, end: 1.05 }, { word: "ran", start: 1.05, end: 1.5 },
+    ];
+    const single = await make(file, words, [r("a", 0, 3, true)]);
+    const one = await (await send("POST", `/api/projects/${single}/cuts/words`, { phrase: "it" })).json() as Reply;
+    const batch = await make(file, words, [r("a", 0, 3, true)]);
+    const res = await send("POST", `/api/projects/${batch}/cuts/remove`, { cuts: [{ phrase: "it" }, { startWord: 1 }], dryRun: false });
+    assert.equal(res.status, 200, await res.clone().text());
+    const many = await res.json() as { passed: number; results: Array<{ ok: boolean; reason?: string; srcStart: number; srcEnd: number; words: string }> };
+    assert.equal(many.results[0].ok, true, JSON.stringify(many.results[0]));
+    assert.equal(many.results[0].words, "it");
+    assert.deepEqual([many.results[0].srcStart, many.results[0].srcEnd], [one.span.srcStart, one.span.srcEnd]);
+    // The second item names the same word: it is already gone.
+    assert.deepEqual([many.passed, many.results[1].ok], [1, false]);
+    assert.match(many.results[1].reason ?? "", /Already cut/);
+    const kept = (await ctx.store.get(batch))!.cutRanges.filter((x) => x.kept);
+    assert.equal(keptRangeForWord(kept, words[1]), undefined, JSON.stringify(kept));
+  });
+
   test("a word cut that leaves enough of the word's label to count as kept says the word may still be heard", async () => {
     // "So" sounds on past its label into the label of "it"; the quiet the sound shows is 0.167 s into "it".
     const file = clip("label", [[0.4, 0.95], [1.05, 1.2], [1.4, 1.8]]);

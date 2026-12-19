@@ -20,9 +20,9 @@ import { ensureSfx } from "./sfx.js";
 import { DamagedProject, ProjectStore, SOURCE_CHANGED, sourceChanged } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
-import { applySpanWithBounds, cutTimeOf, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
+import { applySpanWithBounds, cutTimeOf, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordSpanFor } from "./cut-span.js";
 import {
-  cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, middlesLeftByCut, placeQuietEdges, silentPiecesFor, wordsLeftByCut,
+  cutBounds, cutSilentPieces, cutSummary, measureEdgesAfterMerge, placeEdgesPastMiddles, placeQuietEdges, silentPiecesFor, wordsLeftByCut,
   type PlacedEdge,
 } from "./cut-edges.js";
 import * as W from "./workflows.js";
@@ -468,15 +468,10 @@ export function createApp(ctx: AppContext): Hono {
     const kept = q.keep ?? false;
     const bounds = cutBounds(before.cutRanges);
     let { edges: placed, note } = await placeQuietEdges(wf, before, wordEdgeWindows(before.words, picked.startWord, picked.endWord, kept, bounds));
-    // On whole frames a cut must take the middle of every word it names. When the quietest pair
-    // leaves one in, measure again past those middles: an edge in sound that removes the word is
-    // listed as edge_in_sound, which beats a quiet edge that removes only the pause.
-    if (!kept && middlesLeftByCut(before, picked.startWord, picked.endWord, [placed[0].t, placed[1].t]).length) {
-      const strict = wordEdgeWindowsPastMiddle(before.words, picked.startWord, picked.endWord, bounds);
-      const again = strict ? await placeQuietEdges(wf, before, strict) : undefined;
-      if (again && !middlesLeftByCut(before, picked.startWord, picked.endWord, [again.edges[0].t, again.edges[1].t]).length) {
-        ({ edges: placed, note } = again);
-      }
+    // A cut that would leave the middle of a word it names is measured again past it; the batch does the same.
+    if (!kept) {
+      const again = await placeEdgesPastMiddles(wf, before, bounds, [{ ...picked, edges: [placed[0], placed[1]] }]);
+      if (again.moved[0]) ({ edges: placed, note } = { edges: again.edges[0], note: again.note });
     }
     // Never save, or report as done, a span that misses the words asked for.
     const miss = wordEdgesMiss(before.words, picked.startWord, picked.endWord, [placed[0].t, placed[1].t], before.sourceFps);
