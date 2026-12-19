@@ -148,6 +148,51 @@ class CacheTests(unittest.TestCase):
             self.assertIn("model missing", first["transcriberReason"])
             self.assertIn("model missing", str(log.call_args_list))
 
+    def test_fallback_transcript_is_not_kept_for_the_next_run(self):
+        # with no backend named, the first one fails once (say its model cannot download) and the next answers
+        os.environ["VIBE_EDIT_TRANSCRIBER"] = "auto"
+        del os.environ["VIBE_WHISPER_MODEL"]
+        heard = {"segments": [{"words": [{"word": " Hello", "start": 0.2, "end": 0.8, "probability": 0.9}]}]}
+        down = SimpleNamespace(transcribe=Mock(side_effect=OSError("model download failed")))
+        up = SimpleNamespace(transcribe=Mock(return_value=heard))
+        with patch.object(cut, "_faster_whisper_transcribe", return_value=[word("Other", 0.2, 0.8)]) as second_choice:
+            with patch.dict(sys.modules, mlx_whisper=down):
+                first = self.run_cut()
+            self.assertEqual((first["transcriber"], first["transcriptCached"]), ("faster-whisper", False))
+            self.assertIn("model download failed", first["transcriberReason"])
+            with patch.dict(sys.modules, mlx_whisper=up):
+                again = self.run_cut()
+                # the first choice's own words are the ones kept for later cuts
+                third = self.run_cut("tight")
+            self.assertEqual((again["transcriber"], again["transcriptCached"]), ("mlx-whisper", False))
+            self.assertEqual([w["word"].strip() for w in again["words"]], ["Hello"])
+            self.assertNotIn("transcriberReason", again)
+            self.assertEqual((third["transcriber"], third["transcriptCached"]), ("mlx-whisper", True))
+            self.assertEqual((up.transcribe.call_count, second_choice.call_count), (1, 1))
+
+    def test_fresh_transcript_can_be_forced(self):
+        with patch.object(cut, "_faster_whisper_transcribe", return_value=[word("Hello", 0.2, 0.8)]) as read:
+            self.run_cut()
+            again = cut.first_cut(self.src, self.root / "again", "balanced", do_render=False, fresh_transcript=True)
+            self.assertEqual((read.call_count, again["transcriptCached"]), (2, False))
+            with patch.dict(os.environ, VIBE_EDIT_FRESH_TRANSCRIPT="1"):
+                self.run_cut()
+            self.assertEqual(read.call_count, 3)
+            self.assertTrue(self.run_cut()["transcriptCached"])
+            self.assertEqual(read.call_count, 3)
+
+    def test_same_size_and_time_with_other_content_is_a_new_source(self):
+        with patch.object(cut, "_faster_whisper_transcribe", return_value=[word("Hello", 0.2, 0.8)]) as read:
+            self.run_cut()
+            stat = self.src.stat()
+            data = bytearray(self.src.read_bytes())
+            data[-2000:] = b"\x00\x10" * 1000
+            self.src.write_bytes(data)
+            os.utime(self.src, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            self.assertEqual((self.src.stat().st_size, self.src.stat().st_mtime_ns), (stat.st_size, stat.st_mtime_ns))
+            second = self.run_cut()
+            self.assertEqual((read.call_count, second["transcriptCached"]), (2, False))
+
     def test_first_cut_populates_levels_for_every_consumer(self):
         with patch.object(cut, "_faster_whisper_transcribe", return_value=[word("Hello", 0.2, 0.8)]), \
                 patch.object(cut, "extract_analysis", wraps=cut.extract_analysis) as extract:

@@ -31,6 +31,7 @@ import argparse
 import bisect
 import difflib
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -160,13 +161,35 @@ ANALYSIS_MAX_GAIN_DB = 30.0
 ANALYSIS_PEAK_CEILING_DBFS = -1.0
 
 
+_SAMPLE_BYTES = 1 << 20
+
+
+def _content_sample(src: Path, size: int) -> str:
+    """A hash of the first and last megabyte of the file.
+
+    Path, size and modified time alone miss a file replaced by another of the same size on a
+    filesystem with coarse timestamps. Reading two megabytes costs a few milliseconds.
+    """
+    digest = hashlib.sha256()
+    try:
+        with src.open("rb") as handle:
+            digest.update(handle.read(_SAMPLE_BYTES))
+            if size > _SAMPLE_BYTES:
+                handle.seek(max(_SAMPLE_BYTES, size - _SAMPLE_BYTES))
+                digest.update(handle.read(_SAMPLE_BYTES))
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
 def _cache_file(src: Path, kind: str, *options: str) -> Path | None:
     """Library-local identity shared by independent cut, review and render processes."""
     home = os.environ.get("VIBE_EDIT_HOME")
     if not home:
         return None
     stat = src.stat()
-    key = json.dumps([str(src.resolve()), stat.st_size, stat.st_mtime_ns, *options])
+    key = json.dumps([str(src.resolve()), stat.st_size, stat.st_mtime_ns,
+                      _content_sample(src, stat.st_size), *options])
     digest = hashlib.sha256(key.encode()).hexdigest()
     return Path(home) / "cache" / "cuts" / f"{kind}-{digest}"
 
@@ -182,11 +205,13 @@ def _save_cache(path: Path, data: bytes) -> None:
         log(f"Could not cache cut data: {exc}")
 
 
-def _read_transcript(path: Path | None):
+def _read_transcript(path: Path | None, backend: str):
+    """Saved words for this source, when `backend` (the one this machine would use now) made them."""
     if path:
         try:
             data = json.loads(path.read_bytes())
-            if data["backend"] in ("mlx-whisper", "faster-whisper", "whisper-cli") and isinstance(data["words"], list):
+            if data["backend"] == backend and backend in ("mlx-whisper", "faster-whisper", "whisper-cli") \
+                    and isinstance(data["words"], list):
                 words = _clean_words(data["words"])
                 if words and len(words) == len(data["words"]):
                     return words, data["backend"]
@@ -402,6 +427,37 @@ def _whisper_cli_transcribe(cli: str, cpp_model: str, wav: Path, workdir: Path) 
 TRANSCRIBE_OPTIONS = "context=on;temperature=fallback;silence-skip=off"
 
 
+MLX_DEFAULT_MODEL = "mlx-community/whisper-large-v3-turbo"
+FASTER_DEFAULT_MODEL = "small"
+
+
+def _installed(module: str) -> bool:
+    if module in sys.modules:
+        return sys.modules[module] is not None
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def first_choice_backend() -> tuple[str, str]:
+    """The backend `transcribe` tries first on this machine and the model it would load.
+
+    Saved transcripts are keyed by both, and only this backend's words are saved. When it fails for
+    one run and another backend answers, that answer is used once and never reused in its place.
+    """
+    choice = os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto").lower()
+    model = os.environ.get("VIBE_WHISPER_MODEL")
+    cpp_model = os.environ.get("VIBE_WHISPER_CPP_MODEL") or ""
+    if choice == "mlx-whisper" or (choice == "auto" and _installed("mlx_whisper")):
+        return "mlx-whisper", model or MLX_DEFAULT_MODEL
+    if choice == "faster-whisper" or (choice == "auto" and _installed("faster_whisper")):
+        return "faster-whisper", model or FASTER_DEFAULT_MODEL
+    if choice == "whisper-cli" or (choice == "auto" and which("whisper-cli") and cpp_model):
+        return "whisper-cli", cpp_model
+    return "acoustic", ""
+
+
 def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> tuple[list[dict[str, Any]] | None, str]:
     """Try installed Whisper backends in order; return (words, backend) or (None, "acoustic")."""
     def failed(name: str, exc: Exception) -> None:
@@ -418,15 +474,14 @@ def transcribe(wav: Path, workdir: Path, failures: list[str] | None = None) -> t
     if choice in ("auto", "mlx-whisper"):
         try:
             import mlx_whisper  # type: ignore
-            res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or "mlx-community/whisper-large-v3-turbo",
-                                         word_timestamps=True)
+            res = mlx_whisper.transcribe(str(wav), path_or_hf_repo=model or MLX_DEFAULT_MODEL, word_timestamps=True)
             words = [w for seg in res.get("segments", []) for w in seg.get("words", [])]
             return _clean_words(words), "mlx-whisper"
         except Exception as exc:  # backend missing or failed: fall through
             failed("mlx-whisper", exc)
     if choice in ("auto", "faster-whisper"):
         try:
-            return _faster_whisper_transcribe(wav, model or "small"), "faster-whisper"
+            return _faster_whisper_transcribe(wav, model or FASTER_DEFAULT_MODEL), "faster-whisper"
         except Exception as exc:
             failed("faster-whisper", exc)
     cli = which("whisper-cli")
@@ -2561,7 +2616,9 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
               do_render: bool = True, line_offset: float = sounddet.DEFAULT_LINE_OFFSET_DB,
               auto_retakes: bool | None = None, remove_fillers: bool | None = None,
               fade_ms: float = 5.0, retakes: str | None = None, fillers: str | None = None,
-              keep_repeats: bool = False) -> dict[str, Any]:
+              keep_repeats: bool = False, fresh_transcript: bool = False) -> dict[str, Any]:
+    """Plan and render the first cut. `fresh_transcript` (or VIBE_EDIT_FRESH_TRANSCRIPT=1) reads the
+    speech again instead of reusing the words saved for this source."""
     if level not in LEVELS:
         raise EngineError(f"unknown cut level {level!r}; use one of {sorted(LEVELS)}")
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2569,10 +2626,10 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
     info = probe(src)
     if not info["hasAudio"]:
         raise EngineError("source has no audio stream to cut on")
-    transcript = _cache_file(src, "words-v2", os.environ.get("VIBE_EDIT_TRANSCRIBER", "auto"),
-                             os.environ.get("VIBE_WHISPER_MODEL", ""), os.environ.get("VIBE_WHISPER_CPP_MODEL", ""),
-                             str(line_offset), TRANSCRIBE_OPTIONS)
-    cached = _read_transcript(transcript)
+    wanted, model = first_choice_backend()
+    transcript = _cache_file(src, "words-v2", wanted, model, str(line_offset), TRANSCRIBE_OPTIONS)
+    fresh = fresh_transcript or os.environ.get("VIBE_EDIT_FRESH_TRANSCRIPT", "").lower() in ("1", "true", "yes")
+    cached = None if fresh else _read_transcript(transcript, wanted)
     progress(12, "Reading source levels")
     disabled = os.environ.get("VIBE_EDIT_TRANSCRIBER", "").lower() in ("none", "off", "acoustic")
     wavs = None if cached or disabled else extract_analysis(src, out_dir)
@@ -2594,8 +2651,10 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
             log(f"Ignored transcript line with {g['reason']}: {g['text'][:60]}")
     if wavs and words is not None:
         words = recover_words(wavs[0], words, levels["sounds"], duration)
-        if words and transcript:
-            _save_cache(transcript, json.dumps({"backend": backend, "words": words}).encode())
+        # only the first-choice backend's words are saved: a stand-in that answered because it failed
+        # this once must not become the transcript for every later cut of this file
+        if words and transcript and backend == wanted:
+            _save_cache(transcript, json.dumps({"backend": backend, "model": model, "words": words}).encode())
     for wav in wavs or ():
         wav.unlink(missing_ok=True)
     progress(65, f"Planning {level} cut")
@@ -3015,6 +3074,8 @@ def main() -> None:
     c.add_argument("--out", required=True)
     c.add_argument("--markers", default=",".join(DEFAULT_MARKERS))
     c.add_argument("--no-render", action="store_true")
+    c.add_argument("--fresh-transcript", action="store_true",
+                   help="read the speech again instead of reusing the words saved for this source")
     c.add_argument("--line-offset", type=float, default=sounddet.DEFAULT_LINE_OFFSET_DB)
     c.add_argument("--no-auto-retakes", action="store_true")
     c.add_argument("--remove-fillers", action="store_true")
@@ -3078,7 +3139,7 @@ def main() -> None:
             emit(first_cut(Path(args.input), Path(args.out), args.level, markers, not args.no_render,
                            args.line_offset, auto_retakes=auto_retakes, remove_fillers=remove_fillers,
                            fade_ms=args.fade_ms, retakes=args.retakes, fillers=args.fillers,
-                           keep_repeats=args.keep_repeats))
+                           keep_repeats=args.keep_repeats, fresh_transcript=args.fresh_transcript))
         elif args.cmd == "render":
             emit(render_ranges(Path(args.input), Path(args.ranges), Path(args.out), fade_ms=args.fade_ms))
         elif args.cmd == "quiet-edges":
