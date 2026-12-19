@@ -28,6 +28,10 @@ import { createScrubber, frameStep } from "./scrub";
 import type { Playhead } from "./playhead";
 import type { PreviewClock } from "./preview";
 
+// Safari and the desktop WebKit view can switch to keyframes alone above 2x.
+const webkit = /AppleWebKit/.test(navigator.userAgent) && !/(Chrome|Chromium|Edg)\//.test(navigator.userAgent);
+const speeds = webkit ? [0.25, 0.5, 1, 1.5, 2] : [0.25, 0.5, 1, 1.5, 2, 3];
+
 type GuideMode = "off" | "9:16" | "16:9";
 
 /** Play a stretch of the original recording with picture and sound, then return to the edit. */
@@ -586,7 +590,7 @@ export function Player({
       </div>
       <div className="toolbar">
         <div className="segments" aria-label="Playback speed">
-          {[0.25, 0.5, 1, 1.5, 2, 3].map((n) => (
+          {speeds.map((n) => (
             <button
               key={n}
               aria-pressed={n === speed}
