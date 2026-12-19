@@ -30,7 +30,7 @@ const READ_ONLY = new Set([
   "vibe_analyze_color",
   "vibe_contact_sheet", "vibe_extract_frame", "vibe_sound_picture", "vibe_detect_faces", "vibe_detect_screen_activity", "vibe_check_lip_sync", "vibe_run_qa",
   "vibe_setup_check", "vibe_list_skills", "vibe_get_skill",
-  "vibe_review_cut", "vibe_find_hooks", "vibe_find_sponsor_segments", "vibe_measure_levels",
+  "vibe_version_diff", "vibe_join_strip", "vibe_review_cut", "vibe_find_hooks", "vibe_find_sponsor_segments", "vibe_measure_levels",
   "vibe_assets_list", "vibe_find_images", "vibe_narration_voices", "vibe_export_estimate",
   "vibe_plan_get", "vibe_edits_list", "vibe_mix_list",
 ]);

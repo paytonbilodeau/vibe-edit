@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { liveJoinDismissals } from "./review-dismiss.js";
-import type { CutRange, ProjectState } from "@vibe-edit/shared";
+import { keptRangeForWord, type CutRange, type ProjectState } from "@vibe-edit/shared";
 import { runEngine } from "./engine.js";
 import { exportPath, mustGet, stamp, workDir, type Ctx } from "./workflows.js";
 
@@ -90,4 +90,72 @@ export async function joinStrip(ctx: Ctx, id: string, opts: {
   } finally {
     await fs.rm(rf, { force: true });
   }
+}
+
+interface Phrase { srcStart: number; srcEnd: number; text: string }
+
+/** Sweep both sets of kept intervals. Adjacent splits alone are not edits. */
+function changedSpans(before: Snapshot, after: Snapshot) {
+  const events = new Map<number, number>();
+  for (const [cut, sign] of [[before, 1], [after, -1]] as const) {
+    for (const r of cut.cutRanges) {
+      if (!r.kept) continue;
+      events.set(r.srcStart, (events.get(r.srcStart) ?? 0) + sign);
+      events.set(r.srcEnd, (events.get(r.srcEnd) ?? 0) - sign);
+    }
+  }
+  const removed: Phrase[] = [], restored: Phrase[] = [];
+  let start = 0, balance = 0;
+  for (const [end, change] of [...events].sort(([a], [b]) => a - b)) {
+    if (!change) continue;
+    if (balance && end - start > 1e-6) {
+      (balance > 0 ? removed : restored).push({ srcStart: start, srcEnd: end, text: "" });
+    }
+    balance += change;
+    start = end;
+  }
+  // Use the transcript's overlap rule: trimming a midpoint can leave the word audible.
+  for (const [spans, cut, other] of [[removed, before, after], [restored, after, before]] as const) {
+    const kept = cut.cutRanges.filter(r => r.kept);
+    const opposite = other.cutRanges.filter(r => r.kept);
+    let i = 0;
+    for (const word of cut.words) {
+      while (spans[i] && word.start >= spans[i].srcEnd) i++;
+      if (!spans[i]) break;
+      if (word.end <= spans[i].srcStart || !keptRangeForWord(kept, word) || keptRangeForWord(opposite, word)) continue;
+      // A word crossing several changed spans belongs to the one that contains most of it.
+      let best = spans[i], overlap = 0;
+      for (let j = i; j < spans.length && spans[j].srcStart < word.end; j++) {
+        const length = Math.min(word.end, spans[j].srcEnd) - Math.max(word.start, spans[j].srcStart);
+        if (length > overlap) { best = spans[j]; overlap = length; }
+      }
+      best.text += (best.text ? " " : "") + word.word;
+    }
+  }
+  return { removed, restored };
+}
+
+export async function versionDiff(ctx: Ctx, id: string, opts: { from?: string; to?: string }) {
+  const p = await mustGet(ctx, id);
+  const active = p.versions.find(v => v.id === p.activeVersionId);
+  const to = opts.to ?? (p.cutsPending ? "pending" : active?.id);
+  if (!to) throw new Error("Save a cut before comparing versions.");
+  const from = opts.from ?? (to === "pending" ? active?.id : p.versions.find(v => v.id === to)?.parentId);
+  if (!from) throw new Error("Choose two saved versions or make a pending edit to compare.");
+  const before = await snapshot(ctx, p, from);
+  const after = to === "pending" && p.cutsPending ? p : await snapshot(ctx, p, to);
+  if (before.sourceIdentity && after.sourceIdentity && (before.sourceIdentity.size !== after.sourceIdentity.size ||
+      before.sourceIdentity.mtimeMs !== after.sourceIdentity.mtimeMs)) {
+    throw new Error("These cuts use different recordings. Choose versions of the same recording.");
+  }
+  const { removed, restored } = changedSpans(before, after);
+  const seconds = (spans: Phrase[]) => Number(spans.reduce((sum, r) => sum + r.srcEnd - r.srcStart, 0).toFixed(6));
+  const removedSec = seconds(removed), restoredSec = seconds(restored);
+  const choices = (cut: Snapshot) => new Map((cut.takeGroups ?? []).map(g =>
+    [g.id, g.rejected ? "all" : g.selectedIndex ?? g.selectedTake ?? null]));
+  const old = choices(before), current = choices(after);
+  const takes = [...new Set([...old.keys(), ...current.keys()])].map(id =>
+    ({ id, from: old.get(id) ?? null, to: current.get(id) ?? null })).filter(g => g.from !== g.to);
+  return { from, to, removedSec, restoredSec, removed, restored, takes,
+    summary: `${removedSec} s removed, ${restoredSec} s restored, ${takes.length} take choices changed.` };
 }

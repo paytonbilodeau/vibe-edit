@@ -23,6 +23,11 @@ export function register(app: Hono, deps: RouteDeps): void {
     return c.json(await R.joinStrip(wf, c.req.param("id"), opts, c.req.raw.signal));
   });
 
+  app.post("/api/projects/:id/versions/diff", async (c) => {
+    const opts = requestObject({ from: z.string().min(1).optional(), to: z.string().min(1).optional() }).parse(await body(c));
+    return c.json(await R.versionDiff(wf, c.req.param("id"), opts));
+  });
+
   // Times are seconds of the cut as its ranges stand now, rendered or not.
   app.post("/api/projects/:id/cuts/hear", async (c) => {
     const opts = hearBody.parse(await body(c));

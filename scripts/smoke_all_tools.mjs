@@ -317,6 +317,18 @@ const CASES = [
     const r = await call("vibe_audit_joins", { projectId: M() });
     return JSON.stringify(r.summary ?? r).slice(0, 90);
   }],
+  ["vibe_join_strip", async () => {
+    const r = await call("vibe_join_strip", { projectId: M(), includeImage: false });
+    if (!Array.isArray(r.rows) || r.rows.length !== r.shown || (r.shown && !r.outputPath)) throw new Error("Missing join strip");
+    return `${r.shown} of ${r.joinsTotal} joins`;
+  }],
+  ["vibe_version_diff", async () => {
+    const projectId = M();
+    const { activeVersionId } = await call("vibe_list_versions", { projectId });
+    const r = await call("vibe_version_diff", { projectId, from: activeVersionId, to: activeVersionId });
+    if (r.removedSec !== 0 || r.restoredSec !== 0 || r.takes.length) throw new Error("Identical cuts differ");
+    return r.summary;
+  }],
   ["vibe_review_cut", async () => {
     const r = await call("vibe_review_cut", { projectId: M() });
     if (!Array.isArray(r.items)) throw new Error(`no review items list: ${JSON.stringify(r).slice(0, 90)}`);

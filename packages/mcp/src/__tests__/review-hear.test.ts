@@ -125,3 +125,42 @@ test("vibe_hear plays the unrendered cut on the clock vibe_map_time uses", async
   const blocks = await toolContent(api, "vibe_hear", args, clip);
   assert.equal(blocks[1]?.type, "audio");
 });
+
+test("version diff separates a removed phrase from a restored pause and tracks pending edits", async t => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "vibe-diff-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const ctx = createContext(resolvePaths({ home, userHome: home }), 4341);
+  const app = createApp(ctx);
+  const sourceVideoPath = path.join(home, "talk.mp4");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=4", sourceVideoPath]);
+  const { id } = await ctx.store.create({ name: "Talk", sourceVideoPath });
+  // The midpoint of "Still" is removed, but 150 ms stays audible in both cuts.
+  const words = [{ word: "Still", start: 0.85, end: 1.18 }, { word: "Try", start: 1.1, end: 1.3 }, { word: "again", start: 1.4, end: 1.9 }];
+  const ranges = (drop: number) => [0, 1, 2, 3].map(i => ({
+    id: "r" + i, srcStart: i, srcEnd: i + 1, duration: 1, kept: drop !== i, recStart: i > drop ? i - 1 : i,
+  }));
+  for (const selectedIndex of [0, 1]) {
+    await ctx.store.addVersion(id, { stage: "first_cut", title: "Cut", filePath: sourceVideoPath,
+      cut: { words, cutRanges: ranges(2 - selectedIndex), takeGroups: [{ id: "line", selectedIndex, takes: [] }] } });
+  }
+  const tool = TOOLS.find(x => x.name === "vibe_version_diff")!;
+  const diff = async (fields = {}) => tool.handler({
+    async request<T>(method: string, url: string, body?: unknown) {
+      const res = await app.request(url, { method, body: JSON.stringify(body) });
+      if (!res.ok) throw new Error(await res.text());
+      return await res.json() as T;
+    },
+  }, z.strictObject(tool.inputSchema).parse({ projectId: id, ...fields })) as Promise<Record<string, unknown>>;
+  const result = await diff();
+  assert.deepEqual([result.from, result.to, result.removedSec, result.restoredSec], ["v1", "v2", 1, 1]);
+  assert.deepEqual(result.removed, [{ srcStart: 1, srcEnd: 2, text: "Try again" }]);
+  assert.deepEqual(result.restored, [{ srcStart: 2, srcEnd: 3, text: "" }]);
+  assert.deepEqual(result.takes, [{ id: "line", from: 0, to: 1 }]);
+  const same = await diff({ from: "v1", to: "v1" });
+  assert.deepEqual([same.removed, same.restored, same.takes], [[], [], []]);
+  await ctx.store.update(id, p => { p.cutRanges = ranges(2); p.cutsPending = true; });
+  const pending = await diff();
+  assert.deepEqual([pending.from, pending.to, pending.restored], ["v2", "pending", result.removed]);
+  assert.deepEqual(await diff({ from: "v1", to: "v2" }), result);
+  await assert.rejects(diff({ from: "../invalid" }), /version/);
+});

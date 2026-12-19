@@ -93,6 +93,7 @@ Rules for fixing:
 - Move an edge that clips a word. A clean transcript alone cannot clear a join flag. Use the audio check above and leave uncertain flags open for the creator.
 - Keep the speaker's own clean asides, even when they are not in a script. Flag a doubtful line with its time instead of cutting it.
 - Never leave a piece of a few frames between two cuts; merge it or drop it.
+- Before rendering, use `vibe_call` with `vibe_version_diff` to check what changed. Use `source: "pending"` with `vibe_join_strip` and `vibe_hear` to see and hear joins on the current cut clock.
 - Run `vibe_review_cut` again after every round of fixes.
 
 ### 6. Show the user

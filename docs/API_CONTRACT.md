@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Every major capability is exposed identically through:
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **123-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **124-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## 1. Projects, Transcript & Media
@@ -82,6 +82,7 @@ Every major capability is exposed identically through:
 
 ## 7. Notes, Versions, Motion Library & Style Kits
 - `GET / POST / PATCH / DELETE /api/projects/:id/notes`
+- `POST /api/projects/:id/versions/diff` -> `{ from?, to? }` -> `{ from, to, removedSec, restoredSec, removed, restored, takes, summary }`
 - `POST /api/projects/:id/versions/:versionId/restore`
 - `GET / PATCH /api/library/templates`
 - `GET / POST /api/library/styles` & `GET /api/library/styles/:id/export-skill`
@@ -124,8 +125,9 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **Queue for heavy jobs:** jobs that encode video or run the speech model take turns, first come first served: `first_cut`, `apply_cut_feedback`, `master_audio_color`, `render_motion`, `render_plan` (previews and finals), `export_nle`, `video_op`, `color_op`, `audio_op` and `agent_run`. Light jobs (`plan_beats`, `import_media`, `generate_media`, `setup_tool`, `inspect`, `analysis`) start at once. A waiting job stays `queued` with `stageLabel` "Waiting for 1 job to finish" and `queuePosition` (1 is next), both updated as the queue moves. It can be cancelled while it waits and then never runs. A queued job still counts as running for the "already running" check (`409`) and for edits that wait for jobs. A job gives up its turn while it waits for an AI app to answer and takes the next free turn when the answer arrives. Different mix previews are accepted together and render in turn.
 - **`VIBE_EDIT_MAX_HEAVY_JOBS`:** how many heavy jobs run at once, a whole number from 1 to 4. Default 1. Any other value means 1 and one warning in the server log.
 - **Status reports:** `vibe-edit doctor` prints one line when a restart interrupted jobs in the last 24 hours ("2 jobs were interrupted by a restart: first cut on demo, render on talk. Start them again."), `doctor --json` adds `interruptedJobs { note, jobs }`, and `vibe_status` adds the same line as `interruptedJobs`.
-## 9. MCP Tool Index (123 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 123 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+
+## 9. MCP Tool Index (125 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 125 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ### Agent calls
 
@@ -135,6 +137,7 @@ Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 123 MCP tools
 - `vibe_get_transcript` returns up to 60 timed phrases by default. Brackets show source word indices. A leading `|` marks a join in the kept cut. Pass `nextOffset` as `offset` until null. Use `format: "words"` for individual timings: the reply is `{ offset, nextOffset, wordCount, text, words }`, where each word carries its `sourceIndex` (the index `vibe_fix_transcript` takes) and `text` is the words of that page. Set `limit` to page word objects too.
 - `vibe_map_time` takes either `sourceSec` or `cutSec` on the dialogue cut, including pending changes. A removed source time has `cutSec: null` and a nearby `boundaryCutSec`. The reply carries `cutsPending`; when it is true the cut time belongs to the unrendered cut and a `note` says to use it with `vibe_hear` and `source: "pending"`, or to render before using it with a frame tool. Plan changes such as speed ramps have a separate clock.
 - `vibe_contact_sheet`, `vibe_extract_frame` and `vibe_sound_picture` attach a JPEG of up to 1024 pixels on its long side. Use `fullSize: true` for the saved image when it is 4 MB or less (a larger file attaches the preview and a `note` says so) or `includeImage: false` for text only. The path and dimensions describe the saved file. Image downloads and completed `vibe_job` wait or status calls also support these options for JPEG, PNG and WebP previews.
+- `vibe_version_diff` compares the active cut with pending edits, otherwise its parent with the active cut. Pass `from` and `to` version IDs to compare saved cuts. Each changed span has source start and end seconds and the words that entered or left the cut under the transcript overlap rule. Empty text means no words changed.
 - `vibe_join_strip` shows 1 to 12 joins (default 8), worst first or in time order. It reads the recording through the saved cut or, with `source: "pending"`, the current edits. Each row shows half a second on either side, a blue waveform, a gold RMS line (0 to -72 dBFS), words, verdict and cut time. Text includes 5 ms levels even without image support.
 - `vibe_hear` saves a WAV of up to ten seconds. Give `atSec` and optional `windowSec` around a join or a range with `startSec` and `endSec`. The clock belongs to the selected rendered version. While cuts are pending the reply adds `cutsPending: true` and a `note`, because a `cutSec` from `vibe_map_time` is then a different moment. Set `includeAudio: true` only for clients that accept audio blocks. With `source: "pending"` the clip is the cut with its unrendered edits, read from the recording: times are cut seconds as `vibe_map_time` gives them, the reply has `clock: "pending"` and lists each join in the clip with its `offsetSec` and the source times on both sides. With nothing pending it plays the rendered version and a `warning` says so.
 - `vibe_delete_project` previews deletion. Only `confirm: true` deletes the project directory. The direct HTTP DELETE route is unchanged.
