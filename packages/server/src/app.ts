@@ -87,7 +87,14 @@ export function createApp(ctx: AppContext): Hono {
     await next();
   });
 
+  class JobConflict extends Error {
+    constructor(readonly jobId: string) {
+      super(`This job is already running. Follow job ${jobId} or wait for it to finish.`);
+    }
+  }
+
   app.onError((err, c) => {
+    if (err instanceof JobConflict) return c.json({ error: err.message, jobId: err.jobId }, 409);
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
     if (err instanceof ZodError) return c.json({ error: S.invalidRequestMessage(err.issues), issues: err.issues }, 400);
     const msg = err instanceof Error ? err.message : String(err);
@@ -111,6 +118,8 @@ export function createApp(ctx: AppContext): Hono {
   };
   const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => {
     if (jobs.closed) throw new HTTPException(503, { message: CLOSING_MESSAGE });
+    const running = jobs.activeWrite(id, kind);
+    if (running) throw new JobConflict(running.id);
     return jobs.start(id, kind, fn);
   };
 
@@ -287,13 +296,13 @@ export function createApp(ctx: AppContext): Hono {
     const id = c.req.param("id");
     await project(id);
     const b = S.firstCut.parse(await body(c));
-    if (b.config) {
-      const patch = S.projectConfigPatch.parse(b.config);
-      await store.update(id, (proj) => {
+    const patch = b.config && S.projectConfigPatch.parse(b.config);
+    return c.json({ job: startJob(id, "first_cut", async (j) => {
+      if (patch) await store.update(id, (proj) => {
         proj.config = { ...proj.config, ...(patch as Partial<ProjectConfig>) };
       });
-    }
-    return c.json({ job: startJob(id, "first_cut", (j) => W.firstCut(wf, id, j)) }, 202);
+      await W.firstCut(wf, id, j);
+    }) }, 202);
   });
 
   app.patch("/api/projects/:id/cuts/:rangeId", async (c) => {

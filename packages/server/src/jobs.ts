@@ -41,6 +41,11 @@ export class JobRunner extends EventEmitter {
     return [...this.jobs.values()].filter((j) => !projectId || j.projectId === projectId);
   }
 
+  activeWrite(projectId: string, kind: JobStatus["kind"]): JobStatus | undefined {
+    if (!projectId || kind === "inspect" || kind === "analysis" || kind === "setup_tool") return;
+    return this.list(projectId).find((job) => job.kind === kind && !isTerminal(job.status));
+  }
+
   /** Cancel a queued or running job and abort any active child process cleanly. */
   cancel(id: string): JobStatus | null {
     const job = this.jobs.get(id);

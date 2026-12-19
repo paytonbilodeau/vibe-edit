@@ -33,3 +33,22 @@ test("abandoning QA stops its engine while it is still decoding", async (t) => {
   assert.ok(existsSync(path.join(home, "started")));
   assert.match(await (await request).text(), /cancelled/);
 });
+
+test("a duplicate write returns the running id before it can change settings", async (t) => {
+  const { jobs, create, app, store } = fixture(t);
+  const p = await create();
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const first = jobs.start(p.id, "first_cut", () => hold);
+  const read = jobs.start(p.id, "analysis", () => hold);
+  assert.equal(jobs.activeWrite(p.id, "analysis"), undefined);
+  const response = await app.request(`/api/projects/${p.id}/first-cut`, {
+    method: "POST", body: JSON.stringify({ config: { targetLufs: -14 } }),
+  });
+  release();
+  assert.equal(response.status, 409);
+  assert.equal((await response.json() as { jobId: string }).jobId, first.id);
+  assert.equal((await store.get(p.id))?.config.targetLufs, -16);
+  await Promise.all([jobs.wait(first.id), jobs.wait(read.id)]);
+  assert.equal(jobs.activeWrite(p.id, "first_cut"), undefined);
+});
