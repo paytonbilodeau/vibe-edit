@@ -280,10 +280,10 @@ def measure_loudness(path: str | Path, start: float | None = None, duration: flo
 
 
 def extract_wav(src: str | Path, dst: str | Path, sr: int = 24000, af: str | None = None) -> Path:
-    args = ["-i", str(src), "-vn", "-ac", "1", "-ar", str(sr)]
-    if af:
-        args += ["-af", af]
-    args += ["-c:a", "pcm_s16le", str(dst)]
+    """Mono analysis audio on the picture's clock: sound that starts late in the file starts late here too."""
+    align = f"aresample={sr}:async=1:first_pts=0"
+    args = ["-i", str(src), "-vn", "-ac", "1", "-ar", str(sr), "-af", f"{align},{af}" if af else align,
+            "-c:a", "pcm_s16le", str(dst)]
     ffmpeg(args)
     return Path(dst)
 
