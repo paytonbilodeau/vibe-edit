@@ -22,6 +22,14 @@ class Blocks(unittest.TestCase):
         self.assertEqual(len(blocks.join([word("go", 9.94)], [word("go", 9.98)], 10)), 1)
         self.assertEqual(len(blocks.join([word("go", 9.98)], [word("go", 9.94)], 10)), 1)
 
+    def test_one_sided_words_and_edge_noise(self):
+        left = [word("go", 9.5), word("only", 10.1)]
+        right = [word("go", 9.5), word("now", 10.5)]
+        self.assertEqual(blocks.join(left, right, 10), left + right[1:])
+        self.assertEqual(blocks.join(left, [word("now", 11)], 10), left + [word("now", 11)])
+        clip = [word("noise", .1), word("speech", 5), word("noise", 15.7)]
+        self.assertEqual(list(blocks.absolute(clip, 2, 18, 20)), [word("speech", 7)])
+
     def test_quiet(self):
         db = [-10]*12500
         db[3020:3030] = [-60]*10

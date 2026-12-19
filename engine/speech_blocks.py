@@ -60,22 +60,34 @@ def absolute(words, start, end, duration):
 
 
 def join(left, right, seam):
-    """Anchor on the nearest shared word, preferring close times for repeated phrases."""
-    candidates = []
-    for i in range(len(left)-1, -1, -1):
-        a = middle(left[i])
-        if a < seam-OVERLAP:
-            break
-        for j, word in enumerate(right):
-            b = middle(word)
-            if b > a+.4:
-                break
-            if abs(a-b) <= .4 and norm(left[i]["word"]) == norm(word["word"]):
-                candidates.append((abs(a-b)*2 + abs((a+b)/2-seam), i, j))
-    if candidates:
-        _, i, j = min(candidates)
-        return left[:i+1] + right[j+1:]
-    # In a pause there may be no common word. Keep the only reading of an empty side.
+    """Match words one to one in the overlap, so a repeated phrase stays repeated."""
     if not left or not right:
         return left + right
-    return [w for w in left if middle(w) < seam] + [w for w in right if middle(w) >= seam]
+    i = len(left)
+    while i and middle(left[i-1]) >= seam-OVERLAP:
+        i -= 1
+    j = 0
+    while j < len(right) and middle(right[j]) <= seam+OVERLAP:
+        j += 1
+    a, b = left[i:], right[:j]
+    candidates = [(abs(middle(x)-middle(y)), u, v)
+                  for u, x in enumerate(a) for v, y in enumerate(b)
+                  if abs(middle(x)-middle(y)) <= .35 and norm(x["word"]) == norm(y["word"])]
+    used_a, used_b, merged = set(), set(), []
+    for _, u, v in sorted(candidates):
+        if u in used_a or v in used_b:
+            continue
+        used_a.add(u)
+        used_b.add(v)
+        merged.append(a[u] if (middle(a[u])+middle(b[v]))/2 < seam else b[v])
+
+    # Keep words only one side heard. If readings disagree at the same instant,
+    # prefer the block with more surrounding audio on that side of the seam.
+    for group, used, other, earlier in [(a, used_a, b, True), (b, used_b, a, False)]:
+        for k, w in enumerate(group):
+            if k in used:
+                continue
+            preferred = (middle(w) < seam) == earlier
+            if preferred or not any(t["start"] <= middle(w) < t["end"] for t in other):
+                merged.append(w)
+    return left[:i] + sorted(merged, key=lambda w: w["start"]) + right[j:]
