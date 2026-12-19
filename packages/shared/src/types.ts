@@ -558,6 +558,14 @@ export interface JobStatus {
   error?: string;
   startedAt: string;
   finishedAt?: string;
+  /** True when Vibe Edit stopped or restarted while this job was queued or running. The job is failed and nothing was saved from it. */
+  interrupted?: boolean;
+  /** While a job waits for other heavy jobs: how many must finish before it starts (1 is next). Absent once it runs. */
+  queuePosition?: number;
+  /** Set on a job read after a restart when a file named in its result is no longer on disk. That path is left out of `result`. */
+  outputMissing?: string;
+  /** True on a job read after a restart when its result was too large to keep whole and only its short fields were kept. */
+  resultTrimmed?: boolean;
 }
 
 // ---------------------------------------------------------------------------- edit plan (one timeline of reviewable edits)

@@ -8,8 +8,8 @@ import type { ToolDef } from "./tools.js";
 export const JOB_HINT = 'Use vibe_job { action: "wait", jobId } until the job finishes.';
 
 /** A poll reply: the last log lines, and the times an agent needs to estimate what is left. */
-export function slimJob({ id, projectId, kind, status, progressPct, stageLabel, startedAt, finishedAt, logs, result, error, exportWarning }: JobStatus) {
-  return { id, projectId, kind, status, progressPct, stageLabel, startedAt, finishedAt, logs: logs.slice(-3), result, error, exportWarning };
+export function slimJob({ id, projectId, kind, status, progressPct, stageLabel, startedAt, finishedAt, logs, result, error, exportWarning, interrupted, queuePosition, outputMissing, resultTrimmed }: JobStatus) {
+  return { id, projectId, kind, status, progressPct, stageLabel, startedAt, finishedAt, logs: logs.slice(-3), result, error, exportWarning, interrupted, queuePosition, outputMissing, resultTrimmed };
 }
 
 export async function readJob(api: VibeApi, id: string) {

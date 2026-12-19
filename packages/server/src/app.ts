@@ -59,7 +59,7 @@ export interface AppContext {
 }
 
 export function createContext(paths: Paths, port = 4173): AppContext {
-  return { paths, store: new ProjectStore(paths), library: new Library(paths), jobs: new JobRunner(), port };
+  return { paths, store: new ProjectStore(paths), library: new Library(paths), jobs: new JobRunner({ home: paths.home }), port };
 }
 
 export function createApp(ctx: AppContext): Hono {
