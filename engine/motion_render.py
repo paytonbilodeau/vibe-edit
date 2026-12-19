@@ -1047,6 +1047,8 @@ def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, 
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("render")

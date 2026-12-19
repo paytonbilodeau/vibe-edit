@@ -445,6 +445,8 @@ def master(src: Path, out: Path, mic: str = "shotgun", target: float = TARGET_LU
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input")
     ap.add_argument("--mic", default="shotgun", choices=sorted(PROFILES))

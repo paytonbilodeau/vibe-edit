@@ -850,6 +850,8 @@ def grade(src: Path, out: Path, level: str = "light", lut: str | None = None, *,
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input", nargs="?")
     ap.add_argument("--level", default="light", choices=sorted(TIERS))

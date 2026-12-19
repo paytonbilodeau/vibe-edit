@@ -383,6 +383,8 @@ def find_sponsor(ranges: list[dict[str, Any]], words: list[dict[str, Any]]) -> d
 
 
 def main() -> None:
+    from engine.common import install_cancel_handler
+    install_cancel_handler()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     f = sub.add_parser("fit")
