@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from engine import color_grade, motion_render, qa_checks, sounddet
-from engine.common import EngineError, emit, extract_wav, ffmpeg, filters, log, probe
+from engine.common import EngineError, emit, ffmpeg, filters, log, probe
 
 _PTS_RE = re.compile(r"pts_time:([-+.\deE]+)")
 _BBOX_RE = re.compile(r"lavfi\.bbox\.x1=(\d+)\s+lavfi\.bbox\.x2=(\d+)\s+lavfi\.bbox\.y1=(\d+)\s+lavfi\.bbox\.y2=(\d+)")
@@ -307,21 +307,26 @@ def sound_picture(src: Path, at_sec: float, out: Path, *, window_sec: float = 2.
     peak_db = sounddet.FLOOR_DB
     if info["hasAudio"]:
         with tempfile.TemporaryDirectory(prefix="vibe-sp-") as tmpd:
-            wav = extract_wav(src, Path(tmpd) / "seg.wav", 24000)
+            # Keep a guard on both sides and align the excerpt to the original RMS windows.
+            win = sounddet.WINDOW_MS / 1000.0
+            origin = max(0.0, math.floor((t0 - 0.08) / win) * win)
+            wav = Path(tmpd) / "seg.wav"
+            ffmpeg(["-ss", f"{origin:.6f}", "-t", f"{max(0.1, t1 - origin + 0.08):.6f}", "-i", str(src),
+                    "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(wav)])
             raw, sr = sounddet.read_wav_int16(wav)
             dbs = sounddet.window_db(raw, sr)
-            win = sounddet.WINDOW_MS / 1000.0
+            center = at_sec - origin
             step = 0.04
             left, right = [], []
             n_steps = max(2, int(round(min(0.6, half) / step)))
             for k in range(n_steps, 0, -1):
-                v = sounddet.level_between(dbs, win, max(0.0, at_sec - k * step), max(0.01, at_sec - (k - 1) * step), "mean")
+                v = sounddet.level_between(dbs, win, max(0.0, center - k * step), max(0.01, center - (k - 1) * step), "mean")
                 left.append(str(int(round(v))))
             for k in range(n_steps):
-                v = sounddet.level_between(dbs, win, at_sec + k * step, at_sec + (k + 1) * step, "mean")
+                v = sounddet.level_between(dbs, win, center + k * step, center + (k + 1) * step, "mean")
                 right.append(str(int(round(v))))
             strip = " ".join(left) + " | " + " ".join(right)
-            peak_db = round(sounddet.level_between(dbs, win, t0, t1, "max"), 1)
+            peak_db = round(sounddet.level_between(dbs, win, t0 - origin, t1 - origin, "max"), 1)
 
     return {
         "atSec": round(at_sec, 3),

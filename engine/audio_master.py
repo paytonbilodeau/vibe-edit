@@ -80,7 +80,9 @@ def hpf_filter(profile: str) -> str:
 def detect_mains_hum(wav: Path, tmp: Path) -> int | None:
     """Detect strong 50 Hz or 60 Hz electrical hum in the recording; returns frequency or None."""
     try:
-        small = extract_wav(wav, tmp / "hum_probe.wav", 8000)
+        small = tmp / "hum_probe.wav"
+        ffmpeg(["-ss", "0", "-t", "6", "-i", str(wav), "-vn", "-ac", "1", "-ar", "8000",
+                "-c:a", "pcm_s16le", str(small)])
         raw, sr = sounddet.read_wav_int16(small)
     except Exception:
         return None

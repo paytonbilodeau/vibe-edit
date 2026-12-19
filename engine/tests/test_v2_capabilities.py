@@ -209,6 +209,15 @@ class V2CapabilitiesTests(unittest.TestCase):
 
     # ---- Pillar 4: Inspection, Video Ops, EDL & Creative Stack
 
+    def test_short_audio_probes(self) -> None:
+        tone = self.tmp / "hum.wav"
+        ffmpeg(["-f", "lavfi", "-i", "sine=f=60:r=48000:d=10", str(tone)])
+        self.assertEqual(audio_master.detect_mains_hum(tone, self.tmp), 60)
+        self.assertAlmostEqual(probe(self.tmp / "hum_probe.wav")["durationSec"], 6, places=2)
+        quiet = inspect_media.sound_picture(self.clip_a, 1.8, self.tmp / "quiet.jpg", window_sec=0.5, count=2)
+        loud = inspect_media.sound_picture(self.clip_a, 2.8, self.tmp / "loud.jpg", window_sec=0.5, count=2)
+        self.assertGreater(loud["windowPeakDbfs"] - quiet["windowPeakDbfs"], 30)
+
     def test_inspection_and_video_ops(self) -> None:
         sheet = inspect_media.contact_sheet(self.clip_a, self.tmp / "sheet.jpg", count=4, mode="uniform")
         self.assertTrue(Path(sheet["outputPath"]).exists())
