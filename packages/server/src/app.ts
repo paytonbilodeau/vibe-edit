@@ -163,7 +163,7 @@ export function createApp(ctx: AppContext): Hono {
         await file.close();
       }
       signal.throwIfAborted();
-      return await store.create({ name, sourceVideoPath: dest, config: config as Partial<ProjectConfig> });
+      return await store.create({ name, sourceVideoPath: dest, ownedUpload: true, config: config as Partial<ProjectConfig> });
     } catch (err) {
       await fs.unlink(dest).catch(() => {});
       throw err;

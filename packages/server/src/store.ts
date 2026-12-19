@@ -307,7 +307,7 @@ export class ProjectStore extends EventEmitter {
     });
   }
 
-  async create(input: { name: string; sourceVideoPath: string; config?: Partial<ProjectConfig> }): Promise<ProjectState> {
+  async create(input: { name: string; sourceVideoPath: string; ownedUpload?: boolean; config?: Partial<ProjectConfig> }): Promise<ProjectState> {
     const source = path.resolve(input.sourceVideoPath);
     if (!existsSync(source)) throw new Error(`source file does not exist: ${source}`);
     const identity = await sourceIdentity(source);
@@ -323,6 +323,7 @@ export class ProjectStore extends EventEmitter {
       workspaceDir: this.dir(id),
       sourceVideoPath: source,
       sourceIdentity: identity,
+      ...(input.ownedUpload ? { ownedUpload: path.basename(source) } : {}),
       sourceVideoUrl: `/api/projects/${id}/media/source`,
       sourceDurationSec: info.durationSec,
       sourceFps: info.fps,
@@ -357,7 +358,18 @@ export class ProjectStore extends EventEmitter {
     if (!/^[\w-]+$/.test(id)) return false;
     const p = await this.get(id);
     if (!p) return false;
+    const uploads = path.join(this.paths.home, "uploads");
+    const owned = p.ownedUpload && /^[a-f0-9-]{36}\.[a-z0-9]+$/.test(p.ownedUpload)
+      ? path.join(uploads, p.ownedUpload) : undefined;
+    let removeUpload = false;
+    if (owned && owned === p.sourceVideoPath && p.sourceIdentity && !(await sourceChanged(p))
+        && (await fs.lstat(uploads)).isDirectory() && (await fs.lstat(owned)).isFile()) {
+      const others = await this.list();
+      removeUpload = !this.damage.size && !others.some((other) => other.id !== id &&
+        (other.sourceVideoPath === owned || other.assets?.some((asset) => asset.path === owned)));
+    }
     await fs.rm(this.dir(id), { recursive: true, force: true });
+    if (removeUpload && owned) await fs.unlink(owned);
     this.cache.delete(id);
     this.sigs.delete(id);
     this.locks.delete(id);

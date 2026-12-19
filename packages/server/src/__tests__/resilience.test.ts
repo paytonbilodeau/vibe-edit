@@ -217,3 +217,29 @@ test("waveform windows share cached peaks and preserve the default shape", async
     assert.equal((await app.request(url + "?" + query)).status, 400);
   }
 });
+
+test("deleting a project removes only its own unchanged upload", async (t) => {
+  const { app, create, sourceVideoPath, store } = fixture(t);
+  const original = await create();
+  await store.delete(original.id);
+  assert.ok(existsSync(sourceVideoPath));
+  const { readFileSync } = await import("node:fs");
+  const bytes = readFileSync(sourceVideoPath);
+  const upload = async () => {
+    const res = await app.request("/api/projects/upload", {
+      method: "POST", body: bytes,
+      headers: { "content-type": "application/octet-stream", "x-vibe-upload": encodeURIComponent(JSON.stringify({
+        filename: "clip.mp4", name: "Upload", size: bytes.length,
+      })) },
+    });
+    assert.equal(res.status, 201);
+    return (await res.json() as { project: typeof original }).project;
+  };
+  const p = await upload();
+  await store.delete(p.id);
+  assert.ok(!existsSync(p.sourceVideoPath));
+  const shared = await upload();
+  await store.create({ name: "Reference", sourceVideoPath: shared.sourceVideoPath });
+  await store.delete(shared.id);
+  assert.ok(existsSync(shared.sourceVideoPath));
+});
