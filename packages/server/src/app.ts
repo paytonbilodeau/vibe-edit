@@ -15,7 +15,7 @@ import { extractWaveform, probeMedia, safeJoinReal, serveFile } from "./media.js
 import type { Paths } from "./paths.js";
 import * as S from "./schemas.js";
 import { ensureSfx } from "./sfx.js";
-import { ProjectStore } from "./store.js";
+import { DamagedProject, ProjectStore } from "./store.js";
 import { applyTranscriptEdits, refreshRangeTexts } from "./transcript.js";
 import { isDeepStrictEqual } from "node:util";
 import { applySpanWithBounds, sameCut, spanEdgeWindow, wordEdgesMiss, wordEdgeWindows, wordEdgeWindowsPastMiddle, wordSpanFor } from "./cut-span.js";
@@ -94,6 +94,7 @@ export function createApp(ctx: AppContext): Hono {
   }
 
   app.onError((err, c) => {
+    if (err instanceof DamagedProject) return c.json({ error: err.message, projectId: err.id }, 409);
     if (err instanceof JobConflict) return c.json({ error: err.message, jobId: err.jobId }, 409);
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
     if (err instanceof ZodError) return c.json({ error: S.invalidRequestMessage(err.issues), issues: err.issues }, 400);
@@ -126,7 +127,7 @@ export function createApp(ctx: AppContext): Hono {
   // ------------------------------------------------------------------ projects and media
   app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, port: ctx.port, workspaceRoot: paths.home }));
 
-  app.get("/api/projects", async (c) => c.json({ projects: await store.list() }));
+  app.get("/api/projects", async (c) => c.json({ projects: await store.list(), projectWarnings: Object.fromEntries(store.damage) }));
 
   // A browser File is already a stream. Bound disk writes, preserve backpressure and
   // never serve an incomplete copy. The original name is display metadata only.
@@ -208,7 +209,10 @@ export function createApp(ctx: AppContext): Hono {
     return c.json({ project: p }, 201);
   });
 
-  app.get("/api/projects/:id", async (c) => c.json({ project: await project(c.req.param("id")) }));
+  app.get("/api/projects/:id", async (c) => {
+    const p = await project(c.req.param("id"));
+    return c.json({ project: p, warning: store.damage.get(p.id) });
+  });
 
   app.delete("/api/projects/:id", async (c) => {
     const id = c.req.param("id");

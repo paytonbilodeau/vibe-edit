@@ -68,3 +68,26 @@ test("a phone display matrix sets the imported dimensions and Main mix", async (
     assert.deepEqual([p.sourceWidth, p.sourceHeight], [90, 160]);
   }
 });
+
+test("a truncated project recovers the previous save, or reports both files damaged", async (t) => {
+  const { store, create, paths } = fixture(t);
+  const p = await create();
+  await store.update(p.id, (state) => { state.name = "Previous"; });
+  await store.update(p.id, (state) => { state.name = "Latest"; });
+  const file = path.join(store.dir(p.id), "project.json");
+  writeFileSync(file, '{"id":');
+  const reopened = createContext(paths);
+  const app = createApp(reopened);
+  const url = `/api/projects/${p.id}`;
+  const data = await (await app.request(url)).json() as { project: typeof p; warning: string };
+  assert.equal(data.project.name, "Previous");
+  assert.equal(data.project.schemaVersion, 1);
+  assert.match(data.warning, /loaded from/);
+  await reopened.store.update(p.id, (state) => { state.name = "Recovered"; });
+  assert.equal(reopened.store.damage.size, 0);
+  writeFileSync(file, "{");
+  writeFileSync(file + ".bak", "{");
+  assert.equal((await app.request(url)).status, 409);
+  const list = await (await app.request("/api/projects")).json() as { projectWarnings: Record<string, string> };
+  assert.match(list.projectWarnings[p.id], /damaged/);
+});

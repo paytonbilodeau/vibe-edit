@@ -311,6 +311,7 @@ export interface ProjectConfig {
 }
 
 export interface ProjectState {
+  schemaVersion?: number;
   id: string;
   name: string;
   workspaceDir: string;

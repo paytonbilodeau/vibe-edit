@@ -49,11 +49,37 @@ export async function sha256File(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
+async function syncDirectory(dir: string): Promise<void> {
+  // Node cannot open a directory handle for flushing on Windows.
+  if (process.platform === "win32") return;
+  const handle = await fs.open(dir, "r");
+  try {
+    await handle.sync();
+  } catch (err) {
+    if (!["EINVAL", "ENOTSUP"].includes((err as NodeJS.ErrnoException).code ?? "")) throw err;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writeAtomic(file: string, data: string): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(tmp, data);
-  await fs.rename(tmp, file);
+  const dir = path.dirname(file);
+  await fs.mkdir(dir, { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmp, data, { flag: "wx", flush: true });
+    await syncDirectory(dir);
+    await fs.rename(tmp, file);
+    await syncDirectory(dir);
+  } finally {
+    await fs.unlink(tmp).catch(() => {});
+  }
+}
+
+export class DamagedProject extends Error {
+  constructor(readonly id: string) {
+    super(`Project ${id} is damaged. Restore project.json from a backup.`);
+  }
 }
 
 /** Only the server needs the render inputs behind a version. Restores copy this with the video. */
@@ -119,6 +145,7 @@ const today = () => new Date().toISOString().slice(0, 10);
  * Durable rules live in <home>/rules.md.
  */
 export class ProjectStore extends EventEmitter {
+  readonly damage = new Map<string, string>();
   private cache = new Map<string, ProjectState>();
   private locks = new Map<string, Promise<unknown>>();
   /** project.json identity (inode, size, mtime) when cached: another process may share this home. */
@@ -141,9 +168,10 @@ export class ProjectStore extends EventEmitter {
   async list(): Promise<ProjectState[]> {
     await fs.mkdir(this.paths.projectsDir, { recursive: true });
     const ids = await fs.readdir(this.paths.projectsDir);
+    for (const id of this.damage.keys()) if (!ids.includes(id)) this.damage.delete(id);
     const out: ProjectState[] = [];
     for (const id of ids) {
-      const p = await this.get(id);
+      const p = await this.readForList(id);
       if (p) out.push(p);
     }
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -153,7 +181,8 @@ export class ProjectStore extends EventEmitter {
     try {
       const st = await fs.stat(path.join(this.dir(id), "project.json"));
       return `${st.ino}:${st.size}:${st.mtimeMs}`;
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       return null;
     }
   }
@@ -163,19 +192,39 @@ export class ProjectStore extends EventEmitter {
     const cached = this.cache.get(id);
     const sig = await this.sig(id);
     if (cached && sig === this.sigs.get(id)) return cached;
-    if (!sig) {
-      this.cache.delete(id);
-      this.sigs.delete(id);
-      return null;
-    }
-    try {
-      const p = JSON.parse(await fs.readFile(path.join(this.dir(id), "project.json"), "utf8")) as ProjectState;
-      hydrateVersions(p);
+    const file = path.join(this.dir(id), "project.json");
+    this.cache.delete(id);
+    this.sigs.delete(id);
+    this.damage.delete(id);
+    if (!sig && !existsSync(file + ".bak")) return null;
+    for (const candidate of [file, file + ".bak"]) {
+      let p: ProjectState;
+      try {
+        p = JSON.parse(await fs.readFile(candidate, "utf8"));
+        if (p.id !== id || !Array.isArray(p.words) || !Array.isArray(p.cutRanges) ||
+            !Array.isArray(p.versions) || !p.config || typeof p.updatedAt !== "string") continue;
+        hydrateVersions(p);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code && code !== "ENOENT") throw err;
+        continue;
+      }
+      if (candidate !== file) this.damage.set(id, `Project ${id} loaded from project.json.bak. Check the last edit before saving.`);
       this.cache.set(id, p);
-      this.sigs.set(id, sig);
+      if (sig) this.sigs.set(id, sig);
       return p;
-    } catch {
-      return null;
+    }
+    const error = new DamagedProject(id);
+    this.damage.set(id, error.message);
+    throw error;
+  }
+
+  private async readForList(id: string) {
+    try {
+      return await this.get(id);
+    } catch (err) {
+      if (err instanceof DamagedProject) return null;
+      throw err;
     }
   }
 
@@ -187,11 +236,12 @@ export class ProjectStore extends EventEmitter {
     const ids = existsSync(this.paths.projectsDir) ? await fs.readdir(this.paths.projectsDir) : [];
     for (const id of ids) {
       const before = this.cache.get(id);
-      const p = await this.get(id);
+      const p = await this.readForList(id);
+      if (emit && before && !p && !this.damage.has(id)) this.emit("delete", id);
       if (emit && p && p !== before) this.emit("project", p);
     }
     for (const id of [...this.cache.keys()]) {
-      if (ids.includes(id) && (await this.sig(id))) continue;
+      if (ids.includes(id)) continue;
       this.cache.delete(id);
       this.sigs.delete(id);
       if (emit) this.emit("delete", id);
@@ -226,7 +276,13 @@ export class ProjectStore extends EventEmitter {
         throw new Error("Transcript times exceed the recording. Choose an earlier end time.");
       }
       p.updatedAt = new Date().toISOString();
-      await writeAtomic(path.join(this.dir(id), "project.json"), JSON.stringify(p, null, 2));
+      const file = path.join(this.dir(id), "project.json");
+      // Only rotate a successfully loaded project. A recovery must preserve the good backup.
+      const previous = this.cache.get(id);
+      if (previous && !this.damage.has(id)) await writeAtomic(file + ".bak", JSON.stringify(previous));
+      p.schemaVersion ??= 1;
+      await writeAtomic(file, JSON.stringify(p, null, 2));
+      this.damage.delete(id);
       this.cache.set(id, p);
       this.sigs.set(id, (await this.sig(id)) ?? "");
       this.emit("project", p);
@@ -243,6 +299,7 @@ export class ProjectStore extends EventEmitter {
     const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "project"}-${randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     const project: ProjectState = {
+      schemaVersion: 1,
       id,
       name,
       workspaceDir: this.dir(id),
@@ -267,7 +324,9 @@ export class ProjectStore extends EventEmitter {
       updatedAt: now,
     };
     await fs.mkdir(path.join(this.dir(id), "versions", "objects"), { recursive: true });
-    await writeAtomic(path.join(this.dir(id), "project.json"), JSON.stringify(project, null, 2));
+    const file = path.join(this.dir(id), "project.json");
+    await writeAtomic(file, JSON.stringify(project, null, 2));
+    await writeAtomic(file + ".bak", JSON.stringify(project));
     this.cache.set(id, project);
     this.sigs.set(id, (await this.sig(id)) ?? "");
     await this.logDecision(id, `Project created from ${path.basename(source)}`);
@@ -283,6 +342,7 @@ export class ProjectStore extends EventEmitter {
     this.cache.delete(id);
     this.sigs.delete(id);
     this.locks.delete(id);
+    this.damage.delete(id);
     this.emit("delete", id);
     return true;
   }
