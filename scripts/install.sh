@@ -24,7 +24,12 @@ has_brew() {
 fix_for() {
   case "$OS:$1" in
     Darwin:git) say "  xcode-select --install" ;;
-    Darwin:node|Darwin:npm) say "  Install Node.js 22 LTS with the macOS installer from https://nodejs.org/dist/latest-v22.x/" ;;
+    Darwin:node|Darwin:npm)
+      if command -v brew >/dev/null 2>&1; then say "  brew install node"
+      else
+        say "  open https://nodejs.org/en/download"
+        say "Choose the LTS macOS installer (.pkg). It includes npm."
+      fi ;;
     Darwin:python3)
       if has_brew; then say "  brew install python@3.12"; else say "  Download Python 3.12 from https://www.python.org/downloads/"; fi ;;
     Darwin:ffmpeg)
@@ -35,7 +40,12 @@ fix_for() {
         say "  Install Homebrew from https://brew.sh, then run: brew install ffmpeg-full"
       fi ;;
     Linux:git) say "  sudo apt install git        (Fedora: sudo dnf install git)" ;;
-    Linux:node|Linux:npm) say "  Install Node.js 22 LTS from https://nodejs.org/dist/latest-v22.x/ (or with nvm: nvm install 22)" ;;
+    Linux:node|Linux:npm)
+      if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+        say '  . "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm install 22'
+      elif command -v fnm >/dev/null 2>&1; then say "  fnm install 22 && fnm use 22"
+      else say "  Follow the Linux instructions for Node.js LTS and npm at https://nodejs.org/en/download"
+      fi ;;
     Linux:python3) say "  sudo apt install python3 python3-venv        (Fedora: sudo dnf install python3)" ;;
     Linux:ffmpeg) say "  sudo apt install ffmpeg        (Fedora: sudo dnf install ffmpeg)" ;;
     *:ffmpeg) say "  Download a full FFmpeg build from https://ffmpeg.org/download.html" ;;

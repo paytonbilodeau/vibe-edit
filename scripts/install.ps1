@@ -10,11 +10,15 @@ $BinDir = if ($env:VIBE_EDIT_BIN_DIR) { $env:VIBE_EDIT_BIN_DIR } else { Join-Pat
 # The one command that installs a missing tool on Windows.
 $Fixes = @{
   git     = "winget install --id Git.Git -e"
-  node    = "Install Node.js 22 LTS with the Windows installer from https://nodejs.org/dist/latest-v22.x/"
-  npm     = "Install Node.js 22 LTS with the Windows installer from https://nodejs.org/dist/latest-v22.x/"
+  node    = "winget install --id OpenJS.NodeJS.LTS -e"
+  npm     = "winget install --id OpenJS.NodeJS.LTS -e"
   python  = "winget install --id Python.Python.3.12 -e"
   ffmpeg  = "winget install --id Gyan.FFmpeg -e"
   ffprobe = "winget install --id Gyan.FFmpeg -e"
+}
+
+if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+  $Fixes.node = $Fixes.npm = "Start-Process https://nodejs.org/en/download  # Choose the LTS Windows installer (.msi)"
 }
 
 function Stop-Install([string]$Message, [string]$Tool) {

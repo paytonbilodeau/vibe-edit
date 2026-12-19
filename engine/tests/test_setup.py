@@ -181,6 +181,16 @@ class MacDetectionTest(unittest.TestCase):
             sx.outputs[(sx.which("node"), "--version")] = (0, f"v{version}\n")
             self.assertEqual(rows(sx)["node"]["status"], status)
 
+    def test_node_fix_uses_an_available_installer(self) -> None:
+        self.assertIn("macOS installer (.pkg)", st._node_fix(mac_system(bins={})))
+        self.assertIn("brew install node", st._node_fix(mac_system()))
+        self.assertIn("Windows installer (.msi)", st._node_fix(FakeSystem("windows")))
+        self.assertEqual(st._node_fix(FakeSystem("windows", bins={"winget": "winget.exe"})),
+                         "winget install --id OpenJS.NodeJS.LTS -e")
+        linux = FakeSystem("linux", files=["/home/ed/.nvm/nvm.sh"])
+        self.assertIn("nvm install 22", st._node_fix(linux))
+        self.assertIn("Linux instructions", st._node_fix(FakeSystem("linux")))
+
     def test_full_mac_report(self) -> None:
         sx = mac_system()
         r = rows(sx)

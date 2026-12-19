@@ -34,6 +34,14 @@ vibe-edit sample                  # make the Setup check project and run a real 
 vibe-edit <command> --help        # the usage and every option of one command (-h works too)
 ```
 
+### Node.js and npm
+
+Install Node.js 22.6 or newer before opening the desktop app or running the installer. The LTS installer includes npm. Reopen the app or terminal after installing.
+
+- Mac: choose the LTS macOS installer (.pkg) at [nodejs.org](https://nodejs.org/en/download). If you use Homebrew, run `brew install node`.
+- Windows: run `winget install --id OpenJS.NodeJS.LTS -e` or choose the [Windows installer (.msi)](https://nodejs.org/en/download).
+- Linux: with nvm, run `nvm install 22`. Otherwise follow the [Linux instructions](https://nodejs.org/en/download) for an LTS version. Some distribution packages are too old.
+
 ### Ready means ready
 
 `doctor` says **Ready to edit** only when both of these hold:
@@ -76,7 +84,7 @@ Run `vibe-edit doctor --json` for the live version of this table. Tool ids are t
 | `ffmpeg` | Every cut, master, grade and export. | verified download on Mac and Windows x64, apt `ffmpeg` on Linux |
 | `ffprobe` | Durations, frame rates and streams, so cuts land on exact frames. | ships with FFmpeg |
 | `python3` | Runs the engine: cutting, audio, color, inspection and QA. | brew `python@3.12`, winget `Python.Python.3.12`, apt `python3 python3-venv` |
-| `node` | Studio, the CLI, the MCP server and HTML or Three.js renders. | brew `node`, winget `OpenJS.NodeJS.LTS`, apt `nodejs npm` |
+| `node` | Studio, the CLI, the MCP server and HTML or Three.js renders. | [Node.js and npm](#nodejs-and-npm) |
 | `python-env` | A private Python for the engine, so speech and vision packages install without admin rights. | `python3 -m venv` (see below) |
 | `hw-encoders` | Faster H.264 and HEVC encodes. | detected, not installed |
 

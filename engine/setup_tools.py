@@ -385,7 +385,7 @@ TOOLS: list[dict[str, Any]] = [
       verify="python3 --version"),
     T("node", "Node.js", "core", required=True, recommended=True, kind="binary", bins=["node"], min_version="22.6",
       unlocks="Runs Studio, the CLI, the MCP server and HTML or Three.js renders.",
-      docs="https://nodejs.org/en/download", download="https://nodejs.org/dist/latest-v22.x/", license="MIT",
+      docs="https://nodejs.org/en/download", download="https://nodejs.org/en/download", license="MIT",
       pm={"macos": ("brew", "node"), "windows": ("winget", "OpenJS.NodeJS.LTS"), "linux": ("apt", "nodejs npm")},
       verify="node --version"),
     T("python-env", "Vibe Edit Python environment", "core", recommended=True, kind="env",
@@ -1252,6 +1252,17 @@ def ensure_pinned(sx: System) -> dict[str, Any] | None:
     return res if res.get("ok") else None
 
 
+def _node_fix(sx: System) -> str:
+    if sx.os == "macos" and _brew(sx):
+        return _q([_brew(sx), "install", "node"], sx.os)
+    if sx.os == "windows" and sx.which("winget"):
+        return "winget install --id OpenJS.NodeJS.LTS -e"
+    if sx.os == "linux" and sx.is_file(sx.join(sx.env.get("NVM_DIR") or sx.join(sx.home, ".nvm"), "nvm.sh")):
+        return '. "${NVM_DIR:-$HOME/.nvm}/nvm.sh" && nvm install 22'
+    target = {"macos": "macOS installer (.pkg)", "windows": "Windows installer (.msi)"}.get(sx.os, "Linux instructions")
+    return f"Use the LTS {target} at {TOOL_BY_ID['node']['download']}"
+
+
 def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     tid = tool["id"]
     if tid == "ffmpeg":
@@ -1267,10 +1278,9 @@ def _detect_tool(sx: System, tool: dict[str, Any], ctx: dict[str, Any]) -> dict[
         res = _bin(sx, "node", ["--version"])
         if res["status"] == "ok" and not at_least(res["version"], tool["min_version"]):
             res["status"] = "outdated"
-        if res["status"] in ("missing", "outdated"):
-            where = {"macos": "the macOS installer", "windows": "the Windows installer"}.get(sx.os, "the Linux build")
+        if res["status"] != "ok":
             res["detail"] = (f"Vibe Edit needs Node.js {tool['min_version']} or newer. "
-                             f"Install Node.js 22 LTS with {where} from {tool['download']}")
+                             f"Node.js 22 LTS or a newer LTS includes npm. {_node_fix(sx)}")
         return res
     if tid == "python3":
         return _detect_python(sx, tool, ctx)
@@ -1489,7 +1499,8 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
 
     large = bool(tool.get("large"))
     if method == "auto":
-        if large or (tid == "node" and sx.os == "linux"):
+        if large or (tid == "node" and (sx.os == "linux" or (sx.os == "macos" and not _brew(sx))
+                                       or (sx.os == "windows" and not sx.which("winget")))):
             method = "download"
         elif tool.get("pip") and (tool.get("kind") == "python" or (sx.os == "linux" and tid == "yt-dlp")):
             method = "pip"
@@ -1504,6 +1515,8 @@ def plan_for(sx: System, tool: dict[str, Any], method: str = "auto", repair: boo
 
     if method == "download":
         plan.update(method="download", manual=True)
+        if tid == "node":
+            plan["notes"].append(_node_fix(sx))
         if tool.get("manual_steps"):
             plan["notes"].append(tool["manual_steps"])
         elif large:
@@ -1745,8 +1758,8 @@ def readiness(sx: System, by_id: dict[str, dict[str, Any]], req_missing: list[st
                 why = f"{key} selects a build that does not work."
                 cmd = f"Remove-Item Env:{key}" if sx.os == "windows" else f"unset {key}"
         if tid == "node":
-            why = row.get("detail") or why
-            cmd = None
+            why = "Vibe Edit needs Node.js 22.6 or newer and npm."
+            cmd = _node_fix(sx)
         if tid == "python3":
             why = row.get("detail") or "Python 3.10 or newer is needed to run the engine."
             cmd = None
