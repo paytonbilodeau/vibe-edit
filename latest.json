@@ -1,43 +1,43 @@
 {
-  "version": "3.2.3-edge.6",
-  "notes": "Vibe Edit 3.2.3: word-anchored plan edits, 9:16 face-box framing, graphic QA hardening, slow-motion playback (#18) (69612e7)",
+  "version": "3.3.0-edge.7",
+  "notes": "Vibe Edit 3.3.0: faster cuts and finals, cleaner cut decisions, smaller default MCP listing, Studio undo and AI-neutral setup (#19) (8d600b6)",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazQvUnVwUVVld0VqN3RSck5pWEtZbjNFSFlnZ2psODB1MzVESDNJOEU5ZVJHbGZwRXdPM0RxQ1FBZlZHdG15VkZoQTVKV1Z4TGxaVzRsQ1lEaGZBOXdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NDIwCWZpbGU6VmliZSBFZGl0LmFwcC50YXIuZ3oJdmVyc2lvbjozLjIuMy1lZGdlLjYKdjMxTG9qblkrK1VLN2hEYXl6QjRwMGFybW1FNXg3RmI2WENTMHFzb1c1dStudE80VGd2SmRyUXB3RVZIVnJMcmFTaFdSRmpwakwyS01XdHFkUUpoQmc9PQo=",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLa3dYWXBEYW53Vlpmblh4M0c4K21hWmRLSnBVODc1MnlEUVJHN1ZYckJVS3lLNk5Id3Qxd081WmVGMzNzRHdPNWFrTEdheDlsQVhQcjYrN2lKZ2R5Tmc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMjIyCWZpbGU6VmliZSBFZGl0LmFwcC50YXIuZ3oJdmVyc2lvbjozLjMuMC1lZGdlLjcKSXdtT3NhMkh1YWd6MktPeXhyMnZVT3ZNMDh2Wnc3dzJDaWwyUEdHT1ZLTFdQdUo2OGlvN1Q5amRJdDN4a29oWUFsdVRBY0FzSk1aelJCWGZhNE9xQ1E9PQo=",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLa3k0TFlRdmJOUjhweURSM2UweWlJZlhvdzJQWlNWTHcvdi9JZk1jVGp4QkxJcjlqUjQvd3NyWnJWR3JVbHBIQnA4eC9MN3V0ZFFST3VCcldUM3A1WEFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1Mjk5CWZpbGU6VmliZSBFZGl0LmFwcC50YXIuZ3oJdmVyc2lvbjozLjIuMy1lZGdlLjYKK2IrRWtvRDlGWFFZT3BWdUZFaXBxLzlmbzdpL08yTFdrUlJ0ZTVzc1piL0FRU1kwdWhWdkMveTBmM0tNS1AzYTgveTlSUzJhOXpmbG1RVmdCblMyQWc9PQo=",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_x64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLay9UeXRrd1JIMnhhVUQ5STcvbDhFektUT3A3L1BPUlNlanFVdGpBRjEyYmdsOFhkTHJqWFVzMmJKK0hMWXdOelBkUXY3cC9XVXBTZFMxcFNUM0JFUEFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMjA4CWZpbGU6VmliZSBFZGl0LmFwcC50YXIuZ3oJdmVyc2lvbjozLjMuMC1lZGdlLjcKQWttWGxPN1QrT2tDWEFSWmxnYVlsSm42a21CUFFSY3FuSEZOakQ4NHQ2RXRvUFdtS1JCeCtWRm5sR0YzaG9SQzJwSGRLSXZFeW9LaE1MaHR2UmJzRHc9PQo=",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_x64.app.tar.gz"
     },
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLay9GTEZTY1RpbVM3R1lnRHB4by8zUUg5QnRVVEZNNTNNL0xsVmFWejlXM1BYbzdLc1RvR05ZWWtYTWRXcGg5elZBUVBkVmlqcDhpMHRNMDZZN0x2bFFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NTEzCWZpbGU6VmliZSBFZGl0XzMuMi4zLWVkZ2UuNl94NjRfZW4tVVMubXNpCXZlcnNpb246My4yLjMtZWRnZS42CjBxYXZ5VExTeFZYTlVnZzJreFZqMEw2dkQ5OEtxblNVU3dmUEJJelFRSmFIRm1GSGdIa2tIVHRpd1hZSldya0M5dnZrWUV1NnNiR1N6VzRoTmN3d0RnPT0K",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_x64.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazJaS1h5VlBMSTNDb3pHMmRXTGJERndiT0E5U0Q3b2d4b0N6VFJlNWh5WkttbW9Pb080SEVWTklMR0lkNGp6U2s4c1phWk9BS1JPV0ZTY2cyd3lyQWdzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMzcxCWZpbGU6VmliZSBFZGl0XzMuMy4wLWVkZ2UuN194NjRfZW4tVVMubXNpCXZlcnNpb246My4zLjAtZWRnZS43CkRsb3dvUWt2WE5uOWdoaGxkU0Y2YktRczhmVTNoamxieTlYaVE0STJqcGQzaU1acVhLZFJ3b2IvVG5DbmVYWjJCdmFJVm84b0ZGdXluUVFtSjFRREJ3PT0K",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_x64.msi"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLa3d1eUR1TDl1N3VVdHNwZGx3REtIRjQxZXJaa21lcUR0K002cUF6azFoYWliMWY2NFpnSlJxbERTd2NjTGZ5L2xkKzROMGw1cHlSdEVKbWxCWHBtRVFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NTEzCWZpbGU6VmliZSBFZGl0XzMuMi4zLWVkZ2UuNl94NjQtc2V0dXAuZXhlCXZlcnNpb246My4yLjMtZWRnZS42CkVodW1sOTJPYVZiUFdQUS9oUUxWczlHOWdxSzZyK0J6andjV2NPMlRwWE0xcDhmUXFNRDREc3NaV2hSQ2lwTFF3Y3B6NXFzZmtUOTcxdnBYbFFaWERBPT0K",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazBHR0tDNG9zSmVUOUxOUkxzRTdZVHNlVFBxQnJsb0hyWGYzTXFyNzdJM2ZtUVRQRzYwR2d3cVNqTis4NjAzQ0h6SDlYT09NTit0alFEZ1M1VkdLc2dZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMzcxCWZpbGU6VmliZSBFZGl0XzMuMy4wLWVkZ2UuN194NjQtc2V0dXAuZXhlCXZlcnNpb246My4zLjAtZWRnZS43CkQ0MFNuM2w3a2tIRWZEZUFRNFBVNm52V0JXR3BTL1ZmMFZLMXptdE56VWlnUHF6a0xKOWlBSnR2L2JsWjVCbSt5ZGllVGphQzErLzhMSnIwRU1ZOENBPT0K",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_x64-setup.exe"
     },
     "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazFzc0VNeXR6am9zT3ZSeEZCQ1F0ZUxBaEJjeHE2Zi81OFEra2dvbFA2a0NGVjNkNk9VbkNRMytFT2JPTDFpQmtudDUyMXZRNmNNeXVVa0lvdHFEclE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NDAyCWZpbGU6VmliZSBFZGl0XzMuMi4zLWVkZ2UuNl9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjMuMi4zLWVkZ2UuNgpHMko5U1ZUcmdBNVhBcGJvbysxeFg1SzU5c25jdXU2N1Q0TURVRysyOWpFaDJHeU9MU05OUlFZMHJpRGgvcnFjd015UTM3VVlUVW9rUEp4c0x4ZXZEdz09Cg==",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLa3ozN2EwKzdSRzdVNjhUaS9KMW1NWUROc1hVWllhT3ZNV0VmR1VIK1VpbUZVZUc5c3lMYURoZld2MUdsOS9vTzBQQk04dWRmbFhuQU1xcnBYNmdJM3c4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMjQ1CWZpbGU6VmliZSBFZGl0XzMuMy4wLWVkZ2UuN19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjMuMy4wLWVkZ2UuNwowOUZ5VVo2VFd3V2JyYUV5bGlzQlRPNXZyMG5qMFoxaHBjaWpaLzE4SjBjSE5teW9aRmtWUVRPbHlVeWMvU1k0N0o5NE9Lc0Y2VmgyelVMOFcvK2lEQT09Cg==",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_amd64.AppImage"
     },
     "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLa3hVc0haT29RY1dTYmlVSDVrOGRkSjArQU1MYnBQaFdnY0hqT0s5ZGMwZjFGMzA0dkxKZmtPVUZUczRkb0dUTGVFeFFGTDJkNlg0RVIrS0NOZnhSamdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NDAyCWZpbGU6VmliZSBFZGl0XzMuMi4zLWVkZ2UuNl9hbWQ2NC5kZWIJdmVyc2lvbjozLjIuMy1lZGdlLjYKNXhzdzJJeHY5RW0yK3ZrbEtwckthNnNoNnp1cHdLdFBmNTM0SHN3Q2FZTlJUREJDcnpKWEFBMWEzT1JTL1E0MlNrK1hLQzFReEh4WDlOYW5LK0RqQ3c9PQo=",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_amd64.deb"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazlDQWl0UmgyekQrRUhCRS9RMGdnRHJjQzhxRE5xRVUzU3lpLzRjalVDMXE1UkpwRzhqUTBuU1p2N01wTXNRaVFUUSt6WGdXZS9JSVJpKzRzOE1pVndVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMjQ1CWZpbGU6VmliZSBFZGl0XzMuMy4wLWVkZ2UuN19hbWQ2NC5kZWIJdmVyc2lvbjozLjMuMC1lZGdlLjcKWWkzc1VTdUQwejdNclFzVHVBbktXN1cyQmk4d1lFRmt0ZkNkTkxoZDF4SlllYndVUnBYcW1hMStmTktuSXpFNHZQand6Q3ZRWUkvR2VhVk1Lc3UyQXc9PQo=",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_amd64.deb"
     },
     "linux-x86_64-rpm": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazJIVG5tU0dkdUp6SnpmZ1JYMURaNk9FeVVGL0VZWUtkUEljMVQ0Nmx6RlN5RnVzaElNd2E1OURrWWN5RE9CVGdGODY2YnBiUnJMKyt2TThiVE9sZVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NDAyCWZpbGU6VmliZSBFZGl0LTMuMi4zLWVkZ2UuNi0xLng4Nl82NC5ycG0JdmVyc2lvbjozLjIuMy1lZGdlLjYKazRUTU9qOEp6Y3FqZDU1bGhqSk1vYmNVZjFrcmF0c1h1ZjlYcGtiK2M0Zzl0U1JRcXlwQXlvcFJ5M1NhbUJaa1VRcUJyYTlIZGJTclF4QVZ3SktoQ3c9PQo=",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_x86_64.rpm"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazhyVnZjUXFRTk5ENEk2cVNGc3d3MDlpbkFGVVlxQkZONmlZSC9rOVlIMEgxVzJZTndZRFBNQ3lOZWlRcFJiVUE3RjNpc3RZejc1b1c5cFNXcG5PcUE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMjQ1CWZpbGU6VmliZSBFZGl0LTMuMy4wLWVkZ2UuNy0xLng4Nl82NC5ycG0JdmVyc2lvbjozLjMuMC1lZGdlLjcKSmZjeFJEZkRHbmdHOFRlM1pNSGZGSjRTTXZDOVJ4cHZ4U2lsWERIU3pDNnBlVEJpQno5U2tmeFRTZXhidEZ5QUFlUkkvR1l4NHJjbmdBczBqVXVlQmc9PQo=",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_x86_64.rpm"
     },
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazFzc0VNeXR6am9zT3ZSeEZCQ1F0ZUxBaEJjeHE2Zi81OFEra2dvbFA2a0NGVjNkNk9VbkNRMytFT2JPTDFpQmtudDUyMXZRNmNNeXVVa0lvdHFEclE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NDAyCWZpbGU6VmliZSBFZGl0XzMuMi4zLWVkZ2UuNl9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjMuMi4zLWVkZ2UuNgpHMko5U1ZUcmdBNVhBcGJvbysxeFg1SzU5c25jdXU2N1Q0TURVRysyOWpFaDJHeU9MU05OUlFZMHJpRGgvcnFjd015UTM3VVlUVW9rUEp4c0x4ZXZEdz09Cg==",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLa3ozN2EwKzdSRzdVNjhUaS9KMW1NWUROc1hVWllhT3ZNV0VmR1VIK1VpbUZVZUc5c3lMYURoZld2MUdsOS9vTzBQQk04dWRmbFhuQU1xcnBYNmdJM3c4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMjQ1CWZpbGU6VmliZSBFZGl0XzMuMy4wLWVkZ2UuN19hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjMuMy4wLWVkZ2UuNwowOUZ5VVo2VFd3V2JyYUV5bGlzQlRPNXZyMG5qMFoxaHBjaWpaLzE4SjBjSE5teW9aRmtWUVRPbHlVeWMvU1k0N0o5NE9Lc0Y2VmgyelVMOFcvK2lEQT09Cg==",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_amd64.AppImage"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLa3d1eUR1TDl1N3VVdHNwZGx3REtIRjQxZXJaa21lcUR0K002cUF6azFoYWliMWY2NFpnSlJxbERTd2NjTGZ5L2xkKzROMGw1cHlSdEVKbWxCWHBtRVFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Njk1NTEzCWZpbGU6VmliZSBFZGl0XzMuMi4zLWVkZ2UuNl94NjQtc2V0dXAuZXhlCXZlcnNpb246My4yLjMtZWRnZS42CkVodW1sOTJPYVZiUFdQUS9oUUxWczlHOWdxSzZyK0J6andjV2NPMlRwWE0xcDhmUXFNRDREc3NaV2hSQ2lwTFF3Y3B6NXFzZmtUOTcxdnBYbFFaWERBPT0K",
-      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.2.3-edge.6_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRWFhFSFhvY1ZLazBHR0tDNG9zSmVUOUxOUkxzRTdZVHNlVFBxQnJsb0hyWGYzTXFyNzdJM2ZtUVRQRzYwR2d3cVNqTis4NjAzQ0h6SDlYT09NTit0alFEZ1M1VkdLc2dZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NzIwMzcxCWZpbGU6VmliZSBFZGl0XzMuMy4wLWVkZ2UuN194NjQtc2V0dXAuZXhlCXZlcnNpb246My4zLjAtZWRnZS43CkQ0MFNuM2w3a2tIRWZEZUFRNFBVNm52V0JXR3BTL1ZmMFZLMXptdE56VWlnUHF6a0xKOWlBSnR2L2JsWjVCbSt5ZGllVGphQzErLzhMSnIwRU1ZOENBPT0K",
+      "url": "https://github.com/paytonbilodeau/vibe-edit/releases/download/edge/Vibe.Edit_3.3.0-edge.7_x64-setup.exe"
     }
   },
-  "commit": "69612e7256fa321a8fb651eebf441bfeb183d716"
+  "commit": "8d600b6e096496e2b5712d5e9b0d238de6d464be"
 }
