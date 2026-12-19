@@ -20,6 +20,7 @@ export const CLOSING_MESSAGE = "Vibe Edit is closing. Start this again after it 
 /** In-memory job runner. Progress and batched logs are emitted as "job" so the WebSocket can broadcast it. */
 export class JobRunner extends EventEmitter {
   private jobs = new Map<string, JobStatus>();
+  private previewMixes = new Map<string, string>();
   private controllers = new Map<string, AbortController>();
   private closedFlag = false;
 
@@ -41,9 +42,11 @@ export class JobRunner extends EventEmitter {
     return [...this.jobs.values()].filter((j) => !projectId || j.projectId === projectId);
   }
 
-  activeWrite(projectId: string, kind: JobStatus["kind"]): JobStatus | undefined {
+  activeWrite(projectId: string, kind: JobStatus["kind"], previewMix?: string): JobStatus | undefined {
     if (!projectId || kind === "inspect" || kind === "analysis" || kind === "setup_tool") return;
-    return this.list(projectId).find((job) => job.kind === kind && !isTerminal(job.status));
+    // Different mix previews publish independent files. A final still owns the whole project.
+    return this.list(projectId).find((job) => job.kind === kind && !isTerminal(job.status) &&
+      (!previewMix || !this.previewMixes.has(job.id) || this.previewMixes.get(job.id) === previewMix));
   }
 
   /** Cancel a queued or running job and abort any active child process cleanly. */
@@ -69,7 +72,7 @@ export class JobRunner extends EventEmitter {
   }
 
   /** Create a job and run `work` in the background. Returns the queued job immediately. */
-  start(projectId: string, kind: JobStatus["kind"], work: (ctx: JobContext) => Promise<void>): JobStatus {
+  start(projectId: string, kind: JobStatus["kind"], work: (ctx: JobContext) => Promise<void>, previewMix?: string): JobStatus {
     if (this.closedFlag) throw new Error(CLOSING_MESSAGE);
     const job: JobStatus = {
       id: randomUUID(),
@@ -83,6 +86,7 @@ export class JobRunner extends EventEmitter {
     };
     const ctrl = new AbortController();
     this.jobs.set(job.id, job);
+    if (previewMix) this.previewMixes.set(job.id, previewMix);
     this.controllers.set(job.id, ctrl);
     this.prune();
     this.emit("job", { ...job });
@@ -136,6 +140,7 @@ export class JobRunner extends EventEmitter {
         }
       } finally {
         clearTimeout(logTimer);
+        this.previewMixes.delete(job.id);
         this.controllers.delete(job.id);
       }
       job.finishedAt = new Date().toISOString();

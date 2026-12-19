@@ -249,3 +249,12 @@ test("deleting a project removes only its own unchanged upload", async (t) => {
 test("every accepted desktop and upload extension has a media type", () => {
   for (const ext of mediaExtensions) assert.notEqual(mimeOf("file." + ext), "application/octet-stream", ext);
 });
+
+test("only distinct preview mixes may render concurrently", async (t) => {
+  const { jobs } = fixture(t);
+  const preview = jobs.start("p", "render_plan", async () => {}, "main");
+  assert.equal(jobs.activeWrite("p", "render_plan", "other"), undefined);
+  assert.equal(jobs.activeWrite("p", "render_plan", "main")?.id, preview.id);
+  assert.equal(jobs.activeWrite("p", "render_plan")?.id, preview.id);
+  await jobs.wait(preview.id);
+});

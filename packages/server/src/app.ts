@@ -119,11 +119,11 @@ export function createApp(ctx: AppContext): Hono {
       throw new HTTPException(400, { message: "Send a valid JSON body." });
     }
   };
-  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2]) => {
+  const startJob = (id: string, kind: JobStatus["kind"], fn: Parameters<JobRunner["start"]>[2], previewMix?: string) => {
     if (jobs.closed) throw new HTTPException(503, { message: CLOSING_MESSAGE });
-    const running = jobs.activeWrite(id, kind);
+    const running = jobs.activeWrite(id, kind, previewMix);
     if (running) throw new JobConflict(running.id);
-    return jobs.start(id, kind, fn);
+    return jobs.start(id, kind, fn, previewMix);
   };
 
   // ------------------------------------------------------------------ projects and media
