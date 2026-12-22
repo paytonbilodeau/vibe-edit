@@ -30,9 +30,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - name: Install Linux media tools
-        if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      # Let setup supply any missing media tools, just as on a new machine.
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
       - name: Assemble the release candidate
@@ -54,7 +52,8 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Verify and install the Linux FFmpeg used by Vibe Edit
+        run: bash .github/linux-media.sh
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: python3 scripts/privacy_guard.py
       - run: npm run typecheck

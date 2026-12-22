@@ -361,6 +361,27 @@ describe("make: output safety", () => {
 });
 
 describe("make: stage order", () => {
+  test("a silent action split by a breath gets one source window, even without an export", async () => {
+    const p = await newProject("picture");
+    const job = fakeJob(p.id);
+    const steps = fakeSteps([]);
+    await runMake(ctx, p.id, job.ctx, { through: "cut" }, { reused: false }, {
+      ...steps, firstCut: async (wf, id, j) => {
+        await steps.firstCut(wf, id, j);
+        await wf.store.update(id, (current) => {
+          const gap = current.cutRanges[1];
+          Object.assign(gap, { srcEnd: 4, duration: 1, decisionId: "d-gap", reviewNote: "Check the source picture." });
+          current.cutRanges.splice(2, 0,
+            { ...gap, id: "b", srcStart: 4, srcEnd: 5, reason: "breath", reviewNote: undefined },
+            { ...gap, id: "s", srcStart: 5, srcEnd: 6, reviewNote: undefined });
+        });
+      },
+    });
+    const result = job.ctx.job.result as MakeResult;
+    assert.deepEqual(result.reviewNotes, [{ atSec: 3, endSec: 6, note: "Check the source picture." }]);
+    assert.match(result.next.join(" "), /vibe_contact_sheet/);
+  });
+
   test("project, cut, master, export run in order and the result says what to check", async () => {
     const p = await newProject("order");
     const calls: string[] = [];
@@ -376,7 +397,8 @@ describe("make: stage order", () => {
     assert.equal(res.proposals, 1);
     assert.match(res.next.join(" "), /vibe_toggle_cut_range/);
     assert.doesNotMatch(res.next.join(" "), /vibe_select_take/);
-    assert.deepEqual(res.reviewNotes, [{ atSec: 3, note: "Check this removed line." }]);
+    assert.deepEqual(res.reviewNotes, [{ atSec: 3, endSec: 6, note: "Check this removed line." }]);
+    assert.match(res.next.join(" "), /vibe_contact_sheet.*versionId "source".*vibe_cut_span/);
     assert.deepEqual(res.qa, { checked: true, passed: true, failed: [] });
     assert.equal(res.micProfile, "no_mic");
     assert.match(res.micReason, /default/);

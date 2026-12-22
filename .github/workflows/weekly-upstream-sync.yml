@@ -27,10 +27,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+      - name: Verify and install the Linux FFmpeg used by Vibe Edit
+        run: bash .github/linux-media.sh
 
       - name: Check watched upstream ecosystems
         env:

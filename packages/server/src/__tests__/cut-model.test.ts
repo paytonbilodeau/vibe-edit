@@ -183,13 +183,12 @@ describe("routes", () => {
       "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)':s=48000:d=5",
       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", clip]);
     assert.equal(res.status, 0, res.stderr?.toString());
-    // A tone under each word of WORDS and silence in the gaps between them, so the quiet the cut
-    // tools look for sits in those gaps on every FFmpeg build instead of in encoder noise.
-    gapsClip = path.join(tmp, "gaps.mp4");
+    // Use PCM for the exact frame tie. AAC can leave a faint tail on just one candidate frame.
+    gapsClip = path.join(tmp, "gaps.mov");
     const gaps = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
       "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=5",
       "-f", "lavfi", "-i", "aevalsrc='0.2*sin(2*PI*220*t)*gte(t,0.5)*lt(t,4.4)*lt(mod(t+0.3,0.4),0.3)':s=48000:d=5",
-      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", gapsClip]);
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-shortest", gapsClip]);
     assert.equal(gaps.status, 0, gaps.stderr?.toString());
   });
   after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
@@ -255,6 +254,33 @@ describe("routes", () => {
       const b = (await ctx.store.get(project.id))!.cutRanges[1];
       assert.deepEqual([b.kept, b.reason, b.decisionId, b.proposed, b.proposal], [false, "filler", "d-b", undefined, undefined]);
     }
+  });
+
+  test("AAC word cuts use measured quiet frames and restore the whole phrase", async () => {
+    const file = path.join(tmp, "gaps.mp4");
+    const encoded = spawnSync("ffmpeg", ["-v", "error", "-i", gapsClip, "-c:v", "copy", "-c:a", "aac", file]);
+    assert.equal(encoded.status, 0, encoded.stderr?.toString());
+    const created = await send("POST", "/api/projects", { name: "AAC words", sourceVideoPath: file });
+    const { project } = await created.json() as { project: ProjectState };
+    await ctx.store.update(project.id, p => {
+      p.words = WORDS;
+      p.cutRanges = [r("a", 0, 5, true)];
+    });
+    const url = `/api/projects/${project.id}/cuts/words`;
+    const cut = await send("POST", url, { phrase: "the long pause" });
+    assert.equal(cut.status, 200, await cut.clone().text());
+    const result = await cut.json() as { span: { startFrame: number; endFrame: number }; message: string; review: unknown[] };
+    assert.match(result.message, /Both edges sit on the quietest frame between the words/);
+    assert.deepEqual(result.review, []);
+    // Only these two frame boundaries on each side fall strictly between the spoken tones.
+    assert.ok([49, 50].includes(result.span.startFrame), result.message);
+    assert.ok([85, 86].includes(result.span.endFrame), result.message);
+    const back = await send("POST", url, { startWord: 3, endWord: 5, keep: true });
+    assert.equal(back.status, 200, await back.clone().text());
+    const restored = await ctx.store.get(project.id);
+    assert.ok(restored?.cutRanges.length && restored.cutRanges.every(x => x.kept));
+    assert.equal(restored.cutRanges[0].srcStart, 0);
+    assert.equal(restored.cutRanges.at(-1)!.srcEnd, 5);
   });
 
   test("cut words inside one kept range, then put them back", async () => {

@@ -10,6 +10,23 @@ const ranges: CutRange[] = [
 ];
 const words: WordTiming[] = ["one", "two", "three", "four"].map((w, i) => ({ word: w, start: i + 0.1, end: i + 0.8 }));
 
+test("a precise restoration retires the pause hint across a breath without erasing another review", () => {
+  const checked: CutRange[] = [
+    ranges[0],
+    { ...ranges[1], srcEnd: 4.4, duration: 0.4, decisionId: "pause", reviewNote: "Inspect the source picture." },
+    { ...ranges[1], id: "breath", srcStart: 4.4, duration: 0.6, reason: "breath", decisionId: "pause" },
+    ranges[2],
+    { ...ranges[1], id: "other", srcStart: 8, srcEnd: 9, decisionId: "other", reviewNote: "Check another pause." },
+  ];
+  for (const srcStart of [4.1, 4.5]) {
+    const out = applySpan(checked, { srcStart, srcEnd: srcStart + 0.25, kept: true });
+    assert.deepEqual(out.flatMap(r => r.reviewNote ? [r.reviewNote] : []), ["Check another pause."]);
+    assert.equal(checked[1].reviewNote, "Inspect the source picture.");
+  }
+  const mistake = checked.map(r => r.id === "r2" ? { ...r, reason: "mistake" as const } : r);
+  assert.ok(applySpan(mistake, { srcStart: 4.5, srcEnd: 4.9, kept: true })[1].reviewNote);
+});
+
 test("cutting part of one kept range splits it and keeps the rest", () => {
   const out = applySpan(ranges, { srcStart: 1, srcEnd: 2, kept: false }, words);
   assert.deepEqual(out.map((r) => [r.id, r.srcStart, r.srcEnd, r.kept]), [

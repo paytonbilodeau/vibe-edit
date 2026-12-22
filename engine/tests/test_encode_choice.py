@@ -247,8 +247,29 @@ class MeasureTests(Isolated):
         blocked = Path(self.folder.name) / "file-not-folder"
         blocked.write_text("x")
         with patch.object(encode_choice, "cache_file", lambda: blocked / encode_choice.CACHE_NAME), \
+                patch.object(encode_choice.time, "sleep", side_effect=AssertionError("no other render to wait for")), \
                 patch.object(encode_choice, "_time_encode", return_value=60.0):
             self.assertEqual(encode_choice.choose(1920, 1080, "filtered"), "videotoolbox")
+        self.assertEqual(blocked.read_text(), "x")
+
+    def test_a_directory_at_the_lock_path_is_left_alone_without_waiting(self):
+        lock = self.cache.with_suffix(".lock")
+        lock.mkdir()
+        with patch.object(encode_choice.time, "sleep", side_effect=AssertionError("not a lock file")), \
+                patch.object(encode_choice, "_time_encode", return_value=60.0):
+            self.assertEqual(encode_choice.choose(1920, 1080, "filtered"), "videotoolbox")
+        self.assertTrue(lock.is_dir())
+
+    def test_an_unremovable_stale_lock_does_not_spin(self):
+        lock = self.cache.with_suffix(".lock")
+        lock.write_text("old")
+        old = time.time() - encode_choice.LOCK_STALE_SEC - 10
+        os.utime(lock, (old, old))
+        with patch.object(Path, "unlink", side_effect=[PermissionError(), AssertionError("retried unlink")]), \
+                patch.object(encode_choice.time, "sleep", side_effect=AssertionError("lock is stale")), \
+                encode_choice._measuring():
+            pass
+        self.assertEqual(lock.read_text(), "old")
 
     def test_odd_sizes_are_tested_at_an_even_size(self):
         seen = []

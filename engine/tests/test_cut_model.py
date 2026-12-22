@@ -809,6 +809,59 @@ class DecisionTest(unittest.TestCase):
 
 
 class ReviewTest(unittest.TestCase):
+    def test_picture_hints_are_video_only_and_do_not_move_the_audio(self):
+        def prepare(video):
+            full, hf = envelope(7.5, SPANS)
+            words = [W(t, a, b) for (a, b), t in zip(SPANS, ["Which", "would", "you", "pick?"] + TEXT[4:])]
+            return cut_engine.plan(sounddet.analyze_levels(full, WIN), full, hf, words, 7.5, 30, "balanced", [],
+                                   has_video=video)
+        audio, video = prepare(False), prepare(True)
+        self.assertEqual(cut_engine.removed_spans(audio["cutRanges"]), cut_engine.removed_spans(video["cutRanges"]))
+        self.assertFalse(any(r.get("reviewNote") for r in audio["cutRanges"]))
+        self.assertEqual(sum(bool(r.get("reviewNote")) for r in video["cutRanges"]), 1)
+        self.assertTrue(any(i["kind"] == "removed_for_review" for i in video["review"]["items"]))
+
+    def test_picture_notes_find_the_question_and_demo_without_changing_the_cut(self):
+        words = [W("Which one?", 0.2, 1.0), W("They match.", 2.5, 3.0),
+                 W("Watch", 4.5, 4.8), W("what happens if the two layers move apart.", 4.8, 6.0),
+                 W("Done.", 7.6, 8.0)]
+        ranges = cut_engine.build_ranges([[0, 1.1], [2.4, 3.1], [4.4, 6.1], [7.5, 8]], 8,
+                                         [{"start": 6.5, "end": 6.8, "reason": "breath"}], words, [])
+        original = [dict(r) for r in ranges]
+        cut_engine.flag_picture_pauses(ranges, words)
+        flagged = [r for r in ranges if r.get("reviewNote")]
+        self.assertEqual([r["srcStart"] for r in flagged], [1.1, 6.1])
+        self.assertIn("question", flagged[0]["reviewNote"])
+        self.assertIn("demonstration", flagged[1]["reviewNote"])
+        checks = dialogue.review_cut(ranges, words, [], WIN, -70.0, -54.0, 8)["items"]
+        self.assertEqual([(i["atSec"], i["severity"]) for i in checks if i["kind"] == "removed_for_review"],
+                         [(1.1, "check"), (6.1, "check")])
+        for r in flagged:
+            r.pop("reviewNote")
+        self.assertEqual(ranges, original)
+
+    def test_picture_notes_skip_short_beats_old_cues_and_deliberate_removals(self):
+        words = [W("Watch this.", 0, 1), W("Thanks.", 1.6, 2), W("Ready?", 3.5, 4), W("Again?", 6, 7)]
+        for why in ("command", "filler", "trim", "mistake", "retake"):
+            ranges = cut_engine.build_ranges([[0, 1.1], [1.5, 2.1], [3.4, 4.2], [6, 7.1]], 8.5,
+                                             [{"start": 4.5, "end": 5.5, "reason": why}], words, [])
+            ranges[-1]["reviewNote"] = "Original note"
+            cut_engine.flag_picture_pauses(ranges, words)
+            self.assertEqual([r["reviewNote"] for r in ranges if "reviewNote" in r], ["Original note"])
+
+    def test_picture_notes_handle_other_languages_and_limit_unprompted_checks(self):
+        ranges = cut_engine.build_ranges([[0, 1], [2, 3], [4, 5], [7, 8], [11, 12], [16, 17], [22, 23]], 23, [], None, [])
+        token = dialogue.english_rules.set(False)
+        try:
+            cut_engine.flag_picture_pauses(ranges, [W("見えますか？", 0.1, 0.9), W("Watch this.", 2.1, 2.9)])
+        finally:
+            dialogue.english_rules.reset(token)
+        self.assertEqual([r["srcStart"] for r in ranges if r.get("reviewNote")], [1, 8, 12, 17])
+        acoustic = cut_engine.build_ranges([[0, 1], [4, 5]], 5, [], None, [])
+        cut_engine.flag_picture_pauses(acoustic, None)
+        self.assertIn("source", acoustic[1]["reviewNote"])
+
+
     def test_touching_kept_ranges_make_no_join(self):
         ranges = [{"id": "a", "srcStart": 0.0, "srcEnd": 1.0, "kept": True, "reason": "speech"},
                   {"id": "b", "srcStart": 1.0, "srcEnd": 1.2, "kept": True, "reason": "filler", "proposed": True,

@@ -58,7 +58,7 @@ export interface MakeResult extends MakeProgress {
   removedSec: number;
   /** Repeated takes and fillers the cut kept for a person to decide. */
   proposals: number;
-  reviewNotes: { atSec: number; note: string }[];
+  reviewNotes: { atSec: number; endSec?: number; note: string }[];
   qa: { checked: boolean; checks?: string[]; skipped?: string[]; passed: boolean; failed: string[]; notes?: string[] };
   speech: { timedWords: number; transcriber?: string; transcriberReason?: string; notes?: string[] };
   learningReview?: Awaited<ReturnType<typeof import("./learning.js").recordEditReview>>;
@@ -356,6 +356,7 @@ function reviewSteps(r: MakeResult, pending: ReturnType<typeof pendingProposals>
   if (!r.speech.timedWords) steps.push("No timed words. Listen for repeats and missed speech. Run vibe_setup_check before word edits or captions.");
   if (pending.groups) steps.push('Read vibe_get_project with include ["takeGroups"]. Use vibe_select_take for a chosen take or vibe_reject_take to keep all.');
   if (pending.singles) steps.push('Review kept proposals in vibe_get_project with include ["cutRanges"]. Use vibe_toggle_cut_range only for confirmed cuts.');
+  if (r.reviewNotes.length) steps.push('Check reviewNotes in source time. Inspect each removed pause with vibe_contact_sheet using versionId "source", startSec = atSec and endSec. Restore needed action or thinking time with vibe_cut_span before delivery.');
   steps.push("Run vibe_review_cut and listen around flagged joins. Review notes use source seconds. Capture feedback with vibe_add_note.");
   if (r.learningReview?.warning) steps.push(r.learningReview.warning);
   steps.push('Read vibe_get_project with include ["rules"] for preferences and learning suggestions. Confirm with the creator before saving a new rule.');
@@ -470,6 +471,9 @@ export async function runMake(
 
   const active = p.versions.find((v) => v.id === p.activeVersionId);
   const pending = pendingProposals(p);
+  // A breath can split a single removed pause across several rows. Show its entire source interval.
+  const decisionEnds = new Map<string, number>();
+  for (const r of p.cutRanges) if (!r.kept && r.decisionId) decisionEnds.set(r.decisionId, r.srcEnd);
   const result: MakeResult = {
     projectId: id,
     reused: info.reused,
@@ -479,7 +483,9 @@ export async function runMake(
     durationSec: fixed(active?.durationSec ?? 0),
     removedSec: fixed(Math.max(0, p.sourceDurationSec - (active?.durationSec ?? p.sourceDurationSec))),
     proposals: pending.groups + pending.singles,
-    reviewNotes: p.cutRanges.filter((r) => !r.kept && r.reviewNote).map((r) => ({ atSec: fixed(r.srcStart), note: r.reviewNote! })),
+    reviewNotes: p.cutRanges.filter((r) => !r.kept && r.reviewNote).map((r) => ({
+      atSec: r.srcStart, endSec: decisionEnds.get(r.decisionId ?? "") ?? r.srcEnd, note: r.reviewNote!,
+    })),
     qa: makeQA(qa, master),
     speech: {
       timedWords: p.words.filter(w => w.word.trim()).length,

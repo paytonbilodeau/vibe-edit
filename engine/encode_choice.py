@@ -28,6 +28,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -378,11 +379,16 @@ def _measuring() -> Iterator[None]:
     fails or waits long because of the lock: after the wait it measures anyway.
     """
     path = cache_file().with_suffix(".lock")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # A file in place of the cache folder is not a competing render.
+        yield
+        return
     deadline = time.monotonic() + LOCK_WAIT_SEC
     held = False
-    while True:
+    while time.monotonic() < deadline:
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             held = True
             break
@@ -391,17 +397,16 @@ def _measuring() -> Iterator[None]:
         except OSError:
             break
         try:
-            stale = time.time() - path.stat().st_mtime > LOCK_STALE_SEC
-        except OSError:
-            stale = False  # it was released between the two calls: try again
-        if stale:
-            try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                break
+            if time.time() - info.st_mtime > LOCK_STALE_SEC:
                 path.unlink()
-            except OSError:
-                pass
-            continue
-        if time.monotonic() >= deadline:
-            break
+                continue
+        except FileNotFoundError:
+            continue  # the other render released it
+        except OSError:
+            break  # unreadable or stuck lock, measure without waiting
         time.sleep(0.2)
     try:
         yield
