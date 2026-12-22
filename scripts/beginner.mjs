@@ -16,7 +16,7 @@ const build = path.join(repo, "build");
 const win = process.platform === "win32";
 const full = process.argv.includes("--speech");
 const version = JSON.parse(readFileSync(path.join(repo, "package.json"))).version;
-const tmp = realpathSync(mkdtempSync(path.join(tmpdir(), "ve-")));
+const tmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ve-")));
 const home = path.join(tmp, "First edit");
 const at = (...paths) => path.join(home, ...paths);
 const read = file => readFileSync(file, "utf8");
@@ -25,7 +25,14 @@ const write = (file, text) => {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, text);
 };
-const assertInside = file => assert.ok(realpathSync(file).startsWith(tmp + path.sep), "expected a disposable path");
+// Windows can expose the same temp folder as a DOS alias and a long path.
+// Compare actual targets, including links, using platform path semantics.
+const assertInside = file => {
+  const target = realpathSync.native(file);
+  const rel = path.relative(tmp, target);
+  assert.ok(rel && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel),
+    "Expected " + path.basename(file) + " under the disposable home. Relative target: " + rel);
+};
 const keep = ["PATH", "LANG", "LC_ALL", "SYSTEMROOT", "SystemDrive", "WINDIR", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "PROCESSOR_ARCHITECTURE"];
 const env = {
   ...Object.fromEntries(keep.filter(k => process.env[k]).map(k => [k, process.env[k]])),
