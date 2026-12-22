@@ -1,9 +1,8 @@
 import type { FeedbackNote, FrameMark, WordTiming } from "./types.js";
 
 /**
- * Read a vibe-note file (docs/vibe-note-format.md) or an older Vibe Feedback export, and turn
- * it into notes for the active version. The server import route does the same work; the Studio
- * uses this when that route is not available.
+ * Read a vibe-note file (docs/vibe-note-format.md) or an older Vibe Feedback export.
+ * Keep the original review clock until the server identifies and places each note.
  */
 export interface ParsedNote {
   id: string;
@@ -15,6 +14,7 @@ export interface ParsedNote {
   marks: FrameMark[];
   frameImage?: string;
   sourceCut?: string;
+  variant?: string;
   markedAtSec?: number;
   frame?: number;
   author?: string;
@@ -91,14 +91,15 @@ function readMarks(raw: unknown, noteId: string): FrameMark[] {
   return marks;
 }
 
+const NOT_NOTES = "This file is not a notes file. Export video notes as JSON from Vibe Feedback and share the file or its local path.";
+
 /** Parse a notes file. Throws a plain-words error when the file is not a notes file. */
 export function parseNotesFile(doc: unknown): ParsedNotes {
-  if (!doc || typeof doc !== "object") throw new Error("This file is not a notes file. Export notes as .json from Vibe Feedback and drop that file here.");
+  if (!doc || typeof doc !== "object") throw new Error(NOT_NOTES);
   const d = doc as Record<string, unknown>;
   const isVibeNote = d.format === "vibe-note";
   const legacy = !isVibeNote && typeof d.schemaVersion === "string" && Array.isArray(d.notes);
-  if (!isVibeNote && !legacy)
-    throw new Error("This file is not a notes file. Export notes as .json from Vibe Feedback and drop that file here.");
+  if (!isVibeNote && !legacy) throw new Error(NOT_NOTES);
   if (isVibeNote) {
     const version = Number(d.version);
     if (!Number.isFinite(version) || Math.floor(version) > 1)
@@ -144,6 +145,7 @@ export function parseNotesFile(doc: unknown): ParsedNotes {
       quote: typeof o.quote === "string" && o.quote.trim() ? o.quote.trim() : typeof o.spokenQuote === "string" && o.spokenQuote.trim() ? o.spokenQuote.trim() : undefined,
       marks: readMarks(o.marks, id),
       sourceCut: typeof o.sourceCut === "string" ? o.sourceCut : undefined,
+      variant: typeof o.variant === "string" ? o.variant : undefined,
       markedAtSec: num(o.markedAtSec),
       frame: num(o.frame),
       author: typeof o.author === "string" ? o.author : undefined,
@@ -239,8 +241,9 @@ export function placeNote(
 }
 
 /** One sentence for the import result. */
-export function importSummary(counts: { added: number; byQuote: number; outOfRange: number; skipped: number; resolved: number }, mismatch?: string): string {
+export function importSummary(counts: { added: number; byQuote: number; outOfRange: number; skipped: number; resolved: number; duplicates?: number }, mismatch?: string): string {
   const parts = [`Imported ${counts.added} note${counts.added === 1 ? "" : "s"}`];
+  if (counts.duplicates) parts.push(`${counts.duplicates} already imported, left unchanged`);
   if (counts.byQuote) parts.push(`${counts.byQuote} moved to where the words are spoken`);
   if (counts.outOfRange) parts.push(`${counts.outOfRange} past the end, placed at the end`);
   if (counts.resolved) parts.push(`${counts.resolved} already resolved, left out`);

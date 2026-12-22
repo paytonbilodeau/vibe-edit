@@ -446,3 +446,106 @@ test("a clipped opening word still anchors its quote and a removed repeat stays 
   const { notes } = await dump.handler(api, { projectId }) as { notes: { id: string; quoteStatus?: string; atSec: number }[] };
   assert.deepEqual(notes.map(n => [n.id, n.atSec, n.quoteStatus]), [["first", 0, undefined], ["repeat", 2.2, "removed"]]);
 });
+
+test("explicit mix export measures the current vertical final and maps the cut, range and marked frame", async () => {
+  const projectId = await project();
+  const mixId = "short";
+  const route = `/api/projects/${projectId}`;
+  const post = (part: string, body: object) => api.request<{ job: { id: string } }>("POST", route + part, body);
+  const explicit = () => dump.handler(api, { projectId, mixId }) as Promise<{
+    media: typeof media & { durationSec: number }; notes: (typeof sample & { resolved: boolean })[]; unmapped?: { id: string }[];
+  }>;
+  const cut = path.join(ctx.store.dir(projectId), "cut.mp4");
+  execFileSync("ffmpeg", ["-loglevel", "error", "-ss", "1", "-i", filePath, "-t", "8.5", "-s", "320x180", cut]);
+  await ctx.store.addVersion(projectId, { filePath: cut, title: "Trim", stage: "first_cut",
+    cutMap: { removedSpans: [{ atOriginalSec: 0, removedSec: 1, outputSec: 0 }] },
+    cut: { words: [], cutRanges: [{ id: "r1", srcStart: 1, srcEnd: 9.5, recStart: 0, duration: 8.5, kept: true }] },
+  });
+  await ctx.store.update(projectId, p => {
+    Object.assign(p.mixes![0], { width: 180, height: 320, lastRender: undefined });
+  });
+  await post("/notes", { versionId: "v2", tab: "review", timestampSec: 3, endTimestampSec: 6, markedAtSec: 4.5,
+    text: "Check the finish", category: "cut", marks: [] });
+  await post("/plan/edits", { mixId, kind: "speed", srcStart: 2, srcEnd: 6, params: { speed: 2 }, status: "kept" });
+  const { job } = await post("/plan/render", { mixId, mode: "final" });
+  const done = await ctx.jobs.wait(job.id);
+  assert.equal(done.status, "succeeded", done.error);
+  const { exportPath, path: renderPath } = done.result as { exportPath: string; path: string };
+  const before = await dump.handler(api, { projectId }) as { media: typeof media; notes: typeof sample[] };
+  assert.deepEqual([before.media.name, before.media.width, before.notes[0].atSec], ["Talk-v2.mp4", 320, 3]);
+  const out = await explicit();
+  assert.deepEqual([out.media.name, out.media.width, out.media.height, out.media.fps],
+    [path.basename(exportPath), 180, 320, 30]);
+  assert.ok(Math.abs(out.media.durationSec - 6.5) < 0.04);
+  assert.deepEqual(out.notes.map(n => [n.atSec, n.markedAtSec, n.endSec, n.frame]), [[2, 2.75, 4, 82]]);
+  assert.equal(JSON.stringify(out).includes(home), false);
+  const cli = JSON.parse(execFileSync(process.execPath, [paths.cliPath, "tool", "vibe_export_notes",
+    JSON.stringify({ projectId, mixId }), "--json"], { encoding: "utf8",
+    env: { ...process.env, VIBE_EDIT_SESSION: "isolated", VIBE_EDIT_HOME: home, VIBE_EDIT_USER_HOME: home } }));
+  assert.deepEqual(cli.media, out.media);
+  assert.deepEqual(cli.notes, out.notes);
+  const delivery = await ctx.jobs.wait((await post("/export", { format: "mp4", mixId })).job.id);
+  assert.equal(delivery.status, "succeeded", delivery.error);
+  const delivered = (delivery.result as { outputPath: string }).outputPath;
+  assert.equal((await explicit()).media.name, path.basename(delivered));
+  writeFileSync(delivered, "replaced");
+  await add.handler(api, { projectId, document: { ...out, notes: [{ ...sample, id: "same", atSec: 3 }] } });
+  await ctx.store.update(projectId, p => {
+    const m = p.mixes![0];
+    m.lastFinal = m.lastRender;
+    m.lastRender = { path: "preview.mp4", url: "", mode: "preview", renderedAt: p.updatedAt, edits: 1 };
+    p.notes.push({ ...p.notes[1], id: "other", reviewedMixId: "wide", reviewedMedia: { kind: "video", name: filePath } });
+    p.notes.push({ ...p.notes[1], id: "prior", reviewedMedia: { kind: "video", name: "earlier.mp4" } });
+    p.notes.push({ ...p.notes[1], id: "private", frameImage: filePath });
+    p.notes.push({ ...p.notes[0], id: "deleted", versionId: "v1", timestampSec: 0.4 });
+    p.notes.push({ ...p.notes[0], id: "earlier", versionId: "v1", timestampSec: 1.5, endTimestampSec: 2,
+      markedAtSec: 1 + 16 / 30, resolvedInVersion: "v2" });
+  });
+  const again = await explicit();
+  assert.equal(again.media.name, out.media.name);
+  assert.deepEqual(again.notes.map(n => n.atSec), [0.5, 2, 3]);
+  assert.deepEqual([again.notes[0].endSec, again.notes[0].frame, again.notes[0].resolved], [1, 16, true]);
+  assert.deepEqual(again.unmapped?.map(n => n.id), ["other", "prior", "private", "deleted"]);
+  assert.equal(JSON.stringify(again).includes(filePath), false);
+  await ctx.store.update(projectId, p => { p.mixes![0].lastFinal!.versionId = "v1"; });
+  await assert.rejects(explicit(), /current full final/);
+  await ctx.store.update(projectId, p => {
+    p.mixes![0].lastFinal!.versionId = "v2";
+    p.mixes![0].plan.edits[0].params.speed = 1.25;
+  });
+  await assert.rejects(explicit(), /current full final/);
+  await ctx.store.update(projectId, p => { p.mixes![0].plan.edits[0].params.speed = 2; });
+  writeFileSync(renderPath, "tampered");
+  await assert.rejects(explicit(), /current full final/);
+});
+
+test("an invalid or missing final never falls back to the active cut for an explicit mix", async () => {
+  const projectId = await project();
+  for (const suffix of ["short", "missing", "", "short&mixId=other"]) {
+    const res = await app.request(`/api/projects/${projectId}/notes/export?mixId=${suffix}`);
+    assert.ok(res.status >= 400 && res.status < 500);
+    assert.equal((await res.text()).includes(home), false);
+  }
+});
+
+test("a copied segment leaves ambiguous cut times off the mix but keeps the reviewer's own frame", async () => {
+  const projectId = await project();
+  const mixId = "short";
+  const route = `/api/projects/${projectId}`;
+  await ctx.store.update(projectId, p => {
+    Object.assign(p.mixes![0], { width: 180, height: 320, lastRender: undefined });
+  });
+  await api.request("POST", route + "/notes", { versionId: "v1", tab: "review", timestampSec: 1.5,
+    text: "Which occurrence?", category: "cut", marks: [] });
+  await api.request("POST", route + "/plan/edits", { mixId, kind: "move", srcStart: 1, srcEnd: 2,
+    params: { mode: "copy", to: "end" }, status: "kept" });
+  const { job } = await api.request<{ job: { id: string } }>("POST", route + "/plan/render", { mixId, mode: "final" });
+  const done = await ctx.jobs.wait(job.id);
+  assert.equal(done.status, "succeeded", done.error);
+  const name = path.basename((done.result as { exportPath: string }).exportPath);
+  await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: { kind: "video", name, fps: 30 },
+    notes: [{ id: "copy", text: "Keep this one", atSec: 10, frame: 300 }] } });
+  const out = await dump.handler(api, { projectId, mixId }) as { notes: typeof sample[]; unmapped: { reason: string }[] };
+  assert.deepEqual(out.notes.map(n => [n.id, n.atSec, n.frame]), [["copy", 10, 300]]);
+  assert.match(out.unmapped[0].reason, /copy/);
+});

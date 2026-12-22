@@ -9,7 +9,7 @@ export const makeBody = requestObject({
   sourceVideoPath: z.string().min(1).max(4096),
   level: cutLevel.optional(),
   micProfile: z.union([micProfile, z.literal("auto")]).optional(),
-  /** Also copy the finished MP4 to this absolute path. */
+  /** Create an additional copy at an unused MP4 path. */
   out: z.string().min(1).max(4096).optional(),
   name: z.string().min(1).max(120).optional(),
   /** False exports the cut without mastering. */
@@ -31,7 +31,7 @@ export async function startMake(deps: Pick<RouteDeps, "ctx" | "wf" | "startJob">
   return { job, projectId: project.id, reused };
 }
 
-/** One request from a recording to a finished video. */
+/** One request from a recording to a review draft. */
 export const register: RouteModule = (app, deps) => {
   app.post("/api/make", async (c) => {
     const input = makeBody.parse(await deps.body(c));

@@ -146,7 +146,14 @@ function listedGroups(workersFile: string): number[] {
   return (JSON.parse(readFileSync(workersFile, "utf8")) as { groups: number[] }).groups;
 }
 
-test("when the desktop host exits during a pass, the server shuts down and every descendant exits", posix, async () => {
+// A spawned worker can write its PID before the parent publishes the group list.
+async function expectRegistered(file: string, pid: number) {
+  const deadline = Date.now() + 2000;
+  while (!listedGroups(file).length && Date.now() < deadline) await delay(10);
+  assert.deepEqual(listedGroups(file), [pid]);
+}
+
+test("when the host exits during a pass, the server shuts down and every descendant exits", posix, async () => {
   const lib = await projectIn("host-");
   const { id, pidFile, workersFile } = lib;
   const { host, started } = await hostedServer(lib);
@@ -156,12 +163,12 @@ test("when the desktop host exits during a pass, the server shuts down and every
     serverPid = await started;
     const port = await serverPort(lib.home);
     const res = await fetch(`http://127.0.0.1:${port}/api/projects/${id}/apply-cut-feedback`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ noteIds: [lib.noteId] }),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ noteIds: [lib.noteId], agent: "claude" }),
     });
     assert.equal(res.status, 202);
     pids = await readPids(pidFile);
     // The server lists the worker for the app, and its children do not inherit the app's settings.
-    assert.deepEqual(listedGroups(workersFile), [pids[0]]);
+    await expectRegistered(workersFile, pids[0]);
     assert.equal(readFileSync(`${pidFile}.env`, "utf8").trim(), "unset unset");
 
     host.kill("SIGKILL");
@@ -189,7 +196,7 @@ test("when a hung server is ended during an engine job, the groups it listed lea
     assert.equal(res.status, 202);
     pids = await readPids(lib.pidFile);
     // The engine leads its own process group, so the server lists it for the app.
-    assert.deepEqual(listedGroups(lib.workersFile), [pids[0]]);
+    await expectRegistered(lib.workersFile, pids[0]);
 
     // The server stops responding, then the host quits and closes its stdin. The server cannot react.
     process.kill(serverPid, "SIGSTOP");

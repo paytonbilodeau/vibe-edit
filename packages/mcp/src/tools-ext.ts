@@ -8,6 +8,9 @@ import { DIALOGUE_TOOLS } from "./tools-dialogue.js";
 import { AUDIO_TOOLS } from "./tools-audio.js";
 import { SOURCES_TOOLS } from "./tools-sources.js";
 import { SETUP_TOOLS } from "./tools-setup.js";
+import { PACKAGE_TOOLS } from "./tools-package.js";
+import { LEARNING_TOOLS } from "./tools-learning.js";
+import { REFERENCE_TOOLS } from "./tools-reference.js";
 import { MAKE_TOOLS } from "./tools-make.js";
 
 /** Feature modules append their MCP tools here (one import and one spread per module). */
@@ -22,4 +25,7 @@ export const EXTENSION_TOOLS: ToolDef[] = [
   ...PLAN_TOOLS,
   ...SETUP_TOOLS,
   ...MAKE_TOOLS,
+  ...PACKAGE_TOOLS,
+  ...LEARNING_TOOLS,
+  ...REFERENCE_TOOLS,
 ];

@@ -1,5 +1,6 @@
 node_modules/
-package-lock.json
+**/package-lock.json
+!/package-lock.json
 dist/
 build/
 .turbo/
@@ -15,8 +16,6 @@ __pycache__/
 venv/
 .vibe-edit/
 target/
-apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/gen/
 *.mp4
 *.mov
 *.wav
@@ -26,4 +25,7 @@ apps/desktop/src-tauri/gen/
 !assets/**/*.svg
 !assets/**/*.icns
 !assets/field-notes.mp4
-apps/desktop/src-tauri/runtime/
+!assets/setup-speech.mp4
+
+# Previous local builds are never part of the agent runtime.
+/apps/

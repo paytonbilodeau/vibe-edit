@@ -7,7 +7,7 @@ import { requestObject } from "./schemas.js";
 import type { RouteModule } from "./extensions.js";
 import { detectAgents, getSkill, listSkills } from "./runners.js";
 import {
-  CLIENT_IDS, connectClients, genericEntry, installClientSkills, listClients, repairClients, resolveClientId, setupPrompt,
+  CLIENT_IDS, connectClients, genericEntry, installClientSkills, listClients, repairClients, resolveClientId, setupPrompt, setupTarget,
 } from "./setup-clients.js";
 import { CORE_SKILLS } from "./skills-install.js";
 import * as SW from "./wf-setup.js";
@@ -23,6 +23,8 @@ const installBody = requestObject({
 const fullSetupBody = requestObject({
   confirm: z.boolean().optional(),
   installs: z.boolean().optional(),
+  basic: z.boolean().optional(),
+  client: z.string().min(1).optional(),
   clients: z.boolean().optional(),
   skills: z.boolean().optional(),
   skillSet: z.enum(["core", "all"]).optional(),
@@ -60,13 +62,16 @@ const skillsBody = requestObject({
 export const register: RouteModule = (app, { ctx, wf, project, body, startJob }) => {
   const { paths } = ctx;
   // One install per tool at a time: a second request gets the running job back instead of a parallel install.
-  const running = new Map<string, string>();
-  const startSetupJob = (key: string, fn: Parameters<typeof startJob>[2]): { job: JobStatus; alreadyRunning: boolean } => {
+  const running = new Map<string, { id: string; scope: string }>();
+  const startSetupJob = (key: string, fn: Parameters<typeof startJob>[2], scope = key): { job: JobStatus; alreadyRunning: boolean } => {
     const prev = running.get(key);
-    const live = prev ? ctx.jobs.get(prev) : undefined;
-    if (live && (live.status === "queued" || live.status === "running")) return { job: live, alreadyRunning: true };
+    const live = prev ? ctx.jobs.get(prev.id) : undefined;
+    if (live && (live.status === "queued" || live.status === "running")) {
+      if (prev?.scope !== scope) throw new HTTPException(409, { message: `A different setup is running. Check job ${live.id} before retrying.` });
+      return { job: live, alreadyRunning: true };
+    }
     const job = startJob("setup", "setup_tool", fn);
-    running.set(key, job.id);
+    running.set(key, { id: job.id, scope });
     return { job, alreadyRunning: false };
   };
 
@@ -98,11 +103,17 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
   // The one-command setup. Without confirm it returns the plan; with confirm it runs as one background job.
   app.post("/api/setup/run", async (c) => {
     const b = fullSetupBody.parse((await body(c)) ?? {});
+    let client: string;
+    try {
+      client = setupTarget(b.client, b.clients);
+    } catch (err) {
+      throw new HTTPException(400, { message: (err as Error).message });
+    }
     const opts: SW.FullSetupOptions = {
-      installs: b.installs, clients: b.clients, skills: b.skills, skillSet: b.skillSet, sample: b.sample, rebuild: b.rebuild, method: b.method,
+      client, basic: b.basic, installs: b.installs, skills: b.skills, skillSet: b.skillSet, sample: b.sample, rebuild: b.rebuild, method: b.method,
     };
     if (!b.confirm) return c.json({ dryRun: true, plan: await SW.fullSetupPlan(paths, opts) });
-    const { job, alreadyRunning } = startSetupJob("setup", (j) => SW.fullSetupJob(paths, opts, j));
+    const { job, alreadyRunning } = startSetupJob("setup", (j) => SW.fullSetupJob(paths, opts, j), JSON.stringify(opts));
     return c.json({ job, ...(alreadyRunning ? { alreadyRunning } : {}) }, alreadyRunning ? 200 : 202);
   });
 
@@ -136,14 +147,13 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     const b = connectBody.parse(raw ?? {});
     return connectClients(target, paths, { dryRun: b.dryRun, skills: b.skills, skillSet: b.skillSet });
   };
-  // Point every existing vibe-edit entry at the launcher (fixes entries whose Node binary moved). A target limits
-  // the repair to that one client.
+  // An unscoped repair can only preview. Changing multiple clients takes an explicit target.
   app.post("/api/setup/clients/repair", async (c) => {
     const b = repairBody.parse((await body(c)) ?? {});
     if (b.target && !["all", "detected"].includes(b.target) && !resolveClientId(b.target)) {
       throw new HTTPException(400, { message: `Unknown client ${b.target}. Use one of: ${CLIENT_IDS.join(", ")}, all.` });
     }
-    return c.json(await repairClients(paths, { dryRun: b.dryRun, target: b.target }));
+    return c.json(await repairClients(paths, { dryRun: !b.target || b.dryRun, target: b.target }));
   });
   app.post("/api/setup/clients/:clientId/connect", async (c) => c.json(await connect(c.req.param("clientId"), await body(c))));
   app.post("/api/setup/agents/:agentId/connect-mcp", async (c) => c.json(await connect(c.req.param("agentId"), await body(c))));

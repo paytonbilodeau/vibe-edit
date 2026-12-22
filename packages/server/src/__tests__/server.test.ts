@@ -73,7 +73,12 @@ describe("projects and media", () => {
   test("health", async () => {
     const res = await req("/api/health");
     assert.equal(res.status, 200);
-    const body = await json<{ ok: boolean; version: string; port: number; workspaceRoot: string }>(res);
+    const { weekly, ...body } = await json<{ ok: boolean; version: string; port: number; workspaceRoot: string;
+      weekly: { state: string; id: string; slot: string; due: boolean } }>(res);
+    assert.equal(weekly.state, "pending");
+    assert.match(weekly.id, /^vibe-edit-weekly-[a-f0-9]{24}$/);
+    assert.equal(weekly.slot, "Sunday 08:00");
+    assert.equal(weekly.due, true);
     assert.deepEqual(body, { ok: true, version: VERSION, port: 4999, workspaceRoot: paths.home });
   });
 
@@ -423,9 +428,9 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     assert.match(agentUnavailable("auto"), /^No AI app/);
   });
 
-  test("new projects have no favourite AI", async () => {
+  test("new projects keep the current chat in charge", async () => {
     const { DEFAULT_CONFIG } = await import("../store.js");
-    assert.equal(DEFAULT_CONFIG.preferredAgent, "auto");
+    assert.equal(DEFAULT_CONFIG.preferredAgent, "manual");
     assert.deepEqual((await detectAgents(paths, fakeBin)).map((a) => a.name), [
       "Antigravity", "Claude Code", "Codex CLI", "Cursor Agent", "Grok CLI", "Manual (copy prompt)",
     ]);
@@ -454,8 +459,16 @@ echo "{\\"type\\":\\"result\\",\\"result\\":\\"key=\${ANTHROPIC_API_KEY:-none} o
     assert.equal(second.backupPath, undefined);
     cfg.mcpServers["vibe-edit"].command = "/moved/node";
     writeFileSync(first.configPath, JSON.stringify(cfg));
-    const third = await json<{ backupPath?: string }>(await send("POST", "/api/setup/agents/cursor/connect-mcp"));
-    assert.ok(third.backupPath && existsSync(third.backupPath));
+    const third = await json<{ ok: boolean; backupPath?: string }>(await send("POST", "/api/setup/agents/cursor/connect-mcp"));
+    assert.equal(third.ok, false);
+    assert.equal(third.backupPath, undefined);
+    assert.equal(readFileSync(first.configPath, "utf8"), JSON.stringify(cfg));
+    cfg.mcpServers["vibe-edit"] = { command: "node", args: [paths.cliPath, "mcp"] };
+    writeFileSync(first.configPath, JSON.stringify(cfg));
+    const upgraded = await json<{ ok: boolean; backupPath?: string }>(await send("POST", "/api/setup/agents/cursor/connect-mcp"));
+    assert.equal(upgraded.ok, true);
+    assert.ok(upgraded.backupPath && existsSync(upgraded.backupPath));
+    assert.equal(readFileSync(upgraded.backupPath, "utf8"), JSON.stringify(cfg));
 
     const toml = path.join(paths.userHome, ".codex", "config.toml");
     mkdirSync(path.dirname(toml), { recursive: true });

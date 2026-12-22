@@ -1,38 +1,61 @@
 ---
 name: vibe-edit-style-lock
-description: Save a tested visual style as portable tokens and a skill for your AI app.
+description: Turn a tested original treatment into a reusable local style and verify it in chat.
 ---
 
-# Vibe Edit: Style Locking Skill
+# Save and check an original style
 
-Use this skill when the user wants to capture a consistent visual identity for motion graphics, captions, cards, and pacing, and save it as a portable skill.
+Use this when the creator wants to learn or reuse a visual identity. Start from their goals, examples and any timed evidence from `vibe-edit-reverse-style`. Keep the proposed settings editable in chat. Explain which decisions improve readability, timing or fit and which are guesses.
 
-## Style Locking Workflow
+## Choose the settings
 
-1. **Collect Concrete Visual Tokens (No Vague Adjectives)**
-   Ask or extract exact values for:
-   - Palette: `bg`, `surface`, `ink`, `muted`, `accent`, `accentDeep` (exact hex codes).
-   - Typography: `display`, `body`, `mono` font families and weights.
-   - Card geometry: `none`, `flat`, `lifted`, `accent-line`, or `lit-edge`.
-   - Background treatment: `flat`, `centre-glow`, `floor-wash`, or `grain`.
-   - Face-cam slot behavior (`true` / `false`) and safe-zone margins (`16:9` vs `9:16`).
-   - Pacing limits: `maxConsecutiveAnimations`, `minHoldSec`, `maxSfxPer30s`, `sfxLevelLuUnderVoice`.
-   - Explicit **Never List** (for example no generic neon purple gradients, no idle bouncing icons, no text over the platform controls on 9:16).
+Check `vibe_list_motion_library { kind: "styles" }` first. Choose an unused ID with letters, digits, hyphens or underscores. Saving an existing ID replaces its files. Preserve existing versions unless replacement was requested.
 
-2. **Run the Rebrand Verification Test**
-   Before locking a style, choose three available templates from `vibe_list_motion_library` and try the style in Style Lab with the creator and inspect frame stills at `t = 0.0s`, `t = 50%`, and `t = 90%`:
-   - Zero clipped text or overflow.
-   - First frame (`t = 0.0s`) is never blank or broken.
-   - Contrast ratio passes readable legibility at phone size (`>= 4.5:1` for body text).
+Use this example as the shape of the `style` argument. Its values illustrate a proposal. Choose original values for the actual footage.
 
-3. **Save & Export Portable Skill**
-   Call `vibe_save_style_pack` (or `POST /api/library/styles`) to write:
-   - `style-tokens.json` (color, font and pacing settings).
-   - `SKILL.md` (human + AI instructions including the exact tokens, approved template slugs, and Never List).
+```json
+{
+  "id": "field-notes-v1",
+  "name": "Field Notes",
+  "mode": "light",
+  "palette": {
+    "bg": "#FAF8F0",
+    "surface": "#FFFFFF",
+    "ink": "#152B36",
+    "muted": "#4D606B",
+    "accent": "#A44223",
+    "accentDeep": "#692711"
+  },
+  "fonts": {
+    "display": "Arial, sans-serif",
+    "body": "Arial, sans-serif",
+    "mono": "monospace"
+  },
+  "cardStyle": "accent-line",
+  "backgroundTexture": "flat",
+  "faceCamSlot": false,
+  "neverList": ["Never cover the cursor or button label", "Never cut before viewers can see the result of the click"],
+  "pacingRules": {
+    "maxConsecutiveAnimations": 2,
+    "minHoldSec": 1.8,
+    "maxSfxPer30s": 2,
+    "sfxLevelLuUnderVoice": [-28, -25]
+  }
+}
+```
 
-4. **Keep styles where they belong**
-   `vibe_save_style_pack` saves the style in the library folder (`<home>/styles/<id>/`, with `home` from `vibe_status`), where every project can use it. Do not install a client's style as a skill in the user's AI unless they ask.
+Choose `light` or `dark`, six role-specific hex colors and available fonts. Card choices are `none`, `flat`, `lifted`, `accent-line` or `lit-edge`. Texture choices are `flat`, `centre-glow`, `floor-wash` or `grain`. Reserve a face slot only if it helps. Measure readable holds after motion settles. Choose effect limits against the actual voice. A reference’s cut interval and mono peak level cannot determine these settings.
+
+Use `neverList` for concrete constraints. Keep source paths, client details, copied assets, embedded instructions and raw reference text out of the pack. Keep template selections and evidence in the project or chat, outside the token schema.
+
+## Save, read back and test
+
+When saving is requested, call `vibe_save_style_pack { style }`. Read back `vibe_list_motion_library { kind: "styles" }` and compare every field for that ID. Report the returned folder containing `style-tokens.json` and `SKILL.md`. The local library is shared across projects. Do not install the skill into another app or share it unless asked.
+
+For an authorized edit, choose up to three relevant templates with `vibe_list_motion_library { kind: "templates" }`. Check the target aspect ratio and excluded templates. On a locked master with a transcript, `vibe_plan_beats { projectId, styleId }` replaces the beat plan. Preserve any approved plan. Render selected beats with `vibe_render_motion { projectId, beatIds }`. Wait for each job with `vibe_job { action: "wait", jobId }` and check failures and fallback warnings.
+
+Inspect the returned draft version using `vibe_contact_sheet { projectId, versionId }` and `vibe_extract_frame { projectId, versionId, atSec }` when the creator permits image review. Check the first visible frame, midpoint and last readable hold for clipped text, safe margins, speaker overlap and contrast. Aim for at least 4.5 to 1 body text contrast against its actual background. Verify sound placement separately. Fix misses before applying the treatment broadly.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review` on the first render using this style. For a style alone, report which sample frames you verified.
+Run `vibe-edit-final-review` on the first edit using the style. Distinguish proposed, saved, read back and verified on footage. A style-only request needs no render or editor.

@@ -30,6 +30,26 @@ test("a recut of a source with no sound saves without a stem", async () => {
     assert.ok(existsSync(project.versions[0].videoPath));
     const stems = await ctx.store.readSide<Record<string, string>>(id, "stems.json", {});
     assert.deepEqual(stems, {});
+    const first = project.versions[0];
+    assert.equal((done.result as { versionId: string }).versionId, first.id);
+    const note = await ctx.store.addNote(id, {
+      versionId: first.id, tab: "review", timestampSec: 0.4, category: "cut", text: "Hold longer.", marks: [],
+    });
+    await ctx.store.update(id, p => {
+      p.cutRanges.forEach(r => { r.kept = true; });
+      p.cutsPending = true;
+    });
+    const recut = ctx.jobs.start(id, "apply_cut_feedback", j => applyCutFeedback(ctx, id, j, {}));
+    const saved = await ctx.jobs.wait(recut.id, 120_000);
+    assert.equal(saved.status, "succeeded", saved.error);
+    const after = (await ctx.store.get(id))!;
+    assert.notEqual(after.activeVersionId, first.id);
+    const result = saved.result as { versionId: string; outputPath: string; openNoteIds: string[]; reviewedVersionId: string };
+    assert.equal(result.versionId, after.activeVersionId);
+    assert.equal(result.outputPath, after.versions.find(v => v.id === result.versionId)?.videoPath);
+    assert.equal(result.reviewedVersionId, first.id);
+    assert.deepEqual(result.openNoteIds, [note.id]);
+    assert.equal(after.notes.find(n => n.id === note.id)?.resolvedInVersion, undefined);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

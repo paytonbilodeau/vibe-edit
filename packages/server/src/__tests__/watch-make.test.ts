@@ -15,7 +15,6 @@ import { resolvePaths, type Paths } from "../paths.js";
 import type { MakeResult } from "../wf-make.js";
 
 process.env.VIBE_EDIT_TRANSCRIBER = "none";
-process.env.VIBE_EDIT_NO_BROWSER = "1";
 
 let tmp: string;
 let folder: string;
@@ -38,7 +37,7 @@ interface Call { method: string; path: string; body?: Record<string, unknown> }
 function result(projectId: string, over: Partial<MakeResult> = {}): MakeResult {
   return {
     projectId, reused: false, version: "v1", outputPath: null, durationSec: 6, removedSec: 3, proposals: 1, reviewNotes: [],
-    qa: { passed: true, failed: [] }, micProfile: null, micReason: "not mastered",
+    speech: { timedWords: 20 }, next: [], qa: { checked: false, passed: false, failed: [] }, micProfile: null, micReason: "not mastered",
     stages: [
       { id: "project", label: "Project", index: 1, count: 2, status: "done", note: "new project", sec: 0 },
       { id: "cut", label: "Cutting", index: 2, count: 2, status: "done", sec: 2 },
@@ -57,7 +56,6 @@ function mock(opts: { fail?: string[]; make?: boolean; onSleep?: (count: number)
     errLines: [], outLines: [],
     err: (l) => void io.errLines.push(l),
     out: (l) => void io.outLines.push(l),
-    open: () => false,
     sleep: async () => void opts.onSleep?.(++sleeps),
     onInterrupt: () => () => undefined,
   };
@@ -77,7 +75,9 @@ function mock(opts: { fail?: string[]; make?: boolean; onSleep?: (count: number)
       const failed = opts.fail?.includes(file);
       const job: Partial<JobStatus> = failed
         ? { id, status: "failed", error: "The first cut failed: source has no audio stream to cut on", result: { projectId: `p-${file}`, reused: false, stages: [], failedStage: "cut" } }
-        : { id, status: "succeeded", result: result(`p-${file}`, opts.make ? { outputPath: `/lib/projects/p-${file}/exports/${file}`, version: "v2" } : {}) };
+        : { id, status: "succeeded", result: result(`p-${file}`, opts.make ? {
+          outputPath: `/lib/projects/p-${file}/exports/${file}`, version: "v2", qa: { checked: true, passed: true, failed: [] },
+        } : {}) };
       return { job } as T;
     },
   };
@@ -209,6 +209,7 @@ describe("watch --once against a mocked server", () => {
     const data = JSON.parse(io.outLines[0]) as { folder: string; mode: string; results: Array<Record<string, unknown>> };
     assert.equal(data.folder, folder);
     assert.equal(data.mode, "cut");
+    assert.ok(!("qaPassed" in data.results[0]));
     assert.deepEqual(data.results.map((r) => [r.file, r.status, r.projectId]), [["talk.mp4", "done", "p-talk.mp4"]]);
   });
 });
@@ -225,7 +226,7 @@ describe("watch --once for real", () => {
     const api = await createCliApi(paths, { ...process.env, VIBE_EDIT_HOME: paths.home, VIBE_EDIT_URL: "", VIBE_EDIT_PORT: "1" });
     const cli: CliContext = { paths, asJson: true, api: async () => api };
     const io: MakeIo & { outLines: string[] } = {
-      outLines: [], err: () => undefined, out: (l) => void io.outLines.push(l), open: () => false,
+      outLines: [], err: () => undefined, out: (l) => void io.outLines.push(l),
       sleep: (ms) => new Promise((r) => setTimeout(r, Math.min(ms, 150))), onInterrupt: () => () => undefined,
     };
     assert.equal(await runWatchCommand([folder, "--once", "--json"], cli, io), 0);

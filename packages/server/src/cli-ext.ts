@@ -9,6 +9,8 @@ import { SOURCES_COMMANDS } from "./cli-sources.js";
 import { SETUP_COMMANDS } from "./cli-setup.js";
 import { MAKE_COMMANDS } from "./cli-make.js";
 import { BENCH_COMMANDS } from "./cli-bench.js";
+import { SCHEDULE_COMMANDS } from "./cli-schedule.js";
+import { UPDATE_COMMANDS } from "./cli-update.js";
 import { WATCH_COMMANDS } from "./cli-watch.js";
 import type { Connection } from "./live.js";
 
@@ -68,6 +70,8 @@ export const EXTENSION_COMMANDS: Record<string, CliCommand> = {
   ...MAKE_COMMANDS,
   ...BENCH_COMMANDS,
   ...WATCH_COMMANDS,
+  ...SCHEDULE_COMMANDS,
+  ...UPDATE_COMMANDS,
   ...SPEECH_COMMANDS,
 };
 

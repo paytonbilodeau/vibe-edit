@@ -1,8 +1,11 @@
-# Open Vibe Edit on Mac
-Vibe Edit is free and not notarized. Download the Mac installer from [Releases](https://github.com/paytonbilodeau/vibe-edit/releases/latest).
+# Vibe Edit on Mac
 
-If you need Node.js, choose the [LTS macOS installer (.pkg)](https://nodejs.org/en/download) first. The app requires Node.js 22.6 or newer. Setup can install FFmpeg without Homebrew.
+Send this to an AI with permission to run local commands.
 
-1. Open the disk image and drag **Vibe Edit** to **Applications**.
-2. Open **Vibe Edit** once. If macOS blocks it, dismiss the alert.
-3. Go to **System Settings > Privacy & Security > Open Anyway** and confirm **Open**. On older Macs, Control-click **Vibe Edit** and choose **Open**.
+```text
+Set up Vibe Edit for me from https://github.com/paytonbilodeau/vibe-edit
+```
+
+The AI follows the [setup guide](SETUP.md), tests a local cut and checks speech. If macOS asks to read a protected folder, allow only the folder that contains the files you want edited, or move a copy into an accessible project folder.
+
+Use the newest [stable release](https://github.com/paytonbilodeau/vibe-edit/releases/latest). Version 4 runs through your AI. There is no disk image to open or security exception to approve. Existing projects use the [same library](UPDATES.md#your-library).

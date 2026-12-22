@@ -614,16 +614,16 @@ def render_blender_scene(out: Path, *, blend_file: Path | None = None, script_fi
 def external_render(scene: dict[str, Any], engine: str, tmp: Path, fps: float,
                     width: int = 1920, height: int = 1080) -> Path | None:
     """Render a graphic with HyperFrames, Remotion, HTML/Three.js, or Blender if reachable; None on failure."""
+    from engine.setup_tools import node_cli_bin, render_env
     raw = tmp / f"{scene['id']}_{engine}.mp4"
-    npx = which("npx")
     if engine == "hyperframes" and scene.get("project"):
-        exe = [which("hyperframes")] if which("hyperframes") else ([npx, "--no-install", "hyperframes"] if npx else None)
-        cmd = exe and [*exe, "render", str(scene["project"]), "-o", str(raw), "--fps", str(fps), "--quiet"]
+        exe = node_cli_bin("hyperframes")
+        cmd = exe and [exe, "render", str(scene["project"]), "-o", str(raw), "--fps", str(fps), "--quiet"]
     elif engine == "remotion" and scene.get("entry") and scene.get("composition"):
-        exe = [which("remotion")] if which("remotion") else ([npx, "--no-install", "remotion"] if npx else None)
+        exe = node_cli_bin("remotion")
         props = tmp / f"{scene['id']}_props.json"
         props.write_text(json.dumps(scene.get("props") or {}))
-        cmd = exe and [*exe, "render", str(scene["entry"]), str(scene["composition"]), str(raw), f"--props={props}"]
+        cmd = exe and [exe, "render", str(scene["entry"]), str(scene["composition"]), str(raw), f"--props={props}"]
     elif engine in ("threejs", "html") and scene.get("html"):
         try:
             dur = max(0.2, float(scene["end"]) - float(scene["start"]))
@@ -649,7 +649,7 @@ def external_render(scene: dict[str, Any], engine: str, tmp: Path, fps: float,
         return None
     if not cmd:
         return None
-    proc = run([str(c) for c in cmd], check=False)
+    proc = run([str(c) for c in cmd], check=False, env=render_env())
     if proc.returncode != 0 or not raw.exists():
         log(f"{engine} render failed for {scene['id']}: {(proc.stderr or '')[-300:]}")
         return None
@@ -1040,6 +1040,7 @@ def export_wav_stem(source: Path, out: Path, channels: str | None = None) -> dic
 
 
 def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, Any]:
+    from engine.setup_tools import node_cli_bin, render_env
     w, h, fps = int(scenes_doc.get("width", 1920)), int(scenes_doc.get("height", 1080)), float(scenes_doc.get("fps", 30))
     style = scenes_doc.get("style") or DEFAULT_STYLE
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1051,10 +1052,10 @@ def export_alpha_plates(scenes_doc: dict[str, Any], out_dir: Path) -> dict[str, 
         path = out_dir / f"{sc['id']}.mov"
         engine = sc.get("engine", "canvas")
         done = False
-        if engine == "hyperframes" and sc.get("project") and (which("hyperframes") or which("npx")):
-            exe = [which("hyperframes")] if which("hyperframes") else [which("npx"), "--no-install", "hyperframes"]
-            proc = run([str(c) for c in exe] + ["render", str(sc["project"]), "-o", str(path), "--format", "mov",
-                                                 "--prores-profile", "4444", "--fps", str(fps), "--quiet"], check=False)
+        if engine == "hyperframes" and sc.get("project") and (exe := node_cli_bin("hyperframes")):
+            proc = run([exe, "render", str(sc["project"]), "-o", str(path), "--format", "mov",
+                        "--prores-profile", "4444", "--fps", str(fps), "--quiet"], check=False,
+                       env=render_env())
             done = proc.returncode == 0 and path.exists()
         if not done:
             canvas_card(sc, style, w, h, fps, frames, path, alpha=True)

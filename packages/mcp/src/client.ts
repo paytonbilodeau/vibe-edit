@@ -1,11 +1,12 @@
-import { findLiveServer, probeHealth, resolveHome, startLiveServer, type Connection } from "@vibe-edit/server/live";
+import { pathToFileURL } from "node:url";
+import { mcpSession, requestLive, resolveHome, serverCliPath, SessionChanged, sessionOrigin, type Connection } from "@vibe-edit/server/live";
 
 export type { Connection } from "@vibe-edit/server/live";
 
 /** Minimal surface the tools need; tests pass a stub. */
 export interface VibeApi {
   request<T = unknown>(method: string, apiPath: string, body?: unknown): Promise<T>;
-  /** Where requests go. `live: true` makes sure a real server runs (needed for Studio links). Optional for stubs. */
+  /** Where requests go. Optional for stubs. */
   connection?(opts?: { live?: boolean }): Promise<Connection>;
 }
 
@@ -43,18 +44,17 @@ export function timeoutAdvice(path: string): string {
   return "Work may still be running on the server. Check vibe_job list before retrying.";
 }
 
-/** Only a refused connection is retried: the request never reached a server. */
+/** A refused connection never reached a server. */
 const refused = (err: unknown) => (err as { cause?: { code?: string } })?.cause?.code === "ECONNREFUSED";
 
 /**
- * HTTP client for the local Vibe Edit server. It attaches to the server for this library
- * (VIBE_EDIT_URL, then <home>/server.json, then 127.0.0.1:4173) and, when nothing healthy
- * answers, starts `vibe-edit serve --no-open` for the shared library, never the client's
- * working folder. If the server goes away it looks again once before failing.
+ * Share the current library's job queue. When needed, start a server bound to this
+ * client's lifetime. An isolated test or an idle old install uses no listener.
  */
 export class HttpVibeClient implements VibeApi {
   private ready: Promise<Connection> | null = null;
   private target: Connection | null = null;
+  private local?: VibeApi;
 
   constructor(
     private readonly fixedUrl?: string,
@@ -62,28 +62,25 @@ export class HttpVibeClient implements VibeApi {
     readonly home = resolveHome(),
   ) {}
 
-  /** The URL in use (or the default before the first call). */
+  /** Only report an address after validating it. */
   get baseUrl(): string {
-    return this.target?.url ?? this.fixedUrl ?? process.env.VIBE_EDIT_URL ?? `http://127.0.0.1:${process.env.VIBE_EDIT_PORT ?? "4173"}`;
+    return this.target?.url ?? "";
   }
 
   private async resolve(): Promise<Connection> {
-    if (this.fixedUrl) {
-      const h = await probeHealth(this.fixedUrl);
-      if (h) return { url: this.fixedUrl, source: "env", home: h.workspaceRoot, version: h.version };
-      if (!this.autoStart) throw new Error(`Vibe Edit server is not running at ${this.fixedUrl}`);
-      const s = await startLiveServer(this.home, { port: Number(new URL(this.fixedUrl).port) || 4173 });
-      return { url: s.url, source: s.source, home: s.home, version: s.version };
+    const env = this.fixedUrl ? { ...process.env, VIBE_EDIT_URL: this.fixedUrl } : process.env;
+    const found = await mcpSession(this.home, env, this.autoStart);
+    if (!found || (found === "in-process" && !this.autoStart)) {
+      throw new Error(`No Vibe Edit server is running for ${this.home} with this version and install. Start vibe-edit serve or unset VIBE_EDIT_NO_AUTOSTART.`);
     }
-    const found = await findLiveServer(this.home);
-    if (found) return { url: found.url, source: found.source, home: found.home, version: found.version };
-    if (!this.autoStart) {
-      throw new Error(`No Vibe Edit server is running for ${this.home}. Start Studio with \`vibe-edit\`, or unset VIBE_EDIT_NO_AUTOSTART.`);
-    }
-    const envUrl = process.env.VIBE_EDIT_URL;
-    const port = envUrl ? Number(new URL(envUrl).port) || 4173 : undefined;
-    const s = await startLiveServer(this.home, { port });
-    return { url: s.url, source: s.source, home: s.home, version: s.version };
+    if (found !== "in-process") return found;
+    // Load the canonical server next to the CLI. The packaged node_modules copy
+    // has a different depth relative to the release's package.json.
+    const entry = new URL("./index.js", pathToFileURL(serverCliPath()));
+    const { createCliApi, resolvePaths } = await import(entry.href) as typeof import("@vibe-edit/server");
+    const api = await createCliApi(resolvePaths({ home: this.home }), env);
+    this.local = api;
+    return api.connection();
   }
 
   ensureServer(): Promise<Connection> {
@@ -97,17 +94,23 @@ export class HttpVibeClient implements VibeApi {
   }
 
   async connection(): Promise<Connection> {
+    const previous = this.target;
+    if (previous?.url && !(await sessionOrigin(previous.url, this.home)) && previous === this.target) {
+      this.ready = this.target = null;
+    }
     return { ...(await this.ensureServer()) };
   }
 
   async request<T = unknown>(method: string, apiPath: string, body?: unknown, retry = true): Promise<T> {
-    const { url } = await this.ensureServer();
+    const connection = await this.ensureServer();
+    const { url } = connection;
+    if (!url) return this.local!.request<T>(method, apiPath, body);
     const timeout = requestTimeoutMs(apiPath);
     const signal = AbortSignal.timeout(timeout);
     let res: Response;
     let text: string;
     try {
-      res = await fetch(`${url}${apiPath}`, {
+      res = await requestLive(url, this.home, apiPath, {
         method,
         headers: body === undefined ? undefined : {
           "Content-Type": "application/json",
@@ -121,10 +124,9 @@ export class HttpVibeClient implements VibeApi {
       if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
         throw new ApiError(504, `${apiPath} timed out after ${timeout / 1000}s. ${timeoutAdvice(apiPath)}`);
       }
-      // The server we attached to quit (for example the desktop app closed): find or start another once.
-      if (retry && refused(err)) {
-        this.ready = null;
-        this.target = null;
+      // Retry only when the action could not have reached a server.
+      if (retry && (err instanceof SessionChanged || refused(err))) {
+        if (this.target === connection) this.ready = this.target = null;
         return this.request<T>(method, apiPath, body, false);
       }
       throw err;

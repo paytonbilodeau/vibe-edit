@@ -10,6 +10,8 @@ import mediaExtensions from "./media-extensions.json" with { type: "json" };
 import { probeMedia } from "./media.js";
 import { pruneJoinDismissals } from "./review-dismiss.js";
 import type { Paths } from "./paths.js";
+import { context, Preferences, type LocalNote, type PreferenceProject, type Scope } from "./preferences.js";
+import { discardEvidence } from "./learning.js";
 
 export function nextStep(qa?: QAReport): string | undefined {
   if (!qa || qa.passed) return;
@@ -40,7 +42,7 @@ export const DEFAULT_CONFIG: ProjectConfig = {
   joinFadeMs: 5,
   useAuphonicIfConfigured: false,
   preferredEngine: "hyperframes",
-  preferredAgent: "auto",
+  preferredAgent: "manual",
   activeStyleId: "",
   spokenMarkers: ["cut cut", "full stop restart"],
 };
@@ -151,8 +153,6 @@ export function assertEditCurrent(current: ProjectState, source: ProjectState): 
   }
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
-
 /**
  * File-backed project store under <home>/projects/<id>/.
  *   project.json            ProjectState
@@ -160,7 +160,7 @@ const today = () => new Date().toISOString().slice(0, 10);
  *   versions/vN.json        version manifests
  *   annotations/<note>.png  drawn frame notes
  *   review-decisions.md     append-only decision log
- * Durable rules live in <home>/rules.md.
+ * Durable preferences live in <home>/preferences.json alongside legacy rules.md.
  */
 export class ProjectStore extends EventEmitter {
   readonly damage = new Map<string, string>();
@@ -169,8 +169,11 @@ export class ProjectStore extends EventEmitter {
   /** project.json identity (inode, size, mtime) when cached: another process may share this home. */
   private sigs = new Map<string, string>();
 
+  readonly preferences: Preferences;
+
   constructor(readonly paths: Paths) {
     super();
+    this.preferences = new Preferences(paths.home, writeAtomic);
   }
 
   dir(id: string): string {
@@ -205,7 +208,12 @@ export class ProjectStore extends EventEmitter {
     }
   }
 
-  async get(id: string): Promise<ProjectState | null> {
+  async get(id: string): Promise<PreferenceProject | null> {
+    const p = await this.getStored(id);
+    return p && this.preferences.effective(p);
+  }
+
+  private async getStored(id: string): Promise<ProjectState | null> {
     if (!/^[\w-]+$/.test(id)) return null;
     const cached = this.cache.get(id);
     const sig = await this.sig(id);
@@ -239,7 +247,7 @@ export class ProjectStore extends EventEmitter {
 
   private async readForList(id: string) {
     try {
-      return await this.get(id);
+      return await this.getStored(id);
     } catch (err) {
       if (err instanceof DamagedProject) return null;
       throw err;
@@ -270,7 +278,7 @@ export class ProjectStore extends EventEmitter {
   async withProjectLock<T>(id: string, fn: (p: ProjectState) => Promise<T>): Promise<T> {
     const prev = this.locks.get(id) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(async () => {
-      const p = structuredClone(await this.get(id));
+      const p = structuredClone(await this.getStored(id));
       if (!p) throw new NotFoundError(`project ${id} not found`);
       return fn(p);
     });
@@ -374,7 +382,7 @@ export class ProjectStore extends EventEmitter {
     this.sigs.set(id, (await this.sig(id)) ?? "");
     await this.logDecision(id, `Project created from ${path.basename(source)}`);
     this.emit("project", project);
-    return project;
+    return this.preferences.effective(project);
   }
 
   async delete(id: string): Promise<boolean> {
@@ -572,30 +580,34 @@ export class ProjectStore extends EventEmitter {
     return { filePath, url: this.mediaUrl(id, filePath) };
   }
 
-  async addNote(id: string, note: Omit<FeedbackNote, "id" | "createdAt">, pngDataUrl?: string): Promise<FeedbackNote> {
-    const full: FeedbackNote = { ...note, id: `n-${randomUUID().slice(0, 8)}`, createdAt: new Date().toISOString() };
+  async addNote(id: string, note: Omit<FeedbackNote, "id" | "createdAt"> & { oneOff?: boolean }, pngDataUrl?: string): Promise<FeedbackNote> {
+    const full: LocalNote = { ...note, id: `n-${randomUUID().slice(0, 8)}`, createdAt: new Date().toISOString() };
     if (pngDataUrl) {
       const saved = await this.saveAnnotation(id, full.id, pngDataUrl);
       full.annotatedFramePath = saved.filePath;
       full.annotatedFrameUrl = saved.url;
     }
     await this.update(id, (p) => {
+      full.localSource = context(p);
       p.notes.push(full);
     });
     await this.logDecision(id, `Note ${full.id} on ${full.versionId} @ ${full.timestampSec.toFixed(2)}s [${full.category}]: ${full.text}`);
     return full;
   }
 
-  /** Append a dated rule to the project and to the durable <home>/rules.md. */
-  async promoteRule(id: string, rule: string, sourceNoteId?: string): Promise<void> {
-    const date = today();
-    await this.update(id, (p) => {
-      p.rules.push({ id: `rule-${randomUUID().slice(0, 8)}`, date, rule, sourceNoteId });
+  /** The note is the evidence. Promotion never rewrites its wording. */
+  async promoteRule(id: string, rule?: string, sourceNoteId?: string, scope?: Scope) {
+    const p = await this.update(id, async project => {
+      const note: LocalNote | undefined = project.notes.find(n => n.id === sourceNoteId);
+      if (sourceNoteId !== undefined && !note) throw new NotFoundError("Note not found.");
+      const text = rule ?? (note?.bikeMethod?.invariantRule || note?.text || "");
+      await this.preferences.promote(project, text, note, scope);
+      if (note) {
+        if (note.resolvedInVersion) await discardEvidence(this, id, note.id);
+        note.promotedToRule = true;
+      }
     });
-    const file = path.join(this.paths.home, "rules.md");
-    await fs.mkdir(this.paths.home, { recursive: true });
-    if (!existsSync(file)) await fs.writeFile(file, "# Vibe Edit rules\n\nDurable editing rules promoted from review notes.\n\n");
-    await fs.appendFile(file, `- ${date}: ${rule.replace(/\s+/g, " ").trim()}${sourceNoteId ? ` (from ${sourceNoteId})` : ""}\n`);
+    return this.preferences.effective(p);
   }
 
   async logDecision(id: string, line: string): Promise<void> {

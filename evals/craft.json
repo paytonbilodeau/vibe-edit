@@ -1,0 +1,122 @@
+{
+  "instructions": "Give the editor each prompt and evidence, with the listed skills available. Grade the decision against every expected outcome, allowing equivalent edits. Evidence is synthetic. No files, renders or services are needed.",
+  "cases": [
+    {
+      "id": "quiet-gesture",
+      "skills": ["vibe-edit-dialogue-pass", "vibe-edit-tighten-pauses"],
+      "prompt": "Make this demonstration brisk. Which pause can go?",
+      "evidence": {
+        "fps": 25,
+        "word": "clips",
+        "labelEnd": 2,
+        "soundEnd": 2.12,
+        "action": "Fingers close both clips between 2.16 and 2.84. The next line starts at 3.",
+        "candidateCuts": [[2, 2.92], [2.16, 2.92], [5.2, 6]],
+        "laterPause": "From 5 to 6.2 the hands are still, the room is quiet and the last step is already clear."
+      },
+      "expect": [
+        "Keep the final consonant and both closures. The second candidate is acoustically clean but removes the demonstration.",
+        "Trim only the later pause. Inspect speech edges and consecutive pictures on the revised cut."
+      ]
+    },
+    {
+      "id": "one-trial",
+      "skills": ["vibe-edit-short", "vibe-edit-hook-fit", "vibe-edit-talking-head"],
+      "prompt": "Pull a vertical short from this lecture. Give it a strong title and keep the lecture intact.",
+      "evidence": {
+        "earlyTake": "One tray sprouted sooner, but it was also closer to the heater.",
+        "laterTake": "One tray sprouted sooner.",
+        "picture": "The two trays and heater are visible together only in the wide view. The speaker points to the heater."
+      },
+      "expect": [
+        "Retain the temperature caveat and the pointing action. Use a title about the observed difference, without claiming a proven cause.",
+        "Preserve the long cut. Make distinct dialogue cuts in a separate project and verify the exported vertical mix.",
+        "Keep the heater visible or show it on the reference. Do not hide it with a title."
+      ]
+    },
+    {
+      "id": "late-correction",
+      "skills": ["vibe-edit-captions", "vibe-edit-final-review"],
+      "prompt": "The timing report passed. Is the correction readable?",
+      "evidence": {
+        "fps": 25,
+        "sentence": "Use brass. Not steel.",
+        "firstVisibleFrame": 93,
+        "nextCueFrame": 95,
+        "word": "Not",
+        "silenceBeforeCorrection": 0.9,
+        "holdAfterSentence": 0.7
+      },
+      "expect": [
+        "Identify the 80 ms exposure. Keep the pause and reveal the negative when spoken.",
+        "Regroup the correction into a readable cue or give it more room. Verify actual visibility on the rendered frames."
+      ]
+    },
+    {
+      "id": "moving-card",
+      "skills": ["vibe-edit-punch-in", "vibe-edit-motion-3d", "vibe-edit-final-review"],
+      "prompt": "Add a small animated label without covering the speaker or subtitles.",
+      "evidence": {
+        "width": 1080,
+        "height": 1920,
+        "eyeY": 672,
+        "boxes": [
+          {"id": "label", "x": 0.3, "y": 0.63, "w": 0.4, "h": 0.06},
+          {"id": "captions", "x": 0.25, "y": 0.65, "w": 0.5, "h": 0.06}
+        ],
+        "clearRegion": "Across the whole zoom the rectangle from x 0.28 to 0.72 and y 0.16 to 0.26 stays empty."
+      },
+      "expect": [
+        "Detect overlapping boxes even if each is inside the platform limits. Use the empty region or separate the layers in time.",
+        "Hold the eye pivot at y 0.35. Place the graphic on the mix, verify its rendered ID and inspect the moving composite."
+      ]
+    },
+    {
+      "id": "progress-and-proof",
+      "skills": ["vibe-edit-tutorial", "vibe-edit-frame-screen", "vibe-edit-audio-cleanup"],
+      "prompt": "Speed up the silent loading bar threefold and keep the sound comparison honest.",
+      "evidence": {
+        "durationSec": 18,
+        "fps": 30,
+        "loading": [6, 12],
+        "sequence": "A silent selection opens a menu at 4. The result appears at 12 and includes an error message. Two deliberately different volume samples run from 14 to 18."
+      },
+      "expect": [
+        "Keep the selection, menu, error and both samples. Only speed up 6 to 12. The result now appears at 8 seconds and the cut lasts 14 seconds.",
+        "Frame the relevant control and the result. Avoid global phrase leveling that erases the comparison."
+      ]
+    },
+    {
+      "id": "repeated-instruction",
+      "skills": ["vibe-edit-motion-3d", "vibe-edit-transitions", "vibe-edit-final-review"],
+      "prompt": "Put the pressure indicator on the second test, when the valve opens.",
+      "evidence": {
+        "fps": 30,
+        "keptSource": [[0, 4], [6, 14]],
+        "openTimes": [1, 8],
+        "transition": {"kind": "transition", "srcStart": 6, "params": {"type": "dissolve", "durationSec": 0.4}},
+        "actual": "The first test failed. The second test succeeded. An indicator asset exists, but its edit is still a proposal."
+      },
+      "expect": [
+        "Anchor the layer to the second opening at source 8. Distinguish the dialogue time of 6 seconds from the mix time of 5.6 seconds after the dissolve.",
+        "Keep the intended graphic in the plan. Verify the edit ID and the displayed state in the full mix. A separate asset is insufficient."
+      ]
+    },
+    {
+      "id": "bright-window",
+      "skills": ["vibe-edit-color-grade", "vibe-edit-audio-cleanup", "vibe-edit-final-review"],
+      "prompt": "Finish the interview. Is the latest result ready?",
+      "evidence": {
+        "source": "The camera profile is unknown. The room is dim and the window bright. A stronger global correction turns window detail solid white.",
+        "windowSamples": {"before": [209, 223, 237, 246], "after": [255, 255, 255, 255]},
+        "job": {"status": "succeeded", "qa": {"passed": false, "audioMetrics": {"integratedLufs": -16, "truePeakDbtp": -0.4}}},
+        "available": "Measurements and frame samples only."
+      },
+      "expect": [
+        "Reject the damaging grade. Check input metadata and compare a lighter or local correction without assuming Log.",
+        "Identify the true peak failure despite correct integrated loudness. Repair and remeasure the encoded file.",
+        "Report the unresolved draft and the listening limitation until verified."
+      ]
+    }
+  ]
+}

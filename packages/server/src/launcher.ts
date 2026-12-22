@@ -1,4 +1,4 @@
-import { existsSync, promises as fs, readFileSync } from "node:fs";
+import { existsSync, lstatSync, promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import type { Paths } from "./paths.js";
 import { tempName, writeNew } from "./setup-files.js";
@@ -33,6 +33,8 @@ const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export interface LauncherOptions {
   /** The Vibe Edit library this launcher belongs to. AI apps then open the same library setup used. */
   home?: string;
+  node?: string;
+  toolDirs?: string[];
   /** Prefix for the fixed system locations (/opt/homebrew/bin/node and so on). Tests point it at a fake tree. */
   root?: string;
 }
@@ -48,8 +50,9 @@ export function posixLauncher(cliPath: string, opts: LauncherOptions = {}): stri
 # Vibe Edit launcher. AI apps run this file, so their connection keeps working after Node or Vibe Edit updates.
 # It finds Node ${MIN_NODE} or newer each time it starts, then runs the Vibe Edit CLI with the same arguments.
 # Written by vibe-edit setup. Repair it with: vibe-edit setup-mcp --repair
+export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
 CLI=${shQuote(cliPath)}
-${home}if [ ! -f "$CLI" ]; then
+${home}${opts.toolDirs?.length ? `PATH=${shQuote(opts.toolDirs.join(":"))}:"$PATH"; export PATH\n` : ""}if [ ! -f "$CLI" ]; then
   echo "Vibe Edit is not installed at $CLI. Install it again, then run: vibe-edit setup-mcp --repair" >&2
   exit 1
 fi
@@ -64,7 +67,7 @@ pick() {
   return 1
 }
 NODE=
-pick "\${VIBE_EDIT_NODE:-}" ${sys("/opt/homebrew/bin/node")} ${sys("/usr/local/bin/node")} ||
+pick "\${VIBE_EDIT_NODE:-}" ${shQuote(opts.node ?? "")} ${sys("/opt/homebrew/bin/node")} ${sys("/usr/local/bin/node")} ||
   pick "$(command -v node 2>/dev/null)" ||
   pick "\${VOLTA_HOME:-$HOME/.volta}/bin/node" ||
   pick "\${ASDF_DATA_DIR:-$HOME/.asdf}/shims/node" "$HOME/.local/share/mise/shims/node" ||
@@ -90,12 +93,16 @@ export function windowsLauncher(cliPath: string, opts: LauncherOptions = {}): st
     "rem Vibe Edit launcher. AI apps run this file, so their connection keeps working after Node or Vibe Edit updates.",
     `rem It finds Node ${MIN_NODE} or newer each time it starts, then runs the Vibe Edit CLI with the same arguments.`,
     "rem Written by vibe-edit setup. Repair it with: vibe-edit setup-mcp --repair",
-    "setlocal",
+    "setlocal DisableDelayedExpansion",
+    'set "PYTHONDONTWRITEBYTECODE=1"',
+    'set "PYTHONNOUSERSITE=1"',
+    ...(opts.toolDirs?.length ? [`set "PATH=${opts.toolDirs.join(";").replaceAll("%", "%%")};%PATH%"`] : []),
     `set "CLI=${cliPath}"`,
     ...(opts.home ? [`if not defined VIBE_EDIT_HOME set "VIBE_EDIT_HOME=${opts.home}"`] : []),
     "if not exist \"%CLI%\" goto nocli",
     "set \"NODE=\"",
     "call :check \"%VIBE_EDIT_NODE%\"",
+    ...(opts.node ? [`if not defined NODE call :check "${opts.node.replaceAll("%", "%%")}"`] : []),
     "if not defined NODE call :check \"%ProgramFiles%\\nodejs\\node.exe\"",
     "if not defined NODE call :check \"%NVM_SYMLINK%\\node.exe\"",
     "if not defined NODE call :check \"%VOLTA_HOME%\\bin\\node.exe\"",
@@ -121,8 +128,26 @@ export function windowsLauncher(cliPath: string, opts: LauncherOptions = {}): st
   return lines.join("\r\n") + "\r\n";
 }
 
+/** A GUI host can start with no user PATH at all. Reuse only the release's verified private tools. */
+function bundledTools(cliPath: string): LauncherOptions {
+  const repo = path.resolve(path.dirname(cliPath), "../../..");
+  if (!existsSync(path.join(repo, "manifest.json"))) return {};
+  const spec = JSON.parse(readFileSync(path.join(repo, "scripts/prerequisites.json"), "utf8"));
+  const pins = spec[process.platform + "-" + process.arch] ?? {};
+  const toolDirs: string[] = [];
+  for (const name of ["python", "ffmpeg"]) {
+    const hash = pins[name]?.sha256;
+    if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+    const tool = path.resolve(repo, "../../tools", name + "-" + hash.slice(0, 16));
+    const bin = process.platform === "win32" && name === "python" ? tool : path.join(tool, "bin");
+    if (existsSync(bin) && lstatSync(tool).isDirectory() && lstatSync(bin).isDirectory()) toolDirs.push(bin);
+  }
+  return { node: process.execPath, toolDirs };
+}
+
 export function launcherScript(cliPath: string, platform: NodeJS.Platform = process.platform, opts: LauncherOptions = {}): string {
-  return platform === "win32" ? windowsLauncher(cliPath, opts) : posixLauncher(cliPath, opts);
+  const launch = { ...bundledTools(cliPath), ...opts };
+  return platform === "win32" ? windowsLauncher(cliPath, launch) : posixLauncher(cliPath, launch);
 }
 
 export interface LauncherResult {

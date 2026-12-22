@@ -152,8 +152,8 @@ test("skills and docs state one loudness target", () => {
 
 test("the Short and final review export the selected mix and check overlapping cards", () => {
   const short = skillText("vibe-edit-short");
-  assert.ok(short.indexOf("setup playwright --confirm") >= 0);
-  assert.ok(short.indexOf("setup playwright --confirm") < short.indexOf("vibe_render_html_graphic"));
+  assert.doesNotMatch(short, /setup playwright --confirm/);
+  assert.match(short, /vibe_edit_add/);
   for (const recipe of [short, skillText("vibe-edit-final-review")]) {
     assert.match(recipe, /vibe_export_deliverable \{[^}]*mixId/);
     assert.match(recipe, /inside every punch-in/);

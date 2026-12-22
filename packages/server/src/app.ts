@@ -1,3 +1,4 @@
+import { weeklyStatus } from "./update-schedule.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -11,6 +12,8 @@ import { runEngine } from "./engine.js";
 import { exportNotes, importFeedback } from "./feedback.js";
 import { CLOSING_MESSAGE, JobRunner } from "./jobs.js";
 import { Library } from "./library.js";
+import { approveReview, discardEvidence, learningReview, recordEditReview } from "./learning.js";
+import { context, contextPatch, localNote, ruleChange, ruleText, scopeSchema, type LocalNote, type PreferenceProject } from "./preferences.js";
 import { checkProjectTimes, checkTimes } from "./time-input.js";
 import mediaExtensions from "./media-extensions.json" with { type: "json" };
 import { extractWaveform, probeMedia, safeJoinReal, serveFile, waveformWindow } from "./media.js";
@@ -37,13 +40,11 @@ export function isLoopbackHost(host: string | undefined): boolean {
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
-/** Allow only loopback browser origins or Tauri desktop shell origins; block cross-site CSRF. */
+/** Allow only loopback HTTP origins. Block cross-site requests. */
 export function isAllowedLoopbackOrigin(origin: string): boolean {
   try {
     const u = new URL(origin);
     if (u.username || u.password || u.search || u.hash || (u.pathname && u.pathname !== "/")) return false;
-    if (u.protocol === "tauri:" && u.hostname === "localhost") return true;
-    if (u.protocol === "https:" && u.hostname === "tauri.localhost") return true;
     if ((u.protocol === "http:" || u.protocol === "https:") && LOOPBACK_HOSTS.has(u.hostname)) return true;
     return false;
   } catch {
@@ -76,7 +77,7 @@ export function createApp(ctx: AppContext): Hono {
     await next();
   });
 
-  // Block cross-site state-changing requests from arbitrary browser tabs while allowing local Studio, Tauri, CLI, and MCP.
+  // Block cross-site state-changing requests from arbitrary browser tabs while allowing local API, CLI and MCP clients.
   app.use("/api/*", async (c, next) => {
     c.header("X-Content-Type-Options", "nosniff");
     c.header("Cross-Origin-Resource-Policy", "same-origin");
@@ -86,7 +87,7 @@ export function createApp(ctx: AppContext): Hono {
     }
     const origin = c.req.header("origin");
     if (origin !== undefined && !isAllowedLoopbackOrigin(origin))
-      throw new HTTPException(403, { message: "Use the local Studio origin." });
+      throw new HTTPException(403, { message: "Use the local Vibe Edit API origin." });
     await next();
   });
 
@@ -128,7 +129,7 @@ export function createApp(ctx: AppContext): Hono {
   };
 
   // ------------------------------------------------------------------ projects and media
-  app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, port: ctx.port, workspaceRoot: paths.home }));
+  app.get("/api/health", (c) => c.json({ ok: true, version: VERSION, port: ctx.port, workspaceRoot: paths.home, weekly: weeklyStatus(paths) }));
 
   app.get("/api/projects", async (c) => c.json({ projects: await store.list(), projectWarnings: Object.fromEntries(store.damage) }));
 
@@ -216,7 +217,7 @@ export function createApp(ctx: AppContext): Hono {
   app.use("/api/projects/:id/*", async (c, next) => {
     const id = c.req.param("id");
     const action = c.req.path.split("/").slice(4).join("/");
-    if (action && action !== "first-cut" && !/^(notes|versions|exports)(\/|$)/.test(action)
+    if (action && action !== "first-cut" && !/^(notes|versions|exports|preferences)(\/|$)/.test(action)
         && (!action.startsWith("media/") || action === "media/source")
         && !(action === "waveform" && c.req.query("versionId") && c.req.query("versionId") !== "source")) {
       const p = await store.get(id);
@@ -228,7 +229,8 @@ export function createApp(ctx: AppContext): Hono {
   app.get("/api/projects/:id", async (c) => {
     const p = await project(c.req.param("id"));
     const changed = await sourceChanged(p);
-    return c.json({ project: p, sourceChanged: changed, warning: store.damage.get(p.id) ?? (changed ? SOURCE_CHANGED : undefined) });
+    return c.json({ project: p, sourceChanged: changed, warning: store.damage.get(p.id) ?? (changed ? SOURCE_CHANGED : undefined),
+      learningReview: c.req.query("learning") === "1" ? await learningReview(store, p) : undefined });
   });
 
   app.delete("/api/projects/:id", async (c) => {
@@ -600,16 +602,55 @@ export function createApp(ctx: AppContext): Hono {
   });
 
   // ------------------------------------------------------------------ notes and versions
+  app.patch("/api/projects/:id/preferences/context", async c => {
+    const { assignNoteId, ...patch } = contextPatch.parse(await body(c));
+    const saved = await store.update(c.req.param("id"), (p: PreferenceProject) => {
+      if (assignNoteId) {
+        const note: LocalNote | undefined = p.notes.find(n => n.id === assignNoteId);
+        const clientId = patch.clientId;
+        const current = p.preferenceContext?.clientId;
+        if (!clientId || (current && current !== clientId) || !note?.localSource ||
+            !localNote(note, note.localSource) || (note.localSource.clientId && note.localSource.clientId !== clientId) ||
+            (!note.localSource.clientId && (note.promotedToRule || note.resolvedInVersion))) {
+          throw new HTTPException(409, { message: "Only an open, unassigned local creator note can be assigned to this client." });
+        }
+        note.localSource.clientId = clientId;
+      }
+      const next = { ...p.preferenceContext, ...patch };
+      p.preferenceContext = { clientId: next.clientId ?? undefined, channelId: next.channelId ?? undefined,
+        format: next.format ?? undefined, styleId: next.styleId ?? undefined };
+    });
+    const p = await store.preferences.effective(saved);
+    return c.json({ context: context(p), rules: p.rules, learningReview: await learningReview(store, p) });
+  });
+
+  app.patch("/api/projects/:id/preferences/rules/:ruleId", async c => {
+    const id = c.req.param("id");
+    const change = ruleChange.parse(await body(c));
+    await store.withProjectLock(id, p => store.preferences.manage(p, c.req.param("ruleId"), change));
+    const p = await project(id);
+    return c.json({ rules: p.rules, learningReview: await learningReview(store, p) });
+  });
+
+  app.post("/api/projects/:id/preferences/approve", async c => {
+    const id = c.req.param("id");
+    const { versionId } = z.strictObject({ versionId: z.string().min(1) }).parse(await body(c));
+    const review = await approveReview(store, id, versionId);
+    return c.json({ review, learningReview: await learningReview(store, await project(id)) });
+  });
+
   app.get("/api/projects/:id/notes", async (c) => c.json({ notes: (await project(c.req.param("id"))).notes }));
 
   app.post("/api/projects/:id/notes/import", bodyLimit({ maxSize: 128 * 1024 * 1024 }), async c =>
     c.json(await importFeedback(store, c.req.param("id"), await body(c))));
-  app.get("/api/projects/:id/notes/export", async c =>
-    c.json(await exportNotes(store, await project(c.req.param("id")))));
+  app.get("/api/projects/:id/notes/export", async c => {
+    const mix = z.tuple([z.string().trim().min(1)]).optional().parse(c.req.queries("mixId"));
+    return c.json(await exportNotes(store, await project(c.req.param("id")), mix?.[0]));
+  });
 
   app.post("/api/projects/:id/notes", async (c) => {
     const id = c.req.param("id");
-    const { annotatedPngDataUrl, ...note } = S.createNote.parse(await body(c));
+    const { annotatedPngDataUrl, ...note } = S.createNote.extend({ oneOff: z.boolean().optional() }).parse(await body(c));
     checkProjectTimes(await project(id), {
       versionId: note.versionId === "v0" ? "source" : note.versionId, startSec: note.timestampSec, endSec: note.endTimestampSec, atSec: note.markedAtSec,
     });
@@ -620,18 +661,39 @@ export function createApp(ctx: AppContext): Hono {
   app.patch("/api/projects/:id/notes/:noteId", async (c) => {
     const id = c.req.param("id");
     const noteId = c.req.param("noteId");
-    const p = await project(id);
-    const patch = S.patchNote.parse(await body(c));
-    const existing = p.notes.find((n) => n.id === noteId);
-    if (!existing) throw new HTTPException(404, { message: `note ${noteId} not found` });
-    if (patch.promotedToRule && !existing.promotedToRule) {
-      await store.promoteRule(id, existing.bikeMethod?.invariantRule || patch.text || existing.text, noteId);
+    const patch = S.patchNote.extend({ rule: ruleText.optional(), scope: scopeSchema.optional() }).parse(await body(c));
+    if (patch.promotedToRule) {
+      if (patch.resolvedInVersion !== undefined) throw new Error("Resolve the note separately before promoting it.");
+      // Older Studio builds send the proposed rule in a combined text field.
+      const wording = patch.rule ?? patch.text?.split("\nPermanent rule: ").at(-1);
+      const updated = await store.promoteRule(id, wording, noteId, patch.scope);
+      return c.json({ note: updated.notes.find(n => n.id === noteId), project: updated });
     }
-    const updated = await store.update(id, (proj) => {
-      const n = proj.notes.find((x) => x.id === noteId)!;
-      Object.assign(n, patch);
+    if (patch.rule || patch.scope) throw new Error("Set promotedToRule to save a rule.");
+    if (patch.promotedToRule === false) throw new Error("Deactivate the saved rule with vibe_manage_rule.");
+    const updated = await store.update(id, async (proj) => {
+      const n: LocalNote | undefined = proj.notes.find(x => x.id === noteId);
+      if (!n) throw new NotFoundError(`note ${noteId} not found`);
+      if (patch.resolvedInVersion && !["source", "v0"].includes(patch.resolvedInVersion) &&
+          !proj.versions.some(v => v.id === patch.resolvedInVersion)) throw new NotFoundError("Resolution version not found.");
+      if (n.resolvedInVersion && (patch.text !== undefined ||
+          (patch.resolvedInVersion !== undefined && patch.resolvedInVersion !== n.resolvedInVersion))) {
+        await discardEvidence(store, id, noteId);
+      }
+      if (patch.text !== undefined) {
+        n.text = patch.text;
+        delete n.checkedInVersion;
+      }
+      if (patch.resolvedInVersion !== undefined) {
+        n.resolvedInVersion = patch.resolvedInVersion;
+        n.checkedInVersion = patch.resolvedInVersion;
+      }
     });
-    return c.json({ note: updated.notes.find((n) => n.id === noteId), project: updated });
+    const review = patch.resolvedInVersion
+      ? await recordEditReview(store, id, updated.activeVersionId ?? "source", "resolved") : undefined;
+    const p = await store.preferences.effective(updated);
+    return c.json({ note: p.notes.find(n => n.id === noteId), project: p, review,
+      learningReview: review ? await learningReview(store, p) : undefined });
   });
 
   app.delete("/api/projects/:id/notes/:noteId", async (c) => {
@@ -640,7 +702,8 @@ export function createApp(ctx: AppContext): Hono {
     const p = await project(id);
     const n = p.notes.find((x) => x.id === noteId);
     if (!n) throw new HTTPException(404, { message: `note ${noteId} not found` });
-    await store.update(id, (proj) => {
+    await store.update(id, async (proj) => {
+      if (n.resolvedInVersion) await discardEvidence(store, id, noteId);
       proj.notes = proj.notes.filter((x) => x.id !== noteId);
     });
     if (n.annotatedFramePath) await fs.rm(n.annotatedFramePath, { force: true });
@@ -886,7 +949,8 @@ export function createApp(ctx: AppContext): Hono {
     }
     const projectId = c.req.query("projectId");
     const p = projectId ? await store.get(projectId) : null;
-    const rules = p ? p.rules.map((r) => r.rule) : [];
+    // A shareable style kit may contain the project's own rules, never inherited defaults.
+    const rules = p ? p.rules.filter(r => "sourceProjectId" in r && r.sourceProjectId === p.id).map(r => r.rule) : [];
     return c.json({
       kit: {
         format: "vibe-kit",
@@ -1040,30 +1104,13 @@ export function createApp(ctx: AppContext): Hono {
       res.headers.set("Access-Control-Allow-Origin", "*");
       return res;
     };
-    const builtFile = await safeJoinReal(path.join(paths.webDist, "library"), rel);
-    if (builtFile && existsSync(builtFile) && (await fs.stat(builtFile)).isFile()) {
-      return open(await serveFile(builtFile, c.req.header("range")));
-    }
     const file = await safeJoinReal(paths.libraryDir, rel);
     if (!file) throw new HTTPException(403, { message: "forbidden" });
     return open(await serveFile(file, c.req.header("range")));
   });
 
-  app.get("*", async (c) => {
-    if (c.req.path.startsWith("/api/")) throw new HTTPException(404, { message: "no such endpoint" });
-    const index = path.join(paths.webDist, "index.html");
-    if (!existsSync(index)) {
-      return c.html(`<!doctype html><title>Vibe Edit</title><body style="font-family:system-ui;padding:3rem">
-<h1>Vibe Edit server is running</h1><p>The Studio UI is not built yet. Run <code>npm run build</code> in the repo, then reload.</p>
-<p>API health: <a href="/api/health">/api/health</a></p></body>`);
-    }
-    const file = c.req.path === "/" ? index : await safeJoinReal(paths.webDist, c.req.path.slice(1));
-    if (file && existsSync(file) && (await fs.stat(file)).isFile()) {
-      const cache: Record<string, string> = file.includes(`${path.sep}assets${path.sep}`) ? { "Cache-Control": "public, max-age=31536000, immutable" } : {};
-      return serveFile(file, c.req.header("range"), cache);
-    }
-    return serveFile(index);
-  });
+  app.get("/", (c) => c.json({ name: "Vibe Edit", version: VERSION, health: "/api/health" }));
+  app.get("*", () => { throw new HTTPException(404, { message: "no such endpoint" }); });
 
   return app;
 }

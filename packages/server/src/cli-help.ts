@@ -4,7 +4,9 @@ import { commandFlags } from "./cli-flags.js";
 /** Usage text for the commands cli.ts handles itself. Feature modules describe theirs in EXTENSION_COMMANDS. */
 export const BUILTIN_USAGE = `
 Usage
-  vibe-edit [serve] [--port 4173] [--host 127.0.0.1] [--no-open]   start Studio and open the browser
+  vibe-edit setup --basic --confirm                                  verify a sample edit with no speech download
+  vibe-edit make <recording>                                         cut and master a recording for review
+  vibe-edit serve [--port 4173] [--host 127.0.0.1]                   optional local API
   vibe-edit mcp                                                      MCP server on stdio (for any AI app that speaks MCP)
   vibe-edit export <projectId> [--preset review|phone] [--source active|plan]
                                                                      save MP4, mono review copy or phone copy under 30 MB

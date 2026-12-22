@@ -1,4 +1,0 @@
-[[permission]]
-identifier = "studio-updates"
-description = "Let the Studio check the configured feeds and install a verified download."
-commands.allow = ["update_settings", "check_update", "install_update"]

@@ -22,6 +22,7 @@ const CORE_18 = [
 ];
 
 const READ_ONLY = new Set([
+  "vibe_package_list", "vibe_package_get", "vibe_package_compare", "vibe_study_reference",
   "vibe_map_time", "vibe_read", "vibe_list_tools", "vibe_export_notes",
   "vibe_list_projects", "vibe_get_project", "vibe_list_notes", "vibe_list_versions", "vibe_list_motion_library",
   "vibe_status", "vibe_get_transcript", "vibe_search_transcript", "vibe_check_transcript", "vibe_get_waveform",
@@ -237,7 +238,7 @@ describe("live server round trip", () => {
     const { startServer, resolvePaths } = (await import(serverPkg)) as typeof import("@vibe-edit/server");
     const server = await startServer({ port: 0, paths: resolvePaths({ home: path.join(tmp, ".vibe-edit"), userHome: tmp }) });
     close = server.close;
-    client = await connect(new HttpVibeClient(server.url, false));
+    client = await connect(new HttpVibeClient(server.url, false, server.ctx.paths.home));
   });
 
   after(async () => {

@@ -10,11 +10,12 @@ import type { LauncherResult } from "./launcher.js";
 import type { Paths } from "./paths.js";
 import { managedPython } from "./python-env.js";
 import {
-  connectClients, detectedSkillTargets, installClientSkills, launcherStatus, launcherChange, listClients, setupPrompt,
+  setupClients, setupTarget, launcherStatus, launcherChange, listClients, setupPrompt,
   type ClientEnv, type ClientStatus, type ConnectManyResult, type LauncherStatus, type SkillsInstallResult,
 } from "./setup-clients.js";
-import { checkCancelled, SetupCancelled, skillNames, type SkillSet } from "./skills-install.js";
-import { ProjectStore } from "./store.js";
+import { checkCancelled, SetupCancelled, type SkillSet } from "./skills-install.js";
+import { ProjectStore, sha256File } from "./store.js";
+import { isSetupSample, renderSetupSample, verifiesSpeech } from "./setup-sample.js";
 import { pinMediaTools, readToolchain, toolchainPath } from "./toolchain.js";
 import * as W from "./workflows.js";
 
@@ -54,6 +55,12 @@ export interface SetupToolRow {
 /** Readiness from the engine: ready only with a capable FFmpeg and a speech model. */
 export interface SetupSummary {
   ready: boolean;
+  /** Prerequisites for cuts without words. A doctor check does not run a sample. */
+  basicReady?: boolean;
+  basicVerified?: boolean;
+  speechVerified?: boolean;
+  /** A selected backend was detected. Its weights may still be missing or unreadable. */
+  speechInstalled?: boolean;
   state?: "ready" | "sound_only" | "not_ready";
   requiredMissing?: string[];
   speechReady?: boolean;
@@ -83,7 +90,7 @@ export interface SetupReport {
   computeTips: typeof COMPUTE_TIPS;
   clients: ClientStatus[];
   launcher: LauncherStatus;
-  /** One command that fixes every broken AI client entry, when any needs it. */
+  /** Preview stale entries before making a scoped repair. */
   repair: string | null;
   toolchain?: Record<string, unknown>;
   /** Set when this check saved the verified FFmpeg in toolchain.json. */
@@ -141,18 +148,28 @@ function pythonFix(paths: Paths, msg: string): string {
   return `Python did not start (${paths.python}: ${msg}). Install Python 3.12 from https://www.python.org/downloads/, then run: vibe-edit setup`;
 }
 
-export async function setupReport(paths: Paths): Promise<SetupReport> {
-  const [clients, launcher] = await Promise.all([listClients(paths), launcherStatus(paths)]);
+/** FFmpeg without caption filters can still make sound-based cuts. */
+function basicPrerequisites(r: EngineReport): boolean {
+  if (r.summary.ready || r.summary.state === "sound_only") return true;
+  return Boolean(r.summary.requiredMissing?.length === 1 && r.summary.requiredMissing[0] === "ffmpeg"
+    && r.tools.some((t) => t.id === "ffmpeg" && t.status === "outdated"));
+}
+
+export async function setupReport(paths: Paths, client = "all", env?: Partial<ClientEnv>): Promise<SetupReport> {
+  const [clients, launcher] = await Promise.all([listClients(paths, env, client), launcherStatus(paths, env?.platform)]);
   const stale = clients.filter((c) => c.stale);
   const extra = {
     computeTips: COMPUTE_TIPS, clients, launcher, setupPrompt: setupPrompt(paths), python: paths.python,
-    repair: stale.length ? "vibe-edit setup-mcp --repair" : null,
+    repair: stale.length ? `vibe-edit setup-mcp --repair${stale.length === 1 ? ` --client ${stale[0].id}` : ""} --dry-run` : null,
   };
   const run = async (p: Paths) => {
     const r = await runEngine<EngineReport>(p, "setup_tools", ["check"]);
     // The check may have saved the verified FFmpeg; use it in this process too.
     if (r.pinned?.ok) pinMediaTools(process.env);
-    return { ...r, categories: r.groups, ...extra, python: p.python };
+    const summary = { ...r.summary, basicReady: basicPrerequisites(r), speechInstalled: Boolean(r.summary.speechReady),
+      basicVerified: false, speechVerified: false };
+    return { ...r, summary, categories: r.groups, ...extra, python: p.python,
+      aiPrompts: { ...r.aiPrompts, full_stack: extra.setupPrompt } };
   };
   try {
     return await run(paths);
@@ -163,7 +180,7 @@ export async function setupReport(paths: Paths): Promise<SetupReport> {
       try {
         const report = await run(fallback.paths);
         const warning = pythonFix(paths, msg);
-        return { ...report, warning, summary: { ...report.summary, ready: false, state: "not_ready" as const,
+        return { ...report, warning, summary: { ...report.summary, ready: false, basicReady: false, state: "not_ready" as const,
           nextFix: { id: "python-env", message: "The configured Python could not start.", command: pythonNextStep(paths) } } };
       } catch {
         /* report the original failure below */
@@ -175,7 +192,8 @@ export async function setupReport(paths: Paths): Promise<SetupReport> {
       tools: [], groups: [], categories: [], encoders: [], folders: {},
       recommended: { ids: ["python-env"], missing: ["python-env"] },
       summary: {
-        ready: false, state: "not_ready", requiredMissing: ["python-env"], ok: 0, missing: 1, needsAttention: ["python-env"],
+        ready: false, basicReady: false, basicVerified: false, speechInstalled: false, speechVerified: false,
+        state: "not_ready", requiredMissing: ["python-env"], ok: 0, missing: 1, needsAttention: ["python-env"],
         nextFix: { id: "python-env", message: fix, command: pythonNextStep(paths) },
         setupCommand: "vibe-edit setup",
       },
@@ -282,7 +300,10 @@ export async function installTool(paths: Paths, toolId: string, method: string, 
 export interface FullSetupOptions {
   /** Install the free core set (default true). */
   installs?: boolean;
-  /** Connect every AI app found here (default true). */
+  /** Omitted means CLI only. Multiple clients require "detected" or "all". */
+  client?: string;
+  /** A sound-based cut needs no speech, vision or private Python packages. */
+  basic?: boolean;
   clients?: boolean;
   /** Install skills (default true) and which set. */
   skills?: boolean;
@@ -296,37 +317,63 @@ export interface FullSetupOptions {
 }
 
 export interface FullSetupPlan {
+  mode: "basic" | "full";
+  client: string;
   installs: InstallResult;
-  clients: Array<{ id: string; name: string; configPath: string; current: boolean }>;
-  skills: { set: SkillSet; names: string[]; dirs: string[] };
+  clients: Array<{ id: string; name: string; configPath: string; current: boolean; ok: boolean; message: string; legacyUpdated?: string[] }>;
+  skills: { set: SkillSet; names: string[]; dirs: string[]; results: SkillsInstallResult["results"] };
   sample: boolean;
+  speechModel: SpeechModelCache | null;
   launcher: string;
+  launcherChange: boolean;
 }
 
-/** What `vibe-edit setup` would do. Changes nothing. */
+/** Basic cuts can use a working FFmpeg without the optional caption filters. */
+async function setupInstall(paths: Paths, opts: FullSetupOptions, confirm: boolean,
+  onLine?: Parameters<typeof runEngine>[3], signal?: AbortSignal): Promise<InstallResult> {
+  const toolId = opts.basic ? "ffmpeg" : "recommended";
+  const skip = (message: string) => ({ toolId, ok: true, dryRun: !confirm, skipped: true, message });
+  if (opts.installs === false) return skip("Skipped.");
+  const method = opts.method ?? "auto";
+  if (opts.basic && !opts.rebuild && method === "auto") {
+    const [ffmpeg, ffprobe] = await Promise.all(["ffmpeg", "ffprobe"].map((id) => checkTool(paths, id)));
+    if (["ok", "outdated"].includes(ffmpeg.status) && ffprobe.status === "ok") {
+      return skip("FFmpeg and FFprobe are available for basic edits.");
+    }
+  }
+  return runEngine<InstallResult>(enginePaths(paths).paths, "setup_tools",
+    installArgs(toolId, method, confirm, opts.rebuild), onLine, {}, signal);
+}
+
+/** Preview the same scoped config and skill operations as the confirmed run. */
 export async function fullSetupPlan(paths: Paths, opts: FullSetupOptions = {}): Promise<FullSetupPlan> {
-  const set = opts.skillSet ?? "core";
-  const [installs, clients, dirs, names, launcher] = await Promise.all([
-    opts.installs === false
-      ? Promise.resolve({ ok: true, toolId: "recommended", dryRun: true, message: "Skipped." } as InstallResult)
-      : installPlan(paths, "recommended", opts.method ?? "auto", opts.rebuild),
-    listClients(paths),
-    detectedSkillTargets(paths),
-    skillNames(paths, set),
-    launcherStatus(paths),
+  const client = setupTarget(opts.client, opts.clients);
+  const [installs, { connect, skills }, launcher] = await Promise.all([
+    setupInstall(paths, opts, false),
+    setupClients(client, paths, { ...opts, dryRun: true }),
+    launcherStatus(paths, opts.env?.platform),
   ]);
   return {
-    installs,
-    clients: opts.clients === false ? [] : clients.filter((c) => c.detected).map((c) => ({ id: c.id, name: c.name, configPath: c.configPath, current: c.current })),
-    skills: { set, names: opts.skills === false ? [] : names, dirs: opts.skills === false ? [] : dirs.map((d) => d.dir) },
+    mode: opts.basic ? "basic" : "full", client, installs,
+    clients: Object.values(connect?.results ?? {}).map((r) => ({
+      id: r.client, name: r.name ?? r.client, configPath: r.configPath ?? "",
+      current: r.ok && !r.changed && !connect?.launcher?.changed, ok: r.ok, message: r.message, legacyUpdated: r.legacyUpdated,
+    })),
+    skills: { set: opts.skillSet ?? "core", names: skills?.results[0]?.skills ?? [], dirs: skills?.paths ?? [], results: skills?.results ?? [] },
     sample: opts.sample !== false,
+    speechModel: !opts.basic && opts.sample !== false ? speechModelCache() : null,
     launcher: launcher.path,
+    launcherChange: Boolean(connect?.launcher?.changed),
   };
 }
 
 export interface SampleCheck {
   ok: boolean;
-  /** The sample project in the library, so vibe_list_projects and the Studio show it. */
+  /** The project and rendered file can be read back without MCP. */
+  basicVerified?: boolean;
+  speechVerified?: boolean;
+  speechFix?: string;
+  words?: number;
   projectId?: string;
   versionId?: string;
   outputPath?: string;
@@ -347,6 +394,15 @@ export interface SpeechModelCache {
   complete: boolean;
 }
 
+function cacheEntries(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    // A missing, protected or concurrently moved cache cannot prove the weights are present.
+    return [];
+  }
+}
+
 /**
  * The speech model the first cut will download, or null when no download is expected (sound-only runs).
  * Mirrors the engine: MLX Whisper large-v3-turbo on Apple Silicon, faster-whisper small elsewhere, and the
@@ -355,7 +411,8 @@ export interface SpeechModelCache {
 export function speechModelCache(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform,
   arch: string = process.arch, home: string = os.homedir()): SpeechModelCache | null {
   if (["command", "whisper-cli", "none", "acoustic", "off"].includes((env.VIBE_EDIT_TRANSCRIBER ?? "auto").toLowerCase())) return null;
-  const mlx = platform === "darwin" && arch === "arm64";
+  const backend = (env.VIBE_EDIT_TRANSCRIBER ?? "auto").toLowerCase();
+  const mlx = backend === "mlx-whisper" || (backend === "auto" && platform === "darwin" && arch === "arm64");
   const named = env.VIBE_WHISPER_MODEL;
   let repo: string;
   let approxMb = 0;
@@ -367,9 +424,9 @@ export function speechModelCache(env: NodeJS.ProcessEnv = process.env, platform:
     ?? path.join(env.HF_HOME ?? path.join(env.XDG_CACHE_HOME ?? path.join(home, ".cache"), "huggingface"), "hub");
   const dir = path.join(hub, `models--${repo.replace(/\//g, "--")}`);
   const blobs = path.join(dir, "blobs");
-  const partial = existsSync(blobs) && readdirSync(blobs).some((f) => f.endsWith(".incomplete"));
+  const partial = cacheEntries(blobs).some((f) => f.endsWith(".incomplete"));
   const snaps = path.join(dir, "snapshots");
-  const complete = !partial && existsSync(snaps) && readdirSync(snaps).some((d) => {
+  const complete = !partial && cacheEntries(snaps).some((d) => {
     try {
       const folder = path.join(snaps, d);
       return existsSync(path.join(folder, "config.json")) && readdirSync(folder).some((file) =>
@@ -384,9 +441,8 @@ export function speechModelCache(env: NodeJS.ProcessEnv = process.env, platform:
 /** Bytes downloaded so far into a model cache folder. */
 export function downloadedBytes(dir: string): number {
   const blobs = path.join(dir, "blobs");
-  if (!existsSync(blobs)) return 0;
   let total = 0;
-  for (const f of readdirSync(blobs)) {
+  for (const f of cacheEntries(blobs)) {
     try {
       total += statSync(path.join(blobs, f)).size;
     } catch {
@@ -420,62 +476,55 @@ function sizeText(mb: number): string {
   return mb >= 1000 ? `${(mb / 1000).toFixed(1)} GB` : `${mb} MB`;
 }
 
-/**
- * Dry run on the bundled sample: a real first cut, saved as the "Setup check" project with a version, so the
- * library, the Studio and every AI app see it. Proves FFmpeg, Python and speech. Running setup again adds a new
- * version to the same project instead of a second project.
- */
+/** Save a real cut. Only a fresh, nonempty transcript proves speech works. */
 export async function sampleCheck(paths: Paths, onLine?: (line: string, p?: { pct: number; label: string }) => void, signal?: AbortSignal,
-  opts: { store?: ProjectStore } = {}): Promise<SampleCheck> {
-  const src = path.join(paths.repoRoot, "assets", "field-notes.mp4");
+  opts: { store?: ProjectStore; basic?: boolean } = {}): Promise<SampleCheck> {
+  const basic = opts.basic ?? ["none", "off", "acoustic"].includes((process.env.VIBE_EDIT_TRANSCRIBER ?? "").toLowerCase());
+  const filename = basic ? "field-notes.mp4" : "setup-speech.mp4";
+  const src = path.join(paths.repoRoot, "assets", filename);
   if (!existsSync(src)) return { ok: false, message: `The sample video is missing (${src}). Reinstall Vibe Edit.` };
   const dir = path.join(paths.home, "samples", "setup-check");
-  await fs.mkdir(dir, { recursive: true });
-  const file = path.join(dir, "field-notes.mp4");
-  await fs.copyFile(src, file, fs.constants.COPYFILE_EXCL).catch((e: NodeJS.ErrnoException) => {
-    if (e.code !== "EEXIST") throw e;
-  });
-  const ctx: W.Ctx = { paths, store: opts.store ?? new ProjectStore(paths), library: new Library(paths) };
   let pct = 0;
-  let transcriber: string | undefined;
   let stopWatch = () => undefined as void;
-  const model = speechModelCache();
-  if (model && !model.complete) {
-    const size = model.approxMb ? ` (about ${sizeText(model.approxMb)})` : "";
-    onLine?.(`Speech model: the first cut downloads it once${size}. On a slow connection this can take 10 minutes or more.`);
-    stopWatch = watchDownload(model, (label) => onLine?.(label, { pct, label }));
-  }
-  const job: JobContext = {
-    signal: signal ?? new AbortController().signal,
-    job: { id: "setup-sample", status: "running", logs: [] } as unknown as JobContext["job"],
-    log: (line) => {
-      const m = /^Transcriber: ([\w-]+)/.exec(line);
-      if (m) transcriber = m[1];
-      onLine?.(line);
-    },
-    progress: (p, label) => {
-      pct = p;
-      onLine?.(label ?? "", { pct: p, label: label ?? "" });
-    },
-  };
   try {
-    // Reuse the Setup check project only while nothing in it is waiting: an unrendered edit or a locked
-    // cut belongs to the user, so a rerun makes a fresh Setup check project instead of overwriting it.
-    const existing = (await ctx.store.list()).find((p) => p.name === SAMPLE_PROJECT_NAME
-      && path.resolve(p.sourceVideoPath) === file && !p.cutsPending && !p.cutLocked);
-    const created = existing ?? (await ctx.store.create({
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, filename);
+    await fs.copyFile(src, file, fs.constants.COPYFILE_EXCL).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "EEXIST") throw e;
+    });
+    if (!(await fs.lstat(file)).isFile() || await sha256File(file) !== await sha256File(src)) {
+      throw new Error(`The local sample at ${file} differs from the bundled clip. Move it aside before retrying`);
+    }
+    const ctx: W.Ctx = { paths, store: opts.store ?? new ProjectStore(paths), library: new Library(paths) };
+    const existing = (await ctx.store.list()).find((p) => p.name === SAMPLE_PROJECT_NAME && isSetupSample(p, file));
+    const p = existing ?? await ctx.store.create({
       name: SAMPLE_PROJECT_NAME, sourceVideoPath: file, config: { cutLevel: "balanced", micProfile: "off", colorGrade: "off" },
-    }));
-    await W.firstCut(ctx, created.id, job);
-    const p = await ctx.store.get(created.id);
-    const version = p?.versions.find((v) => v.id === p.activeVersionId);
-    if (!p || !version) throw new Error("the first cut finished without a version");
-    const cuts = p.cutRanges.filter((r) => !r.kept).length;
-    const speech = Boolean(transcriber && transcriber !== "acoustic");
+    });
+    const model = basic ? null : speechModelCache();
+    if (model && !model.complete) {
+      const size = model.approxMb ? ` (about ${sizeText(model.approxMb)})` : "";
+      onLine?.(`Speech model: the first transcript may download weights${size}. Interrupted downloads can resume on retry.`);
+      stopWatch = watchDownload(model, (label) => onLine?.(label, { pct, label }));
+    }
+    const { result, version } = await renderSetupSample(ctx, p, basic, (line, progress) => {
+      if (progress) pct = progress.pct;
+      onLine?.(line, progress);
+    }, signal);
+    const cuts = result.cutRanges.filter((r) => !r.kept).length;
+    const words = result.words.length;
+    const transcriber = result.transcriber;
+    const speechVerified = !basic && verifiesSpeech(result);
+    const speechFix = !speechVerified && result.transcriberReason?.includes("metadata_errors")
+      ? "vibe-edit setup faster-whisper --rebuild --confirm" : undefined;
+    const detail = speechVerified ? `Verified speech from ${words} words.` : basic ? "Speech skipped."
+      : speechFix ? "The installed PyAV version is incompatible with faster-whisper."
+      : transcriber === "acoustic" ? "Speech recognition fell back to sound only."
+      : "The fresh transcript did not match the spoken sample.";
     return {
-      ok: true, projectId: p.id, versionId: version.id, outputPath: version.videoPath, transcriber,
+      ok: basic || speechVerified, basicVerified: true, projectId: p.id, versionId: version.id,
+      outputPath: version.videoPath, transcriber, words, speechVerified, speechFix,
       inputSec: p.sourceDurationSec, outputSec: version.durationSec, cuts,
-      message: `Sample project "${SAMPLE_PROJECT_NAME}" (${p.id}) has a first cut: ${version.id}, ${version.durationSec.toFixed(1)} s, ${cuts} cut${cuts === 1 ? "" : "s"}, transcriber ${transcriber ?? "unknown"}.${speech ? "" : " No speech model ran, so this cut used sound only."} Open it in the Studio or with vibe_get_project.`,
+      message: `Sample project "${SAMPLE_PROJECT_NAME}" (${p.id}) has a first cut: ${version.id}, ${version.durationSec.toFixed(1)} s, ${cuts} cut${cuts === 1 ? "" : "s"}, transcriber ${transcriber}. ${detail}`,
     };
   } catch (err) {
     if (signal?.aborted) throw err;
@@ -486,9 +535,14 @@ export async function sampleCheck(paths: Paths, onLine?: (line: string, p?: { pc
 }
 
 export interface FullSetupResult {
-  /** True only when the engine is ready and every client, skill folder and the sample worked. */
+  mode: "basic" | "full";
+  client: string;
+  basicReady: boolean;
+  basicVerified: boolean;
+  speechVerified: boolean;
+  /** True only for the requested mode and requested steps. */
   ok: boolean;
-  /** The doctor's verdict on the editing engine alone. */
+  /** Full prerequisites and, when requested, a successful speech sample. */
   engineReady: boolean;
   installs: InstallResult | null;
   adopted: string[];
@@ -505,14 +559,13 @@ export interface SetupReporter {
   log(line: string): void;
 }
 
-/**
- * The whole setup, confirmed: free core installs, then every AI app found here, then skills, then a first cut on
- * the sample, then the doctor. Each part reports through one progress number from 0 to 100. A cancel stops before
- * the next part, file or skill and throws SetupCancelled naming the changes that finished.
- */
+/** Install only the requested layer, configure explicitly named clients and verify a sample. */
 export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: SetupReporter, signal?: AbortSignal): Promise<FullSetupResult> {
+  const client = setupTarget(opts.client, opts.clients);
+  const mode = opts.basic ? "basic" : "full";
   const out: FullSetupResult = {
-    ok: true, engineReady: false, installs: null, adopted: [], launcher: null, connect: null, skills: null, sample: null, summary: { ready: false }, message: "",
+    mode, client, ok: false, engineReady: false, basicReady: false, basicVerified: false, speechVerified: false,
+    installs: null, adopted: [], launcher: null, connect: null, skills: null, sample: null, summary: { ready: false }, message: "",
   };
   const completed: string[] = [];
   const stop = () => checkCancelled(signal, completed);
@@ -521,76 +574,100 @@ export async function runFullSetup(paths: Paths, opts: FullSetupOptions, rep: Se
     if (p) rep.progress(Math.round(from + ((to - from) * p.pct) / 100), p.label);
     else rep.log(line);
   };
+  stop();
   if (opts.installs !== false) {
     rep.progress(1, "Checking tools");
-    out.installs = await runEngine<InstallResult>(enginePaths(paths).paths, "setup_tools",
-      installArgs("recommended", opts.method ?? "auto", true, opts.rebuild), span(1, 70), {}, signal);
-    out.adopted = adoptInstalled(paths, "setup");
+    stop();
+    try {
+      out.installs = await setupInstall(paths, opts, true, span(1, 70), signal);
+    } catch (err) {
+      stop();
+      out.installs = { ok: false, toolId: opts.basic ? "ffmpeg" : "recommended", dryRun: false, message: (err as Error).message };
+    }
+    out.adopted = adoptInstalled(paths, opts.basic ? "ffmpeg" : "setup");
     for (const n of out.adopted) rep.log(n);
-    completed.push("the free core installs");
+    if (out.installs.ok && !out.installs.skipped) completed.push("the free core installs");
     if (!out.installs.ok) {
-      out.ok = false;
+      failures.push(out.installs.message);
       if (out.installs.needsUser && out.installs.userCommand) for (const l of out.installs.userCommand.split("\n")) rep.log(`RUN YOURSELF ${l}`);
     }
   }
-  const part = async <T>(run: () => Promise<T>): Promise<T> => {
+  if (client !== "cli") {
+    rep.progress(72, "Configuring requested AI clients and skills");
+    stop();
     try {
-      return await run();
+      const { connect, skills } = await setupClients(client, paths, { ...opts, signal });
+      out.connect = connect;
+      out.skills = skills;
+      out.launcher = connect?.launcher ?? null;
+      completed.push(...launcherChange(out.launcher));
+      for (const r of Object.values(connect?.results ?? {})) {
+        if (!r.ok) failures.push(`${r.name ?? r.client}: ${r.message}`);
+        if (r.changed) completed.push(`${r.name ?? r.client}: ${r.configPath}`);
+        if (r.skills?.changed) completed.push(`skills in ${r.skills.dir}`);
+      }
     } catch (err) {
       if (err instanceof SetupCancelled) throw new SetupCancelled([...completed, ...err.completed]);
-      throw err;
+      failures.push(`Could not configure ${client}: ${(err as Error).message}`);
     }
-  };
-  if (opts.clients !== false) {
-    rep.progress(72, "Connecting AI apps");
-    stop();
-    const conn = await part(() => connectClients("detected", paths, { skills: false, env: opts.env, signal }));
-    if ("results" in conn) {
-      out.connect = conn;
-      out.launcher = conn.launcher ?? null;
-      completed.push(...launcherChange(conn.launcher));
-      for (const r of Object.values(conn.results)) {
-        if (!r.ok) failures.push(`${r.name ?? r.client} was not connected: ${r.message}`);
-        else if (r.changed) completed.push(`${r.name ?? r.client}: ${r.configPath}`);
-      }
-    }
-  }
-  if (opts.skills !== false) {
-    rep.progress(80, "Installing skills");
-    stop();
-    out.skills = await part(() => installClientSkills(paths, { target: "detected", set: opts.skillSet ?? "core", env: opts.env, signal }));
-    if (!out.skills.ok) failures.push(`Skills: ${out.skills.message}`);
-    else completed.push(`skills in ${out.skills.paths.join(", ")}`);
-  }
-  if (opts.sample !== false && out.ok) {
-    rep.progress(84, "First cut on the sample");
-    stop();
-    out.sample = await sampleCheck(paths, span(84, 97), signal);
-    stop();
-    if (!out.sample.ok) out.ok = false;
   }
   stop();
-  rep.progress(98, "Checking the result");
-  const report = await setupReport(paths);
-  out.summary = report.summary;
-  const soundOnly = out.sample?.ok && out.sample.transcriber === "acoustic" && speechModelCache() !== null;
-  out.engineReady = Boolean(report.summary.ready && !soundOnly);
-  if (!out.engineReady || failures.length) out.ok = false;
-  const fixLater = failures.length ? ` ${failures.join(" ")}` : "";
+  rep.progress(80, "Checking the editing tools");
+  stop();
+  const report = await setupReport(paths, client, opts.env);
+  out.basicReady = Boolean(report.summary.basicReady);
+  if (opts.sample !== false && out.basicReady) {
+    rep.progress(84, "First cut on the sample");
+    stop();
+    out.sample = await sampleCheck(paths, span(84, 99), signal, { basic: opts.basic || !report.summary.speechReady });
+    if (!out.sample.basicVerified) failures.push(out.sample.message);
+    else completed.push(`sample ${out.sample.projectId} ${out.sample.versionId}`);
+  }
+  stop();
+  out.basicVerified = Boolean(out.sample?.basicVerified);
+  out.speechVerified = Boolean(out.sample?.speechVerified);
+  const checked = opts.sample !== false;
+  out.engineReady = report.summary.ready && (!checked || out.speechVerified);
+  out.summary = { ...report.summary, basicVerified: out.basicVerified, speechVerified: out.speechVerified };
   const next = report.summary.nextFix;
-  const fix = out.installs?.userCommand?.split("\n")[0] ?? next?.command ?? next?.url
-    ?? (soundOnly ? "vibe-edit sample" : failures.length ? "vibe-edit setup-mcp" : out.sample && !out.sample.ok ? "vibe-edit sample" : "vibe-edit doctor");
-  const issue = !report.summary.ready ? `Not ready yet: ${next?.message ?? "Check the required tools."}`
-    : soundOnly ? "The sample used sound only. Check your connection and retry the speech model download."
-    : failures.length ? "The editing engine is ready, but setup did not finish for every AI app."
-    : out.sample && !out.sample.ok ? "The sample cut did not finish." : "Core setup did not finish.";
-  out.message = out.ok ? "Vibe Edit is ready. Open your AI app and ask it to edit a video."
-    : `${issue}${fixLater}\nFix: ${fix}`;
-  rep.progress(100, out.ok ? "Ready" : "Finished with a fix to do");
+  const retry = ["vibe-edit setup --confirm", opts.basic && "--basic", client !== "cli" && `--client ${client}`,
+    opts.method && opts.method !== "auto" && `--method ${opts.method}`,
+    opts.skills === false && "--no-skills", opts.skillSet === "all" && "--all-skills",
+    !checked && "--skip-sample", opts.installs === false && "--skip-installs"].filter(Boolean).join(" ");
+  if (!out.basicReady || (!opts.basic && !report.summary.ready)) {
+    failures.push(next?.message ?? "The required tools are unavailable.");
+  } else if (checked && !out.basicVerified) {
+    Object.assign(out.summary, { ready: false, state: "not_ready",
+      nextFix: { id: "sample", message: out.sample?.message ?? "Sample unavailable.", command: retry } });
+  } else if (!opts.basic && checked && !out.speechVerified) {
+    const message = out.sample?.speechFix ? "Repair the incompatible faster-whisper dependencies, then repeat speech setup."
+      : out.sample?.transcriber === "acoustic" ? "Speech fell back to sound only. Check the model cache and network access, then retry to resume."
+      : "The transcript did not match the sample. Check the speech backend and retry.";
+    failures.push(message);
+    Object.assign(out.summary, { ready: false, speechReady: false, state: "sound_only",
+      nextFix: { id: "speech", message, command: out.sample?.speechFix ?? retry } });
+  }
+  out.ok = failures.length === 0 && (opts.basic ? out.basicReady && (!checked || out.basicVerified) : out.engineReady);
+  const status = out.speechVerified ? "Sample cut and speech verified."
+    : out.basicVerified ? "Basic sample cut verified. Speech was not verified."
+    : !checked ? "Sample skipped in this step." : "Sample cut not verified.";
+  const reload = Object.values(out.connect?.results ?? {}).filter((r) => r.ok && r.changed)
+    .map((r) => r.restart).filter(Boolean).join(" ");
+  const clientOnly = Object.values(out.connect?.results ?? {}).some(r => !r.ok) &&
+    (opts.basic ? out.basicReady && (!checked || out.basicVerified) : out.engineReady);
+  const fix = clientOnly ? "Keep your client settings. Use the launcher directly: vibe-edit tool vibe_status '{}' --json"
+    : out.installs?.userCommand ?? out.sample?.speechFix
+    ?? (!out.basicReady || (!opts.basic && !report.summary.ready && opts.installs === false) ? next?.command ?? next?.url : undefined)
+    ?? retry;
+  out.message = [status, ...failures, reload, out.basicVerified && !out.speechVerified && opts.basic
+    ? "For words and captions, run vibe-edit setup --confirm." : "",
+    out.basicVerified ? "The CLI works without an MCP restart." : ""].filter(Boolean).join(" ");
+  if (!out.ok) out.message += `\nFix: ${fix}`;
+  rep.progress(100, out.ok ? "Requested setup complete" : "Finished with a fix to do");
   return out;
 }
 
-/** The one-command setup as a background job, for the app and MCP. */
+/** Run the same setup as a background job for the API and MCP. */
 export async function fullSetupJob(paths: Paths, opts: FullSetupOptions, job: JobContext): Promise<void> {
   let res: FullSetupResult;
   try {
@@ -605,7 +682,7 @@ export async function fullSetupJob(paths: Paths, opts: FullSetupOptions, job: Jo
   }
   job.job.result = res;
   job.log(res.message);
-  if (res.installs && !res.installs.ok) throw new Error(res.installs.message);
+  if (!res.ok) throw new Error(res.message);
 }
 
 /** Where the pinned toolchain lives and what it holds, for the doctor. */

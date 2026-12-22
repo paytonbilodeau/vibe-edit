@@ -229,6 +229,26 @@ describe("a save by another program at the moment of the swap", () => {
   });
 });
 
+test("a retry rechecks whether the user disabled the entry while a connection was in progress", async () => {
+  const p = sandbox();
+  const file = cursorFile(p, { "vibe-edit": stale(p) });
+  const disabled = JSON.stringify({ mcpServers: { "vibe-edit": { ...stale(p), enabled: false } } });
+  await patched({
+    writeFile: async (f: unknown, ...rest: unknown[]) => {
+      if (path.basename(String(f)).startsWith(".mcp.json.vibe-edit-") && String(f).endsWith(".tmp")) {
+        writeFileSync(file, disabled);
+      }
+      return real.writeFile(f, ...rest);
+    },
+  }, async () => {
+    const res = await connectClient("cursor", p, { env: LINUX, launcher: false });
+    assert.equal(res.ok, false);
+    assert.match(res.message, /disabled/);
+  });
+  assert.equal(readFileSync(file, "utf8"), disabled);
+  assert.deepEqual(others(file), []);
+});
+
 describe("cancel around the launcher", () => {
   test("a cancel right after the launcher's new file is written changes nothing", async () => {
     const p = sandbox();
@@ -259,7 +279,7 @@ describe("cancel around the launcher", () => {
       }) as unknown,
     }, async () => {
       const rep = { progress: () => undefined, log: () => undefined };
-      await assert.rejects(SW.runFullSetup(p, { installs: false, sample: false, skills: false, env: LINUX }, rep, ctrl.signal), (err: Error) => {
+      await assert.rejects(SW.runFullSetup(p, { client: "detected", installs: false, sample: false, skills: false, env: LINUX }, rep, ctrl.signal), (err: Error) => {
         assert.match(err.message, /Cancelled/);
         assert.doesNotMatch(err.message, /Nothing was changed/);
         assert.ok(err.message.includes(`the launcher at ${launcherPath(p)}`), err.message);
@@ -428,13 +448,13 @@ describe("TOML dates and times", () => {
   }
 
   test("real dates, times and offsets still parse and repair", async () => {
+    const p = sandbox();
     const text = [
       "[settings]", "leap = 2024-02-29", "odt = 1979-05-27T07:32:00-07:00", "ldt = 1979-05-27 23:59:59.999", "lt = 00:00:00", "utc = 2026-12-31T23:59:59Z",
-      "", "[mcp_servers.vibe-edit]", `command = "${CELLAR}"`, `args = ["/old/cli.js", "mcp"]`, "",
+      "", "[mcp_servers.vibe-edit]", `command = "${CELLAR}"`, `args = ${JSON.stringify([p.cliPath, "mcp"])}`, "",
     ].join("\n");
     assert.equal(pythonAccepts(text), true);
     parseToml(text);
-    const p = sandbox();
     const file = write(path.join(p.userHome, ".codex", "config.toml"), text);
     const res = await repairClients(p, { env: LINUX });
     assert.equal(res.ok, true, res.message);

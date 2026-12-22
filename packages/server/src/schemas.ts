@@ -443,10 +443,12 @@ export const vibeKitImport = requestObject({
 
 const timeoutMs = z.number().int().min(1).max(2_147_483_647).optional();
 export const cutFeedback = requestObject({
+  agent: agentRuntimeId.optional(),
   noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs,
 });
-export const motionFeedback = cutFeedback.extend({ agent: agentRuntimeId.optional() });
+export const motionFeedback = cutFeedback;
 export const planBeats = requestObject({
+  agent: agentRuntimeId.optional(),
   styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional(), timeoutMs,
 });
 

@@ -4,12 +4,14 @@ import type { ToolDef } from "./tools.js";
 export const LEAN_TOOLS = new Set([
   "vibe_status", "vibe_list_projects", "vibe_create_project", "vibe_get_project", "vibe_run_first_cut",
   "vibe_get_transcript", "vibe_cut_words", "vibe_cut_span", "vibe_select_take", "vibe_review_cut",
-  "vibe_open_studio", "vibe_import_feedback", "vibe_apply_cut_feedback", "vibe_lock_cut_and_master",
+  "vibe_make", "vibe_import_feedback", "vibe_apply_cut_feedback", "vibe_lock_cut_and_master",
   "vibe_plan_get", "vibe_edit_add", "vibe_edit_review", "vibe_render_plan", "vibe_run_qa", "vibe_export_deliverable",
   "vibe_job", "vibe_read", "vibe_call", "vibe_list_tools",
 ]);
 
 function group(name: string): string {
+  if (/package|thumbnail/.test(name)) return "Package";
+  if (/preference|rule|approve_review|feedback/.test(name)) return "Feedback";
   if (/skill|setup|agent|starter|diagnostic/.test(name)) return "Setup";
   if (/mix|plan|edit_|preview/.test(name)) return "Plan";
   if (/project|config|version|note|rule/.test(name)) return "Project";
@@ -143,7 +145,7 @@ export function catalog(tools: ToolDef[]): ToolDef[] {
     const directory = [...groups].map(([key, names]) => `${key}: ${names.join(" ")}`).join("\n");
     return {
       name: readOnly ? "vibe_read" : "vibe_call",
-      description: (readOnly ? "Run a local read-only tool." : "Run a write or external tool.") + " See vibe_list_tools for inputs.\n" + directory,
+      description: (readOnly ? "Local reads." : "Writes or network.") + " Inputs: vibe_list_tools.\n" + directory,
       inputSchema: { name: z.string().min(1), arguments: z.record(z.string(), z.unknown()).default({}) },
       annotations: { title: readOnly ? "Read locally" : "Run a tool", readOnlyHint: readOnly,
         destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: !readOnly },

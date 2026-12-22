@@ -1,36 +1,26 @@
-# Contributing to Vibe Edit
+# Contributing
 
-Small, focused fixes and clear bug reports are the easiest to review and merge. For large new features, open an issue first so we can agree on the simplest design before writing code.
+Start from a clean checkout. Use Node.js 22.6 or newer, npm, Python 3.12, FFmpeg and FFprobe. The full media tests need the subtitles and drawtext filters. Use a disposable home and synthetic fixtures. Never include personal recordings, private styles, AI configuration, model caches or access tokens in a patch or report.
 
-## Local Development
-
-```bash
-git clone https://github.com/paytonbilodeau/vibe-edit.git
-cd vibe-edit
-npm install
-npm run build
-npm start
-```
-
-Before opening a pull request, run the full local check suite:
-
-```bash
+```sh
+npm ci --ignore-scripts
 python3 scripts/privacy_guard.py
 npm run typecheck
 npm run build
-npm run test
+node scripts/update_counts.mjs --check
+npm test
 npm run test:e2e
+npm run test:tools -- --fast
+npm run bundle
+npm run test:beginner
 ```
 
-If you touch the desktop shell in `apps/desktop/`, also verify:
+The beginner test installs the archive in a fresh home, connects a real local MCP client, makes a draft and checks a second installation. It simulates the host scheduler. Add `-- --speech` to verify actual local speech downloads and recognition. Expect a large model download. The [editorial cases](evals/craft.json) test decisions that an encoder check cannot establish. Give a reviewer only the prompt, evidence and skills, then score against the expected decisions.
 
-```bash
-cd apps/desktop/src-tauri && cargo check
-```
+For a change to a released skill, add the SHA-256 of the previous official `SKILL.md` to `skills/retired.json` under `previous`. Use `npm run counts` after changing tools or skills. Update the root lockfile when dependencies or the release version change. Build only from an isolated clean tree. Review the explicit source list and dependency fingerprint in `scripts/release-files.json` when changing file membership or npm dependencies. Never add private files or unreviewed compiler output to make a packaging check pass. Keep the core local, with no required API purchase, telemetry or separate editor.
 
-## Guidelines
+## Release preparation
 
-- Keep changes small, direct, and easy to read.
-- Do not commit `package-lock.json` (macOS/Linux optional Rollup/Tailwind binaries differ across platforms).
-- Keep all editing workflows 100% local-first with zero required paid APIs and zero telemetry.
-- Never commit private footage, credentials, API keys, or proprietary third-party code.
+A maintainer builds from a clean, reviewed tree. Bump the root version and lockfile together. Run the checks above. Run `python3 scripts/pack_runtime.py --pin` to record the new archive digest in both installers, then `python3 scripts/pack_runtime.py --check` on the same toolchain. Retest the pinned archive. Commit both installer pins. Keep the tested files outside Git.
+
+After the merged revision passes CI, verify that its runtime matches the tested build. Publish one stable version tag with `vibe-edit-runtime.tar.gz`, `install.sh`, `install.ps1` and `SHA256SUMS`. Verify all four public assets and the tagged scripts, then test setup from the public release in a disposable home. A merge alone does not update existing users.

@@ -1,24 +1,18 @@
 ---
 name: vibe-edit-transitions
-description: Choose a transition for a change of scene, time or subject between clips.
+description: Choose and test a transition when the viewer crosses a scene, time or chapter boundary.
 ---
 
-# Vibe Edit: Transitions
+# Vibe Edit transitions
 
-Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
+Keep a direct cut for continuous speech or a change of layout. Compare adjacent frames first. Match the direction of a moving object and keep the viewer's point of attention near the same place. Repair missing action in the cut.
 
-Use straight cuts for routine pacing. Reserve transitions for real shifts in chapter, scene or perspective: a `transition` edit on a mix (`vibe_edit_add`, at a cut join) or `vibe_apply_transition` between two files.
+For elapsed time, try a short dissolve. For a chapter break, try a dip. A directional push can follow a deliberate shift between related views. Reserve full-frame wipes for major changes. Let the next shot settle before adding more movement.
 
-- `dissolve` (0.35-0.6s): passage of time or gentle narrative shift.
-- `dip` (0.5-0.8s): chapter break or act boundary.
-- `whip` / `zoom` (0.25-0.4s): energetic topic pivot or montage hit.
-- `slide` / `push` / `wipe` (0.3-0.5s): card/screen transitions.
-- `blur` (0.35-0.55s): dreamy or reflective cutaway.
+Add one `transition` with `vibe_edit_add` at the intended join's source boundary, for example `params: { type: "dissolve", durationSec: 0.35 }`. Validate with `vibe_plan_validate` and preview with `vibe_render_plan` including proposals. Read `skipped` and `notes` for a missing join or shortened overlap.
 
-For mix edits use `params.type`, with `dip_black` or `dip_white` for a dip. Reserve `blur` for the two-file tool.
-
-Keep one transition style per video. Full-frame wipes are punctuation: about one a minute at most, never on back-to-back layout changes.
+**Timing example.** A door opens at 12.00 seconds in the source. Trimming 2 seconds earlier in the recording moves the action to 10.00 seconds on the dialogue cut. An earlier dissolve requests 12 frames, but the render can only overlap 6 frames at 30 fps. The door opens at 9.80 seconds in the mix, frame 294 counting from zero. If the dissolve was skipped, the action stays at 10.00 seconds. Anchor the label to the opening in source time, then verify the rendered change on the mix. Avoid subtracting the same overlap twice.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review`, lines 9 (motion) and 11 (no flash frames) at least, on the final file.
+Use `vibe-edit-final-review` checks 1, 9 and 11. The transition overlaps sound as well as picture. Recheck downstream cues in mix seconds after that overlap. Check for doubled words, softened attacks, flashes and shifted captions. Keep it with `vibe_edit_review` only if the change reads more clearly than a direct cut.

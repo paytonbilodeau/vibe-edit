@@ -42,7 +42,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Callable
 
-from engine.common import EngineError, audio_encoder_args, emit, ffmpeg, log, probe, progress, video_encoder_args
+from engine.common import FFMPEG, EngineError, audio_encoder_args, emit, ffmpeg, log, probe, progress, video_encoder_args
 
 REPO_URL = "https://github.com/paytonbilodeau/vibe-edit"
 USER_AGENT = f"VibeEdit/2.0 (+{REPO_URL})"
@@ -474,22 +474,28 @@ def download(url: str, out_dir: Path, *, max_bytes: int = DEFAULT_MAX_BYTES, nam
 # --------------------------------------------------------------------------- yt-dlp
 
 def ytdlp_bin() -> str | None:
-    env = os.environ.get("VIBE_YTDLP")
-    if env:
-        return env if Path(env).exists() or shutil.which(env) else None
-    return shutil.which("yt-dlp")
+    from engine.setup_tools import ytdlp_bin as resolve_ytdlp
+    return resolve_ytdlp()
 
 
 def _ytdlp_run(args: list[str], out_dir: Path, report: Callable[[float, str], None]) -> dict[str, str]:
     exe = ytdlp_bin()
     if not exe:
-        raise EngineError("yt-dlp is not installed. Install it with `vibe-edit setup yt-dlp` "
-                          "(or pip install yt-dlp), then try again.")
+        raise EngineError("yt-dlp is not installed. Set it up with `vibe-edit setup yt-dlp --confirm` "
+                          "for authorized public video imports, or supply a local file.")
     out_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [exe, *args]
+    # A personal config may enable browser cookies, plugins or post-download commands.
+    cmd = [exe, "--ignore-config", "--no-plugin-dirs"]
+    if os.path.isabs(FFMPEG):
+        cmd.extend(["--ffmpeg-location", FFMPEG])
+    if shutil.which("node") and _host_is(urllib.parse.urlparse(args[-1]).hostname or "",
+                                         "youtube.com", "youtu.be", "youtube-nocookie.com"):
+        cmd.extend(["--js-runtimes", "node"])
+    cmd.extend(args)
     meta: dict[str, str] = {}
     tail: list[str] = []
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, bufsize=1)
     try:
         assert proc.stdout is not None
         for raw in proc.stdout:
@@ -856,6 +862,10 @@ def commons_entry(page: dict[str, Any]) -> dict[str, Any] | None:
 _EXTMETA = "LicenseShortName|Artist|Credit|AttributionRequired|ObjectName|ImageDescription|LicenseUrl|UsageTerms"
 
 
+class _CommonsSearchBusy(EngineError):
+    """The search backend is unavailable. Other Commons indexes may still work."""
+
+
 def commons_search(query: str, limit: int = 12, kind: str = "photo", thumb_width: int = 640) -> dict[str, Any]:
     q = query.strip()
     if not q:
@@ -868,10 +878,27 @@ def commons_search(query: str, limit: int = 12, kind: str = "photo", thumb_width
         "gsrnamespace": "6", "gsrlimit": str(limit), "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
         "iiurlwidth": str(thumb_width), "iiextmetadatafilter": _EXTMETA, "maxlag": "5",
     }
-    data = _commons_query(api, params)
+    prefix = ""
+    try:
+        data = _commons_query(api, params)
+    except _CommonsSearchBusy:
+        # The filename index does not depend on full-text search. Stay on
+        # Commons and keep imageinfo, licensing, attribution and width settings.
+        prefix = " ".join(q.replace("_", " ").split())
+        if not prefix or len(prefix.encode("utf-8")) > 240:
+            raise
+        by_name = {k: v for k, v in params.items() if not k.startswith("gsr")}
+        by_name.update(generator="allimages", gaiprefix=prefix[0].upper() + prefix[1:], gailimit=str(limit))
+        data = _commons_query(api, by_name, tries=1)
     pages = sorted((data.get("query") or {}).get("pages") or [], key=lambda p: p.get("index", 0))
     results = [e for e in (commons_entry(p) for p in pages) if e]
-    return {"query": q, "count": len(results), "results": results, "source": "Wikimedia Commons"}
+    response = {"query": q, "source": "Wikimedia Commons"}
+    if prefix:
+        results = [e for e in results if e["title"].replace("_", " ").casefold().startswith("file:" + prefix.casefold())
+                   and (kind != "photo" or e["mime"] in {"image/jpeg", "image/png", "image/webp", "image/tiff", "image/gif", "image/avif"})]
+        response.update(searchMode="filename", warning="Full-text search is busy. These are filename matches only. "
+                        "If none fit, use an approved local frame or try again later.")
+    return {**response, "count": len(results), "results": results}
 
 
 def _commons_query(api: str, params: dict[str, Any], tries: int = 3) -> dict[str, Any]:
@@ -885,6 +912,8 @@ def _commons_query(api: str, params: dict[str, Any], tries: int = 3) -> dict[str
         if attempt + 1 < tries and (err.get("code") == "maxlag" or "busy" in info.lower() or "try again" in info.lower()):
             time.sleep(float(os.environ.get("VIBE_COMMONS_RETRY_SEC", "2")) * (attempt + 1))
             continue
+        if params.get("generator") == "search" and err.get("code") in ("cirrussearch-too-busy-error", "search-error") and "busy" in info.lower():
+            raise _CommonsSearchBusy(f"Wikimedia Commons error: {info}")
         raise EngineError(f"Wikimedia Commons error: {info}")
     raise EngineError("Wikimedia Commons is busy. Try again in a minute.")
 

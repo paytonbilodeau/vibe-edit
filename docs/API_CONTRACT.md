@@ -1,14 +1,28 @@
 # Vibe Edit Local HTTP, WebSocket, CLI & MCP Contract
 
-All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>` (default `4173` in prod, `4174` API in Vite dev proxy). Shared TypeScript types live in `@vibe-edit/shared` ([packages/shared/src/types.ts](../packages/shared/src/types.ts)).
+All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>` (optional local service on port `4173` by default). Shared TypeScript types live in `@vibe-edit/shared` ([packages/shared/src/types.ts](../packages/shared/src/types.ts)).
 
-Every major capability is exposed identically through:
+Use the CLI for installation, updates and scheduling receipts. Editing tools run through these interfaces.
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **125-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **136-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
+## Local editing and optional runners
+
+For a recut, make range or take changes in chat, call `vibe_apply_cut_feedback` with just `projectId` and inspect `result.versionId` and `outputPath`. Open notes stay on `reviewedVersionId` until verified. For a local beat plan omit `prompt`. The MCP tools never choose another AI to run feedback or planning.
+
+For existing HTTP clients only, the `apply-cut-feedback`, `plan-beats` and `apply-motion-feedback` project endpoints can still request a separate signed-in CLI by explicitly supplying its `agent` ID on that request. This may share notes, transcript or style details with that provider. Obtain the creator's permission first. A saved project preference alone cannot start another AI.
+
+## Packaging, references and feedback
+
+- `POST /api/package/create` saves a brief before or after filming. `POST /api/package/list` lists briefs. `POST /api/package/get` accepts exactly one of `briefId` or `projectId`. Use `POST /api/package/update` with the current revision to change fields or bind a project. A stale revision returns 409.
+- `POST /api/package/image` imports a local PNG, JPEG or WebP. `POST /api/package/compare` checks title and image combinations. `POST /api/package/annotate` and `POST /api/package/resolve` refer to a particular variant and revision. [Packaging workflow](../skills/vibe-edit-package/SKILL.md)
+- `POST /api/reference/study` reads a supplied local reference, optionally between `startSec` and `endSec`. Image output requires `includeImage`. The tool samples up to 24 seconds per request. [Reference workflow](../skills/vibe-edit-reverse-style/SKILL.md)
+- `PATCH /api/projects/:id/preferences/context` sets client, channel, style or format labels. `PATCH /api/projects/:id/preferences/rules/:ruleId` supports edit, deactivate and undo. `POST /api/projects/:id/preferences/approve` records explicit approval of the current version. A full MP4 export records a review without approval. Read `vibe_get_project { projectId, include: ["rules"] }` for effective rules and learning suggestions.
+- `vibe_status` includes a local `weekly` receipt. `vibe-edit weekly --json` returns host instructions. A receipt alone does not establish a live schedule. [Weekly setup](WEEKLY.md)
+
 ## 1. Projects, Transcript & Media
-- `GET /api/health` -> `{ ok: true, version, port, workspaceRoot }`
+- `GET /api/health` -> `{ ok: true, version, port, workspaceRoot, weekly }`
 - `GET /api/projects` -> `{ projects: ProjectState[] }`
 - `POST /api/projects` -> Multipart upload or JSON `{ name, sourceVideoPath, config?, audioTrack?, audioPath? }` -> `201 { project }`. Set `config.language` to `auto` or a language code. For JSON requests, `audioTrack` selects an audio stream starting at zero. With `audioPath`, that track is the sync reference. The project uses a local working copy and returns `audioSync` with `offsetSec` (negative trims the microphone start), `confidence`, `driftMs` and `cameraPath`.
 - `POST /api/projects/upload` -> Binary stream upload (`application/octet-stream` + `x-vibe-upload` header) -> `201 { project }`
@@ -37,7 +51,7 @@ Every major capability is exposed identically through:
 - `POST /api/projects/:id/story/sponsor` -> `{}` -> `{ segments: [{ start, end, brand, cues, segueInAt, returnAt, lineBefore, lineAfter }] }`
 - `POST /api/projects/:id/apply-cut-feedback` -> `{ noteIds?, prompt? }` -> `202 { job }`
 - `POST /api/projects/:id/lock-cut` -> `{ micProfile?, colorGrade?, colorPreset?, colorLook?, fromLog?, customLutPath?, targetLufs?, declick?, dereverb? }` -> `202 { job }`
-- `POST /api/make` -> `{ sourceVideoPath, level?, micProfile?, master?, out?, name?, through? }` -> `202 { job, projectId, reused }`. One job (`kind: "make"`) from a recording to a finished MP4: project, first cut, lock and master, export. `micProfile` is a profile or `auto` (the lock step's default; no measurement identifies a microphone). `master: false` exports the cut. `through: "cut"` stops after the first cut. `out` also copies the MP4 to an absolute `.mp4` path. A project that already has this exact recording, the same cut level and no later edits is reused, and stages it already has are skipped. While it runs `job.result` is `{ projectId, reused, stages }` (each stage: `id`, `label`, `index`, `count`, `status`, `sec`), plus `failedStage` after a failure. A finished job adds `{ version, outputPath, durationSec, removedSec, proposals, reviewNotes, qa: { passed, failed }, micProfile, micReason }`. A failed QA check still succeeds with the file written and `qa.passed: false`. CLI: `vibe-edit make <recording> [--out file.mp4] [--level ...] [--mic ...] [--no-master] [--open] [--json]` (exit 0 done, 2 QA failed with the file written, 1 error, 130 stopped with Ctrl+C).
+- `POST /api/make` -> `{ sourceVideoPath, level?, micProfile?, master?, out?, name?, through? }` -> `202 { job, projectId, reused }`. One job (`kind: "make"`) from a recording to a finished MP4: project, first cut, lock and master, export. `micProfile` is a profile or `auto` (the lock step's default; no measurement identifies a microphone). `master: false` exports the cut. `through: "cut"` stops after the first cut. `out` also copies the MP4 to an absolute `.mp4` path. A project that already has this exact recording, the same cut level and no later edits is reused, and stages it already has are skipped. While it runs `job.result` is `{ projectId, reused, stages }` (each stage: `id`, `label`, `index`, `count`, `status`, `sec`), plus `failedStage` after a failure. A finished job adds `{ version, outputPath, durationSec, removedSec, proposals, reviewNotes, qa: { checked, passed, failed }, speech, learningReview?, micProfile, micReason }`. A failed QA check still succeeds with the file written and `qa.passed: false`. CLI: `vibe-edit make <recording> [--out file.mp4] [--level ...] [--mic ...] [--no-master] [--json]` (exit 0 done, 2 QA failed with the file written, 1 error, 130 stopped with Ctrl+C).
 
 ## 3. Color Grading, Scopes & Matching
 - `POST /api/projects/:id/color/analyze` -> `{ atSec?, versionId?, sourcePath?, area?, scopes?, skin? }` -> Luma quantiles, clipping %, RGB balance, skin-tone angle/coherence, Waveform, RGB Parade, Vectorscope, and Histogram
@@ -100,7 +114,7 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - `GET /api/setup/clients` -> `{ clients }`, each with `detected`, `configPath`, `format`, `configured`, `current`, `skillsDir`, `skillsInstalled`, `restart`
 - `POST /api/setup/clients/:clientId/connect` `{ dryRun?, skills? }` -> adds or updates the `vibe-edit` MCP entry (`clientId`: `claude`, `claude-desktop`, `codex`, `antigravity`, `gemini`, `cursor`, `opencode`, `grok`, `vscode`, `windsurf`, `zed`, `all`, `detected`). Returns `action` (`create`, `update`, `unchanged`), `backupPath` when a file changed, and `skills`.
 - `GET /api/setup/prompt` -> `{ prompt }`, a setup prompt any AI with a terminal can follow
-- `GET /api/skills` & `GET /api/skills/:name` -> Lists and reads all 28 bundled portable skills
+- `GET /api/skills` & `GET /api/skills/:name` -> Lists and reads all bundled skills
 - `POST /api/setup/skills/:target/install` -> Installs skills into `claude`, `agents`, `codex`, `antigravity`, `gemini`, `cursor`, `opencode`, `grok`, `vscode`, `windsurf`, or `all`
 - `GET /api/setup/agents` & `POST /api/setup/agents/:agentId/connect-mcp` -> older names for the client list and connect routes
 - `GET /api/jobs` (`?projectId=`, `?active=1` for queued and running only) -> `{ jobs }`, `GET /api/jobs/:jobId` -> `{ job }` (`404` "job not found" for an id that was never recorded) & `POST /api/jobs/:jobId/cancel` -> `{ job }`. See [8b. Jobs](#8b-jobs-record-restart-and-queue).
@@ -112,7 +126,6 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **`<home>/server.json`:** `{ port, pid, version, startedAt }`, written by a running server and removed on clean exit. A server re-claims it within 5 s when the announced process is gone.
 - **Attach order (CLI and MCP client):** `VIBE_EDIT_URL`, then `server.json` (live pid and `/api/health` reporting the same `workspaceRoot`), then `127.0.0.1:4173` (or `VIBE_EDIT_PORT`) when it serves the same library. The MCP client auto-starts `vibe-edit serve --no-open` for `<home>` only when nothing healthy answers (`VIBE_EDIT_NO_AUTOSTART=1` turns this off); the CLI runs the API in its own process instead and waits for any job it starts.
 - **CLI:** `vibe-edit migrate --from <dir> [--copy] [--dry-run] [--if-empty] [--json]` moves (or copies) projects from an older library, rewrites stored paths, brings referenced uploads, style packs and rules, and skips ids that already exist. `vibe-edit diagnose [--out file.zip] [--json]` writes the problem report.
-- **Desktop:** the Tauri shell uses the same library, attaches to a server announced in `server.json` when it reports the same library and app version, and moves projects from its old app-local `projects-home` once (only when the library has none).
 - **MCP prompts:** every bundled skill in `skills/` is listed by `prompts/list` and returned by `prompts/get` (optional `projectId` and `request` arguments).
 
 ## 8b. Jobs: record, restart and queue
@@ -126,8 +139,8 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **`VIBE_EDIT_MAX_HEAVY_JOBS`:** how many heavy jobs run at once, a whole number from 1 to 4. Default 1. Any other value means 1 and one warning in the server log.
 - **Status reports:** `vibe-edit doctor` prints one line when a restart interrupted jobs in the last 24 hours ("2 jobs were interrupted by a restart: first cut on demo, render on talk. Start them again."), `doctor --json` adds `interruptedJobs { note, jobs }`, and `vibe_status` adds the same line as `interruptedJobs`.
 
-## 9. MCP Tool Index (125 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 125 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (136 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 136 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ### Agent calls
 
@@ -143,7 +156,7 @@ Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 125 MCP tools
 - `vibe_hear` saves a WAV of up to ten seconds. Give `atSec` and optional `windowSec` around a join or a range with `startSec` and `endSec`. The clock belongs to the selected rendered version. While cuts are pending the reply adds `cutsPending: true` and a `note`, because a `cutSec` from `vibe_map_time` is then a different moment. Set `includeAudio: true` only for clients that accept audio blocks. With `source: "pending"` the clip is the cut with its unrendered edits, read from the recording: times are cut seconds as `vibe_map_time` gives them, the reply has `clock: "pending"` and lists each join in the clip with its `offsetSec` and the source times on both sides. With nothing pending it plays the rendered version and a `warning` says so.
 - `vibe_delete_project` previews deletion. Only `confirm: true` deletes the project directory. The direct HTTP DELETE route is unchanged.
 - `vibe_render_plan` jobs report `omittedProposed`. Keep the edits or set `includeProposed: true` to render proposals.
-- `vibe_make { sourceVideoPath, level?, micProfile?, out? }` runs the whole road from a recording to a finished MP4 as one job (`POST /api/make`) and returns `{ job: { id }, projectId, reused }`. Call it through `vibe_call`, wait with `vibe_job`, then read `result.outputPath`, `result.qa` and what is left to check (`proposals`, `reviewNotes`).
+- `vibe_make { sourceVideoPath, level?, micProfile?, out? }` makes a checked MP4 draft as one job (`POST /api/make`) and returns `{ job: { id }, projectId, reused }`. Call it through `vibe_call`, wait with `vibe_job`, then read `result.outputPath`, `result.qa` and what is left to check (`proposals`, `reviewNotes`).
 
 ### Word cuts
 `vibe_cut_words` calls `POST /api/projects/:id/cuts/words` with `{ phrase, occurrence?, nearSec?, occurrenceIn?, keep? }` or `{ startWord, endWord?, keep? }`. `occurrence` and `occurrenceIn` count as in the batch below. The reply's `span` gives `startWord`, `endWord`, `text`, `srcStart`, `srcEnd` and `cutSec` for the copy that was cut or put back.

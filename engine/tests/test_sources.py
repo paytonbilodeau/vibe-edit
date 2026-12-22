@@ -475,6 +475,32 @@ class CommonsTests(unittest.TestCase):
             sources.commons_search("harbor at night", limit=5)
         type(self).busy = 0
 
+    def test_busy_search_uses_licensed_filename_matches_only(self) -> None:
+        busy = {"error": {"code": "cirrussearch-too-busy-error", "info": "Search is currently too busy."}}
+        pages = [_commons_page("File:" + name, i, "https://example.org/image", "https://example.org/thumb")
+                 for i, name in enumerate(("Harbor_at_night.png", "Harbor in daylight.png", "Harbor at night.pdf"))]
+        pages[-1]["imageinfo"][0]["mime"] = "application/pdf"
+        with mock.patch.object(sources, "get_json", side_effect=[busy] * 3 + [{"query": {"pages": pages}}]) as fetch:
+            reply = sources.commons_search("harbor at night", limit=3)
+        self.assertEqual(reply["searchMode"], "filename")
+        self.assertEqual(reply["count"], 1)
+        self.assertEqual(reply["results"][0]["title"], "File:Harbor_at_night.png")
+        self.assertIn("Ann Example", reply["results"][0]["attribution"])
+        self.assertEqual(reply["results"][0]["license"], "CC BY-SA 4.0")
+        self.assertEqual(fetch.call_count, 4)
+        endpoint, params = fetch.call_args.args
+        self.assertEqual(endpoint, fetch.call_args_list[0].args[0])
+        self.assertEqual(params["gaiprefix"], "Harbor at night")
+        self.assertEqual(params["gailimit"], "3")
+        self.assertFalse(any(k.startswith("gsr") for k in params))
+
+    def test_search_never_falls_back_for_permission_or_lag_errors(self) -> None:
+        for code, calls in (("permissiondenied", 1), ("maxlag", 3)):
+            with mock.patch.object(sources, "get_json", return_value={"error": {"code": code, "info": code}}) as fetch:
+                with self.assertRaisesRegex(EngineError, code):
+                    sources.commons_search("harbor at night")
+                self.assertEqual(fetch.call_count, calls)
+
     def test_download_with_attribution(self) -> None:
         out = Path(tempfile.mkdtemp(dir=self.tmp))
         with QUIET:

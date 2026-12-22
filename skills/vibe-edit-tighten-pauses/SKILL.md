@@ -1,20 +1,15 @@
 ---
 name: vibe-edit-tighten-pauses
-description: Shorten gaps in one section without disturbing the pace of the rest of the cut.
+description: Tighten one dragging section without cutting through speech, reactions or visible work.
 ---
 
-# Vibe Edit: Tighten Pauses Here
+# Vibe Edit pause timing
 
-Use when one section drags while the rest of the pacing is right.
-
-1. Map each boundary on the current dialogue cut to source seconds with `vibe_map_time { projectId, cutSec }`. For a retimed mix, locate the corresponding words first.
-2. Preview: `vibe_call` with `vibe_tighten_range` and `startSec`, `endSec`, `apply: false`. It reports how many pauses it would shorten and how many seconds it saves.
-3. Pick the pause length. Leave `maxPauseSec` out to cut every pause of 0.15 s or more down to 10 ms after the last sound and 10 ms before the next: the on-camera standard for a fast pace. Or set `maxPauseSec` to shorten pauses to that length: 0.25 feels natural, 0.4 thoughtful. Edges only move inward and land on whole frames, and word decays and onsets are kept whatever the setting. A pause whose cut would land in sound is left as it is and listed under `trim_skipped`.
-4. Apply (`apply: true` or omit it). The change is a pending cut edit: render it with `vibe_apply_cut_feedback { projectId }`, or drop it with `vibe_call` and `vibe_reset_cuts`.
-5. `vibe_review_cut` to confirm no join lands inside speech.
-
-CLI: `vibe-edit tighten <projectId> --from 42 --to 75 --max-pause 0.2 [--preview]`.
+1. Locate the section on the dialogue cut. Convert each end with `vibe_map_time { projectId, cutSec }`. A retimed mix has a different clock. Find the original words or action there first.
+2. Use `vibe_sound_picture` with `versionId: "source"` and compare the picture with timed words. Protect the beat before a joke, time to read a result, a breath that introduces a contrast and the full reach of a hand. A silent stretch may show the only view of a step.
+3. Preview `vibe_tighten_range { projectId, startSec, endSec, maxPauseSec: 0.3, apply: false }` in source seconds. Match the cap to neighboring phrases. Omitting it requests the tightest trim. Split the range around protected moments and leave `trim_skipped` edges alone.
+4. Repeat only the useful ranges with `apply: true`. Inspect `vibe_review_cut` and `vibe_audit_joins`. Render pending edits with `vibe_apply_cut_feedback` and wait with `vibe_job`. If the thought now runs into the next one or a hand jumps, restore the affected span with `vibe_cut_span` and `kept: true`, render and recheck. Preserve other pending work.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review`, lines 1 (joins) and 12 (length) at least, on the final file.
+Use `vibe-edit-final-review` checks 1 and 12. Compare the revised section with both unchanged neighbors and report the actual time saved.

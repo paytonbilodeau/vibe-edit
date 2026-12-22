@@ -1,26 +1,24 @@
 ---
 name: vibe-edit-hook-fit
-description: Choose a cold open or shorten a cut to a requested duration while preserving the payoff.
+description: Select a truthful opening and title, then fit the duration without losing the payoff.
 ---
 
-# Vibe Edit: Hook and Fit to Length
+# Vibe Edit opening and length
 
-## Recommend one opening
+Read `vibe_get_transcript { projectId, scope: "all" }` through the last `nextOffset`, passing each as `offset` until null. Mark the promise, the evidence that answers it and any condition that limits it. Include required closing steps.
 
-Read all of `vibe_get_transcript`, passing each `nextOffset` as `offset`. Write down the promise, the setup the viewer needs and where the video delivers. Protect those source spans and any required closing lines.
+## Test the first impression
 
-1. Compare `vibe_find_hooks { projectId, count: 3 }` with the current opening. Choose a specific line that works without prior context and leaves a reason to stay. Prefer the existing opening if it already does that job. Quote one recommendation with its source time and explain why the runner-up lost. Respect a moment the creator already chose.
-2. Use `vibe_hear { projectId, versionId: "source", startSec, endSec, includeAudio: true }` for up to 10 s when your AI app accepts audio. Check the first consonant, energy and clean finish. If images are supported, inspect the result or reaction in `vibe_extract_frame` on the same source. Otherwise compare the timed words and join levels, then ask the creator to check the opening on the mix preview.
-3. To try a later line, propose one 3 to 6 s `move` with `vibe_edit_add`, the original `srcStart` and `srcEnd`, and `params: { mode: "copy", to: "start" }`. Preview with `vibe_render_plan` and `includeProposed: true`. Keep the original occurrence unless asked to move it.
+- Compare the current opening with `vibe_find_hooks { projectId, count: 3 }`. Prefer the first complete line that makes an unfamiliar viewer want the answer. Resolve “it” or “this” in the picture. Preserve a chosen opener.
+- Pair one concise title with a real frame and an audible claim. If the footage shows a failed repair, “Why the seal still leaks” fits an explained failure. “How to fix any leak” does not. Keep a working title separate from captions and only draw a `title` when it adds context.
+- If a later line works better, test a `move` edit via `vibe_edit_add`, with source bounds and `params: { mode: "move", to: "start" }`. Use `"copy"` only when the return adds context. Preview both joins with `vibe_render_plan` and `includeProposed: true`. Check that moving the line keeps questions with their answers and avoids a duplicate reveal. Keep the stronger version with `vibe_edit_review`.
 
-## Reach the requested length
+## Fit a real limit
 
-1. Budget for any copied opening. `vibe_fit_length { projectId, targetSec, keepFirst, keepLast, apply: false }` previews dialogue drops only. The protection counts are sentences. Check each proposed loss against your protected spans.
-2. Cut in order of least harm. Remove unrelated asides, then the weaker example when two prove the same point, repeated summaries, and build-ups that delay an obvious answer. Shorten pauses last.
-3. Read across each new join. If “the second reason” has lost the first, restore the missing context or trim the stranded reference. Protect questions with their answers and conditions with their conclusions.
-4. Use `apply: true` only if the whole preview works. For a different list, use `vibe_cut_batch { projectId, cuts, dryRun: true }` instead. Check every result before saving with `dryRun: false`. Render pending changes with `vibe_apply_cut_feedback`, wait with `vibe_job { action: "wait", jobId }` and recheck `vibe_review_cut`.
-5. Stop once the rendered duration meets the request. A strict limit includes the teaser. If the next cut would cost the payoff, report the remaining seconds and what would be lost.
+Preview `vibe_fit_length { projectId, targetSec, keepFirst, keepLast, apply: false }`. Protection counts are sentences. Budget separately for copied material and retiming. Compare each proposed loss with the marked spans. Dropping a qualifier can reverse a claim.
+
+Use `apply: true` only if every proposed removal works. Otherwise preview selective drops with `vibe_cut_batch` before saving. Render pending changes with `vibe_apply_cut_feedback`, wait with `vibe_job` and recheck the opening, setup and close. Revalidate motion anchors after cuts.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review` on the final version, including both sides of the opening, the close and actual duration.
+Use `vibe-edit-final-review` on the actual duration including the intro. If a hard limit still fails, flag the overrun and the specific tradeoff in the draft.

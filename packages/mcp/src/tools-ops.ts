@@ -1,35 +1,7 @@
-import { openUrl } from "@vibe-edit/server/live";
 import { z } from "zod";
 import type { ToolDef } from "./tools.js";
 
-const enc = encodeURIComponent;
-
 export const OPS_TOOLS: ToolDef[] = [
-  {
-    name: "vibe_open_studio",
-    description:
-      "Open the Studio in the user's browser, optionally on one project, so they can watch edits arrive and review them. " +
-      "Starts the local server if none is running. Returns the Studio URL.",
-    inputSchema: {
-      projectId: z.string().min(1).optional().describe("Project to show, from vibe_list_projects"),
-      launch: z.boolean().default(true).describe("False returns the URL without opening a browser"),
-    },
-    annotations: { title: "Open Studio", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    handler: async (api, a) => {
-      const projectId = a.projectId ? String(a.projectId) : undefined;
-      if (projectId) await api.request("GET", `/api/projects/${enc(projectId)}`);
-      const conn = api.connection ? await api.connection({ live: true }) : null;
-      if (!conn?.url) throw new Error("No Studio server is reachable from this client. Run `vibe-edit` to start Studio.");
-      const url = `${conn.url}/${projectId ? `?project=${enc(projectId)}` : ""}`;
-      const opened = a.launch === false ? false : openUrl(url);
-      return {
-        url,
-        opened,
-        home: conn.home,
-        next: opened ? "Studio is open. Project changes made through these tools appear there within a second or two." : "Share this URL with the user or open it in a browser.",
-      };
-    },
-  },
   {
     name: "vibe_diagnostics",
     description:
