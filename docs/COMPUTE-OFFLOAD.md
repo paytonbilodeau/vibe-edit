@@ -1,23 +1,21 @@
-# Free Local Compute First (And Optional Cloud Offload Tips)
+# Local editing and optional handoff
 
-**Vibe Edit is 100% free and runs completely on your own computer by default.** You never need a cloud subscription, API credits, or a GPU server to cut talking-head footage, run 4-mic local audio mastering, apply color grades, or render crisp motion graphics.
+Use the local engine first. Check the recording's duration, dimensions, codec and free space. A short representative render gives a better estimate than the computer's model name. Use proxies for decisions and the original recording for delivery. Keep the working library on a local drive with enough free space for a new version.
 
-## Why Local First Wins for Most Creators
-- **Zero upload wait**: Raw 4K ProRes or H.265 files stay right on your SSD.
-- **Zero per-minute render tax**: FFmpeg hardware acceleration (`h264_videotoolbox` on Apple Silicon, `h264_nvenc` on NVIDIA, `h264_vaapi` on Linux) cuts and masters 10-minute videos in seconds.
-- **Hybrid GPU Slice Rendering**: Instead of sending clean A-roll through a browser renderer, Vibe Edit renders only the seconds that actually contain motion graphics and stitches them into the locked video via single-pass FFmpeg.
-- **Pro tip on local disk speed**: Keep your active `.vibe-edit/` workspace **outside** OneDrive, Dropbox, or iCloud-synced Desktop/Documents folders. Cloud sync daemons lock temporary `.mp4` chunks mid-render and can stall FFmpeg.
+## When a creator asks about another editor
 
-## Optional Offload Options (When You Want Multi-Video Speed)
+Export the MP4 for playback. Use SRT or VTT for captions and a WAV stem for further mixing. For an editable timeline, check which FCPXML, OTIO or EDL importer the destination version actually supports and test a short segment. Inspect a cut, caption, transform and audio alignment. Carry unsupported graphics as rendered plates or notes.
 
-If you render heavy 4K multi-layer motion videos all day or have an older laptop, you can optionally point your own AI CLI or render scripts at external compute on your own account:
+An installed editor or MCP adapter alone cannot prove a live connection. Verify the app version, tool list, access and a reversible test before promising direct control. The AI can guide a creator through Resolve, Final Cut, Premiere, CapCut or a mobile editor when requested. Never change an outside project as part of local setup.
 
-1. **Modal (`modal.com`): Serverless Burst Rendering**
-   - Great when you want parallel browser/FFmpeg containers that spin up in seconds and shut down to `$0` when idle.
-   - Modal offers a generous monthly free tier for individual developers, making occasional heavy 4K motion renders effectively free.
-2. **Hetzner / Cheap Dedicated VPS**
-   - A modest Linux box with NVMe storage lets you offload long batch renders or overnight multi-video pipelines without heating up your laptop.
-3. **Cloud Devboxes (e.g., Boat.dev / Codespaces / Neoclouds)**
-   - Useful when you want an always-on headless environment with Node, Python, FFmpeg, and Chromium preinstalled that your AI CLI can drive remotely.
+For a visual timeline, [Edits](https://edits.instagram.com/desktop/) requires a supported device and Instagram sign-in. Check the installed version of Resolve Studio for native MCP. The [CapCut integration](https://www.capcut.com/tools/capcut-x-codex) may use uploads and supported drafts. Confirm the actual controls before offering a local edit. For [Premiere](https://developer.adobe.com/premiere/uxp/), verify a specific installed bridge before promising MCP access. Keep these choices out of setup.
 
-Vibe Edit ships with zero vendor lock-in: everything runs locally out of the box, and every render command is transparent plain Python + FFmpeg + Node so you can move any step to your own server whenever you want.
+## When local rendering is the bottleneck
+
+Only consider remote processing when the creator asks. Separate the slow operation from the rest of the project. If practical, send a self-contained graphics render with dummy footage or an approved proxy. Keep private preferences, client details and original media local unless explicitly authorized.
+
+1. Check a short local benchmark, upload and download time, GPU compatibility, data retention and expected cost. A VPS may be enough for CPU jobs. Check current Modal or Google Cloud GPU availability and pricing for jobs that actually benefit from a GPU.
+2. Confirm the destination, file list, spending limit and cleanup before uploading or starting compute. A subscription does not guarantee free cloud credits. Do not create accounts or API keys as part of setup.
+3. Use short-lived storage and a bounded job. Compare the returned file against the local reference. Check duration, frame rate, sync, color and sound. Stop the instance and verify cleanup within the granted scope.
+
+If the creator asks for generated shots, check the AI's included tools first. External generation services such as Higgsfield can require separate credits and permission to send references. Leave them disconnected by default.

@@ -1,45 +1,36 @@
 ---
 name: vibe-edit-creative-stack
-description: Set up Vibe Edit, connect your AI app or repair a missing local editing tool.
+description: Set up Vibe Edit for this AI, check a local tool or repair a missing dependency.
 ---
 
-# Vibe Edit: Creative Stack Setup
+# Vibe Edit setup
 
-Use this when a tool is missing, a render or transcription fails for lack of a dependency, or the user asks to set up or connect Vibe Edit.
+Start with the requested edit. If the engine already works, skip setup. Leave optional tools alone until the creator requests the feature that needs them. Keep projects local. No API key, paid service, browser window or desktop editor is needed for the core workflow.
 
-## 0. The one-command setup
+## Set up this computer
 
-For a new computer, `vibe-edit setup` in a terminal shows the plan and asks first; `vibe-edit setup --confirm` runs it. It installs the free core set (an FFmpeg that can draw captions, a managed Python 3.12 or 3.11 and the speech model for this computer), connects every AI app it finds, installs the core skills and makes a first cut of the sample video. MCP: `vibe_setup_install { toolId: "setup" }`, then `confirm: true` after the user agrees.
+1. Use `vibe_setup_check` or `vibe-edit doctor --json` to check prerequisites. For a single tool, pass `toolId`. The full report with `detail: true` includes paths, licenses and plans. Missing optional tools do not block a cut.
+2. Preview `vibe_setup_install { toolId: "setup" }` or `vibe-edit setup --dry-run`. The default is CLI only. Setup checks FFmpeg and Node, prepares private Python packages for speech and face framing, and runs a sample cut. Speech verification can download model weights. For a basic cut without those downloads, use `basic: true` or `--basic` in both steps.
+3. If the creator already authorized setup and the plan fits that permission, proceed with `confirm: true` or `--confirm`. Ask only about a missing permission or a choice that changes the outcome. Never change approval settings, request passwords, retry with sudo, install into system Python or replace another project's environment.
+4. Wait for each job with `vibe_job { action: "wait", jobId }` until it finishes. Check the actual result. `basicVerified` confirms a sample cut. `speechVerified` confirms the sample transcript. A doctor check alone proves neither. If blocked, report the specific step, any `needsUser` or `userCommand`, and what still works.
 
-## 1. Check
+## Connect only the requested client
 
-Call `vibe_setup_check` (or run `vibe-edit doctor`). Each row has a status (`ok`, `missing`, `outdated`, `broken`, `inactive`, `not_applicable`), the version, what the tool is for and the fix command. Pass `toolId` to re-check one tool and `detail: true` for install plans, folders and the setup prompt.
+The CLI works without a client configuration change. For an authorized connection, select the client ID from `vibe-edit clients` and pass `client` to setup or `--client <id>` on the CLI. For an existing installation, preview `vibe_connect_agent { target, dryRun: true }`. Use the same target and `repair: true` for a stale entry. Check the backup and changed paths. Report any restart the client needs, then verify `vibe_status` from that client when available. Never connect every detected app by default.
 
-## 2. Install, with the user's approval
+## Add a requested tool
 
-1. Preview: `vibe_setup_install { toolId }` with no `confirm`. This is a dry run and changes nothing. Show the user the commands.
-2. After the user agrees: `vibe_setup_install { toolId, confirm: true }`. It returns a job id. Wait with `vibe_job { action: "wait", jobId }`. Repeat if still running, then check the result.
-3. If the result has `needsUser: true`, give the user `userCommand` to run in their own terminal. Never retry with sudo and never ask for a password.
-4. Blender, DaVinci Resolve and CUDA return the official download link and a verify step. Only pass `method: "package_manager"` if the user asks for a package-manager install.
+Preview `vibe_setup_install { toolId }` or `vibe-edit setup <id> --dry-run`. Inspect the destination, dependencies and license. Confirm only the selected tool within existing authority, then recheck its row. An `inactive` result means the current engine cannot use it yet. Prefer a new engine invocation over rewriting shell settings.
 
-Use `toolId: "recommended"` for the core set (FFmpeg, Node.js, the managed Python environment). Python packages go into the managed environment, not the system Python.
+- For cleared public video, use [yt-dlp](https://github.com/yt-dlp/yt-dlp) with ID `yt-dlp`. The private package includes its JavaScript support. Some sites restrict access. Use a supplied file if access fails.
+- For HTML animation, [HyperFrames](https://github.com/heygen-com/hyperframes) uses ID `hyperframes`, Node.js 22.19 or newer and FFmpeg. Use local rendering. The private install includes GSAP for the starter.
+- For React animation, check the [Remotion 4 license](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md) before using `remotion`. Free use covers individuals, nonprofits, companies with up to three employees and noncommercial evaluation. If eligibility is unclear, use the built-in canvas or HyperFrames. Never purchase a license.
+- For requested HTML or Three.js rendering, check `playwright` and, for 3D, `threejs`. Playwright may download Chromium. Blender, Resolve and CUDA are separate options. A download link alone does not establish installation or scripting access.
 
-## 3. Prove a renderer works
+Only render when requested. For a renderer test, use `vibe_scaffold_starter { template }` in a fresh directory, then `vibe_render_starter { dir }` with the returned folder. Remotion installs matching local dependencies in that starter on first render. A headless render may need browser components. Check the returned duration, dimensions and alpha. HyperFrames produces an opaque MP4 starter. Other starters target a transparent MOV. Inspect the frames before using any result.
 
-Choose the renderer your project needs, such as Blender, Three.js or Remotion. Use `vibe_scaffold_starter { template }` (`html`, `threejs`, `blender`, `hyperframes`, `remotion`), then `vibe_render_starter { dir, projectId }`. The job renders a 3 second ProRes 4444 alpha plate and checks it with ffprobe. With `projectId` the plate is copied into that project's exports.
-
-## 4. Connect an AI client
-
-`vibe_connect_agent { target, dryRun: true }` shows the entry and file first. Select the requested app from `vibe-edit clients` and apply only after approval. It only adds or updates the `vibe-edit` entry, backs up the file first and copies the skills. Tell the user how to restart the client (the result's `restart` field).
-
-From a terminal: `vibe-edit connect <client> --dry-run`, `vibe-edit connect <client>`, `vibe-edit clients`, `vibe-edit setup-prompt`.
-
-## 5. Repair
-
-When an AI app stops starting Vibe Edit (often after a Node.js update), `vibe-edit doctor` prints a `Repair:` line. `vibe-edit setup-mcp --repair` refreshes the launcher and rewrites every `vibe-edit` entry that is out of date, after a backup. MCP: `vibe_connect_agent { repair: true }`.
-
-Reference: `docs/SETUP.md` in the Vibe Edit repo.
+For a deeper reference breakdown, source search or image generation, see [additional tool checks](https://github.com/paytonbilodeau/vibe-edit/blob/main/docs/SETUP.md#additional-research-and-reference-tools). Keep each optional integration separate. A failure there should leave the core edit ready.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review` on the sample if rendered. For setup alone, report what passed, what still needs attention and any restart steps.
+Report the verified sample, selected client and any remaining blocker. Run `vibe-edit-final-review` on a resulting edit.

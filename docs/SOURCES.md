@@ -77,7 +77,7 @@ vibe-edit lut-convert <in.3dl> [--out out.cube]
 vibe-edit lut-import <file.cube|3dl> --project <id>
 ```
 
-Commands with `--project` talk to the running Studio when one answers, otherwise they run in process and wait
+Commands with `--project` talk to the running local API when one answers, otherwise they run in process and wait
 for the job to finish.
 
 ## Behavior notes
@@ -105,7 +105,8 @@ for the job to finish.
 - **Free images.** Searches Wikimedia Commons through its public API. Downloads keep the license, artist and an
   attribution line, also written to `<file>.attribution.txt`. SVG files and images wider than `maxWidth`
   download as Commons' own PNG or JPEG render. When Commons answers that search is busy, the request waits and
-  tries twice more.
+  tries twice more. If the text index stays busy, it checks the same site for matching filenames once.
+  A warning identifies this narrower search. Empty results do not rule out other pictures.
 - **Brand icons.** `vibe_brand_icon` finds a product logo as a vector on Simple Icons (CC0) by name, in its brand
   colour or the hex `color` you give. When Simple Icons has none and you pass `site`, it uses the site's own icon,
   choosing an SVG first, then the largest listed icon, then `/favicon.ico`. Site icons are marked for review, and

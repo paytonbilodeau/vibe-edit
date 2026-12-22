@@ -200,7 +200,7 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
     const p = await project(id);
     return {
       projectId: id, config: p.watchFolder ?? null, running: false,
-      note: "Folders are watched while the Studio server runs (vibe-edit serve). Use action scan to import now.",
+      note: "Folders are watched while the local API runs (vibe-edit serve). Use action scan to import now.",
     };
   };
 

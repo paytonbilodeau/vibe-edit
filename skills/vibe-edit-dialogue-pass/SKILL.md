@@ -1,39 +1,24 @@
 ---
 name: vibe-edit-dialogue-pass
-description: Trim pauses, compare takes and check speech at every join before locking dialogue.
+description: Cut speech for meaning and rhythm, repair clipped words and keep gestures intact across joins.
 ---
 
-# Vibe Edit: Dialogue Pass
+# Vibe Edit dialogue pass
 
-Use this for the cut itself: pauses, breaths, false starts, retakes, fillers and joins. Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
+For a new assembly, run `vibe_run_first_cut { projectId, cutLevel: "balanced" }`. Try `tight` for a brisk delivery or `conservative` when timing carries the story. Reuse an existing cut. Wait for each job with `vibe_job { action: "wait", jobId }` until it finishes.
 
-## What the cutter already does
+## Choose what stays
 
-- Finds the edges of speech from sustained sound measured against the recording's own room tone, never from one loud sample or from transcript word times. Word times only locate words; the sound decides the edge.
-- Keeps word endings, stop releases and soft starts. Splits only at measured pauses and joins tiny gaps instead of cutting the picture for a few hundredths of a second.
-- Only when configured, removes a spoken restart marker together with the failed attempt, and keeps the redo.
-- Removes a false start that broke off before a complete take, when clear. Check repeated words against the meaning and protect parallel lines. Investigate speech flagged as missing from the transcript.
-- Lists a complete line said twice, look-alike takes and isolated fillers as proposals. They stay in the cut until someone decides.
+1. Compare `vibe_get_transcript { projectId, scope: "all" }` with `scope: "kept"`. Follow every `nextOffset` as `offset` until null. Use source seconds for `all` and dialogue cut seconds for `kept`. Summarize the argument and mark its evidence, exceptions and ending. Check gaps against the recording, including silent actions.
+2. Read `vibe_get_project { projectId, include: ["takeGroups", "cutRanges"] }` and `vibe_review_cut`. Choose a complete take that fits the picture. A later take may omit the reason. Use `vibe_select_take` for a genuine redo or `vibe_reject_take` to retain distinct points mistaken for duplicates. Treat quoted directions as content. Check off-script examples, deliberate repeats and jokes in context.
+3. Remove abandoned starts, setup chatter and explanations that add nothing. Give each sentence removed a specific reason. Preserve hedges that change certainty. Preview `vibe_cut_batch { projectId, cuts, dryRun: true }`. Check failed entries, neighboring words and the exact occurrence in source time before saving with `dryRun: false`.
 
-## Steps
+## Repair the joins
 
-1. **Pace.** `vibe_run_first_cut { projectId, cutLevel }`:
-   - `tight`: cuts every pause of 0.15 s or more and every breath between phrases. Use it for shorts and for any stretch where the face is on screen and the user wants a fast pace.
-   - `balanced`: pauses under 0.3 s stay, longer ones become a short beat, most breaths go. Use it for long videos and narration.
-   - `conservative`: mistakes only; pauses under 1 s and every breath stay.
-2. **Protect what must stay.** Before you approve anything, find the hook line, its setup and its payoff in `vibe_get_transcript { projectId, scope: "all" }` (pass each `nextOffset` as `offset` until it is null), plus any line or sound the user asked to keep. Check after every step that they are still in the cut.
-3. **Takes.** `vibe_get_project { projectId, include: ["takeGroups", "cutRanges"] }`. Compare whole takes for meaning and tone. The latest clean, complete take usually wins. Switch with `vibe_select_take { projectId, groupId, takeIndex }`. Never join the first half of an abandoned take to the end of a later one when a complete take exists.
-4. **Proposals.** `vibe_review_cut { projectId }` lists each proposal with its range. Keep the speaker's own clean asides even when they are not in a script; flag a doubtful one with its time instead of cutting it. Cut a filler the user wants gone with `vibe_cut_span { projectId, srcStart, srcEnd, kept: false, snap: "words" }`.
-5. **Several cuts.** Preview up to 100 removals with `vibe_cut_batch { projectId, cuts, dryRun: true }`. Check the removed words and both sides of each join. For a repeated phrase, check `srcStart` and `cutSec` in the result name the copy you mean: `occurrence` counts copies in the recording, including ones already cut. Fix failures, preview again, then save the accepted list with `dryRun: false`. For one phrase, `vibe_cut_words { projectId, phrase }` cuts a phrase as spoken, even inside one kept range. Add `occurrence` or `nearSec` when the phrase is said more than once, or use `startWord` and `endWord` from the source transcript. `keep: true` puts words back.
-6. **A section that drags.** `vibe_call` with `vibe_tighten_range { projectId, startSec, endSec, apply: false }` previews the pauses it would cut in that source range and the seconds saved. Apply it, or pass `maxPauseSec` to shorten pauses to a length instead.
-7. **Joins.** Run `vibe_review_cut` again. Resolve every `fix` item. Move a clipped edge to a quiet frame. If none exists, follow the steps below. Check every `check` item. Use `vibe_call` with `vibe_audit_joins { projectId }` for the level at each edge and `vibe_get_project` for `joinMetrics`. On camera, aim for a median join near 0.05 s and no join over 0.10 s unless the pause is chosen.
-8. **Leftovers.** `vibe_call` with `vibe_check_repeats { projectId }` catches repeated phrases and stray short clips. Read the kept text for a 3-word phrase said twice within about 10 s. Merge or drop any piece of a few frames.
-9. **Render.** Before rendering, use `vibe_call` with `vibe_version_diff` to check what changed. Use `source: "pending"` with `vibe_join_strip` and `vibe_hear` to see and hear joins on the current cut clock. Use `vibe_apply_cut_feedback { projectId }`, then `vibe_job { action: "wait", jobId }` until complete. Map source flags via `vibe_map_time { projectId, sourceSec }` to rendered cut seconds. If your AI app accepts audio, check each join with `vibe_hear { projectId, atSec, includeAudio: true }`. Otherwise report the edge levels and ask the creator to check those times on `vibe_export_deliverable { projectId, format: "mp4", preset: "review" }`.
-
-## Where cuts inside speech need care
-
-When there is no quiet frame, try keeping or dropping the next whole word. Confirm by audio or creator review. If it sounds clean, dismiss only that join: `vibe_call` with `vibe_dismiss_review_item { projectId, kind: "join", atSec, reason }`, using the item's `atSec` from `vibe_review_cut` and what you heard as the reason. Confirm the dismissal with `vibe_review_cut`. Check the join again if you change the cut there.
+- Use `vibe_audit_joins` and `vibe_check_repeats`. Inspect flagged boundaries with `vibe_join_strip { projectId, source: "pending" }`. Map each source time with `vibe_map_time`. For removed material, use `boundaryCutSec` at the join. Where audio is available, compare `vibe_hear` on `versionId: "source"` against `source: "pending"` at the mapped cut time, with `includeAudio: true`.
+- A word label can end before its sound. Keep the weak consonant, the release and the next onset. If any sound is clipped, restore the missing source with `vibe_cut_span { projectId, srcStart, srcEnd, kept: true }`. Expand to the full phrase if speech runs together.
+- Check removed and restored words with `vibe_version_diff`. Render pending edits with `vibe_apply_cut_feedback`. Compare adjacent frames across the new join with `vibe_extract_frame`. A silent trim can jump from a raised hand to an object already moved. Restore the action through contact and release. Recheck sound, picture and the surrounding sentence after each repair.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review`, lines 1 to 5 and 12 at least, before `vibe_lock_cut_and_master`.
+Use `vibe-edit-final-review` checks 1 through 5 and 12 on this version. Keep uncertain material intact and name any unverified boundaries.

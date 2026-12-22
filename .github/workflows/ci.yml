@@ -5,160 +5,72 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  windows-install:
-    name: Install and start Vibe Edit on Windows
-    runs-on: windows-latest
+  install:
+    name: First edit on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The standard Intel pool keeps the Mac check independent of ARM runner shortages.
+        os: [ubuntu-24.04, macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: ">=22.6.0 <23"
+          node-version: "24"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - name: Check the missing FFmpeg instructions and the installed command
-        shell: pwsh
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP "Vibe Install"
-          $env:HOME = $env:USERPROFILE = Join-Path $root "home"
-          $env:APPDATA = Join-Path $env:HOME "Roaming"
-          $env:LOCALAPPDATA = Join-Path $env:HOME "Local"
-          $env:npm_config_prefix = Join-Path $root "prefix"
-          $env:VIBE_EDIT_HOME = Join-Path $env:HOME "Vibe Edit"
-          $env:VIBE_EDIT_DIR = Join-Path $root "source"
-          $env:VIBE_EDIT_BIN_DIR = Join-Path $root "bin"
-          $env:VIBE_EDIT_REPO_URL = $env:GITHUB_WORKSPACE
-          $env:VIBE_EDIT_REF = "install-ci"
-          New-Item -ItemType Directory -Force -Path $env:HOME, $env:APPDATA, $env:LOCALAPPDATA | Out-Null
-          git branch $env:VIBE_EDIT_REF HEAD
-          if ($LASTEXITCODE) { throw "Could not prepare the local source." }
+      - name: Install Linux media tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - name: Assemble the release candidate
+        run: python scripts/pack_runtime.py
+      - name: Verify setup, a real MCP edit, local learning and repeated installation
+        run: npm run test:beginner
 
-          $env:PATH = ($env:PATH -split ';' | Where-Object {
-            $_ -and !(Test-Path "$_\ffmpeg.exe") -and !(Test-Path "$_\ffprobe.exe")
-          }) -join ';'
-          $result = pwsh -NoProfile -File scripts/install.ps1
-          if ($LASTEXITCODE -ne 1 -or $result -notcontains '  winget install --id Gyan.FFmpeg -e' -or (Test-Path $env:VIBE_EDIT_DIR)) {
-            throw "Expected the FFmpeg fix before cloning. Got $result"
-          }
-
-          $tools = Join-Path $root "tools"
-          npm.cmd install --prefix $tools --ignore-scripts --no-audit --no-fund '@ffmpeg-installer/win32-x64@4.1.0' '@ffprobe-installer/win32-x64@5.1.0'
-          if ($LASTEXITCODE) { throw "Could not prepare FFmpeg." }
-          $env:PATH = "$tools\node_modules\@ffmpeg-installer\win32-x64;$tools\node_modules\@ffprobe-installer\win32-x64;$env:PATH"
-          pwsh -NoProfile -File scripts/install.ps1
-          if ($LASTEXITCODE) { throw "Install failed." }
-          $launcher = Join-Path $env:VIBE_EDIT_HOME "bin\vibe-edit.cmd"
-          $wrapper = Join-Path $env:VIBE_EDIT_BIN_DIR "vibe-edit.cmd"
-          if (!(Test-Path $launcher) -or !(Select-String -SimpleMatch -Pattern $launcher -LiteralPath $wrapper -Quiet)) {
-            throw "The command does not point to the installed launcher."
-          }
-          $env:PATH = "$env:VIBE_EDIT_BIN_DIR;$env:PATH"
-          $expected = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $actual = vibe-edit --version
-          if ($LASTEXITCODE -or $actual -ne $expected) { throw "Expected $expected, got $actual" }
-
-  windows-desktop:
-    name: Compile the desktop app on Windows
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+  verify-linux:
+    name: Engine, skills and MCP on Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: ">=22.6.0 <23"
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            apps/desktop/src-tauri/target/
-          key: windows-desktop-cargo-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock') }}
-          restore-keys: windows-desktop-cargo-
-      - name: Build the Studio the desktop app embeds
-        run: |
-          npm install --no-audit --no-fund
-          npm run build --workspace=@vibe-edit/shared
-          npm run build --workspace=@vibe-edit/web
-          # The bundled server is not needed to compile. Its resource folder only has to exist.
-          mkdir -p apps/desktop/src-tauri/runtime
-      - name: Build and test the desktop crate, including Windows-only code
-        working-directory: apps/desktop/src-tauri
-        run: cargo test --locked
-
-  verify-linux:
-    name: Build and test on Linux
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: ">=22.6.0 <23"
-
-      - name: Setup Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+          node-version: "22"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: python3 scripts/privacy_guard.py
+      - run: npm run typecheck
+      - run: npm run build
+      - run: node scripts/update_counts.mjs --check
+      - run: npm test
+      - run: npm run test:e2e
+      - run: npm run test:tools -- --fast --strict
 
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
-
-      - name: Install Node dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: Privacy, Secret & License Boundary Guard
-        run: python3 scripts/privacy_guard.py
-
-      - name: Typecheck TypeScript workspaces
-        run: npm run typecheck
-
-      - name: Build all workspaces
-        run: npm run build
-
-      - name: Verify packaged Studio away from the checkout
-        run: |
-          npm run stage:desktop
-          cp -R apps/desktop/src-tauri/runtime "$RUNNER_TEMP/studio"
-          cd "$RUNNER_TEMP/studio"
-          node packages/server/dist/cli.js --version
-          node --input-type=module -e 'import "@vibe-edit/mcp"'
-          python3 -m engine.cut_engine --help
-
-      - name: Run Node & MCP tests
-        run: npm run test:node
-
-      - name: Run Python media engine tests
-        run: npm run test:python
-
-      - name: Run real FFmpeg & live server E2E smoke test
-        run: npm run test:e2e
-
-  # Keep the existing check name and require every platform job to pass.
   verify:
     name: Build, Test, Privacy Guard & FFmpeg E2E
-    needs: [verify-linux, windows-install, windows-desktop]
+    needs: [verify-linux, install]
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - name: Check every result
+      - name: Require every platform
         run: |
           test "${{ needs.verify-linux.result }}" = success
-          test "${{ needs.windows-install.result }}" = success
-          test "${{ needs.windows-desktop.result }}" = success
+          test "${{ needs.install.result }}" = success

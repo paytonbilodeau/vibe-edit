@@ -2,11 +2,10 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import type { CutLevel, JobStatus } from "@vibe-edit/shared";
 import type { CliApi, CliCommand, CliContext } from "./cli-ext.js";
-import { openUrl } from "./live.js";
-import type { MakeProgress, MakeResult, MakeStage, MicChoice } from "./wf-make.js";
+import { checkOutputPath, type MakeProgress, type MakeResult, type MakeStage, type MicChoice } from "./wf-make.js";
 
 /**
- * `vibe-edit make <recording>`: one command from a recording to a finished, mastered MP4.
+ * `vibe-edit make <recording>`: one command from a recording to an MP4 draft.
  * The server runs the road as one job; this file starts it, prints a line per stage, cancels it
  * on Ctrl+C and ends with what a person should check.
  */
@@ -14,7 +13,7 @@ import type { MakeProgress, MakeResult, MakeStage, MicChoice } from "./wf-make.j
 const LEVELS = ["tight", "balanced", "conservative"] as const;
 const MICS = ["auto", "no_mic", "wireless", "dynamic", "shotgun", "podcast", "broadcast", "off"] as const;
 const USAGE = "make <recording> [--out <file.mp4>] [--level tight|balanced|conservative] [--mic auto|no_mic|wireless|dynamic|shotgun|podcast|broadcast|off]\n"
-  + '[--name "<project name>"] [--no-master] [--open] [--json]   one command from a recording to a finished, mastered MP4';
+  + '[--name "<project name>"] [--no-master] [--json]   cut, master and export a draft. Use a new name for --out.';
 const VALUE_FLAGS = ["out", "level", "mic", "name"];
 const POLL_MS = 500;
 const enc = encodeURIComponent;
@@ -41,7 +40,6 @@ export interface MakeArgs {
   mic: MicChoice;
   name?: string;
   master: boolean;
-  open: boolean;
 }
 
 export function parseMakeArgs(rest: string[]): MakeArgs {
@@ -60,15 +58,13 @@ export function parseMakeArgs(rest: string[]): MakeArgs {
     mic: mic as MicChoice,
     name: flag(rest, "name"),
     master: !rest.includes("--no-master"),
-    open: rest.includes("--open"),
   };
 }
 
-/** Everything the command touches outside the API, so tests can stand in for the terminal and the browser. */
+/** Terminal operations used by make and watch. */
 export interface MakeIo {
   err(line: string): void;
   out(line: string): void;
-  open(url: string): boolean;
   sleep(ms: number): Promise<void>;
   /** Call `stop` on Ctrl+C. Returns a function that removes the handler. */
   onInterrupt(stop: () => void): () => void;
@@ -81,7 +77,6 @@ export function terminalIo(): MakeIo {
   return {
     err: (line) => void process.stderr.write(`${line}\n`),
     out: (line) => console.log(line),
-    open: openUrl,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     onInterrupt: (stop) => {
       process.on("SIGINT", stop);
@@ -154,8 +149,14 @@ function leftAfterFailure(projectId: string, failedStage?: string): string {
 }
 
 /** The lines a person reads at the end: what to check, and where to look. */
-export function checkLines(r: MakeResult, studioUrl: string | null): string[] {
-  const lines: string[] = [];
+export function checkLines(r: MakeResult): string[] {
+  const lines = [r.qa.checked === false ? "Draft saved without an export QA report."
+    : !r.qa.passed ? "Draft needs fixes."
+    : r.qa.skipped?.length ? "Draft saved. Some checks were skipped. Review picture, sound and pacing."
+    : "Draft passed technical QA. Check picture, sound and pacing."];
+  if (r.speech?.timedWords === 0) lines.push("No timed words. Listen for repeats and missed speech before using captions.");
+  if (r.speech?.transcriberReason) lines.push(r.speech.transcriberReason);
+  lines.push(...(r.speech?.notes ?? []));
   if (r.proposals) {
     lines.push(`${r.proposals} proposal${r.proposals === 1 ? "" : "s"} left in the cut for you to decide (repeated takes, fillers).`);
   }
@@ -164,10 +165,12 @@ export function checkLines(r: MakeResult, studioUrl: string | null): string[] {
     const more = r.reviewNotes.length > 3 ? `; and ${r.reviewNotes.length - 3} more` : "";
     lines.push(`${r.reviewNotes.length} review note${r.reviewNotes.length === 1 ? "" : "s"}: ${shown}${more}`);
   }
-  if (!r.qa.passed) lines.push(`QA check failed: ${r.qa.failed.join("; ") || "see the project for details"}`);
-  if (!lines.length) return ["Nothing flagged for review."];
-  lines.push(`Look at them: vibe-edit review ${r.projectId}`);
-  lines.push(studioUrl ? `Studio: ${studioUrl}` : `Studio: vibe-edit tool vibe_open_studio '{"projectId":"${r.projectId}"}'`);
+  if (!r.qa.passed && r.qa.checked !== false) lines.push(`QA check failed: ${r.qa.failed.join("; ") || "see the project for details"}`);
+  lines.push(...(r.qa.notes ?? []));
+  if (r.learningReview?.warning) lines.push(r.learningReview.warning);
+  lines.push(`Review joins and pacing: vibe-edit review ${r.projectId}`);
+  if (!r.qa.passed) lines.push(`Recheck after fixes: vibe-edit tool vibe_run_qa '{"projectId":"${r.projectId}"}'`);
+  lines.push(`Review preferences and suggestions: vibe-edit tool vibe_get_project '{"projectId":"${r.projectId}","include":["rules"]}'`);
   return lines;
 }
 
@@ -177,12 +180,7 @@ export async function runMakeCommand(rest: string[], ctx: CliContext, io: MakeIo
   const asJson = ctx.asJson || rest.includes("--json");
   const recording = statSync(args.file, { bigint: true, throwIfNoEntry: false });
   if (!recording) throw new Error(`The recording does not exist: ${args.file}. Check the path and try again.`);
-  if (args.out) {
-    const target = statSync(args.out, { bigint: true, throwIfNoEntry: false });
-    if (target && target.dev === recording.dev && target.ino === recording.ino) {
-      throw new Error("--out points at the recording. Choose another file name.");
-    }
-  }
+  if (args.out) await checkOutputPath(args.out, args.file, "--out");
   const api = await ctx.api();
   const began = Date.now();
   const started = await api.request<{ job: Followed; projectId: string; reused: boolean }>("POST", "/api/make", {
@@ -211,19 +209,13 @@ export async function runMakeCommand(rest: string[], ctx: CliContext, io: MakeIo
   }
 
   const result = progress as MakeResult;
-  const conn = await api.connection?.(args.open ? { live: true } : undefined).catch(() => null);
-  const studioUrl = conn?.url ? `${conn.url}/?project=${enc(projectId)}` : null;
-  if (args.open) {
-    if (!studioUrl || !io.open(studioUrl)) io.err(`Could not open the Studio. Start it with: vibe-edit${studioUrl ? `, then open ${studioUrl}` : ""}`);
-  }
   if (asJson) {
-    const { projectId: id, version, outputPath, durationSec, removedSec, proposals, reviewNotes, qa, ...more } = result;
-    io.out(JSON.stringify({ projectId: id, version, outputPath, durationSec, removedSec, proposals, reviewNotes, qa, studioUrl, ...more }, null, 2));
+    io.out(JSON.stringify(result, null, 2));
     return result.qa.passed ? 0 : 2;
   }
   const mic = result.micProfile ? ` Mic profile ${result.micProfile} (${result.micReason})` : " Not mastered.";
   io.err(`Finished in ${seconds((Date.now() - began) / 1000)}: ${seconds(result.durationSec)} long, ${seconds(result.removedSec)} removed.${mic}`);
-  for (const line of checkLines(result, studioUrl)) io.out(line);
+  for (const line of checkLines(result)) io.out(line);
   io.out(result.outputPath!);
   return result.qa.passed ? 0 : 2;
 }

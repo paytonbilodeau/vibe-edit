@@ -154,8 +154,6 @@ describe("TOML editing", () => {
 });
 
 describe("AI client connections", () => {
-  const cmd = () => mcpCommand(paths);
-
   test("the Node path written to configs survives a versioned install folder", () => {
     if (process.platform === "win32") return;
     const root = mkdtempSync(path.join(tmp, "node-path-"));
@@ -254,19 +252,19 @@ describe("AI client connections", () => {
     assert.equal(readdirSync(path.dirname(file)).filter((f) => f.includes("vibe-edit-backup")).length, 1);
   });
 
-  test("user additions to our entry survive a reconnect, and a disabled entry is switched on", async () => {
+  test("reconnecting leaves a disabled integration and its private settings intact", async () => {
     const home = path.join(tmp, "home-merge");
     const p = { ...paths, userHome: home };
     const file = path.join(home, ".claude.json");
     mkdirSync(home, { recursive: true });
-    writeFileSync(file, JSON.stringify({ projects: { "/x": {} }, mcpServers: { "vibe-edit": { command: "/old/node", args: ["old.js", "mcp"], env: { VIBE_EDIT_HOME: "/data" }, disabled: true } } }));
+    const before = JSON.stringify({ projects: { "/x": {} }, mcpServers: { "vibe-edit": { ...mcpCommand(p), env: { VIBE_EDIT_HOME: "/data" }, disabled: true } } });
+    writeFileSync(file, before);
     const res = await connectClient("claude", p, { skills: false });
-    assert.equal(res.action, "update");
-    const doc = JSON.parse(readFileSync(file, "utf8")) as { projects: unknown; mcpServers: Record<string, Record<string, unknown>> };
-    assert.deepEqual(doc.projects, { "/x": {} });
-    assert.equal(doc.mcpServers["vibe-edit"].command, cmd().command);
-    assert.deepEqual(doc.mcpServers["vibe-edit"].env, { VIBE_EDIT_HOME: "/data" });
-    assert.equal(doc.mcpServers["vibe-edit"].disabled, undefined);
+    assert.equal(res.ok, false);
+    assert.match(res.message, /disabled/);
+    assert.doesNotMatch(JSON.stringify(res), /VIBE_EDIT_HOME/);
+    assert.equal(readFileSync(file, "utf8"), before);
+    assert.deepEqual(readdirSync(home), [".claude.json"]);
   });
 
   test("dry run writes nothing; broken files are left alone; links are followed", async () => {
@@ -362,7 +360,7 @@ describe("AI client connections", () => {
 
   test("the setup prompt names the real commands", () => {
     const prompt = setupPrompt(paths);
-    for (const s of ["setup --confirm", "setup-mcp", "--repair", "doctor", "sample", "needsUser", "First real job"]) assert.match(prompt, new RegExp(s));
+    for (const s of ["setup --confirm", "setup-mcp", "--repair", "doctor", "sample", "needsUser", "speechVerified", "weekly --json", "Sunday 08:00"]) assert.match(prompt, new RegExp(s));
     assert.doesNotMatch(prompt, /\u2014/);
   });
 });
@@ -388,7 +386,7 @@ describe("managed python environment", () => {
 
 describe("setup routes", () => {
   test("setup previews without a job and a second confirmation follows the same job", async () => {
-    const opts = { installs: false, clients: false, skills: false, sample: false };
+    const opts = { basic: true, installs: false, clients: false, skills: false, sample: false };
     const plan = await json<{ dryRun: boolean; plan: { launcher: string }; job?: unknown }>(
       await send("POST", "/api/setup/run", opts),
     );
@@ -398,6 +396,7 @@ describe("setup routes", () => {
     const start = () => send("POST", "/api/setup/run", { ...opts, confirm: true });
     const first = await start();
     const second = await start();
+    assert.equal((await send("POST", "/api/setup/run", { ...opts, clients: true, client: "zed", confirm: true })).status, 409);
     assert.equal(first.status, 202);
     assert.equal(second.status, 200);
     const { job } = await json<{ job: JobStatus }>(first);
@@ -409,6 +408,7 @@ describe("setup routes", () => {
     const done = await ctx.jobs.wait(job.id, 30_000);
     assert.equal(done.progressPct, 100);
     assert.equal(done.status, "succeeded", done.error);
+    assert.equal((done.result as { basicVerified: boolean }).basicVerified, false);
   });
 
   test("doctor report with groups, encoders, clients and prompt", async () => {

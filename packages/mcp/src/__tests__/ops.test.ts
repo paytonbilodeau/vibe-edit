@@ -41,7 +41,7 @@ const text = (r: unknown) => ((r as { content: Array<{ text: string }> }).conten
 
 describe("instructions and prompts", () => {
   test("instructions cover the full flow, job polling and output folders", async () => {
-    for (const s of ["vibe_create_project", "vibe_run_first_cut", "vibe_lock_cut_and_master", "vibe_export_deliverable", "jobId", "exports/", "versions/objects/", "vibe_open_studio", "vibe_diagnostics"]) {
+    for (const s of ["vibe_create_project", "vibe_run_first_cut", "vibe_lock_cut_and_master", "vibe_export_deliverable", "jobId", "exports/", "versions/objects/", "vibe_make", "vibe_diagnostics"]) {
       assert.ok(INSTRUCTIONS.includes(s), s);
     }
     assert.doesNotMatch(INSTRUCTIONS, /\u2014/);
@@ -76,17 +76,10 @@ describe("ops tools", () => {
     assert.equal(out.projectCount, 0);
   });
 
-  test("vibe_open_studio returns a deep link, checks the project and respects launch=false", async () => {
-    const api = new Stub({ url: "http://127.0.0.1:5000", source: "started", home: "/lib" });
-    const client = await connect(api);
-    const out = JSON.parse(text(await client.callTool({ name: "vibe_open_studio", arguments: { projectId: "p1", launch: false } })));
-    assert.equal(out.url, "http://127.0.0.1:5000/?project=p1");
-    assert.equal(out.opened, false);
-    assert.ok(api.calls.includes("GET /api/projects/p1"));
-    const missing = await client.callTool({ name: "vibe_open_studio", arguments: { projectId: "missing", launch: false } });
-    assert.equal(missing.isError, true);
-    const noServer = await connect(new Stub());
-    assert.equal((await noServer.callTool({ name: "vibe_open_studio", arguments: {} })).isError, true);
+  test("the AI interface has no browser launcher", async () => {
+    const client = await connect(new Stub());
+    const reply = await client.callTool({ name: "vibe_list_tools", arguments: { brief: true } });
+    assert.doesNotMatch(text(reply), /vibe_open_studio/);
   });
 
   test("vibe_diagnostics posts to the diagnostics route", async () => {

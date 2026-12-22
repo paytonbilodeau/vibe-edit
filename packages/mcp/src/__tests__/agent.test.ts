@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { findRepoRoot } from "@vibe-edit/server/live";
+import { findRepoRoot, SESSION_HEADER, sessionKey } from "@vibe-edit/server/live";
+import { VERSION } from "@vibe-edit/server";
 import { HttpVibeClient, requestTimeoutMs, timeoutAdvice, type VibeApi } from "../client.js";
 import { advertised } from "../catalog.js";
 import { TOOLS } from "../tools.js";
@@ -44,7 +45,8 @@ test("media scans allow longer waits, reply inline and never replay a timeout", 
   assert.equal(requestTimeoutMs("/api/projects/p/inspect/sheet"), 180000);
   let attempts = 0;
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    if (url.endsWith("/health")) return Response.json({ ok: true, workspaceRoot: "/lib" });
+    if (url.endsWith("/health")) return Response.json({ ok: true, version: VERSION, port: 80, workspaceRoot: "/lib" },
+      { headers: { [SESSION_HEADER]: sessionKey("/lib") } });
     attempts++;
     // QA answers in the same request, as the server does: there is no job to wait for.
     if (attempts === 1) {
@@ -53,7 +55,7 @@ test("media scans allow longer waits, reply inline and never replay a timeout", 
     }
     throw new DOMException("Timed out", "TimeoutError");
   });
-  const api = new HttpVibeClient("http://localhost", false);
+  const api = new HttpVibeClient("http://localhost", false, "/lib");
   assert.deepEqual(await tool("vibe_run_qa").handler(api, { projectId: "p" }), { qa: { passed: true } });
   // A scan that timed out is not in the job list: say so, and do not send the agent looking there.
   const scan = await tool("vibe_audit_joins").handler(api, { projectId: "p" }).catch((e: Error) => e.message) as string;

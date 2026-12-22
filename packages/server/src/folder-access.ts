@@ -42,7 +42,7 @@ export function accessMessage(file: string, folder: string | null, waited: boole
   }
   const where = folder.startsWith("an ") ? folder : `your ${folder} folder`;
   const fix = `Open System Settings > Privacy & Security > Files and Folders, turn on ${settingName(folder)} for the app that runs Vibe Edit `
-    + "(Vibe Edit, your terminal or your AI app), then try again. Or move the file to your Movies folder.";
+    + "(your terminal or your AI app), then try again. Or move the file to your Movies folder.";
   return waited
     ? `macOS is asking whether Vibe Edit may open files in ${where}, and the prompt may be behind other windows. Click Allow, or: ${fix}`
     : `Vibe Edit cannot read ${file} because macOS has not given it access to ${where}. ${fix}`;

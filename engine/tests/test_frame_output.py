@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from engine import inspect_media
-from engine.common import EngineError, FFMPEG, ffmpeg
+from engine.common import EngineError, FFMPEG, FFPROBE, ffmpeg
 
 
 class FrameOutput(unittest.TestCase):
@@ -106,7 +106,7 @@ class FrameOutput(unittest.TestCase):
         ffmpeg(["-f", "lavfi", "-i", "testsrc2=s=90x160:r=25:d=1", str(tall)])
         sheet = inspect_media.contact_sheet(tall, self.out, count=3, columns=3)
         self.assertEqual(sheet["cell"], {"width": 180, "height": 320})
-        size = subprocess.check_output([FFMPEG.replace("ffmpeg", "ffprobe"), "-v", "error", "-select_streams", "v:0",
+        size = subprocess.check_output([FFPROBE, "-v", "error", "-select_streams", "v:0",
                                         "-show_entries", "stream=width,height", "-of", "csv=p=0", str(self.out)], text=True)
         # Three 180x320 frames side by side, each with a 24 px label strip, 2 px apart.
         self.assertEqual(tuple(int(v) for v in size.strip().split(",")), (3 * 180 + 2 * 2, 320 + 24))

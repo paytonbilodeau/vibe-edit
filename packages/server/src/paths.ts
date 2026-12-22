@@ -7,7 +7,6 @@ import { defaultPython } from "./python-env.js";
 export interface Paths {
   repoRoot: string;
   engineDir: string;
-  webDist: string;
   libraryDir: string;
   skillsDir: string;
   home: string;
@@ -55,7 +54,6 @@ export function resolvePaths(opts: { home?: string; repoRoot?: string; userHome?
   return {
     repoRoot,
     engineDir: path.join(repoRoot, "engine"),
-    webDist: path.join(repoRoot, "apps", "web", "dist"),
     libraryDir: path.join(repoRoot, "library"),
     skillsDir: path.join(repoRoot, "skills"),
     home,

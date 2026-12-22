@@ -1,6 +1,6 @@
 # Audio mastering and colour grading
 
-Vibe Edit masters the voice and grades the picture once, when you lock the cut (`vibe_lock_cut_and_master`, the CLI `master` and `grade` commands, or **Lock cut & master** in Studio). Doing it once, on the approved cut, means no render time is spent on footage that gets cut later and the voice is never compressed twice.
+Vibe Edit masters the voice and grades the picture once, when you lock the cut (`vibe_lock_cut_and_master` or the CLI `master` and `grade` commands). Doing it once, on the approved cut, means no render time is spent on footage that gets cut later and the voice is never compressed twice.
 
 ## The loudness target
 

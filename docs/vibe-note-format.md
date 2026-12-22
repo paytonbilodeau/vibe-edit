@@ -4,10 +4,22 @@ One small JSON shape for review notes, shared by Vibe Feedback, Vibe Edit and Vi
 A note made in one tool opens in the others, and any AI can read it without a guide.
 
 - Vibe Feedback exports it (**Export > Notes for AI (.json)**).
-- Vibe Edit imports it (`vibe_import_feedback` in MCP, `vibe-edit tool vibe_import_feedback` in the CLI, or drop the file on the Studio).
+- Vibe Edit imports it (`vibe_import_feedback` in MCP, `vibe-edit tool vibe_import_feedback` in the CLI or attach the JSON in chat).
 - Vibe Package exports and imports it for thumbnail notes.
 
-The schema is [`vibe-note.schema.json`](vibe-note.schema.json). This file and the schema are identical in all three repos.
+The schema is [`vibe-note.schema.json`](vibe-note.schema.json). The same schema keeps older feedback files readable.
+
+## Export from Vibe Edit
+
+Pass `projectId` to `vibe_export_notes` for the active cut. For a Short or another mix, add the same `mixId` used for the final render.
+
+```sh
+vibe-edit tool vibe_export_notes '{"projectId":"PROJECT","mixId":"short"}' --json
+```
+
+The HTTP equivalent is `GET /api/projects/PROJECT/notes/export?mixId=short`. Vibe Edit checks the full final and maps times to its clock. It uses the latest matching full MP4 export name when the files are identical. Otherwise it names the verified render or its download. If the plan or cut changed, render the full mix again.
+
+Check `unmapped` for note IDs and reasons before sharing. Notes on other renders, drawings on different pictures and times that cannot be placed safely stay in the project.
 
 ## Example
 

@@ -1,3 +1,4 @@
+import { recordEditReview } from "./learning.js";
 import { NotFoundError } from "./errors.js";
 import { createHash, randomUUID } from "node:crypto";
 import { probeMedia } from "./media.js";
@@ -189,11 +190,11 @@ export async function mustGet(ctx: Ctx, id: string): Promise<ProjectState> {
   return p;
 }
 
-async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[], fresh?: ProjectState["sourceIdentity"]): Promise<void> {
+async function saveCut(ctx: Ctx, source: ProjectState, res: CutResult, title: string, prompt: string, resolves: string[], fresh?: ProjectState["sourceIdentity"]) {
   // A source with no sound gets no WAV, even when the engine names one.
   const wav = res.outputWavPath && existsSync(res.outputWavPath) ? res.outputWavPath : undefined;
   const stem = wav ? path.join(ctx.store.dir(source.id), "versions", "objects", `stem-${randomUUID()}.wav`) : undefined;
-  await ctx.store.addVersion(source.id, {
+  return ctx.store.addVersion(source.id, {
     source,
     stem,
     onCommit: async (project) => {
@@ -375,7 +376,7 @@ export async function applyCutFeedback(
   ctx: Ctx,
   id: string,
   job: JobContext,
-  body: { noteIds?: string[]; prompt?: string; timeoutMs?: number },
+  body: { noteIds?: string[]; prompt?: string; agent?: AgentRuntimeId; timeoutMs?: number },
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   let ranges = p.cutRanges;
@@ -386,14 +387,13 @@ export async function applyCutFeedback(
   if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
   let resolved: string[] = [];
   if (notes.length || body.prompt) {
-    const agent = await pickAgent(p.config.preferredAgent, ctx.paths);
-    const ready = Boolean(agent?.signedIn);
-    if (!ready && !p.cutsPending) {
-      throw new Error(agent
-        ? `Notes need a connected AI. ${agent.name} is installed but its sign-in was not found. Sign in to it, then try again.`
-        : `Notes need a connected AI. ${agentUnavailable(p.config.preferredAgent)}`);
+    // A saved preference, including "auto" on a migrated project, never
+    // authorizes forwarding notes or transcripts to another AI.
+    const agent = body.agent ? await pickAgent(body.agent, ctx.paths, undefined, true) : null;
+    if (!agent?.signedIn && (!p.cutsPending || body.prompt || (body.agent && body.agent !== "manual"))) {
+      throw new Error("Make the range edits in this chat, then run vibe_apply_cut_feedback with just projectId. Review the new cut before resolving notes.");
     }
-    if (agent && ready) {
+    if (agent?.signedIn) {
       job.progress(5, `Asking ${agent.name}`);
       const reply = await runAgent(agent.id, cutPrompt(p, notes, body.prompt), ctx.paths, {
         cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
@@ -420,17 +420,19 @@ export async function applyCutFeedback(
     job.signal,
   );
   job.signal.throwIfAborted();
-  await saveCut(ctx, p, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
+  const { version } = await saveCut(ctx, p, { ...res, words: p.words }, resolved.length ? `Cut feedback (${resolved.length} notes)` : "Re-cut with range edits", body.prompt ?? "", resolved);
   const open = queued.filter(n => !resolved.includes(n.id));
-  if (open.length) {
-    const hint = notes.length && !resolved.length ? " Open Setup and connect your AI to apply them." : "";
-    const message = `Cut rendered. ${open.length} note${open.length === 1 ? " stays" : "s stay"} open on ${p.activeVersionId}.${hint}`;
-    job.job.result = { message, openNoteIds: open.map(n => n.id), versionId: p.activeVersionId };
-    job.log(message);
-    job.progress(100, message);
-  } else {
-    job.progress(100, "New cut ready");
-  }
+  const hint = notes.length && !resolved.length ? " Apply the remaining edits in chat and check the new cut." : "";
+  const message = open.length
+    ? `Cut ${version.id} rendered. ${open.length} note${open.length === 1 ? " stays" : "s stay"} open on ${p.activeVersionId}.${hint}`
+    : "New cut ready";
+  // Return the committed record. The project may have advanced by the time a caller reads it again.
+  job.job.result = {
+    versionId: version.id, outputPath: version.videoPath, durationSec: version.durationSec,
+    reviewedVersionId: p.activeVersionId, openNoteIds: open.map(n => n.id), message,
+  };
+  if (open.length) job.log(message);
+  job.progress(100, message);
 }
 
 // ---------------------------------------------------------------------------- lock: audio + colour
@@ -666,7 +668,7 @@ export function planBeatsFor(p: ProjectState, templates: MotionTemplate[], style
   return beats;
 }
 
-export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { styleId?: string; prompt?: string; sixtySecondTest?: boolean; timeoutMs?: number }): Promise<void> {
+export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { styleId?: string; prompt?: string; agent?: AgentRuntimeId; sixtySecondTest?: boolean; timeoutMs?: number }): Promise<void> {
   const p = await mustGet(ctx, id);
   lockedMaster(p);
   if (!p.words.length) throw new Error("no transcript words: beat planning needs Whisper (run `vibe-edit doctor`) or an agent");
@@ -675,9 +677,11 @@ export async function planBeats(ctx: Ctx, id: string, job: JobContext, body: { s
   const templates = await ctx.library.templates();
   job.progress(20, "Planning beats");
   let beats = planBeatsFor(p, templates, style, body.sixtySecondTest);
-  if (body.prompt && p.config.preferredAgent !== "manual") {
-    const agent = await pickAgent(p.config.preferredAgent, ctx.paths);
-    if (!agent) throw new Error(agentUnavailable(p.config.preferredAgent));
+  if (body.prompt) {
+    if (!body.agent || body.agent === "manual") throw new Error("Plan local beats without prompt, then refine the plan in this chat.");
+    const agent = await pickAgent(body.agent, ctx.paths, undefined, true);
+    if (!agent) throw new Error(agentUnavailable(body.agent, true));
+    if (!agent.signedIn) throw new Error("Runner sign-in unconfirmed. Plan local beats without prompt and refine them in this chat.");
     job.progress(40, `Refining with ${agent.name}`);
     const reply = await runAgent(agent.id, motionPrompt(beats, templates, style, body.prompt), ctx.paths, {
       cwd: ctx.store.dir(id), signal: job.signal, timeoutMs: body.timeoutMs,
@@ -826,9 +830,10 @@ export async function applyMotionFeedback(
 ): Promise<void> {
   const p = await mustGet(ctx, id);
   lockedMaster(p);
-  const wanted = body.agent ?? p.config.preferredAgent;
-  const agent = await pickAgent(wanted, ctx.paths, undefined, body.agent !== undefined);
-  if (!agent) throw new Error(agentUnavailable(wanted, body.agent !== undefined));
+  if (!body.agent || body.agent === "manual") throw new Error("Apply the motion notes in this chat or explicitly name an authorized runner for this request.");
+  const agent = await pickAgent(body.agent, ctx.paths, undefined, true);
+  if (!agent) throw new Error(agentUnavailable(body.agent, true));
+  if (!agent.signedIn) throw new Error("Runner sign-in unconfirmed. Apply the motion notes in this chat.");
   const requested = new Set(body.noteIds);
   const notes = notesForVersion(p, p.activeVersionId, "motion").filter(n => requested.has(n.id));
   if (notes.length !== requested.size) throw new Error("Review open notes on this version before applying feedback.");
@@ -987,10 +992,22 @@ export async function exportDeliverable(
         lastQA.set(ctx.store, checked);
       }
       const { report, filename } = checked;
-      const qa = withPlanProblems(report, hooked?.problems);
+      // Never mutate the cached measurements. A trim may legitimately lack the
+      // master or layout needed to check loudness and title placement.
+      const baseReport = withPlanProblems(report, hooked?.problems);
+      const verified = ["flash frames", "blank picture and silence", "audio and video drift"];
+      const skipped: string[] = [];
+      if (profile && report.audioMetrics) verified.push("loudness and true peak");
+      else skipped.push("loudness and true peak: no measured master for this export.");
+      if (report.safeZonesChecked) verified.push("caption and title safe zones");
+      else skipped.push("caption and title safe zones: no verified layout for this export.");
+      if (report.notes.some(n => n.includes("join edge check could not run"))) skipped.push("join edges: audio analysis unavailable.");
+      else if (p.cutRanges.length) verified.push("join edges in sound");
+      const qa = skipped.length ? { ...baseReport, checked: verified, skipped,
+        notes: [...baseReport.notes, "Not checked: " + skipped.join(" ")] } : baseReport;
       qaReport = qa;
       const blank = qa.blankFirstFrames.map((note) => note.replace(`${filename}: `, ""));
-      const issues = [...qa.notes, ...blank, ...qa.safeZoneViolations];
+      const issues = [...baseReport.notes, ...blank, ...qa.safeZoneViolations, ...qa.notes.slice(baseReport.notes.length)];
       if (qa.flashFrames.length) issues.push(`${qa.flashFrames.length} possible flash frames`);
       if (!qa.passed) {
         label = "MP4 saved · needs a fix";
@@ -1054,8 +1071,13 @@ export async function exportDeliverable(
     signal.throwIfAborted();
   }
   const size = await fs.stat(dest).then((st) => (st.isFile() ? st.size : null)).catch(() => null);
+  // Only a final video contributes evidence. A render never signals creator approval.
+  const review = format === "mp4" && !opts.preset && qaReport?.passed !== false
+    ? await recordEditReview(ctx.store, id, p.activeVersionId ?? "source") : undefined;
+  if (review?.warning) job.log(review.warning);
   job.job.result = {
     outputPath: dest, filename: path.basename(dest), format, label, sizeBytes: size,
+    ...(review ? { learningReview: review } : {}),
     ...(opts.mixId ? { mixId: opts.mixId } : {}),
     ...(copy ? { ...copy, preset: opts.preset, qaScope: "original" } : {}),
     ...(channelCount !== undefined ? { channelCount } : {}),

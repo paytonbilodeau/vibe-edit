@@ -201,7 +201,7 @@ async function digest(dir: string): Promise<string | undefined> {
   return sha(await fs.readFile(path.join(dir, "SKILL.md")));
 }
 
-type Policy = { retire: boolean; hashes: string[]; receipt: string };
+type Policy = { retire: boolean; rollback?: boolean; hashes: string[]; receipt: string };
 
 async function inspectSkill(src: string, dest: string, policy: Policy): Promise<SkillOutcome> {
   const stat = await fs.lstat(dest).catch(err => {
@@ -213,7 +213,7 @@ async function inspectSkill(src: string, dest: string, policy: Policy): Promise<
   const hash = await digest(dest);
   if (!hash) return { kind: "kept" };
   const last = await fs.readFile(policy.receipt, "utf8").catch(err => err.code === "ENOENT" ? undefined : "");
-  if (last !== undefined && last !== hash) return { kind: "kept" };
+  if ((last !== undefined || policy.rollback) && last !== hash) return { kind: "kept" };
   if (policy.retire) return { kind: policy.hashes.includes(hash) ? "retired" : "kept" };
   return { kind: last === hash || policy.hashes.includes(hash) ? "updated" : "kept" };
 }
@@ -327,12 +327,18 @@ async function upgradeOne(paths: Pick<Paths, "skillsDir" | "home">, dir: string,
 export async function installSkillSet(
   paths: Pick<Paths, "skillsDir" | "home">,
   dir: string,
-  opts: { set?: SkillSet; dryRun?: boolean; backupStamp?: string; signal?: AbortSignal } = {},
+  opts: { set?: SkillSet; dryRun?: boolean; rollbackAdditions?: Record<string, string>; backupStamp?: string; signal?: AbortSignal } = {},
 ): Promise<SkillDirResult> {
   const set = opts.set ?? "core";
   const dryRun = Boolean(opts.dryRun);
   const skills = await skillNames(paths, set);
   const history = await readHistory(paths.skillsDir);
+  // Only undo additions confirmed by the updater. The normal, backed-up retirement
+  // path also checks the installed bytes and refuses linked or customized folders.
+  for (const [name, hash] of Object.entries(opts.rollbackAdditions ?? {})) {
+    if (!/^vibe-edit(?:-[a-z0-9-]+)?$/.test(name) || !/^[a-f0-9]{64}$/.test(hash)) throw Error("Invalid skill rollback entry.");
+    history.retired[name] = [hash];
+  }
   const retired = set === "all" ? Object.keys(history.retired).filter(name => !skills.includes(name)) : [];
   const res: SkillDirResult = {
     dir, set, skills, installed: [], updated: [], unchanged: [], kept: [], retired: [], backups: [], changed: false, dryRun, count: skills.length,
@@ -354,7 +360,7 @@ export async function installSkillSet(
     const retire = retired.includes(s);
     if (retire && !existsSync(dir)) continue;
     const policy = {
-      retire, hashes: (retire ? history.retired : history.previous)[s] ?? [],
+      retire, rollback: Boolean(opts.rollbackAdditions?.[s]), hashes: (retire ? history.retired : history.previous)[s] ?? [],
       receipt: path.join(paths.home, "skill-versions", sha(path.resolve(dest))),
     };
     const { outcome, leftover } = dryRun

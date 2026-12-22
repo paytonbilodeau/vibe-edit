@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic privacy, secret, and license-boundary guard for Vibe Edit.
 
-Runs in CI and before any automated upstream push to guarantee:
+Checks known patterns before release. Manual privacy review is still required.
 1. Zero leaked API keys, tokens, or personal machine paths.
 2. Zero private paid-community style recipes or private lessons.
 3. Zero bundled or wrapped proprietary third-party editor code.
@@ -25,7 +25,7 @@ SKIP_DIRS = {
     "__pycache__",
     ".venv",
     "venv",
-    "assets",
+    "build",
 }
 
 TEXT_EXTENSIONS = {
@@ -45,6 +45,8 @@ TEXT_EXTENSIONS = {
     ".html",
     ".css",
     ".sh",
+    ".ps1",
+    ".svg",
 }
 
 FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str], set[str]]] = [
@@ -91,7 +93,7 @@ def scan_repo() -> list[str]:
                     continue
                 for idx, line in enumerate(content.splitlines(), start=1):
                     if pattern.search(line):
-                        violations.append(f"{rel}:{idx}: [{label}] {line.strip()[:120]}")
+                        violations.append(f"{rel}:{idx}: [{label}]")
     return violations
 
 

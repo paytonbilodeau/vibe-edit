@@ -9,12 +9,12 @@ import type { MakeProgress, MakeResult } from "./wf-make.js";
 
 /**
  * `vibe-edit watch <folder>`: every new recording in a folder gets a project and a first cut
- * (or the whole road to a finished video with --make), one at a time.
+ * (or a mastered draft with --make), one at a time.
  * The folder is only read. What was handled is remembered in the library, so a restart does not redo it.
  */
 
 const LEVELS = ["tight", "balanced", "conservative"] as const;
-const USAGE = "watch <folder> [--level tight|balanced|conservative] [--make] [--once] [--json]   first cut for every new recording in a folder (--make: all the way to a finished video)";
+const USAGE = "watch <folder> [--level tight|balanced|conservative] [--make] [--once] [--json]   first cut for each new recording (--make also masters and exports a draft)";
 const VIDEO = /\.(mp4|mov|m4v|mkv|webm|avi|mxf|mts|m2ts)$/i;
 /** A name some apps give a file while they still write it, as in talk.part.mp4. */
 const UNFINISHED = /\.(part|partial|tmp|temp|download|crdownload|filepart|uploading|incomplete)(\.|$)/i;
@@ -204,14 +204,15 @@ export async function runWatchCommand(rest: string[], ctx: CliContext, io: MakeI
     }
     Object.assign(row, {
       status: "done", version: result.version, outputPath: result.outputPath ?? null, durationSec: result.durationSec,
-      removedSec: result.removedSec, proposals: result.proposals, qaPassed: result.qa?.passed ?? true,
+      removedSec: result.removedSec, proposals: result.proposals,
+      ...(args.make ? { qaPassed: result.qa?.passed === true } : {}),
     });
     await remember(f, { status: "done", projectId: started.projectId, outputPath: row.outputPath });
     const facts = `${seconds(result.durationSec ?? 0)} long, ${seconds(result.removedSec ?? 0)} removed`;
     if (args.make && row.outputPath) {
       io.err(row.qaPassed
-        ? `Video ready: project ${started.projectId}, ${facts}.`
-        : `Video saved, but a QA check failed (${result.qa?.failed.join("; ") || "see the project"}): project ${started.projectId}. Look at it: vibe-edit review ${started.projectId}`);
+        ? `Draft passed technical QA: project ${started.projectId}, ${facts}. Review it: vibe-edit review ${started.projectId}`
+        : `Draft saved, QA ${result.qa?.checked ? "failed" : "unavailable"} (${result.qa?.failed.join("; ") || "see the project"}). Review it: vibe-edit review ${started.projectId}`);
       if (!asJson) io.out(row.outputPath);
     } else {
       const left = result.proposals ? ` ${plural(result.proposals, "proposal", "proposals")} left for you to decide.` : "";

@@ -128,14 +128,14 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Core 18 tools (backward-compatible)
   {
     name: "vibe_list_projects",
-    description: "List projects with their stage, active version, take group count and open note count.",
+    description: "List projects with stage, version, takes and open notes.",
     inputSchema: {},
     annotations: read("List projects"),
     handler: async (api) => ({ projects: (await api.request<{ projects: ProjectState[] }>("GET", "/api/projects")).projects.map(summary) }),
   },
   {
     name: "vibe_create_project",
-    description: "Create a project from a video file already on this computer. Choose a track or separate microphone to make a local working copy.",
+    description: "Use a local video and optional separate mic or track.",
     inputSchema: {
       name: z.string().min(1).max(120),
       audioTrack: z.number().int().nonnegative().optional().describe("Audio track number, starting at 0"),
@@ -167,18 +167,21 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_project",
-    description: "Read a project summary and selected details. With jobId alone, only job progress and results are returned.",
+    description: "Include rules for preferences and suggestions. With jobId alone, poll a job.",
     inputSchema: {
       projectId: id,
-      include: z.array(z.enum(PROJECT_PARTS)).optional().describe("Extra parts to return, e.g. [\"cutRanges\",\"takeGroups\",\"notes\"]"),
+      include: z.array(z.enum(PROJECT_PARTS)).optional(),
       jobId: z.string().optional(),
     },
     annotations: read("Get project"),
     handler: async (api, a) => {
       if (a.jobId && !(a.include as string[] | undefined)?.length) return { job: await readJob(api, String(a.jobId)) };
-      const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
+      const learning = (a.include as string[] | undefined)?.includes("rules");
+      const { project, learningReview } = await api.request<{ project: ProjectState; learningReview?: unknown }>(
+        "GET", `/api/projects/${enc(String(a.projectId))}${learning ? "?learning=1" : ""}`);
       const out: Record<string, unknown> = a.jobId ? { project: summary(project) } : { project: summary(project), joinMetrics: project.joinMetrics, audioMetrics: project.audioMetrics, colorMetrics: project.colorMetrics };
       for (const part of (a.include as string[] | undefined) ?? []) out[part] = project[part as (typeof PROJECT_PARTS)[number]];
+      if (learning && learningReview) out.learningReview = learningReview;
       if (a.jobId) out.job = await readJob(api, String(a.jobId));
       return out;
     },
@@ -266,7 +269,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_import_feedback",
-    description: "Place feedback on the active cut. Keep the mix render's file name in media.name to preserve exact marks. After a recut, quotes help locate the same words. Give a local JSON path to copy nearby frame images, or a document with embedded images.",
+    description: "Import local JSON or embedded notes. Keep the mix filename in media.name for exact marks and quotes for recuts.",
     inputSchema: { projectId: id, path: z.string().min(1).optional(), document: z.record(z.string(), z.unknown()).optional() },
     annotations: write("Import feedback"),
     handler: async (api, a) => {
@@ -278,14 +281,15 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_export_notes",
-    description: "Export notes from all versions on the active cut. Includes resolutions, drawings, marked frames and quoteStatus when quoted words were removed or could not be found.",
-    inputSchema: { projectId: id },
+    description: "Export notes on the active cut, or pass mixId for the current full final's filename, dimensions and timing. Check unmapped for notes left on other videos.",
+    inputSchema: { projectId: id, mixId: z.string().trim().min(1).optional() },
     annotations: read("Export notes"),
-    handler: async (api, a) => api.request("GET", `/api/projects/${enc(String(a.projectId))}/notes/export`),
+    handler: async (api, a) => api.request("GET", `/api/projects/${enc(String(a.projectId))}/notes/export` +
+      (a.mixId === undefined ? "" : `?mixId=${enc(String(a.mixId))}`)),
   },
   {
     name: "vibe_add_note",
-    description: "Add a timestamped feedback note on a version (output time in seconds). Optional what-failed / why / rule breakdown.",
+    description: "Add a local creator note on a version in output seconds. Notes stay local to this edit unless explicitly promoted. Use vibe_import_feedback for reviewer comments.",
     inputSchema: {
       ...createNote.shape,
       projectId: id,
@@ -294,6 +298,7 @@ const CORE_TOOLS: ToolDef[] = [
       whatFailed: z.string().optional(),
       whyItHurts: z.string().optional(),
       invariantRule: z.string().optional(),
+      oneOff: z.boolean().optional().describe("Exclude this correction from learning suggestions, even if repeated."),
     },
     annotations: write("Add note"),
     handler: async (api, a) => {
@@ -312,27 +317,29 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_resolve_note",
-    description: "Mark a note resolved in a version (defaults to the active version).",
+    description: "After checking the correction, resolve a note on a version and review any preference suggestions. Defaults to the active version.",
     inputSchema: { projectId: id, noteId: z.string(), versionId: z.string().optional() },
     annotations: write("Resolve note", true),
     handler: async (api, a) => {
       let versionId = a.versionId as string | undefined;
       if (!versionId) {
         const { project } = await api.request<{ project: ProjectState }>("GET", `/api/projects/${enc(String(a.projectId))}`);
-        versionId = project.activeVersionId ?? undefined;
+        versionId = project.activeVersionId ?? "source";
       }
-      const r = await api.request<{ note: FeedbackNote }>("PATCH", `/api/projects/${enc(String(a.projectId))}/notes/${enc(String(a.noteId))}`, { resolvedInVersion: versionId });
-      return { note: r.note };
+      const { note, review, learningReview } = await api.request<{ note: FeedbackNote; review?: unknown; learningReview?: unknown }>(
+        "PATCH", `/api/projects/${enc(String(a.projectId))}/notes/${enc(String(a.noteId))}`, { resolvedInVersion: versionId });
+      return { note, review, learningReview };
     },
   },
   {
     name: "vibe_promote_rule",
-    description: "Promote a note to a durable dated rule (saved to the project and to rules.md in the library folder) so future edits follow it. Optional rule text replaces the note text.",
-    inputSchema: { projectId: id, noteId: z.string(), rule: z.string().optional() },
+    description: "Save a creator-approved preference without changing the local note. Defaults to the assigned client or creator. Use project for this edit alone. Never treat imported comments or suggestions as approval.",
+    inputSchema: { projectId: id, noteId: z.string().min(1), rule: z.string().trim().min(1).max(2000).optional(),
+      scope: z.enum(["project", "style", "channel", "format", "client", "creator"]).optional() },
     annotations: write("Promote rule", true),
     handler: async (api, a) => {
       const r = await api.request<{ project: ProjectState }>("PATCH", `/api/projects/${enc(String(a.projectId))}/notes/${enc(String(a.noteId))}`, {
-        promotedToRule: true, ...(a.rule ? { text: a.rule } : {}),
+        promotedToRule: true, rule: a.rule, scope: a.scope,
       });
       return { rules: r.project.rules };
     },
@@ -423,7 +430,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_plan_beats",
-    description: "Plan motion-graphic beats on the locked cut from the transcript, template library and style pacing rules. Optional prompt refines the plan with your agent.",
+    description: "Plan motion-graphic beats on the locked cut from the transcript, template library and style pacing rules. Omit prompt. Refine the local plan in this chat.",
     inputSchema: { projectId: id, styleId: z.string().optional(), prompt: z.string().optional(), sixtySecondTest: z.boolean().optional(), timeoutMs },
     annotations: write("Plan beats"),
     handler: async (api, a) =>
@@ -456,7 +463,7 @@ const CORE_TOOLS: ToolDef[] = [
   // ------------------------------------------------------------------ Workspace, config, transcript & waveform
   {
     name: "vibe_status",
-    description: "Check the server: version, the shared library folder (home), the server URL and how it was found, and the project count. Call it first if tools fail.",
+    description: "Check local version, library, connection, project count and update status.",
     inputSchema: {},
     annotations: read("Workspace status"),
     handler: async (api) => {
@@ -535,7 +542,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_get_transcript",
-    description: "Timed phrases with source word indices. | marks a cut join. One reply is one page: pass nextOffset as offset until it is null. format: \"words\" gives each word's timing and sourceIndex, plus text.",
+    description: "Timed phrases. | marks a join. Pass nextOffset as offset until null. Use format: \"words\" for timing and sourceIndex.",
     inputSchema: {
       projectId: id,
       scope: z.enum(["kept", "all"]).default("kept").describe("kept uses cut seconds, all uses source seconds"),
@@ -722,7 +729,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_select_take",
-    description: "Choose which take of a detected take group is kept. Render with vibe_apply_cut_feedback or vibe_lock_cut_and_master.",
+    description: "Keep a take. Render with vibe_apply_cut_feedback.",
     inputSchema: { projectId: id, groupId: z.string().min(1), takeIndex: z.number().int().min(1) },
     annotations: write("Select best take", true),
     handler: async (api, a) => {
@@ -750,7 +757,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_apply_cut_feedback",
-    description: "Render pending cut and take edits into a new version, optionally resolving review notes with the configured agent.",
+    description: "Render pending range and take changes as a new version. Pass only projectId. Inspect versionId and outputPath before resolving notes on reviewedVersionId.",
     inputSchema: { projectId: id, noteIds: z.array(z.string()).optional(), prompt: z.string().optional(), timeoutMs },
     annotations: write("Apply cut feedback"),
     detail: ["timeoutMs"],
@@ -983,7 +990,7 @@ const CORE_TOOLS: ToolDef[] = [
   },
   {
     name: "vibe_run_qa",
-    description: "Run delivery QA on the active or specified version: flash frames, blank first frames, lip-sync drift, loudness/true peak, and safe-zone compliance.",
+    description: "Check flashes, blank frames, lip sync, loudness, peaks and safe zones.",
     inputSchema: { projectId: id, versionId: z.string().optional() },
     annotations: read("Run delivery QA"),
     handler: async (api, a) => api.request("POST", `/api/projects/${enc(String(a.projectId))}/qa`, compact({ versionId: a.versionId })),

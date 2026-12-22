@@ -68,11 +68,13 @@ function brief(r: Report) {
     clients: r.clients.filter((c) => c.detected || c.configured).map((c) => compact({
       id: c.id, name: c.name, configured: c.configured, current: c.current, problem: c.stale ? c.problem : undefined,
     })),
-    ...(r.repair ? { repair: "Some AI app entries will not start. Fix them with vibe_connect_agent { repair: true }." } : {}),
+    ...(r.repair ? { repair: "For a stale integration, preview vibe_connect_agent with repair: true, dryRun: true and that client as target." } : {}),
     ...(r.warning ? { warning: r.warning } : {}),
     next: r.summary.ready
-      ? "Ready. Connect more AI apps with vibe_connect_agent."
-      : `${r.summary.nextFix?.message ?? "Not ready."} Set up everything with vibe_setup_install { toolId: "setup" } (dry run first, then confirm: true after the user agrees), or fix one row with vibe_setup_install { toolId }.`,
+      ? "Speech prerequisites found. To verify actual words, run vibe_setup_install with toolId setup and check speechVerified."
+      : r.summary.basicReady
+        ? "Basic editing prerequisites found. Use vibe_setup_install with toolId setup and basic: true for a sample cut. Omit basic for speech."
+        : `${r.summary.nextFix?.message ?? "Not ready."} Preview vibe_setup_install with toolId setup and basic: true, then use confirm: true within existing authority.`,
   };
 }
 
@@ -99,10 +101,14 @@ export const SETUP_TOOLS: ToolDef[] = [
   {
     name: "vibe_setup_install",
     description:
-      "Install or repair one tool, `recommended` for the free core set (FFmpeg with captions, Node, the managed Python, the speech model, OpenCV for face framing), or `setup` for everything at once (core set, connect every AI app found here, core skills, and a real first cut on the Setup check sample project). Without confirm this is a dry run that returns the exact commands for this computer (Homebrew, winget, apt, pip or npm) and changes nothing. Show those to the user; with confirm: true it runs them as one background job and verifies the result. It never installs into the user's own Python virtual environment. rebuild: true recreates the managed Python environment. If the result says needsUser (a sudo or password prompt), give the user the command instead of retrying. Blender, DaVinci Resolve and CUDA return the official download link unless method is package_manager.",
+      "Install one free tool, recommended for core dependencies only, or setup for a verified sample cut. For setup, basic: true skips speech and vision downloads. Omit basic to install the recommended stack and verify a fresh transcript. No client settings or skills change unless client is named. Use only the current client when authorized. CLI editing works without MCP or a restart. Preview first, then confirm within existing authority. Check the job result for basicVerified, speechVerified and any remaining fixes. Stop at needsUser and report its command. Never change security settings or retry with sudo.",
     inputSchema: {
       toolId: z.string().regex(/^[\w-]+$/).describe("Tool id from vibe_setup_check, recommended, or setup"),
-      confirm: z.boolean().optional().describe("Run the commands. Only after the user agreed to the dry run."),
+      confirm: z.boolean().optional().describe("Run within existing authority. Omit for a dry run."),
+      basic: z.boolean().optional().describe("For setup, verify a sound-only edit without speech or vision installs."),
+      client: z.enum(["cli", ...CLIENT_TARGETS, "detected", "all"]).optional().describe("For setup, default cli. Use detected or all only on explicit request."),
+      skills: z.boolean().optional().describe("For setup, install skills only for the named client where supported."),
+      skillSet: z.enum(["core", "all"]).optional(),
       method: z.enum(["auto", "package_manager", "pip", "npm", "node_tools", "download"]).optional(),
       rebuild: z.boolean().optional().describe("Recreate the managed Python environment from scratch"),
       sample: z.boolean().optional().describe("For setup: make the Setup check sample project and run a first cut on it at the end (default true)"),
@@ -111,9 +117,11 @@ export const SETUP_TOOLS: ToolDef[] = [
     handler: async (api, a) => {
       if (a.toolId === "setup") {
         const res = await api.request<{ job?: JobStatus } & Record<string, unknown>>(
-          "POST", "/api/setup/run", compact({ confirm: a.confirm, method: a.method, rebuild: a.rebuild, sample: a.sample }));
+          "POST", "/api/setup/run", compact({ confirm: a.confirm, method: a.method, rebuild: a.rebuild, sample: a.sample,
+            basic: a.basic, client: a.client, skills: a.skills, skillSet: a.skillSet }));
         return res.job ? setupJob(res.job) : res;
       }
+      if ([a.basic, a.client, a.skills, a.skillSet].some((v) => v !== undefined)) throw new Error("Use basic, client and skill options with toolId setup.");
       const res = await api.request<{ job?: JobStatus } & Record<string, unknown>>(
         "POST", `/api/setup/tools/${enc(String(a.toolId))}/install`, compact({ confirm: a.confirm, method: a.method, rebuild: a.rebuild }));
       return res.job ? setupJob(res.job) : res;
@@ -150,9 +158,9 @@ export const SETUP_TOOLS: ToolDef[] = [
   {
     name: "vibe_connect_agent",
     description:
-      "Add the Vibe Edit MCP server to an AI client's config in the location its documentation gives (Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok Build, VS Code, Devin Desktop formerly Windsurf, Zed), or to all / detected clients, and install the core skills where the client has a skills folder. Every entry runs the Vibe Edit launcher, so it keeps working after Node updates. repair: true rewrites every existing vibe-edit entry that no longer starts (for example one that names a Node binary an upgrade removed); with a target it repairs only that client. Idempotent; backs up the file before any change and keeps every other server. Use dryRun to preview. The result includes a generic entry for any other MCP client.",
+      "Add the Vibe Edit MCP server to an AI client's config in the location its documentation gives (Claude Code, Claude Desktop, Codex, Antigravity, Gemini CLI, Cursor, OpenCode, Grok Build, VS Code, Devin Desktop formerly Windsurf, Zed), or to all / detected clients, and install the core skills where the client has a skills folder. Every entry runs the Vibe Edit launcher, so it keeps working after Node updates. Use repair: true to repair the selected client. Choose detected or all only on explicit request. Idempotent; backs up the file before any change and keeps every other server. Use dryRun to preview. The result includes a generic entry for any other MCP client.",
     inputSchema: {
-      target: z.enum([...CLIENT_TARGETS, "all", "detected"]).optional().describe("Default detected"),
+      target: z.enum([...CLIENT_TARGETS, "all", "detected"]).describe("The client to configure or repair"),
       dryRun: z.boolean().optional(),
       repair: z.boolean().optional().describe("Fix existing entries instead of adding new ones"),
       skills: z.boolean().optional().describe("Install skills too (default true)"),
@@ -160,20 +168,24 @@ export const SETUP_TOOLS: ToolDef[] = [
     },
     annotations: write("Connect AI client", true),
     handler: async (api, a) => {
+      if (!a.target) throw new Error("Choose a target client to configure or repair.");
       if (a.repair) return api.request("POST", "/api/setup/clients/repair", compact({ dryRun: a.dryRun, target: a.target }));
-      return api.request("POST", `/api/setup/agents/${enc(String(a.target ?? "detected"))}/connect-mcp`,
+      return api.request("POST", `/api/setup/agents/${enc(String(a.target))}/connect-mcp`,
         compact({ dryRun: a.dryRun, skills: a.skills, skillSet: a.skillSet }));
     },
   },
   {
     name: "vibe_install_skills",
-    description: "Install the Vibe Edit skills. By default the core set (the main vibe-edit skill plus dialogue pass, audio cleanup, captions, feedback and final review) goes into every AI app found here that has a skills folder, plus ~/.agents/skills. skills: all installs every skill. target picks one client or agents (~/.agents/skills). A copy someone edited is saved to the Vibe Edit backups folder before it is replaced. Use dryRun to preview.",
+    description: "Install Vibe Edit skills for the selected client. Edited local copies stay in place. Use dryRun to preview. Only choose agents (the shared folder), all or detected on explicit request.",
     inputSchema: {
-      target: z.enum([...SKILL_TARGETS, "all", "detected"]).optional().describe("Default detected. all keeps its older meaning: every skill into every AI found here."),
+      target: z.enum([...SKILL_TARGETS, "all", "detected"]).describe("Client id or agents. all keeps its older meaning of every skill for detected clients."),
       skills: z.enum(["core", "all"]).optional(),
       dryRun: z.boolean().optional(),
     },
     annotations: write("Install skills", true),
-    handler: async (api, a) => api.request("POST", `/api/setup/skills/${enc(String(a.target ?? "detected"))}/install`, compact({ skills: a.skills, dryRun: a.dryRun })),
+    handler: async (api, a) => {
+      if (!a.target) throw new Error("Choose a target for the skills.");
+      return api.request("POST", `/api/setup/skills/${enc(String(a.target))}/install`, compact({ skills: a.skills, dryRun: a.dryRun }));
+    },
   },
 ];

@@ -1,35 +1,29 @@
 {
   "name": "vibe-edit",
-  "version": "3.4.0",
-  "description": "Vibe Edit: Free, open-source AI video editor for any AI subscription. Articulation-safe dialogue cutting, automatic best-take selection, 15 camera Log curves & scopes, 6-profile audio mastering, 125 MCP tools, full CLI, Creative Stack setup (Remotion, HyperFrames, Three.js, Blender), and 34 portable skills.",
+  "version": "4.0.0",
+  "description": "Vibe Edit gives your AI local video editing, packaging, and feedback with 136 MCP tools and 35 portable skills.",
   "license": "MIT",
   "type": "module",
   "private": true,
   "workspaces": [
-    "packages/*",
-    "apps/web"
+    "packages/*"
   ],
   "bin": {
     "vibe-edit": "./packages/server/dist/cli.js"
   },
   "scripts": {
-    "stage:desktop": "node scripts/stage-desktop.mjs",
     "dev": "npm run dev --workspace=@vibe-edit/server",
-    "dev:web": "npm run dev --workspace=@vibe-edit/web",
-    "build": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run build --workspace=@vibe-edit/mcp && npm run build --workspace=@vibe-edit/web",
-    "typecheck": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run typecheck --workspace=@vibe-edit/mcp && npm run typecheck --workspace=@vibe-edit/web",
+    "build": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run build --workspace=@vibe-edit/mcp",
+    "typecheck": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run typecheck --workspace=@vibe-edit/mcp",
     "test": "npm run test:node && npm run test:python",
-    "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp && npm run test --workspace=@vibe-edit/web",
+    "test:node": "npm run test --workspace=@vibe-edit/server && npm run test --workspace=@vibe-edit/mcp",
     "test:python": "python3 -m unittest discover -s engine/tests -v",
     "test:e2e": "python3 scripts/smoke_e2e.py",
     "counts": "npm run build --workspace=@vibe-edit/shared && npm run build --workspace=@vibe-edit/server && npm run build --workspace=@vibe-edit/mcp && node scripts/update_counts.mjs",
     "test:tools": "node scripts/smoke_all_tools.mjs",
-    "start": "node packages/server/dist/cli.js"
-  },
-  "overrides": {
-    "browserslist": {
-      "electron-to-chromium": ">=1.5.486 <1.5.510 || ^1.5.511"
-    }
+    "start": "node packages/server/dist/cli.js",
+    "bundle": "npm run build && python3 scripts/pack_runtime.py",
+    "test:beginner": "node scripts/beginner.mjs"
   },
   "engines": {
     "node": ">=22.6.0"

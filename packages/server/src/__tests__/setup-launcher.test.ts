@@ -17,7 +17,7 @@ import * as SW from "../wf-setup.js";
 /**
  * Setup safety: the launcher finds Node at run time, repair fixes client entries that point at a Node binary an
  * upgrade removed, skills install as a core set or all, protected folders answer fast, one FFmpeg is pinned, and
- * `serve` attaches to a running Studio. Everything runs in a throwaway home.
+ * `serve` attaches to a running API server. Everything runs in a throwaway home.
  */
 
 let tmp: string;
@@ -230,7 +230,7 @@ describe("repair", () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ mcpServers: { "vibe-edit": { command: CELLAR, args: [p.cliPath, "mcp"] } } }));
     const r = await SW.setupReport(p);
-    assert.equal(r.repair, "vibe-edit setup-mcp --repair");
+    assert.equal(r.repair, "vibe-edit setup-mcp --repair --client claude --dry-run");
     assert.ok(["ready", "sound_only", "not_ready"].includes(String(r.summary.state)), String(r.summary.state));
     if (!r.summary.ready) assert.ok(r.summary.nextFix?.command, "not ready always names one fix");
   });

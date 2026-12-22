@@ -1,16 +1,15 @@
 ---
 name: vibe-edit-frame-screen
-description: Reframe a screen recording when controls, code or results are too small to follow.
+description: Frame a screen recording so the instruction, control and result stay easy to follow.
 ---
 
-# Vibe Edit: Frame a Screen Recording
+# Vibe Edit screen framing
 
-1. **Find the action.** Compare `vibe_detect_screen_activity { projectId, versionId: "source" }` with `vibe_get_transcript { projectId, scope: "all" }` (pass each `nextOffset` as `offset` until it is null). Use `changeTimes` as candidates. The combined `activeRegion` can include unrelated mouse travel. Identify the instruction, click and resulting change.
-2. **Choose the smallest useful view.** Keep the entire relevant pane, prompt or chart and enough context to find it. Exclude notifications and unrelated windows. At delivery size, text the viewer must read should stand at least 2.5% of the picture height, or 27 pixels at 1080p. If a vertical crop loses the result, split the explanation into two views.
-3. **Hold for at least 2 s**, longer for reading. Keep a single wider crop through several quick clicks. Ignore small cursor movements. Cut with a page change and move within a page only when attention shifts to a new area. Keep the presenter clear of menus and subtitles.
-4. **Frame without face tracking.** For a screen mix, use `vibe_mix_update { projectId, mixId, reframe: "fit" }` to establish the whole view. Propose a `zoom` using `vibe_edit_add` with source bounds and `params: { scale, face: false, anchor: { x, y } }` in fractions from the top left. For a one-shot render, `vibe_reframe_punch_in { projectId, startSec, endSec, zoom, autoFace: false, anchorX, anchorY }` uses rendered seconds.
-5. **Test at viewing size.** Preview the mix with `vibe_render_plan` and `includeProposed: true`. If images are supported, check `vibe_extract_frame { projectId, mixId, atSec, fullSize: true }` before the click, during the action and after it settles. Measure against the full picture, not a cropped preview. Ask the creator to check unreadable or unseen steps and any fleeting private details on the preview. Keep approved changes with `vibe_edit_review`.
+1. Match `vibe_detect_screen_activity { projectId, versionId: "source" }` to `vibe_extract_frame` on the same source. Look just before the click, while the menu is open and after the change. A moving cursor can make the detected region larger than the task.
+2. Start with `vibe_mix_update { projectId, mixId, reframe: "fit" }` on the screen mix. Keep enough of the window to identify the pane. Include dropdowns, changed values and confirmation messages. When the control and result are far apart, establish the whole view, then switch views when the result appears.
+3. Use `vibe_edit_add` for a `zoom` with source bounds and `params: { scale, face: false, anchor: { x, y } }`. Measure fractions from the top left of the fitted picture including its margins. The anchor holds its position during the zoom. Check the far edge after magnification. Keep the crop stable through related clicks.
+4. Preview `vibe_render_plan` with `includeProposed: true`. Wait with `vibe_job`. Inspect frames from `mixId` at the target viewing size. Can the viewer identify the exact label and read the changed value before the next step? Widen a clipped view, move an obstructing inset or hold a dense result longer. Keep the effective framing with `vibe_edit_review`.
 
 ## Before you call it done
 
-Run `vibe-edit-final-review` on the delivered framing, especially labels, captions and reading time.
+Use `vibe-edit-final-review` on the actual mix. Repeat the smallest-text check after any aspect change.

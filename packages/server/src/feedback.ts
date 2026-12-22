@@ -1,12 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   importSummary, keptRangeForWord, parseNotesFile, placeNote, quoteSpans, type FeedbackNote, type Mix, type NoteMedia,
   type ParsedNote, type ProjectState, type VersionRecord,
 } from "@vibe-edit/shared";
+import { feedbackKey, previousImports } from "./feedbackIdentity.js";
+import { runEngine } from "./engine.js";
+import { NotFoundError } from "./errors.js";
+import { Library } from "./library.js";
 import { probeMedia, safeJoinReal } from "./media.js";
-import type { ProjectStore } from "./store.js";
+import { assertEditCurrent, sha256File, type ProjectStore, type StoredVersion } from "./store.js";
+import { masterGap, planDoc } from "./wf-plan.js";
+import { EXPORT_HOOKS, type ExportHook } from "./workflows.js";
 
 function active(p: ProjectState) {
   const v = p.versions.find(v => v.id === p.activeVersionId);
@@ -92,9 +99,14 @@ function noteSource(old: Clock, current: Clock, match: { mix: Mix; render: Rende
     return { toSource: () => after[0].start, byQuote: true };
 }
 
+// Leave project.json, its backup and updatedAt intact when the locked update has nothing to save.
+class UnchangedImport {
+  constructor(readonly project: ProjectState) {}
+}
+
 export async function importFeedback(store: ProjectStore, id: string, doc: unknown) {
   const parsed = parseNotesFile(doc);
-  const counts = { added: 0, byQuote: 0, outOfRange: 0, skipped: parsed.skipped, resolved: parsed.resolved };
+  const counts = { added: 0, duplicates: 0, byQuote: 0, outOfRange: 0, skipped: parsed.skipped, resolved: parsed.resolved };
   const otherCut: typeof parsed.notes = [];
   const warnings: string[] = [];
   const project = await store.update(id, async p => {
@@ -119,10 +131,23 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
       warnings.push(`The notes cover ${duration}s. This cut lasts ${v.durationSec}s.`);
     const clock = timeline(p, v);
     const ids = new Set(p.notes.map(n => n.id));
+    const keys = new Set(p.notes.map(n => n.importKey));
+    const recognize = previousImports(store, p);
+    const warned = new Set<string>();
+    let upgraded = false;
     for (const n of parsed.notes) {
       // Never clamp notes from a different clock to this video's last frame.
       if (compared ? n.sourceCut !== name : n.sourceCut && n.sourceCut !== parsed.mediaName) {
         otherCut.push({ ...n, sourceCut: n.sourceCut ?? parsed.mediaName });
+        continue;
+      }
+      const importKey = feedbackKey(parsed, n);
+      if (n.frameImage && !n.frameImage.startsWith("data:") && !warned.has(importKey)) {
+        warned.add(importKey);
+        warnings.push(`Frame image ${n.frameImage} for ${n.id} was not included. To include it, import the notes file by path from the folder that holds the image.`);
+      }
+      if (keys.has(importKey)) {
+        counts.duplicates++;
         continue;
       }
       const source = previous && noteSource(previous, clock, match, duration, n);
@@ -146,6 +171,7 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
       }
       const note: FeedbackNote = {
         id: ids.has(n.id) ? `n-${randomUUID()}` : n.id, versionId: v.id, tab: p.cutLocked ? "motion" : "review",
+        importKey, variant: n.variant,
         reviewedMedia, reviewedMixId: match?.mix.id, reviewedVersionId: prior?.id,
         createdAt: new Date().toISOString(), timestampSec: at.atSec,
         endTimestampSec: at.endSec && at.endSec > at.atSec ? at.endSec : undefined,
@@ -153,6 +179,13 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
         sourceCut: n.sourceCut, compare: parsed.compare, frame, author: n.author, rule: n.rule,
         markedAtSec: previous && markedAtSec !== undefined ? seconds(markedAtSec) : markedAtSec,
       };
+      keys.add(importKey);
+      const mark = n.markedAtSec ?? n.atSec;
+      if (await recognize(n, note, mappedFrame(n.frame, mark, mark, oldFps, oldFps))) {
+        upgraded = true;
+        counts.duplicates++;
+        continue;
+      }
       if (n.frameImage?.startsWith("data:")) {
         // Imported ids are labels, never local filenames.
         const saved = await store.saveAnnotation(id, randomUUID(), n.frameImage, true);
@@ -161,7 +194,6 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
       } else if (n.frameImage) {
         // Keep the reference so an export hands it back; only the picture itself is missing here.
         note.frameImage = n.frameImage;
-        warnings.push(`Frame image ${n.frameImage} for ${n.id} was not included. To include it, import the notes file by path from the folder that holds the image.`);
       }
       ids.add(note.id);
       p.notes.push(note);
@@ -169,22 +201,146 @@ export async function importFeedback(store: ProjectStore, id: string, doc: unkno
       if (source?.byQuote || at.how === "quote") counts.byQuote++;
       if (at.how === "out_of_range") counts.outOfRange++;
     }
+    if (!counts.added && !upgraded) throw new UnchangedImport(p);
+  }).catch(error => {
+    if (error instanceof UnchangedImport) return error.project;
+    throw error;
   });
   if (otherCut.length) warnings.push(`${otherCut.length} for the other cut, left out.`);
   const summary = [...warnings, importSummary(counts)].join(" ");
   return { project, ...counts, placed: counts.added, otherCut, compare: parsed.compare, warnings, summary };
 }
 
-export async function exportNotes(store: ProjectStore, p: ProjectState) {
+type MixTimeline = { fps: number; durationSec: number; frames: number; pieces: (Piece & { frames: number; copy: boolean })[] };
+
+/** A normal MP4 export retains the render basename. Phone and review copies can change geometry. */
+async function reviewFilename(root: string, id: string, render: Render, sha256: string) {
+  const file = path.basename(render.path);
+  const dir = path.join(root, "exports");
+  if (!(await fs.lstat(dir).catch(() => null))?.isDirectory()) return file;
+  const latest = (await fs.readdir(dir)).filter(name => name.startsWith(id + "-") && name.endsWith("-" + file)
+    && !name.endsWith("-phone-" + file) && !name.endsWith("-review-" + file)).sort().at(-1);
+  for (const name of [latest, render.downloadName]) {
+    if (!name || name !== path.win32.basename(name)) continue;
+    const copy = path.join(dir, name);
+    if ((await fs.lstat(copy).catch(() => null))?.isFile() && await sha256File(copy) === sha256) return name;
+  }
+  return file;
+}
+
+async function mixTarget(store: ProjectStore, p: ProjectState, mixId: string) {
+  const mix = p.mixes?.find(m => m.id === mixId);
+  if (!mix || !mixId) throw new NotFoundError("Mix not found. Check the mixId.");
+  const again = new Error("Cannot verify a current full final for this mix. Run vibe_render_plan in final mode for the current cut.");
+  // The MP4 hook with an explicit mix only selects a file and checks its plan revision.
+  // Never allow the notes request to run an export job or silently select the active cut.
+  const ctx = { paths: store.paths, store, library: new Library(store.paths) };
+  const refuse = (): never => { throw again; };
+  const readOnly = { signal: AbortSignal.abort(), log: refuse, progress: refuse, get job(): never { return refuse(); } };
+  try {
+    if (masterGap(p)) throw again;
+    let selected: Awaited<ReturnType<ExportHook>> = null;
+    for (const hook of EXPORT_HOOKS) {
+      selected = await hook(ctx, p, "mp4", "", readOnly, undefined, undefined, mixId);
+      if (selected) break;
+    }
+    if (!selected?.video || !selected.assertCurrent) throw again;
+    const { videoPath, sha256 } = selected.video;
+    const render = [mix.lastRender, mix.lastFinal].find(r => r?.sha256 === sha256 && r.mode === "final" && r.partial === false && r.revision);
+    if (!render || await sha256File(videoPath) !== sha256) throw again;
+    const { hasVideo, width, height, fps, durationSec } = await probeMedia(videoPath);
+    if (!hasVideo || width !== mix.width || height !== mix.height || !(fps > 0 && durationSec > 0)) throw again;
+    const name = await reviewFilename(store.dir(p.id), p.id, render, sha256);
+    const media = { kind: "video" as const, name, label: path.win32.basename(mix.name), width, height, fps, durationSec };
+    // Rebuild the same frame-rounded pieces as compose. The stored render only lists edit starts.
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "vibe-note-"));
+    try {
+      const doc = path.join(dir, "plan.json");
+      await fs.writeFile(doc, JSON.stringify(planDoc(p, mix).doc));
+      const report = await runEngine<MixTimeline>(store.paths, "compose",
+        ["timeline", doc, ...(render.includeProposed ? ["--include-proposed"] : [])]);
+      if (!report.pieces.length || Math.abs(report.fps - fps) > 0.001 || Math.abs(report.durationSec - durationSec) > 1 / fps)
+        throw again;
+      const current = await store.get(p.id);
+      if (!current) throw again;
+      assertEditCurrent(current, p);
+      await selected.assertCurrent(current);
+      const ambiguous = report.pieces.some((q, i, pieces) => q.copy || (i > 0 &&
+        (q.srcStart < pieces[i - 1].srcEnd || q.outStart < pieces[i - 1].outEnd)));
+      return { mix, media, render, report, ambiguous };
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  } catch {
+    // Probe, hashing and engine diagnostics can contain private absolute paths.
+    throw again;
+  }
+}
+
+function mixPlacement(p: ProjectState, n: FeedbackNote, target: Awaited<ReturnType<typeof mixTarget>>):
+  Pick<ParsedNote, "atSec" | "endSec" | "markedAtSec" | "frame"> | { reason: string } {
+  const { mix, media, render, report } = target;
+  const version: StoredVersion | undefined = p.versions.find(v => v.id === n.versionId);
+  const reviewed = n.reviewedMedia;
+  const onMix = n.reviewedMixId && !n.reviewedVersionId;
+  if (n.reviewedMixId && n.reviewedMixId !== mix.id) return { reason: "Reviewed a different mix." };
+  if (onMix && (reviewedMix(p, reviewed?.name)?.render !== render || n.versionId !== render.versionId ||
+    (reviewed?.durationSec !== undefined && Math.abs(reviewed.durationSec - media.durationSec) > 1 / media.fps)))
+    return { reason: "Reviewed a different render." };
+  const same = onMix || version?.sha256 === render.sha256;
+  const raw = n.versionId === "source" || n.versionId === "v0";
+  const cuts = version?.cutMap?.removedSpans ?? [];
+  const cutDuration = cuts.reduce((duration, cut) => duration - cut.removedSec, p.sourceDurationSec);
+  if (!same && !raw && (!version || version.renderedPlan || version.stage === "final" ||
+    Math.abs(cutDuration - version.durationSec) > Math.max(0.05, 1 / version.fps)))
+    return { reason: "The original cut clock is unknown." };
+  if (!same && (n.marks.length || n.annotatedFramePath || n.frameImage))
+    return { reason: "Check the drawing on the original picture." };
+  if (n.frameImage && path.win32.isAbsolute(n.frameImage))
+    return { reason: "The frame image uses a private file path." };
+
+  // Starts at a cut belong to the next piece. An exclusive end belongs to the preceding one.
+  if (!same && target.ambiguous)
+    return { reason: "Cannot transfer a cut note across a move, copy or overlapping transition." };
+  const map = (t: number, end = false) => {
+    if (same) return t;
+    const src = t + cuts.reduce((sum, cut) => sum + ((end ? t > cut.outputSec : t >= cut.outputSec) ? cut.removedSec : 0), 0);
+    const source = seconds(src);
+    const q = report.pieces.find(piece => end ? piece.srcStart < source && source <= piece.srcEnd
+      : piece.srcStart <= source && source < piece.srcEnd);
+    if (!q) return NaN;
+    const start = Math.round(q.outStart * media.fps) / media.fps;
+    const stop = start + q.frames / media.fps;
+    if (source === q.srcStart) return start;
+    if (source === q.srcEnd) return stop;
+    const output = start + (src - q.srcStart) / q.speed;
+    return output < stop ? output : NaN;
+  };
+  const atSec = map(n.timestampSec);
+  const endSec = n.endTimestampSec === undefined ? undefined : map(n.endTimestampSec, true);
+  const markedAtSec = n.markedAtSec === undefined ? undefined : map(n.markedAtSec);
+  const mark = markedAtSec ?? atSec;
+  const frame = mappedFrame(n.frame, n.markedAtSec ?? n.timestampSec, mark,
+    onMix ? reviewed?.fps ?? media.fps : version?.fps ?? p.sourceFps, media.fps);
+  if (!(atSec >= 0 && atSec < media.durationSec && mark >= 0 && mark < media.durationSec &&
+    frame !== undefined && Number.isInteger(frame) && frame >= 0 && frame < report.frames &&
+    (endSec === undefined || (endSec > atSec && endSec <= media.durationSec + 1e-6))))
+    return { reason: "The marked time is missing from this final." };
+  return { atSec: seconds(atSec), endSec: endSec === undefined ? undefined : seconds(endSec),
+    markedAtSec: markedAtSec === undefined ? undefined : seconds(markedAtSec), frame };
+}
+
+export async function exportNotes(store: ProjectStore, p: ProjectState, mixId?: string) {
   const v = active(p);
+  const selected = mixId === undefined ? undefined : await mixTarget(store, p, mixId);
   const notes = p.notes;
   const clock = timeline(p, v);
   const onMix = (n: FeedbackNote) => n.reviewedMixId && !n.reviewedVersionId && n.versionId === v.id;
   // Use the active cut for any notes already mapped there, even when a current mix was also reviewed.
   const mixed = notes.some(onMix) && notes.some(n => !onMix(n));
-  const origin = mixed ? undefined : notes.find(n => n.reviewedMixId) ?? notes.find(n => n.reviewedMedia?.width && n.reviewedMedia.height);
+  const origin = selected || mixed ? undefined : notes.find(n => n.reviewedMixId) ?? notes.find(n => n.reviewedMedia?.width && n.reviewedMedia.height);
   const mix = p.mixes?.find(m => m.id === origin?.reviewedMixId);
-  let target: NoteMedia = media(p, v);
+  let target: NoteMedia = selected?.media ?? media(p, v);
   const reviewed = origin?.reviewedMedia;
   const sameCut = reviewed && !origin.reviewedVersionId && origin.versionId === v.id
     && (reviewed.durationSec === undefined || Math.abs(reviewed.durationSec - v.durationSec) <= 0.05);
@@ -215,21 +371,33 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
   const unmapped = [];
   let compare: NoteMedia | undefined;
   for (const n of notes) {
+    const placement = selected && mixPlacement(p, n, selected);
+    if (placement && "reason" in placement) {
+      unmapped.push({ id: n.id, reason: placement.reason });
+      continue;
+    }
     let frameImage = n.frameImage;
     if (n.annotatedFramePath) {
       const file = await safeJoinReal(store.dir(p.id), `annotations/${path.basename(n.annotatedFramePath)}`);
-      if (file && /\.(png|jpeg|webp)$/.test(file))
-        frameImage = `data:image/${path.extname(file).slice(1)};base64,${await fs.readFile(file, "base64")}`;
+      if (file && /\.(png|jpeg|webp)$/.test(file)) {
+        const image = await fs.readFile(file, "base64").catch(error => {
+          if (selected) throw new Error("Cannot read the marked frame for this mix. Check the saved annotation.");
+          throw error;
+        });
+        frameImage = `data:image/${path.extname(file).slice(1)};base64,${image}`;
+      }
     }
     const previous = p.versions.find(x => x.id === n.versionId);
     let atSec = n.timestampSec, endSec = n.endTimestampSec, markedAtSec = n.markedAtSec, frame = n.frame;
     let quoteStatus: "removed" | "not_found" | undefined;
     let separate: NoteMedia | undefined;
-    const old = previous && previous.sha256 !== v.sha256 ? timeline(p, previous) : undefined;
+    const old = !selected && previous && previous.sha256 !== v.sha256 ? timeline(p, previous) : undefined;
     const source = old && n.reviewedMixId && !n.reviewedVersionId
       ? noteSource(old, clock, reviewedMix(p, n.reviewedMedia?.name), n.reviewedMedia?.durationSec,
         { atSec, endSec, markedAtSec, quote: n.spokenQuote }) : old;
-    if (previous && old && source) {
+    if (placement) {
+      ({ atSec, endSec, markedAtSec, frame } = placement);
+    } else if (previous && old && source) {
       const duration = target.durationSec ?? v.durationSec;
       const map = (s: number) => Math.max(0, Math.min(duration, clock.toOutput(source.toSource(s))));
       let start = map(atSec);
@@ -259,8 +427,8 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
       separate = n.reviewedMedia;
     }
     const row = {
-      id: n.id, atSec, endSec, markedAtSec, frame, quoteStatus, reviewedMedia: n.reviewedMedia,
-      category: n.category, text: n.text, quote: n.spokenQuote,
+      id: n.id, atSec, endSec, markedAtSec, frame, quoteStatus, reviewedMedia: selected ? undefined : n.reviewedMedia,
+      category: n.category, text: n.text, quote: n.spokenQuote, variant: n.variant,
       resolved: Boolean(n.resolvedInVersion), author: n.author, rule: n.rule ?? n.bikeMethod, frameImage,
       marks: n.marks.map(({ kind, points, color }) => ({ kind, points, color })),
     };
@@ -272,7 +440,7 @@ export async function exportNotes(store: ProjectStore, p: ProjectState) {
       else unmapped.push(other);
     } else rows.push(row);
   }
-  compare ??= notes.find(n => n.compare && (!n.sourceCut || n.sourceCut !== n.compare.name))?.compare;
+  if (!selected) compare ??= notes.find(n => n.compare && (!n.sourceCut || n.sourceCut !== n.compare.name))?.compare;
   const appVersion: string = JSON.parse(await fs.readFile(new URL("../../../package.json", import.meta.url), "utf8")).version;
   return { format: "vibe-note", version: 1, source: { app: "Vibe Edit", appVersion, exportedAt: new Date().toISOString() },
     media: target, compare, notes: rows.sort((a, b) => a.atSec - b.atSec), ...(unmapped.length ? { unmapped } : {}) };

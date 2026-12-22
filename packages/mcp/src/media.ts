@@ -1,3 +1,4 @@
+import { referenceContent } from "./tools-reference.js";
 import { execFile } from "node:child_process";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -43,6 +44,7 @@ export async function toolContent(api: VibeApi, name: string, args: Record<strin
     name = String(args.name);
     args = (args.arguments ?? {}) as Record<string, unknown>;
   }
+  if (name === "vibe_study_reference") return referenceContent(args, result);
   const audio = name === "vibe_hear" && args.includeAudio === true;
   if (!result || typeof result !== "object") return [text(result)];
   const attachment = pictureFile(name, args, result);

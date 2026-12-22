@@ -31,8 +31,11 @@ const flags: Record<string, string> = {
   render: "mix range height / preview include-proposed",
   compose: "source out wav range preview / include-proposed",
   mix: "name aspect width height from reframe platform",
-  doctor: "/ all", setup: "method / confirm dry-run yes skip-installs skip-clients no-skills all-skills skip-sample rebuild",
+  doctor: "/ all basic", sample: "/ basic",
+  setup: "method client / confirm dry-run yes basic skip-installs skip-clients no-skills all-skills skip-sample rebuild",
   "setup-mcp": "client / dry-run repair no-skills all-skills", "repair-mcp": "client / dry-run",
+  weekly: "client model effort",
+  update: "/ apply rollback",
   launcher: "/ dry-run", scaffold: "out project / render", "render-starter": "project",
   connect: "/ dry-run no-skills all-skills", "install-skills": "target / dry-run all",
   assets: "project kind", "asset-add": "project name kind license attribution source-url / reference",
@@ -46,7 +49,7 @@ const flags: Record<string, string> = {
   "captions-export": "project format start end track / no-rebase", "captions-parse": "offset",
   "premiere-xml": "project cut out name", chapters: "project words out-dir min-sec min-count max-count",
   "export-estimate": "project version / sample", "lut-convert": "out", "lut-import": "project name",
-  make: "out level mic name / no-master open", watch: "level / make once",
+  make: "out level mic name / no-master", watch: "level / make once",
 };
 
 // These commands hand local files straight to the engine. Check access before stat or a media probe.
@@ -80,6 +83,10 @@ export async function validateFlags(cmd: string, args: string[]) {
     if (!takesValue.includes(arg)) continue;
     const value = args[++i];
     if (!value || value.startsWith("--")) throw new Error(`${arg} needs a value.`);
+    if (arg === "--client" && value.startsWith("-")) throw new Error("--client needs a value.");
+    if ((arg === "--client" || (cmd === "install-skills" && arg === "--target")) && opts.has(arg)) {
+      throw new Error(`Choose a single ${arg} value.`);
+    }
     opts.set(arg, value);
   }
   for (const name of ["--count", "--columns"]) {

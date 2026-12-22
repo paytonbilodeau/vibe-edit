@@ -95,8 +95,13 @@ test("re-export checks joins after transcript and range changes", async () => {
     assert.equal(done.status, "succeeded", done.error);
     return { qa: (done.result as { qa: QAReport }).qa, reused: done.logs.some(l => /Reused QA/.test(l)) };
   };
-  assert.equal((await check()).qa.passed, true);
-  assert.equal((await check()).reused, true);
+  const exported = await check();
+  assert.equal(exported.qa.passed, true);
+  assert.match(exported.qa.skipped?.join(" ") ?? "", /loudness.*safe zones/);
+  assert.ok(exported.qa.checked?.includes("join edges in sound"));
+  const cached = await check();
+  assert.equal(cached.reused, true);
+  assert.deepEqual(cached.qa.notes, exported.qa.notes);
   // A word label that runs past a cut in silence is checked again, and passes: the edge is measured, not the label.
   await store.update(id, p => { p.words = [{ word: "hold", start: 1.18, end: 1.41 }]; });
   const words = await check();

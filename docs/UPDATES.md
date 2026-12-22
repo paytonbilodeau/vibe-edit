@@ -1,63 +1,37 @@
-# Desktop updates
+# Updates and recovery
 
-Open **Settings** in the Studio header and go to **Updates**. When a download is ready, **Update ready** opens the same settings. The **Help** menu and Settings show the installed version. Development builds also show the short commit ID.
+The official [stable release](https://github.com/paytonbilodeau/vibe-edit/releases/latest) is the source for normal installations. The AI that performs setup should [schedule updates](WEEKLY.md) when its host supports local tasks. The editor also works offline once the required files are installed.
 
-| Channel | What the app offers |
+## Check, apply or roll back
+
+Use the stable launcher from the setup result. Run one command at a time when the library is idle.
+
+```sh
+vibe-edit update --json
+vibe-edit update --apply --json
+vibe-edit update --rollback --json
+```
+
+The first command checks the latest release. The second installs a newer verified release. The third returns to the previous verified copy without a download. Run rollback only when a previous version is needed. Pause automatic updates first if you want to stay on that version.
+
+The updater requires an official stable tag, a matching tagged installer, the release asset size and SHA-256, and an intact file manifest. When a required private Python or FFmpeg build changes, the updater prepares the pinned replacement alongside the old one. It tests the candidate's version, tools and a real sample cut in a temporary library. Only then can it refresh recognized skills and switch the launcher. Check `status`, `current`, the launcher version and the installed skill report. Reconnect MCP after current work finishes. A running agent may still have an older tool list.
+
+A failed download, mismatched hash, interrupted verification or offline host leaves the active editor available. For a damaged or customized runtime, preserve that folder and run [verified setup](SETUP.md) again. An installer does not repair a personal skill by overwriting it. Use the new bundled version alongside your own copy to compare changes. Never merge a public recipe into private files without permission.
+
+## Your library
+
+The launcher and the engine live separately. The stable command lives in `bin` under the library. The installer can also provide `~/.local/bin/vibe-edit` on macOS and Linux.
+
+| Platform | Default library |
 | --- | --- |
-| **Releases** (default) | A tagged release with a higher version than the installed app. |
-| **Every update** | The newest development build whenever it differs from the installed app. This can move you to a lower version. |
+| macOS | `~/Library/Application Support/Vibe Edit` |
+| Windows | `%LOCALAPPDATA%\Vibe Edit` |
+| Linux | `$XDG_DATA_HOME/vibe-edit` or `~/.local/share/vibe-edit` |
 
-The app checks at launch and every six hours. Turn off **Check and download on launch and every 6 hours** to check manually with **Help > Check for Updates…**. A manual check also downloads the update.
+Use `vibe_status` to confirm the actual home. An existing `VIBE_EDIT_HOME` overrides the default. Back up this folder and your original media before moving a library. The engine can refer to files outside it.
 
-The app verifies the signature and version before showing **Update ready**. Select it to read the release notes. Choose **Restart** to install. If work is running, **Wait** keeps the download ready until you choose **Restart** again. **Restart anyway** can interrupt that work.
+Projects, briefs, notes, saved styles, learned rules and custom packs stay local. Public changes flow into the engine and its recognized skills. Personal preferences are applied on top when the AI reads the project. The update command refreshes skill folders only for registered clients and backs up replaced copies under `backups/skills`. User-edited or unrecognized copies stay put. Switching versions does not undo edits to footage or preferences.
 
-After any update, of the desktop app or of a terminal install, quit and reopen your AI apps (Claude, Codex, Cursor and the others). They keep running the previous Vibe Edit tools from memory until they restart. If the tools still do not load, run `vibe-edit setup-mcp --repair`, then restart the app again.
+## Coming from an earlier version
 
-To return to tagged versions, select **Releases**. If the latest release has a lower version, wait for a higher one or download the [installer](https://github.com/paytonbilodeau/vibe-edit/releases/latest).
-
-## On Mac
-
-Mac builds are ad hoc signed. After an update, macOS may ask again for permission to access your folders. If access fails, check **System Settings > Privacy & Security > Files and Folders**. See [Open Vibe Edit on Mac](INSTALL-MAC.md) for the first launch.
-
-## Building and checking releases
-
-A normal local build has no update feed. Settings shows **Updates are off in this build**.
-
-The desktop workflows add [the updater configuration](../apps/desktop/src-tauri/tauri.updates.conf.json) at build time. Tagged releases use the latest release feed. Pushes to `main` that change more than documentation and manual runs on `main` build `<package version>-edge.<run number>`. The rolling `edge` tag points to a prerelease and stays out of the latest release feed.
-
-Both workflows build for Apple silicon and Intel Macs, Windows x64 and Linux x64. Windows uses a numeric MSI package version. The running app, server and signed update use the full version. The workflow publishes one `latest.json` per channel with a matching signature and URL for each package. Before anything is uploaded, it checks every signature against its package, the updater public key and the version.
-
-**Releases** uses the latest published release on GitHub. An older or repeated version cannot replace it. The workflow verifies the tag and every upload before publishing the draft. If GitHub omits a checksum, the workflow downloads the file and checks its SHA-256 hash.
-
-**Every update** uses `latest.json` on the `desktop-edge-feed` branch. The workflows set this endpoint in the generated build configuration for both channels. If you have a development build that still reads the old `edge/latest.json` release asset, install a current signed build once to switch endpoints.
-
-Each run uploads the packages and a versioned manifest to the `edge` prerelease. On the first run, the workflow publishes the verified draft before exposing the feed. On later runs, it moves the feed branch and the `edge` tag together in one atomic Git push. The previous packages stay available for downloads already in progress. The publisher checks the resulting tag, feed and file IDs even if it loses the response. A newer push waits for a running build.
-
-An older run cannot replace a published update. A normal run also stops if another eligible commit has reached `main`. If the first release is still a draft after a failed edit, rerun the failed job for that same run and commit. The publisher checks the staged files before finishing the draft.
-
-### Roll back Every update
-
-1. Copy the full 40-character SHA of an earlier commit on `main` that supports desktop updates.
-2. In **Actions**, open **Desktop every update** and choose **Run workflow** on `main`.
-3. Turn on **rollback**, paste the SHA into **revision**, and start a new run.
-
-The workflow checks that the commit is an ancestor of `main`. It uses that revision for the app, release notes and tag, with a fresh run number. Rerunning the original build keeps its old number and cannot replace a newer update. Rollback leaves **Releases** unchanged.
-
-### Local checks
-
-Run the publishing checks from the repository root and the native tests from the desktop crate.
-
-```sh
-python3 apps/desktop/test_release.py
-cd apps/desktop/src-tauri
-cargo check --locked
-cargo test --locked --lib
-```
-
-For a full Mac update check, install the root dependencies, then run these commands from the repository root. Leave loopback ports 4382 and 4383 free. The check builds two versions with a temporary signing key, rejects a damaged download, updates a temporary copy and checks the relaunched executable. It does not need a release or a production signing key.
-
-```sh
-npm --prefix apps/desktop install
-npm --prefix apps/desktop run build:frontend
-python3 apps/desktop/test_update_mac.py
-```
+Keep existing files and old commands until the new sample works. Run the [one-line setup prompt](../README.md#start-here). Check that the launcher sees the same library and projects. If the old location differs, first inspect `vibe-edit migrate --help` and use a dry run with a separate backup. A clean setup should never require deleting a project. Older standalone review and thumbnail files still work independently. Bring previous video notes into chat as a vibe-note file.

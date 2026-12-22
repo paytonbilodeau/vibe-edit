@@ -316,7 +316,7 @@ describe("cancelled setup", () => {
     mkdirSync(path.join(p.userHome, ".claude"), { recursive: true });
     const ctrl = new AbortController();
     const rep = { progress: (pct: number) => void (pct >= 72 && ctrl.abort(new Error("Job cancelled"))), log: () => undefined };
-    await assert.rejects(SW.runFullSetup(p, { installs: false, sample: false, env: LINUX }, rep, ctrl.signal), /cancel/i);
+    await assert.rejects(SW.runFullSetup(p, { client: "detected", installs: false, sample: false, env: LINUX }, rep, ctrl.signal), /cancel/i);
     assert.deepEqual(readFileSync(cursor), before);
     assert.equal(existsSync(path.join(p.userHome, ".claude", "skills")), false);
     assert.equal(existsSync(path.join(p.userHome, ".agents", "skills")), false);
@@ -448,15 +448,19 @@ describe("skill upgrades", () => {
 });
 
 describe("honest results", () => {
-  test("a switched-off entry is switched on and checked after the write", async () => {
+  test("repair preserves a disabled launcher registration and reports it as inactive", async () => {
     const p = sandbox();
-    const launcher = launcherEntry(p);
-    cursorFile(p, { "vibe-edit": { type: "stdio", ...launcher, enabled: false } });
+    const launcher = launcherEntry(p, LINUX.platform);
+    const file = cursorFile(p, { "vibe-edit": { type: "stdio", ...launcher, enabled: false } });
+    const original = readFileSync(file);
     const res = await repairClients(p, { env: LINUX });
-    assert.equal(res.ok, true, res.message);
-    assert.ok(res.repaired.cursor?.ok);
+    assert.equal(res.ok, false, res.message);
+    assert.equal(res.repaired.cursor?.ok, false);
+    assert.match(res.repaired.cursor.message, /disabled/);
+    assert.deepEqual(readFileSync(file), original);
+    assert.deepEqual(backups(file), []);
     const st = (await listClients(p, LINUX)).find((c) => c.id === "cursor")!;
-    assert.equal(st.current, true, st.problem);
+    assert.equal(st.current, false, st.problem);
   });
 
   test("a malformed config is reported, not called working", async () => {
@@ -475,7 +479,7 @@ describe("honest results", () => {
       `#!/bin/sh\necho '{"summary":{"ready":true,"state":"ready"},"tools":[],"groups":[],"encoders":[],"folders":{},"recommended":{"ids":[],"missing":[]},"platform":{},"aiPrompts":{}}'\n`);
     chmodSync(python, 0o755);
     write(path.join(p.userHome, ".cursor", "mcp.json"), `{"mcpServers": {`);
-    const res = await SW.runFullSetup({ ...p, python }, { installs: false, sample: false, skills: false, env: LINUX }, { progress: () => undefined, log: () => undefined });
+    const res = await SW.runFullSetup({ ...p, python }, { client: "cursor", installs: false, sample: false, skills: false, env: LINUX }, { progress: () => undefined, log: () => undefined });
     assert.equal(res.summary.ready, true);
     assert.equal(res.ok, false);
     assert.equal(res.engineReady, true);
@@ -548,7 +552,7 @@ echo '{"summary":{"ready":false,"state":"sound_only","nextFix":{"message":"No sp
     assert.doesNotMatch(msg, /-y/);
   });
 
-  test("flags alone start or attach to the Studio the same way serve does", { timeout: 30_000 }, async () => {
+  test("flags alone start or attach to the local API the same way serve does", { timeout: 30_000 }, async () => {
     const { startServer } = await import("../server.js");
     const p = sandbox();
     let port = 0;
@@ -582,34 +586,21 @@ echo '{"summary":{"ready":false,"state":"sound_only","nextFix":{"message":"No sp
   });
 });
 
-describe("Windows installer", () => {
-  // PowerShell does not stop when a native command fails, so every one needs its own check.
-  test("checks every Git, npm, Node and FFmpeg command, and the new build, before writing the command or PATH", () => {
-    const lines = readFileSync(path.join(base.repoRoot, "scripts", "install.ps1"), "utf8").split(/\r?\n/);
-    const code = lines.map((l) => l.replace(/#.*$/, "").trim());
-    // A command line, or a variable set from one: `git ...`, `$x = node ...`, `$x = (ffmpeg ...`.
-    const native = /^(\$\w+\s*=\s*\(?)?(git|npm\.cmd|npm|node|ffmpeg)\s+[^\s=]/;
-    const unchecked: string[] = [];
-    code.forEach((line, i) => {
-      if (!native.test(line)) return;
-      const next = code.slice(i + 1).find((l) => l) ?? "";
-      if (!/Assert-Exit|\$LASTEXITCODE/.test(`${line} ${next}`)) unchecked.push(`line ${i + 1}: ${line}`);
-    });
-    assert.deepEqual(unchecked, [], "each native command is followed by an exit code check");
-    const at = (re: RegExp) => code.findIndex((l) => re.test(l));
-    const writeCommand = at(/Set-Content .*vibe-edit\.cmd/);
-    const writePath = at(/SetEnvironmentVariable\("Path"/);
-    assert.ok(writeCommand > 0 && writePath > writeCommand);
-    const stamp = at(/\$BuildStart\s*=/);
-    const build = at(/npm\.cmd run build/);
-    assert.ok(stamp >= 0 && stamp < build, "the build start is recorded before the build");
-    const fresh = at(/LastWriteTime\s+-lt\s+\$BuildStart/);
-    const version = at(/node \$Cli --version/);
-    const compare = at(/\$Built\s+-ne\s+\$Expected/);
-    const expected = at(/\$Expected\s*=.*package\.json/);
-    for (const [name, i] of Object.entries({ fresh, version, compare })) {
-      assert.ok(i > build && i < writeCommand, `${name} is checked after the build and before the command is written`);
-    }
-    assert.ok(expected >= 0 && expected < build, "the expected version comes from the downloaded source");
+describe("verified bootstraps", () => {
+  test("both platforms require the same SHA before extracting the runtime and never change a shell profile", () => {
+    const [posix, windows] = ["install.sh", "install.ps1"].map(name => readFileSync(path.join(base.repoRoot, "scripts", name), "utf8"));
+    const pin = (script: string) => /ARCHIVE_SHA256 *= *"([a-f0-9]{64})"/.exec(script)?.[1];
+    assert.ok(pin(posix));
+    assert.equal(pin(posix), pin(windows));
+    const before = (text: string, a: string, b: string) => {
+      assert.ok(text.indexOf(a) > 0 && text.indexOf(a) < text.indexOf(b), a);
+    };
+    before(posix, 'check "$stage/runtime.tgz" "$ARCHIVE_SHA256"', 'tar -xzf "$stage/runtime.tgz"');
+    before(windows, "Check-Archive $Bundle $ARCHIVE_SHA256", "& tar.exe -xzf $Bundle");
+    before(windows, "Check-Archive $Zip $hash", "Expand-Archive");
+    assert.match(windows, /& tar\.exe[^\n]*\n\s*if \(\$LASTEXITCODE -ne 0/);
+    assert.match(windows, /& \$Node [^\n]*\n\s*if \(\$LASTEXITCODE -ne 0/);
+    assert.doesNotMatch(windows, /Set-ExecutionPolicy|SetEnvironmentVariable\(["']Path|Invoke-Expression/i);
+    assert.doesNotMatch(posix, /sudo|\.bashrc|\.zshrc|git clone|npm install/);
   });
 });

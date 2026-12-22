@@ -44,7 +44,7 @@ A project starts with the `main` mix. Create more mixes for other shapes: `9:16`
 - **Final render** of the main mix over a locked cut is saved as the final version.
 - **Exports** (`vibe_export_deliverable`) render the plan when the main mix has kept edits: MP4, SRT and VTT captions, and FCPXML or OTIO timelines. Clips and B-roll or graphic plates go on tracks; edits that the format cannot hold become markers with notes.
 - **Export a Short.** Run `vibe_render_plan { projectId, mixId, mode: "final" }` without a range. Check the result, then run `vibe_export_deliverable { projectId, mixId, format: "mp4" }`. Keep the same `mixId` for `preset: "review"` or `preset: "phone"`. A later preview leaves the full final available. Render a new final if you change the cut or plan.
-- **Which MP4 without a mix ID.** When both the plan and the active version changed since the plan was last rendered, an MP4 export stops and asks. Export again with `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. The Studio shows both choices, and the CLI takes `vibe-edit export <projectId> --source active|plan`.
+- **Which MP4 without a mix ID.** When both the plan and the active version changed since the plan was last rendered, an MP4 export stops and asks. Export again with `source: "active"` to keep the active version and its effects, or `source: "plan"` to render the plan from the master. Use `vibe-edit export <projectId> --source active|plan`.
 
 ## HTTP routes
 
@@ -81,7 +81,3 @@ vibe-edit render <projectId> [--mix id] [--preview] [--range 10-20]
 vibe-edit compose plan.json --source talk.mp4 --out out.mp4 [--wav out.wav]
 vibe-edit mix create <projectId> --name Short --aspect 9:16
 ```
-
-## Studio
-
-Finish > Edits shows the plan of one mix beside its last render. Edits are grouped as Needs review, Proposed, Kept and Rejected. Each has Keep, Reject and Reopen, a jump to its time, and before and after playback. The bar switches mixes, undoes and redoes, checks the plan, and starts preview or final renders.

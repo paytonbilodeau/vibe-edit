@@ -12,6 +12,8 @@ import { startWatchService, stopWatchService } from "./watch-sources.js";
 import { register as planRoutes } from "./routes-plan.js";
 import { register as registerSetup } from "./routes-setup.js";
 import { register as registerReveal } from "./routes-reveal.js";
+import { register as registerPackage } from "./routes-package.js";
+import { register as registerReference } from "./routes-reference.js";
 import { register as registerMake } from "./routes-make.js";
 import { register as registerReview } from "./routes-review.js";
 
@@ -37,6 +39,8 @@ const ROUTE_MODULES: RouteModule[] = [
   planRoutes,
   registerSetup,
   registerReveal,
+  registerPackage,
+  registerReference,
   registerMake,
   registerReview,
 ];

@@ -146,6 +146,9 @@ export interface FrameMark {
 }
 
 export interface FeedbackNote {
+  /** Locally derived from the original review before placement. Imported rules remain proposals. */
+  importKey?: string;
+  variant?: string;
   reviewedMedia?: import("./notesImport.js").NoteMedia;
   reviewedMixId?: string;
   /** Earlier version of the reviewed file when import already moved the marks to a newer cut. */
@@ -236,6 +239,8 @@ export interface MotionBeat {
 }
 
 export interface QAReport {
+  checked?: string[];
+  skipped?: string[];
   passed: boolean;
   checkedAt: string;
   flashFrames: { timestampSec: number; durationSec: number; reason: string }[];

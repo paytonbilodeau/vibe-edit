@@ -154,7 +154,7 @@ export function agentUnavailable(preferred: AgentRuntimeId | "auto", named = fal
   const agent = AGENTS.find((a) => a.id === preferred);
   if (agent && !HEADLESS.has(agent.id)) return `${agent.name} cannot run this without a window. Choose ${choices}.`;
   if (agent && (named || agent.id !== "claude")) return `${agent.name} was not found on this computer. Install it or choose another AI.`;
-  return "No AI app that can run here was found. Open Setup and connect your AI.";
+  return "No AI app that can run here was found. Apply changes in this chat with the local editing tools.";
 }
 
 export interface ConnectResult {

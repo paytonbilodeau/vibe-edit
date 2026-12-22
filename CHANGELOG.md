@@ -2,6 +2,14 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [4.0.0] - 2026-12-22
+
+- **One setup in your AI.** The release installer verifies a portable runtime, configures the selected host and tests an actual cut. Full setup also checks local speech. Starting Vibe Edit prints help. The separate desktop and browser workspaces have been retired.
+- **From idea to review.** Keep a title, proof, hook, script, thumbnail versions and marks with the edit. Study a supplied reference, create a draft and accept timed feedback in chat. Reimporting identical feedback keeps a single note.
+- **Private learning.** Full video exports trigger local review. Approved preferences carry across the right projects and can be edited or undone. Public skill upgrades preserve customized copies.
+- **Sunday updates.** Supported hosts can schedule updates with the setup model at 8 a.m. local time. If unavailable, the AI can check on next use. Release checks, a sample test and rollback protect working installations.
+- **Migration.** Use [setup](docs/SETUP.md) and keep the [existing library](docs/UPDATES.md#coming-from-an-earlier-version). The previous Studio-opening tool and the make command's open flag are retired. Use `vibe_make` and give feedback in chat.
+
 ## [3.4.0] - 2026-12-19
 
 ### Sectioned cut renders

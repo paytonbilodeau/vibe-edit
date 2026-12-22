@@ -11,7 +11,7 @@ import { BUILTIN_USAGE, closestNames, commandHelp, knownCommands } from "./cli-h
 import { createCliApi } from "./connect.js";
 import { statSync } from "node:fs";
 
-const HELP = `Vibe Edit ${VERSION}: free, local AI video editor (Studio + CLI + MCP tools)
+const HELP = `Vibe Edit ${VERSION}: local editing, packaging and feedback for your AI
 ` + BUILTIN_USAGE;
 
 function flag(args: string[], name: string, fallback?: string): string | undefined {
@@ -47,9 +47,9 @@ function outJson(data: unknown): void {
 }
 
 async function main(argv: string[]): Promise<void> {
-  // Flags alone (`vibe-edit --port 4300`) mean serve: one command, which also attaches to a running Studio.
-  if (argv[0]?.startsWith("--") && !["--version", "--help"].includes(argv[0])) argv = ["serve", ...argv];
-  const [cmd = "serve", ...rest] = argv;
+  // Keep older host flags, but never start a service for a bare invocation.
+  if (["--port", "--host", "--no-open"].includes(argv[0])) argv = ["serve", ...argv];
+  const [cmd = "--help", ...rest] = argv;
   // `vibe-edit <command> --help` (or -h) and `vibe-edit help <command>` print that command's usage and flags.
   const asksHelp = rest.includes("--help") || rest.includes("-h");
   const helpArg = cmd === "help" ? rest.find((a) => !a.startsWith("-")) : undefined;

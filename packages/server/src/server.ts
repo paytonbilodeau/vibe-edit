@@ -6,7 +6,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { createApp, createContext, isLoopbackHost, isAllowedLoopbackOrigin, VERSION, type AppContext } from "./app.js";
 import { KILL_GRACE_MS } from "./engine.js";
 import { runServerStartHooks } from "./extensions.js";
-import { pidAlive, readServerInfo, removeServerInfo, writeServerInfo } from "./live.js";
+import { pidAlive, readServerInfo, removeServerInfo, SESSION_HEADER, sessionKey, writeServerInfo } from "./live.js";
 import { resolvePaths, type Paths } from "./paths.js";
 import { admitEngines, listWorkersIn, stopAllPasses, stopEngineGroups } from "./runners.js";
 
@@ -31,9 +31,11 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   // Settings from the desktop app for this server only. Its children (agents, an MCP server they
   // start, a background serve) must not inherit them.
   const exitWithStdin = process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE === "1";
+  const owned = process.env.VIBE_EDIT_MCP_OWNED === "1";
   const workersFile = process.env.VIBE_EDIT_WORKERS_FILE;
   const workersToken = process.env.VIBE_EDIT_WORKERS_TOKEN;
   delete process.env.VIBE_EDIT_EXIT_ON_STDIN_CLOSE;
+  delete process.env.VIBE_EDIT_MCP_OWNED;
   delete process.env.VIBE_EDIT_WORKERS_FILE;
   delete process.env.VIBE_EDIT_WORKERS_TOKEN;
   const paths = opts.paths ?? resolvePaths();
@@ -42,8 +44,25 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   const app = createApp(ctx);
   if (workersFile) listWorkersIn(workersFile, workersToken);
   admitEngines(true);
+  let pendingRequests = 0;
+  let onIdle: (() => void) | undefined;
+  const dispatch: typeof app.fetch = async (req, ...args) => {
+    const expected = req.headers.get(SESSION_HEADER);
+    if (expected && expected !== sessionKey(paths.home)) {
+      return Response.json({ error: "Vibe Edit session changed. Reconnect before retrying." }, { status: 409 });
+    }
+    pendingRequests++;
+    try {
+      const response = await app.fetch(req, ...args);
+      if (new URL(req.url).pathname === "/api/health") response.headers.set(SESSION_HEADER, sessionKey(paths.home));
+      return response;
+    } finally {
+      pendingRequests--;
+      onIdle?.();
+    }
+  };
   const server = await new Promise<Server>((resolve, reject) => {
-    const s = serve({ fetch: app.fetch, port: opts.port ?? 4173, hostname: host }, () => resolve(s as Server)) as Server;
+    const s = serve({ fetch: dispatch, port: opts.port ?? 4173, hostname: host }, () => resolve(s as Server)) as Server;
     s.once("error", reject);
   });
   const address = server.address();
@@ -167,6 +186,24 @@ export async function startServer(opts: { port?: number; host?: string; paths?: 
   if (exitWithStdin) {
     const exit = () => void close().finally(() => process.exit(0));
     process.stdin.once("end", exit).once("close", exit).once("error", exit).resume();
+  }
+
+  // Losing the MCP owner closes its IPC pipe even after a crash. Finish accepted work
+  // before retiring the listener. A manually started server has no such owner.
+  if (owned) {
+    const retire = () => {
+      const finish = () => {
+        if (pendingRequests || ctx.jobs.list().some(j => j.status === "running" || j.status === "queued")) return;
+        ctx.jobs.off("job", finish);
+        onIdle = undefined;
+        void close().finally(() => process.exit(0));
+      };
+      onIdle = finish;
+      ctx.jobs.on("job", finish);
+      finish();
+    };
+    if (process.connected) process.once("disconnect", retire);
+    else retire();
   }
 
   return { ctx, port, url: `http://${host}:${port}`, close };

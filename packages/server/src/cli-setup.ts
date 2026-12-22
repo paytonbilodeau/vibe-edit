@@ -1,18 +1,17 @@
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
 import { interruptedJobsNote, recentlyInterrupted, type JobStatus } from "@vibe-edit/shared";
 import type { CliCommand, CliContext } from "./cli-ext.js";
 import { flag, outJson, positionals } from "./cli-ext.js";
 import { runEngine } from "./engine.js";
 import { readJobRecords } from "./jobs-store.js";
 import { ensureLauncher } from "./launcher.js";
-import { openUrl, probeHealth } from "./live.js";
+import { probeHealth } from "./live.js";
 import { legacyHomeHint } from "./migrate.js";
 import { getSkill, listSkills } from "./runners.js";
 import { ProjectStore } from "./store.js";
 import { startServer } from "./server.js";
 import {
-  CLIENT_IDS, connectClients, genericEntry, installClientSkills, listClients, repairClients, setupPrompt,
+  CLIENT_IDS, connectClients, genericEntry, installClientSkills, listClients, repairClients, setupPrompt, setupTarget,
   type ConnectClientResult, type ConnectManyResult, type SkillsInstallResult,
 } from "./setup-clients.js";
 import { CORE_SKILLS } from "./skills-install.js";
@@ -69,23 +68,24 @@ function printDoctor(r: SW.SetupReport, verbose: boolean, notes: string[] = []):
   }
   const tc = r.toolchain as { ffmpeg?: string; ffprobe?: string; file?: string } | undefined;
   if (tc?.ffmpeg) console.log(`\nFFmpeg for every job: ${tc.ffmpeg}${verbose && tc.file ? `   (${tc.file})` : ""}`);
-  if (r.pinned?.ffmpeg) console.log(`Saved it in ${r.pinned.path ?? "toolchain.json"}, so AI apps and the Studio use the same FFmpeg.`);
+  if (r.pinned?.ffmpeg) console.log(`Saved it in ${r.pinned.path ?? "toolchain.json"}, so AI apps and the CLI use the same FFmpeg.`);
   const shown = r.clients.filter((c) => c.detected || c.configured);
   console.log("\nAI clients");
-  if (!shown.length) console.log("  -- none found. Connect one with: vibe-edit setup-mcp   (prints a generic entry too)");
+  if (!shown.length) console.log("  -- no client listed. Use the CLI or preview one with vibe-edit setup-mcp --client <id> --dry-run.");
   for (const c of shown) {
     const state = c.current ? "ok" : c.stale ? "!!" : "--";
-    const note = c.current ? c.configPath : c.stale ? (c.problem ?? "needs repair") : `connect: vibe-edit setup-mcp --client ${c.id}`;
+    const note = c.cliFallback ? `${c.problem} ${c.cliFallback}`
+      : c.current ? c.configPath : c.stale ? (c.problem ?? "needs repair") : `connect: vibe-edit setup-mcp --client ${c.id}`;
     console.log("  " + line([[state, 4], [c.name, 30], [note, 0]]));
   }
   if (r.launcher.info) console.log(`  Info: ${r.launcher.info}`);
-  if (r.repair) console.log(`  Repair: ${r.repair}`);
+  if (r.repair && shown.some((c) => c.stale && !c.cliFallback)) console.log(`  Preview repair: ${r.repair}`);
   if (notes.length) console.log("");
   for (const note of notes) console.log(`!! ${note}`);
   const s = r.summary;
   const attention = Array.isArray(s.needsAttention) ? s.needsAttention : [];
   console.log("");
-  if (s.ready) console.log(`Ready to edit. ${s.ok ?? 0} ok, ${s.missing ?? 0} not installed${attention.length ? `, needs attention: ${attention.join(", ")}` : ""}.`);
+  if (s.ready) console.log(`Editing and speech prerequisites found. Verify a fresh transcript with vibe-edit setup --confirm. ${s.ok ?? 0} ok, ${s.missing ?? 0} not installed${attention.length ? `, needs attention: ${attention.join(", ")}` : ""}.`);
   else if (s.nextFix) {
     console.log(`${s.state === "sound_only" ? "Sound only" : "Not ready"}: ${s.nextFix.message}`);
   } else console.log(`Not ready: ${(s.requiredMissing ?? []).join(", ")} missing.`);
@@ -118,7 +118,7 @@ function printConnect(res: ConnectManyResult | ConnectClientResult): void {
   if ("results" in res) {
     for (const r of Object.values(res.results)) one(r);
     console.log(res.message);
-    printGeneric(res.genericEntry);
+    if (res.ok) printGeneric(res.genericEntry);
   } else one(res);
 }
 
@@ -180,22 +180,11 @@ export function installLines(res: SW.InstallResult, toolId: string, method: stri
   return out;
 }
 
-async function confirmed(rest: string[]): Promise<boolean> {
-  if (rest.includes("--dry-run")) return false;
-  if (rest.includes("--confirm") || rest.includes("--yes")) return true;
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return /^y(es)?$/i.test((await rl.question("Go ahead? [y/N] ")).trim());
-  } finally {
-    rl.close();
-  }
-}
-
 function setupOptions(rest: string[]): SW.FullSetupOptions {
   return {
     installs: !rest.includes("--skip-installs"),
-    clients: !rest.includes("--skip-clients"),
+    basic: rest.includes("--basic"),
+    client: setupTarget(flag(rest, "client"), !rest.includes("--skip-clients")),
     skills: !rest.includes("--no-skills"),
     skillSet: rest.includes("--all-skills") ? "all" : "core",
     sample: !rest.includes("--skip-sample"),
@@ -205,42 +194,38 @@ function setupOptions(rest: string[]): SW.FullSetupOptions {
 }
 
 function printPlan(plan: SW.FullSetupPlan): void {
-  console.log("vibe-edit setup will:");
-  const tools = (plan.installs.tools as Array<{ toolId: string; commandLines?: string[] }> | undefined) ?? [];
-  if (!tools.length) console.log(`  1. Tools: ${plan.installs.message}`);
-  else {
-    console.log(`  1. Install the free core set: ${tools.map((t) => t.toolId).join(", ")}`);
-    for (const c of plan.installs.commandLines ?? []) console.log(`       ${c}`);
-    if (Array.isArray(plan.installs.notes)) for (const n of plan.installs.notes) console.log(`       ${n}`);
-  }
-  console.log(`  2. Connect AI apps through the launcher ${plan.launcher}`);
-  if (!plan.clients.length) console.log("       none found here; a generic MCP entry is printed instead");
-  for (const c of plan.clients) console.log(`       ${c.name}${c.current ? " (already connected)" : ""}: ${c.configPath}`);
-  if (plan.skills.names.length) {
-    console.log(`  3. Install ${plan.skills.set === "core" ? "the core skills" : "every skill"} (${plan.skills.names.length}) in:`);
-    for (const d of plan.skills.dirs) console.log(`       ${d}`);
-  }
+  console.log(`Vibe Edit ${plan.mode} setup`);
+  console.log(`  Tools: ${plan.installs.message}`);
+  for (const c of plan.installs.commandLines ?? []) console.log(`    ${c}`);
+  const notes = Array.isArray(plan.installs.notes) ? plan.installs.notes : [];
+  const tools = Array.isArray(plan.installs.tools) ? plan.installs.tools : [];
+  for (const n of new Set([...notes, ...tools.flatMap((t) => t.notes ?? [])])) console.log(`    ${n}`);
+  if (plan.launcherChange) console.log(`  Write launcher: ${plan.launcher}`);
+  if (!plan.clients.length) console.log("  CLI only. No AI config or skill files will change.");
+  for (const c of plan.clients) console.log(`  ${c.message}`);
   if (plan.sample) {
-    console.log(`  4. Make a sample project named "${SW.SAMPLE_PROJECT_NAME}" and run a real first cut on it to prove the whole chain works.`);
-    const model = SW.speechModelCache();
-    if (model && !model.complete) {
+    console.log(`  Make a real first cut in the "${SW.SAMPLE_PROJECT_NAME}" sample project.`);
+    const model = plan.speechModel;
+    if (plan.mode === "basic") console.log("  Use sound only. No speech model download.");
+    else if (model && !model.complete) {
       const size = model.approxMb ? ` (about ${model.approxMb} MB)` : "";
-      console.log(`       The sample downloads the speech model${size}. To wait until the first cut, use --skip-sample.`);
-    }
+      console.log(`  Speech verification may download ${model.repo}${size}. Use --basic to defer it.`);
+    } else console.log("  Verify speech with a fresh transcript.");
   }
-  console.log("Everything it installs is free. Nothing is installed into your own Python virtual environment.");
 }
 
 async function runSetup(rest: string[], ctx: CliContext): Promise<void> {
   const opts = setupOptions(rest);
-  const plan = await SW.fullSetupPlan(ctx.paths, opts);
-  if (!ctx.asJson) printPlan(plan);
-  if (!(await confirmed(rest))) {
+  if (rest.includes("--dry-run") || !(rest.includes("--confirm") || rest.includes("--yes"))) {
+    const plan = await SW.fullSetupPlan(ctx.paths, opts);
     if (ctx.asJson) outJson({ dryRun: true, plan });
     else {
-      const flags = rest.filter((v) => ["--skip-sample", "--skip-clients", "--skip-installs", "--no-skills", "--all-skills", "--rebuild"].includes(v));
-      console.log(`\nDry run. Nothing changed.\nFix: ${["vibe-edit setup --confirm", ...flags].join(" ")}`);
+      printPlan(plan);
+      const flags = rest.filter((v) => !["--dry-run", "--confirm", "--yes", "--json"].includes(v));
+      console.log("\nDry run. Nothing changed.");
+      if (plan.clients.every((c) => c.ok)) console.log(`Fix: ${["vibe-edit setup --confirm", ...flags].join(" ")}`);
     }
+    if (plan.installs.ok === false || plan.clients.some((c) => !c.ok)) process.exitCode = 1;
     return;
   }
   const bar = progressPrinter();
@@ -251,19 +236,20 @@ async function runSetup(rest: string[], ctx: CliContext): Promise<void> {
   } else {
     if (res.installs) console.log(`${res.installs.ok ? "ok" : "!!"}  ${res.installs.message}`);
     if (res.installs?.needsUser && res.installs.userCommand?.includes("\n")) console.log(`Run these in order:\n  ${res.installs.userCommand.split("\n").join("\n  ")}`);
-    if (res.connect) printConnect(res.connect);
-    if (res.skills) printSkills(res.skills);
+    for (const entry of Object.values(res.connect?.results ?? {})) {
+      if (entry.ok) printConnect(entry);
+      else if (entry.backupPath) console.log(`    backup: ${entry.backupPath}`);
+    }
     if (res.sample) console.log(`${res.sample.ok ? "ok" : "!!"}  ${res.sample.message}`);
     console.log(`\n${res.message}`);
   }
   if (!res.ok) process.exitCode = 1;
 }
 
-/** `serve`: start the Studio, or attach to the one already running on that port and print its URL. */
+/** Start the optional local API or print its address when already running. */
 async function runServe(rest: string[], ctx: CliContext): Promise<void> {
   const port = Number(flag(rest, "port", process.env.PORT ?? "4173"));
   const host = flag(rest, "host", "127.0.0.1")!;
-  const open = !rest.includes("--no-open");
   let server: Awaited<ReturnType<typeof startServer>>;
   try {
     server = await startServer({ port, host, paths: ctx.paths });
@@ -277,21 +263,18 @@ async function runServe(rest: string[], ctx: CliContext): Promise<void> {
     }
     const same = path.resolve(health.workspaceRoot) === path.resolve(ctx.paths.home);
     if (!same) {
-      console.log(`A Vibe Edit Studio for another library (${health.workspaceRoot}) is already running at ${url}.`);
-      console.log(`Open it, or start this library on another port: vibe-edit serve --port ${port + 1}`);
-      if (open) openUrl(url);
+      console.log(`A Vibe Edit API for another library (${health.workspaceRoot}) is already running at ${url}.`);
+      console.log(`Start this library on another port: vibe-edit serve --port ${port + 1}`);
       return;
     }
-    console.log(`Vibe Edit Studio is already running: ${url}`);
+    console.log(`Vibe Edit API is already running: ${url}`);
     console.log(`Library:          ${health.workspaceRoot}`);
-    if (open) openUrl(url);
     return;
   }
-  console.log(`Vibe Edit Studio: ${server.url}`);
+  console.log(`Vibe Edit API: ${server.url}`);
   console.log(`Library:          ${ctx.paths.home}`);
   const hint = await legacyHomeHint(ctx.paths.home);
   if (hint) console.log(hint);
-  if (open) openUrl(server.url);
   const stop = () => server.close().then(() => process.exit(0));
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
@@ -299,13 +282,15 @@ async function runServe(rest: string[], ctx: CliContext): Promise<void> {
 
 export const SETUP_COMMANDS: Record<string, CliCommand> = {
   serve: {
-    usage: "serve [--port 4173] [--host 127.0.0.1] [--no-open]  start the Studio, or show the one already running",
+    usage: "serve [--port 4173] [--host 127.0.0.1] [--no-open]  start the local API or show its address",
     run: runServe,
   },
   doctor: {
-    usage: "doctor [--json] [--all]                      check the editing stack, encoders and AI clients",
+    usage: "doctor [--basic] [--json] [--all]            check editing prerequisites without running a sample",
     run: async (rest, ctx) => {
-      const r = await SW.setupReport(ctx.paths);
+      const basic = rest.includes("--basic");
+      const r = await SW.setupReport(ctx.paths, basic ? "cli" : "all");
+      const ok = !r.error && (basic ? r.summary.basicReady : r.summary.ready);
       const store = new ProjectStore(ctx.paths);
       await store.list();
       // Jobs a restart cut short, so the person learns of them where they look first.
@@ -314,21 +299,34 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
       const interruptedJobs = note
         ? { note, jobs: recentlyInterrupted(recorded).map(({ id, kind, projectId, startedAt, finishedAt }) => ({ id, kind, projectId, startedAt, finishedAt })) }
         : undefined;
-      if (ctx.asJson) outJson({ ...r, projectWarnings: Object.fromEntries(store.damage), ...(interruptedJobs ? { interruptedJobs } : {}) });
+      if (ctx.asJson) outJson({ ...r, ok, mode: basic ? "basic" : "full", projectWarnings: Object.fromEntries(store.damage), ...(interruptedJobs ? { interruptedJobs } : {}) });
       else {
-        printDoctor(r, rest.includes("--all"), note ? [note] : []);
+        if (basic && ok) {
+          if (rest.includes("--all")) {
+            for (const t of r.tools.filter((t) => t.required)) console.log(`${t.name} ${t.version ?? t.status}`);
+            if (!r.summary.captionsReady) console.log("Caption filters are unavailable for full edits.");
+          }
+          console.log("Basic editing prerequisites found. Run vibe-edit setup --basic --confirm to verify a sample cut.");
+          if (note) console.log(`!! ${note}`);
+        } else printDoctor(r, rest.includes("--all"), note ? [note] : []);
         for (const warning of store.damage.values()) console.log(`!! ${warning}`);
       }
-      if (r.error || !r.summary.ready) process.exitCode = 1;
+      if (!ok) process.exitCode = 1;
     },
   },
   setup: {
-    usage: "setup [--confirm] [--skip-sample] [--all-skills] [--rebuild]   install the free core, connect AI apps, add skills, test on the sample\n"
+    usage: "setup [--basic] [--client <id|cli|detected|all>] [--confirm] [--skip-sample] [--all-skills]   preview or verify a sample. CLI only by default. --basic skips speech and vision.\n"
       + "  vibe-edit setup <tool|recommended> [--confirm] [--rebuild] [--method auto|package_manager|pip|npm|node_tools|download]   one tool; dry run unless --confirm",
     run: async (args, ctx) => {
       // -y is short for --yes; normalize it before positionals so it never becomes a tool id.
       const rest = args.map((a) => (a === "-y" ? "--yes" : a));
-      const [toolId] = positionals(rest, ["method"]);
+      const [toolId, extra] = positionals(rest, ["method", "client"]);
+      if (extra || (toolId && (rest.includes("--basic") || rest.includes("--client")))) {
+        throw new Error("Use --basic or --client on setup without a tool id.");
+      }
+      if (!(SW.INSTALL_METHODS as readonly string[]).includes(flag(rest, "method", "auto")!)) {
+        throw new Error(`Use --method with one of ${SW.INSTALL_METHODS.join(", ")}.`);
+      }
       const rebuilding = toolId === "python-env" && rest.includes("--rebuild");
       const paths = rebuilding ? SW.enginePaths(ctx.paths, { probe: true }).paths : ctx.paths;
       if ((!rest.includes("--skip-installs") || toolId) && !SW.pythonWorks(paths.python)) {
@@ -351,10 +349,10 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
     },
   },
   sample: {
-    usage: `sample [--json]                              make the "${SW.SAMPLE_PROJECT_NAME}" sample project and run a real first cut on it`,
-    run: async (_rest, ctx) => {
+    usage: `sample [--basic] [--json]                    make the "${SW.SAMPLE_PROJECT_NAME}" sample project and run a real first cut on it`,
+    run: async (rest, ctx) => {
       const bar = progressPrinter();
-      const res = await SW.sampleCheck(ctx.paths, ctx.asJson ? undefined : (l, p) => (p ? bar.progress(p.pct, p.label) : bar.log(l)));
+      const res = await SW.sampleCheck(ctx.paths, ctx.asJson ? undefined : (l, p) => (p ? bar.progress(p.pct, p.label) : bar.log(l)), undefined, { basic: rest.includes("--basic") || undefined });
       bar.done();
       if (ctx.asJson) outJson(res);
       else console.log(`${res.ok ? "ok" : "!!"}  ${res.message}`);
@@ -362,33 +360,43 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
     },
   },
   "setup-mcp": {
-    usage: `setup-mcp [--client <${CLIENT_IDS.join("|")}>] [--repair] [--dry-run] [--no-skills]   connect AI apps through the launcher`,
+    usage: `setup-mcp [--client <${CLIENT_IDS.join("|")}|detected|all>] [--repair] [--dry-run] [--no-skills] [--all-skills]
+  Select one client to apply changes. Without --client this only previews. Repair keeps disabled and customized entries unchanged.
+  Use vibe-edit setup --client cli for CLI-only setup.`,
     run: async (rest, ctx) => {
       const dryRun = rest.includes("--dry-run");
+      const target = flag(rest, "client");
       if (rest.includes("--repair")) {
-        // --client limits the repair to that one client; without it every client with an entry is repaired.
-        const res = await repairClients(ctx.paths, { dryRun, target: flag(rest, "client") });
+        const res = await repairClients(ctx.paths, { dryRun: !target || dryRun, target });
+        if (!target) res.message += " Preview only. Choose --client <id> to apply an eligible repair.";
         if (ctx.asJson) {
           outJson(res);
           if (!res.ok) process.exitCode = 1;
           return;
         }
-        for (const [id, problem] of Object.entries(res.found)) console.log(`--  ${id}: ${problem}`);
-        for (const [id, error] of Object.entries(res.errors)) console.log(`!!  ${id}: ${error}`);
+        for (const [id, problem] of Object.entries(res.found)) {
+          if (res.repaired[id]?.ok !== false) console.log(`--  ${id}: ${problem}`);
+        }
         for (const r of Object.values(res.repaired)) {
-          console.log(`${r.ok ? "ok" : "!!"}  ${r.message}`);
+          if (r.ok) console.log(`ok  ${r.message}`);
           if (r.backupPath) console.log(`    backup: ${r.backupPath}`);
         }
         console.log(res.message);
         if (!res.ok) process.exitCode = 1;
         return;
       }
-      const target = flag(rest, "client", "detected")!;
+      if (!target) {
+        const entry = genericEntry(ctx.paths);
+        const message = "No client selected. Use vibe-edit setup-mcp --client <id> for one client or vibe-edit setup --client cli for CLI-only setup.";
+        if (ctx.asJson) outJson({ dryRun: true, message, genericEntry: entry });
+        else { console.log(message); printGeneric(entry); }
+        return;
+      }
       const res = await connectClients(target, ctx.paths, { dryRun, skills: !rest.includes("--no-skills"), skillSet: rest.includes("--all-skills") ? "all" : "core" });
+      if (!res.ok) process.exitCode = 1;
       if (ctx.asJson) return outJson("results" in res ? res : { ...res, genericEntry: genericEntry(ctx.paths) });
       printConnect(res);
-      if (!("results" in res)) printGeneric(genericEntry(ctx.paths));
-      if (!res.ok) process.exitCode = 1;
+      if (res.ok && !("results" in res)) printGeneric(genericEntry(ctx.paths));
     },
   },
   launcher: {
@@ -446,7 +454,8 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
     },
   },
   connect: {
-    usage: `connect <${["all", "detected", ...CLIENT_IDS].join("|")}> [--dry-run] [--no-skills] [--all-skills]`,
+    usage: `connect <${["all", "detected", ...CLIENT_IDS].join("|")}> [--dry-run] [--no-skills] [--all-skills]
+  Keeps disabled and customized entries unchanged. Use vibe-edit setup --client cli for CLI-only setup.`,
     run: async (rest, ctx) => {
       const [target] = positionals(rest, []);
       if (!target) throw new Error(`usage: vibe-edit connect <all|detected|${CLIENT_IDS.join("|")}> [--dry-run] [--no-skills]`);
@@ -466,13 +475,12 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
       for (const c of clients) {
         const state = c.current ? "ok" : c.stale ? "!!" : c.detected ? "--" : "  ";
         console.log("  " + line([[state, 4], [c.id, 16], [c.detected ? "found" : "not found", 10], [c.configPath, 0]]));
-        if (c.stale && c.problem) console.log(`       ${c.problem}`);
+        if (c.stale && c.problem) console.log(`       ${c.problem} ${c.cliFallback ?? `Preview: vibe-edit setup-mcp --repair --client ${c.id} --dry-run`}`);
       }
-      if (clients.some((c) => c.stale)) console.log("Repair: vibe-edit setup-mcp --repair");
     },
   },
   "setup-prompt": {
-    usage: "setup-prompt                                 print the five-minute setup as a prompt for any AI with a terminal",
+    usage: "setup-prompt                                 print the setup prompt for an AI with terminal access",
     run: async (_rest, ctx) => {
       if (ctx.asJson) outJson({ prompt: setupPrompt(ctx.paths) });
       else console.log(setupPrompt(ctx.paths));
@@ -496,12 +504,13 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
     },
   },
   "install-skills": {
-    usage: `install-skills [all] [--target detected|agents|${CLIENT_IDS.join("|")}] [--dry-run]   core skills into every AI found here; all = every skill`,
+    usage: `install-skills [all] --target detected|agents|${CLIENT_IDS.join("|")} [--dry-run]   choose a target. all installs every skill`,
     run: async (rest, ctx) => {
       const pos = positionals(rest, ["target"]);
       // `install-skills all` installs every skill; `install-skills <client>` keeps working as a target.
       const set = pos.includes("all") || rest.includes("--all") ? "all" : "core";
-      const target = flag(rest, "target") ?? pos.find((p) => p !== "all" && p !== "core") ?? "detected";
+      const target = flag(rest, "target") ?? pos.find((p) => p !== "all" && p !== "core");
+      if (!target) throw new Error("Choose --target <id>, --target agents or --target detected to install skills.");
       const res = await installClientSkills(ctx.paths, { target, set, dryRun: rest.includes("--dry-run") });
       if (ctx.asJson) outJson(res);
       else printSkills(res);
@@ -513,6 +522,6 @@ export const SETUP_COMMANDS: Record<string, CliCommand> = {
 // Older names kept so existing scripts keep working.
 SETUP_COMMANDS["connect-mcp"] = { ...SETUP_COMMANDS.connect, usage: "connect-mcp <client|all> (same as connect)" };
 SETUP_COMMANDS["repair-mcp"] = {
-  usage: "repair-mcp [--client <id>] [--dry-run]       same as setup-mcp --repair",
+  usage: "repair-mcp [--client <id>] [--dry-run]       preview unless a client is selected. Keeps disabled and customized entries unchanged.",
   run: (rest, ctx) => SETUP_COMMANDS["setup-mcp"].run([...rest, "--repair"], ctx),
 };
