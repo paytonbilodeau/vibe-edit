@@ -84,6 +84,10 @@ Load the recipe before you start the job, follow it over the general steps below
 
 ### 4. Review the cut
 
+A silent shot can be the whole point. Inspect removed pauses after questions, visual cues and instructions. With `vibe_make`, use each pause in `reviewNotes` to call `vibe_contact_sheet { projectId, versionId: "source", startSec: atSec, endSec, count: 6 }`. The current cut can no longer show what it lost. For a first cut or older project, read the source bounds of the removed rows with the same `decisionId`. Check the actual frames around a change. Look beyond these hints, especially without a transcript or in other languages.
+
+Restore the shortest span that still lets a viewer compare, follow a gesture or see the result. Use `vibe_cut_span` with `kept: true`, apply the cut feedback and compare the new export with the original. Leave ordinary dead air out. If the host cannot inspect the picture, say so.
+
 Read these before you change anything:
 
 - `vibe_review_cut { projectId }`: every item has a source time, a kind and a severity. Fix every `fix` item (a cut inside a word, the next line starting before the cut, the same word on both sides of a join). Check every `check` item (proposals, a dropped final line, a mid-sentence ending, very short pieces). Read every `info` item (long pauses kept).

@@ -308,12 +308,14 @@ export function applySpanWithBounds(
     return `${base}-${n}`;
   };
   const out: CutRange[] = [];
+  const restored = new Set<string>();
   for (const r of list) {
     // Ranges outside the span, or already in the wanted state, stay whole.
     if (r.srcEnd <= start || r.srcStart >= end || r.kept === span.kept) {
       out.push({ ...r });
       continue;
     }
+    if (span.kept && r.decisionId) restored.add(r.decisionId);
     const pieces: Array<{ a: number; b: number; inside: boolean }> = [];
     if (r.srcStart < start) pieces.push({ a: r.srcStart, b: start, inside: false });
     pieces.push({ a: Math.max(r.srcStart, start), b: Math.min(r.srcEnd, end), inside: true });
@@ -371,6 +373,10 @@ export function applySpanWithBounds(
   }
   let rec = 0;
   for (const x of cleaned) {
+    // An explicit restoration chooses how much of this pause to keep. Retire its hint on both fragments.
+    if (x.decisionId && restored.has(x.decisionId) && (x.reason === "silence" || x.reason === "breath")) {
+      delete x.reviewNote;
+    }
     x.srcStart = Number(x.srcStart.toFixed(6));
     x.srcEnd = Number(x.srcEnd.toFixed(6));
     x.duration = Number((x.srcEnd - x.srcStart).toFixed(6));

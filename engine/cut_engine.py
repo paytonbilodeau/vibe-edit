@@ -42,6 +42,7 @@ import tempfile
 import time
 import wave
 from array import array
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -2018,6 +2019,38 @@ def assign_decisions(ranges: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ranges
 
 
+_SHOW_CUE = re.compile(
+    r"\b(?:watch (?:this|what|how|closely|the)|look (?:at|here|closely)|take a look|"
+    r"notice (?:this|what|how|the)|let me show you|compare (?:these|the|those)|see what happens)\b", re.I)
+
+
+def flag_picture_pauses(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None) -> None:
+    """Ask for a source-picture check without deciding what a silent shot means or changing timing."""
+    long_pauses = []
+    previous_end = 0.0
+    for decision, rows in groupby(ranges, key=lambda r: r.get("decisionId")):
+        if decision is None:
+            continue
+        removed = list(rows)
+        first = removed[0]
+        start, end = first["srcStart"], removed[-1]["srcEnd"]
+        since, previous_end = max(previous_end, start - 6.0), end
+        # One breath can split one pause into three rows. Never relabel a take, command or manual trim.
+        if end - start < 0.75 or any(r["reason"] not in ("silence", "breath") or r.get("reviewNote") for r in removed):
+            continue
+        context = _words_in(words, since, start) if words else []
+        line = " ".join(w["word"] for w in context[-16:]).strip().rstrip('”’"\')]}»')
+        if line.endswith(("?", "？", "؟")):
+            first["reviewNote"] = "Pause after a question. Check the source and leave enough time to look or answer."
+        elif dialogue.english_rules.get() and _SHOW_CUE.search(re.split(r"[.!?]+\s+", line)[-1]):
+            first["reviewNote"] = "Possible silent demonstration. Check the source picture and restore any missing action."
+        elif end - start >= 2.0:
+            long_pauses.append((end - start, first))
+    # No transcript or recognizable cue is needed to inspect the largest gaps.
+    for _, first in sorted(long_pauses, key=lambda item: -item[0])[:3]:
+        first["reviewNote"] = "Long pause removed. Check the source for a gesture, screen change or reveal."
+
+
 def finalize_ranges(ranges: list[dict[str, Any]], words: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     rec = 0.0
     out = []
@@ -2443,7 +2476,8 @@ def _sounds_between(sounds: list[dict[str, Any]], s: float, e: float) -> list[di
 def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words: list[dict[str, Any]] | None,
          duration: float, fps: float, level: str, markers: list[str],
          auto_retakes: bool | None = None, remove_fillers: bool | None = None, *,
-         retakes: str | None = None, fillers: str | None = None, keep_repeats: bool = False) -> dict[str, Any]:
+         retakes: str | None = None, fillers: str | None = None, keep_repeats: bool = False,
+         has_video: bool = False) -> dict[str, Any]:
     """Plan a first cut at one pacing level.
 
     auto_retakes False turns take detection off; remove_fillers True or False removes or keeps every
@@ -2667,6 +2701,8 @@ def plan(levels: dict[str, Any], full_db: list[float], hf_db: list[float], words
 
     breath_labels = [{"start": b["start"], "end": b["end"], "reason": "breath"} for b in removed_breaths]
     ranges = build_ranges(kept, duration, labels + breath_labels, aligned_words, protected, take_groups, marks)
+    if has_video:
+        flag_picture_pauses(ranges, aligned_words)
     retake_count = sum(1 for lab in labels if lab["reason"] in ("retake", "mistake"))
     filler_count = sum(1 for lab in labels if lab["reason"] == "filler")
     metrics = join_metrics(ranges, sounds, levels, residual, len(breaths), retake_count, filler_count)
@@ -2838,7 +2874,7 @@ def first_cut(src: Path, out_dir: Path, level: str = "balanced", markers: list[s
         result = plan(levels, full_db, hf_db, words, duration, info.get("fps", 0.0), level,
                       markers if markers is not None else DEFAULT_MARKERS,
                       auto_retakes=auto_retakes, remove_fillers=remove_fillers,
-                      retakes=retakes, fillers=fillers, keep_repeats=keep_repeats)
+                      retakes=retakes, fillers=fillers, keep_repeats=keep_repeats, has_video=info["hasVideo"])
     finally:
         dialogue.english_rules.reset(token)
     ranges = result["cutRanges"]

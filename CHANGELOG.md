@@ -2,6 +2,10 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [4.0.1] - 2026-12-22
+
+- **Review silent cuts.** A first cut now flags removed pauses after questions and common English demonstration cues. It also highlights up to three long gaps, even without a transcript. The AI can inspect the exact source interval and restore a gesture, comparison or reveal. Draft timing stays the same until a revision.
+
 ## [4.0.0] - 2026-12-22
 
 - **One setup in your AI.** The release installer verifies a portable runtime, configures the selected host and tests an actual cut. Full setup also checks local speech. Starting Vibe Edit prints help. The separate desktop and browser workspaces have been retired.
