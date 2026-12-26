@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/paytonbilodeau/vibe-edit/blob/main/docs/vibe-note.schema.json",
   "title": "Vibe note",
-  "description": "Review notes shared by Vibe Feedback, Vibe Edit and Vibe Package. Version 1.",
+  "description": "Vibe Edit review notes for video or image files. Version 1.",
   "type": "object",
   "required": [
     "format",

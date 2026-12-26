@@ -2,8 +2,8 @@
 [CmdletBinding()]
 param([string]$Client = "cli", [switch]$Basic)
 $ErrorActionPreference = "Stop"
-$RELEASE = "v4.0.1"
-$ARCHIVE_SHA256 = "41f6f6e6db3ff3f27c71c68679285d6a8807ce0eaa8b0e4f81d142cfc387bfcd"
+$RELEASE = "v4.0.2"
+$ARCHIVE_SHA256 = "82537dd556125b4c6540aad9d7116cbc8e1bf1cb7b54176ec801d1d1fd28db5e"
 $Root = if ($env:VIBE_EDIT_DIR) { $env:VIBE_EDIT_DIR } else { Join-Path $env:LOCALAPPDATA "Vibe Edit Agent" }
 if (![IO.Path]::IsPathRooted($Root)) { throw "Choose an absolute VIBE_EDIT_DIR." }
 $Root = [IO.Path]::GetFullPath($Root)

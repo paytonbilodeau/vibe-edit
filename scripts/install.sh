@@ -3,8 +3,8 @@
 # Usage: sh install.sh --client codex   (or --client cli, with --basic to defer speech)
 set -eu
 umask 077
-RELEASE="v4.0.1"
-ARCHIVE_SHA256="41f6f6e6db3ff3f27c71c68679285d6a8807ce0eaa8b0e4f81d142cfc387bfcd"
+RELEASE="v4.0.2"
+ARCHIVE_SHA256="82537dd556125b4c6540aad9d7116cbc8e1bf1cb7b54176ec801d1d1fd28db5e"
 DIR="${VIBE_EDIT_DIR:-$HOME/.local/share/vibe-edit-agent}"
 case "$DIR" in /*) ;; *) echo 'Choose an absolute VIBE_EDIT_DIR.' >&2; exit 1;; esac
 if [ -L "$DIR" ]; then echo 'The install folder is a link. Set VIBE_EDIT_DIR to a dedicated local folder.' >&2; exit 1; fi

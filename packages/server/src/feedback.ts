@@ -25,6 +25,11 @@ function media(p: ProjectState, v: VersionRecord) {
   return { kind: "video" as const, name: `${p.name}-${v.id}.mp4`, label: v.id, durationSec: v.durationSec, fps: v.fps, width: v.width, height: v.height };
 }
 
+// A range stops before the join. A point at the same time refers to the incoming frame.
+function cutSource(cuts: NonNullable<VersionRecord["cutMap"]>["removedSpans"], t: number, end = false) {
+  return t + cuts.reduce((sum, cut) => sum + ((end ? t > cut.outputSec : t >= cut.outputSec) ? cut.removedSec : 0), 0);
+}
+
 function timeline(p: ProjectState, v: VersionRecord) {
   const cuts = v.cutMap?.removedSpans ?? [];
   const kept: { srcStart: number; srcEnd: number }[] = [];
@@ -36,7 +41,7 @@ function timeline(p: ProjectState, v: VersionRecord) {
   kept.push({ srcStart, srcEnd: p.sourceDurationSec });
   const words = p.words.filter(w => keptRangeForWord(kept, w));
   const toOutput = (s: number) => s - cuts.reduce((sum, c) => sum + Math.max(0, Math.min(c.removedSec, s - c.atOriginalSec)), 0);
-  const toSource = (s: number) => s + cuts.reduce((sum, c) => sum + (s >= c.outputSec ? c.removedSec : 0), 0);
+  const toSource = (s: number, end = false) => cutSource(cuts, s, end);
   return { words, toOutput, toSource, durationSec: v.durationSec, cutDurationSec: toOutput(p.sourceDurationSec) };
 }
 
@@ -59,7 +64,11 @@ const seconds = (s: number) => Math.round(s * 1e6) / 1e6;
 
 function mappedFrame(frame: number | undefined, before: number, after: number, oldFps?: number, fps?: number) {
   if (frame !== undefined && oldFps === fps && Math.abs(after - before) < 1e-9) return frame;
-  return fps ? Math.floor(after * fps + 1e-7) : undefined;
+  if (!fps) return undefined;
+  // Cut maps store microseconds. Frame 103 at 30 fps can arrive as 3.433333.
+  const nearest = Math.round(after * fps);
+  if (Math.abs(after - seconds(nearest / fps)) < 1e-9) return nearest;
+  return Math.floor(after * fps + 1e-7);
 }
 
 type Clock = ReturnType<typeof timeline>;
@@ -78,14 +87,15 @@ function noteSource(old: Clock, current: Clock, match: { mix: Mix; render: Rende
                     { atSec, endSec, markedAtSec, quote }: Pick<ParsedNote, "atSec" | "endSec" | "markedAtSec" | "quote">) {
   const pieces = match?.render.timeline?.pieces;
   if (pieces?.length) {
-    const source = (s: number) => {
-      const hits = pieces.filter(p => s === endSec ? p.outStart < s && s <= p.outEnd : p.outStart <= s && s < p.outEnd);
+    const source = (s: number, end = false) => {
+      const hits = pieces.filter(p => end ? p.outStart < s && s <= p.outEnd : p.outStart <= s && s < p.outEnd);
       if (hits.length !== 1) return;
       const p = hits[0];
       return Math.min(p.srcEnd, p.srcStart + (s - p.outStart) * p.speed);
     };
-    if ([atSec, endSec, markedAtSec].every(s => s === undefined || Number.isFinite(source(s))))
-      return { toSource: (s: number) => source(s)!, byQuote: false };
+    if (Number.isFinite(source(atSec)) && (endSec === undefined || Number.isFinite(source(endSec, true)))
+      && (markedAtSec === undefined || Number.isFinite(source(markedAtSec))))
+      return { toSource: (s: number, end = false) => source(s, end)!, byQuote: false };
   } else if ((duration === undefined || Math.abs(duration - old.durationSec) <= 0.05
     || (!match && Math.abs(duration - old.cutDurationSec) <= 0.05))
     && (!match || !changesTiming(match.mix, match.render))) {
@@ -304,7 +314,7 @@ function mixPlacement(p: ProjectState, n: FeedbackNote, target: Awaited<ReturnTy
     return { reason: "Cannot transfer a cut note across a move, copy or overlapping transition." };
   const map = (t: number, end = false) => {
     if (same) return t;
-    const src = t + cuts.reduce((sum, cut) => sum + ((end ? t > cut.outputSec : t >= cut.outputSec) ? cut.removedSec : 0), 0);
+    const src = cutSource(cuts, t, end);
     const source = seconds(src);
     const q = report.pieces.find(piece => end ? piece.srcStart < source && source <= piece.srcEnd
       : piece.srcStart <= source && source < piece.srcEnd);
@@ -399,7 +409,7 @@ export async function exportNotes(store: ProjectStore, p: ProjectState, mixId?: 
       ({ atSec, endSec, markedAtSec, frame } = placement);
     } else if (previous && old && source) {
       const duration = target.durationSec ?? v.durationSec;
-      const map = (s: number) => Math.max(0, Math.min(duration, clock.toOutput(source.toSource(s))));
+      const map = (s: number, end = false) => Math.max(0, Math.min(duration, clock.toOutput(source.toSource(s, end))));
       let start = map(atSec);
       if (n.spokenQuote) {
         const originalTime = old.toOutput(source.toSource(atSec));
@@ -413,13 +423,13 @@ export async function exportNotes(store: ProjectStore, p: ProjectState, mixId?: 
         else if (!original) start = clock.toOutput(hit.start);
       }
       const shift = start - map(atSec);
-      const move = (s: number) => Math.max(0, Math.min(duration, map(s) + shift));
+      const move = (s: number, end = false) => Math.max(0, Math.min(duration, map(s, end) + shift));
       const mark = markedAtSec ?? atSec;
       const oldFps = n.reviewedVersionId ? previous.fps : n.reviewedMedia?.fps ?? previous.fps;
       frame = mappedFrame(frame, mark, move(mark), oldFps, target.fps);
       atSec = seconds(move(atSec));
       if (endSec !== undefined) {
-        endSec = seconds(move(endSec));
+        endSec = seconds(move(endSec, true));
         if (endSec <= atSec) endSec = undefined;
       }
       if (markedAtSec !== undefined) markedAtSec = seconds(move(markedAtSec));

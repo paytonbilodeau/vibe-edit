@@ -22,7 +22,7 @@ These six cover one full edit. The other recipes add specific decisions and chec
 | [`vibe-edit-dialogue-pass`](vibe-edit-dialogue-pass/SKILL.md) | The cut itself: pauses, breaths, false starts, takes, fillers and every join, without clipping words. |
 | [`vibe-edit-audio-cleanup`](vibe-edit-audio-cleanup/SKILL.md) | Measure, pick the mic profile, master the voice once to -16 LUFS and -1 dBTP in mono, and check the encoded file. |
 | [`vibe-edit-captions`](vibe-edit-captions/SKILL.md) | Fix the transcript, then captions timed on the voice, one short line on vertical video, inside the safe zone. SRT and WebVTT files too. |
-| [`vibe-edit-feedback`](vibe-edit-feedback/SKILL.md) | Import vibe-note files from Vibe Feedback or chat, apply each note with the right tool, check every noted moment and save lasting rules. |
+| [`vibe-edit-feedback`](vibe-edit-feedback/SKILL.md) | Apply feedback from chat or an existing vibe-note file. Check each change and save only approved preferences. |
 | [`vibe-edit-final-review`](vibe-edit-final-review/SKILL.md) | Twelve checks before export, each run with the tool that measures it and reported as checked, fixed or not checked. |
 
 ## Ideas and packaging
@@ -82,4 +82,4 @@ These six cover one full edit. The other recipes add specific decisions and chec
 | --- | --- |
 | [`vibe-edit-creative-stack`](vibe-edit-creative-stack/SKILL.md) | Check, install and repair the local tools, prove a renderer works, and connect an AI app. |
 
-Any AI can build the [Vibe Feedback](https://github.com/paytonbilodeau/vibe-feedback) review page from its repository. Export a vibe-note file from the page and load it with `vibe-edit-feedback`.
+For revisions, stay in the same chat. Try “At 0:12, keep the pause before the reveal.” For older notes, share the JSON file and name the cut you reviewed.
