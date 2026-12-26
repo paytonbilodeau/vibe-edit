@@ -2,6 +2,11 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [4.0.2] - 2026-12-26
+
+- Restoring footage at a cut no longer stretches a review range that ended at that cut. A one-frame note on the last frame stays there. A mark on the next shot follows that shot, including in a mix with a saved timing map.
+- Give feedback in chat or share an existing vibe-note JSON file. The import guide and error message now explain both options.
+
 ## [4.0.1] - 2026-12-22
 
 - **Review silent cuts.** A first cut now flags removed pauses after questions and common English demonstration cues. It also highlights up to three long gaps, even without a transcript. The AI can inspect the exact source interval and restore a gesture, comparison or reveal. Draft timing stays the same until a revision.

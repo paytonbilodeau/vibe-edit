@@ -1,11 +1,10 @@
 # Vibe note format (version 1)
 
-One small JSON shape for review notes, shared by Vibe Feedback, Vibe Edit and Vibe Package.
-A note made in one tool opens in the others, and any AI can read it without a guide.
+Give feedback directly in chat with a timestamp, a quote or a description of what to change.
+Use a vibe-note JSON file to move review notes between cuts or to bring in earlier feedback.
 
-- Vibe Feedback exports it (**Export > Notes for AI (.json)**).
-- Vibe Edit imports it (`vibe_import_feedback` in MCP, `vibe-edit tool vibe_import_feedback` in the CLI or attach the JSON in chat).
-- Vibe Package exports and imports it for thumbnail notes.
+- To import video notes, share the JSON file or its local path and identify the reviewed cut. Your AI can use `vibe_import_feedback` with the project ID.
+- Older Vibe Feedback exports still work. For thumbnail notes, share the image and notes in chat with the [packaging skill](../skills/vibe-edit-package/SKILL.md).
 
 The schema is [`vibe-note.schema.json`](vibe-note.schema.json). The same schema keeps older feedback files readable.
 
@@ -118,4 +117,5 @@ Every mark is `{ "kind", "points", "color"? }`. Points are `{ "x", "y" }` from 0
 - Clamp coordinates to 0 to 1. Drop a mark with too few points and keep the note.
 - For a 9:16 Short or any other Vibe Edit mix, put the exact file name, including `.mp4`, in `media.name`. Keep the name Vibe Edit gave the render or its review copy. That name identifies the mix on the current cut, even if the wide master differs by a few frames. Keep `atSec`, `markedAtSec` and `frame` as marked. A cut note on a pause stays on the pause after its quoted words.
 - If the file cannot be matched by name or duration, import anyway and say so once.
-- After a recut, place a note by `quote` first, then by `atSec`. Keep its offset within the phrase when the earlier timing is known.
+- After a recut, use the reviewed cut’s timing map when available. A quote can help locate a point when timing is unknown. Check warnings and any notes returned in `otherCut` before applying changes.
+- At a cut, a range ending at `endSec` excludes the incoming frame. A point or drawing at that same time follows the incoming frame. If the editor restores footage at the join, the range still ends before the restored footage.

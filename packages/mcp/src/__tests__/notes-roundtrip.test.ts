@@ -549,3 +549,18 @@ test("a copied segment leaves ambiguous cut times off the mix but keeps the revi
   assert.deepEqual(out.notes.map(n => [n.id, n.atSec, n.frame]), [["copy", 10, 300]]);
   assert.match(out.unmapped[0].reason, /copy/);
 });
+
+test("a mark at a mix join follows the incoming picture even when the range ends there", async () => {
+  const projectId = await fasterMix();
+  await ctx.store.update(projectId, p => {
+    Object.assign(p.mixes![0].lastRender!, { timeline: { pieces: [
+      { srcStart: 0, srcEnd: 4, outStart: 0, outEnd: 2, speed: 2 },
+      { srcStart: 7, srcEnd: 10, outStart: 2, outEnd: 5, speed: 1 },
+    ] } });
+  });
+  await trimOpening(projectId);
+  await add.handler(api, { projectId, document: { ...fasterNotes,
+    notes: [{ text: "Check the change", atSec: 1.5, endSec: 2, markedAtSec: 2, frame: 60 }] } });
+  const [n] = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual([n.timestampSec, n.endTimestampSec, n.markedAtSec, n.frame], [2, 3, 6, 180]);
+});

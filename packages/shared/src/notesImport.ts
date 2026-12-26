@@ -91,7 +91,7 @@ function readMarks(raw: unknown, noteId: string): FrameMark[] {
   return marks;
 }
 
-const NOT_NOTES = "This file is not a notes file. Export video notes as JSON from Vibe Feedback and share the file or its local path.";
+const NOT_NOTES = "Vibe Edit could not read these notes. Paste your feedback in chat or share a vibe-note JSON file or its local path.";
 
 /** Parse a notes file. Throws a plain-words error when the file is not a notes file. */
 export function parseNotesFile(doc: unknown): ParsedNotes {
@@ -189,7 +189,7 @@ export interface Placement {
 export function placeNote(
   note: ParsedNote,
   opts: { words: WordTiming[]; durationSec: number; sameTimeline?: boolean; keepWithinQuote?: boolean;
-    previous?: { words: WordTiming[]; toOutput: (srcSec: number) => number; toSource?: (outputSec: number) => number };
+    previous?: { words: WordTiming[]; toOutput: (srcSec: number) => number; toSource?: (outputSec: number, end?: boolean) => number };
     toOutput: (srcSec: number) => number; isKept: (srcSec: number) => boolean },
 ): Placement {
   const span = note.endSec !== undefined ? note.endSec - note.atSec : undefined;
@@ -207,13 +207,13 @@ export function placeNote(
       if (toSource || hit) {
         // A trim can fall between the quote, the marked frame and the end of the range.
         const shift = hit && !toSource ? opts.toOutput(hit.start) - old.toOutput(hit.start) : 0;
-        const move = (s: number) => {
-          const mapped = toSource ? opts.toOutput(toSource(s)) : s + shift;
+        const move = (s: number, end = false) => {
+          const mapped = toSource ? opts.toOutput(toSource(s, end)) : s + shift;
           // Keep full precision until the caller has calculated the frame.
           return Math.min(opts.durationSec, Math.max(0, mapped));
         };
         const atSec = move(note.atSec);
-        return { atSec, endSec: note.endSec === undefined ? undefined : move(note.endSec),
+        return { atSec, endSec: note.endSec === undefined ? undefined : move(note.endSec, true),
           markedAtSec: note.markedAtSec === undefined ? undefined : move(note.markedAtSec),
           how: hit && Math.abs(atSec - note.atSec) >= 0.05 ? "quote" : "time" };
       }

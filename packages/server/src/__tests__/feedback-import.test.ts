@@ -141,9 +141,56 @@ test("imports respect the version gate and never overwrite a local version note 
   assert.deepEqual(imported.project.notes[0], local);
   assert.notEqual(imported.project.notes[1].id, local.id);
   assert.equal((await importFeedback(store, id, input)).duplicates, 1);
-  await assert.rejects(importFeedback(store, id, {}), /file or its local path/);
+  await assert.rejects(importFeedback(store, id, {}), /feedback in chat.*vibe-note JSON file or its local path/);
   await assert.rejects(importFeedback(store, id, { ...doc, version: 2 }), /version 2/);
   await assert.rejects(importFeedback(store, id, { ...doc, media: { kind: "image" } }), /video/);
   await store.update(id, p => { p.activeVersionId = null; });
   await assert.rejects(importFeedback(store, id, input), /first cut/);
+});
+
+test("restoring a gap keeps a one-frame range before the join and a point on the next shot", async t => {
+  const store = project(t);
+  await store.update(id, p => {
+    p.versions[0].durationSec = 8;
+    p.versions[0].cutMap = { removedSpans: [{ atOriginalSec: 4, outputSec: 4, removedSec: 2 }] };
+    p.versions.push({ ...p.versions[0], id: "v2", videoPath: "Talk-v2.mp4", durationSec: 10,
+      sha256: "restored", cutMap: { removedSpans: [] } });
+  });
+  const input = { ...doc, media: { ...media, durationSec: 8 }, notes: [
+    { id: "before", text: "Last frame", atSec: 119 / 30, endSec: 4, markedAtSec: 119 / 30, frame: 119 },
+    { id: "after", text: "First frame", atSec: 4, frame: 120 },
+    { id: "across", text: "Both sides", atSec: 3, endSec: 5, markedAtSec: 4, frame: 120 },
+  ] };
+  await importFeedback(store, id, input);
+  await store.update(id, p => { p.activeVersionId = "v2"; });
+  const exported = await exportNotes(store, (await store.get(id))!);
+  const another = project(t);
+  const restored = (await store.get(id))!;
+  await another.update(id, p => { p.versions = restored.versions; p.activeVersionId = "v2"; });
+  const imported = await importFeedback(another, id, input);
+  const expected = [
+    ["before", 3.966667, 4, 3.966667, 119],
+    ["after", 6, undefined, undefined, 180],
+    ["across", 3, 7, 6, 180],
+  ];
+  assert.deepEqual(imported.project.notes.map(n =>
+    [n.id, n.timestampSec, n.endTimestampSec, n.markedAtSec, n.frame]), expected);
+  assert.deepEqual(exported.notes.map(n =>
+    [n.id, n.atSec, n.endSec, n.markedAtSec, n.frame]), [expected[2], expected[0], expected[1]]);
+  assert.equal((await importFeedback(another, id, input)).duplicates, 3);
+});
+
+test("a restored frame uses the cut map's microsecond precision without snapping earlier marks", async t => {
+  const store = project(t);
+  await store.update(id, p => {
+    const v = p.versions[0];
+    v.durationSec = 9.166667;
+    v.cutMap = { removedSpans: [{ atOriginalSec: 2.6, outputSec: 2.6, removedSec: 0.833333 }] };
+    p.versions.push({ ...v, id: "v2", videoPath: "Talk-v2.mp4", durationSec: 10,
+      sha256: "restored", cutMap: { removedSpans: [] } });
+    p.activeVersionId = "v2";
+  });
+  const result = await importFeedback(store, id, { ...doc, media: { ...media, durationSec: 9.166667 },
+    notes: [{ text: "Incoming", atSec: 2.6, frame: 78 }, { text: "Before the next frame", atSec: 2.633332 }] });
+  assert.deepEqual(result.project.notes.map(n => [n.timestampSec, n.frame]), [[3.433333, 103], [3.466665, 103]]);
 });
