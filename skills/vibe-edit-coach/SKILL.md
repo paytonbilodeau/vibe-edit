@@ -62,7 +62,7 @@ Hand over one pack, so nobody has to hunt for a file:
 - The video path. The thumbnail or cover path.
 - The title, and the runner-up.
 - The description, ready to paste, with chapters if the video has real sections.
-- The caption file from `vibe_export_deliverable { projectId, format: "srt" }`, with the same `mixId` as the video.
+- The caption file. For the main video use `vibe_export_deliverable { projectId, format: "srt" }` with no `mixId`. For a Short or another mix use `vibe_call` with `vibe_export_captions { projectId, format: "srt" }`, then check its times against the exported file, since moves, speed changes and transitions in the mix are not included.
 
 Then walk through it in order and stop before anything public. The creator signs in and presses publish.
 

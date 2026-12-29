@@ -11,7 +11,7 @@ Use `vibe-edit-final-review` for technical delivery checks and `vibe-edit-feedba
 
 ## 1. Know what the video owes the viewer
 
-1. Identify the exact file, version or mix. For a video outside the library, make a project from the local file with `vibe_create_project` and inspect `versionId: "source"`. Never recut it first.
+1. Identify the exact file, version or mix. For a video outside the library, make a project from the local file with `vibe_create_project` and look at `versionId: "source"`. Do not recut it. A new project has no transcript, so get the timed words in a terminal with `vibe-edit transcribe <file> --out words.json` and read those wherever this skill says `vibe_get_transcript`. With no terminal, say the words were not checked.
 2. Read the brief with `vibe_read` and `vibe_package_get { projectId }`. If there is none, write the promise in one line from the title, the thumbnail and the first two sentences: who it is for, what they get, how they will know they got it.
 3. Read the creator's saved rules with `vibe_get_project { projectId, include: ["rules"] }`. A choice they approved is not a fault.
 

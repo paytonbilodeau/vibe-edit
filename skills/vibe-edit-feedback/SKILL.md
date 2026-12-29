@@ -64,9 +64,9 @@ State your reading in one line with the change: "You said the middle drags. I re
 | A word or caption spelled wrong | `vibe_call` with `vibe_fix_transcript` |
 | Caption, zoom, music, title or graphic | `vibe_edit_add`, or change an edit with `vibe_call` and `vibe_edit_update` |
 | Level or noise | `vibe-edit-audio-cleanup` skill (only before the master, or by locking again) |
-| Colour | `vibe_call` with `vibe_apply_grade` or `vibe_match_color` |
+| Color | A `grade` edit with `vibe_edit_add` over the noted range, or `vibe_lock_cut_and_master` again with a new `colorGrade` or `colorLook` for the whole video. `vibe_match_color` measures the settings. `vibe_apply_grade` writes a separate test file and does not change the edit |
 
-Notes use output time; cut tools use source time. For dialogue use `vibe_map_time { projectId, cutSec }` before edits. A mix with speed changes or moved clips needs its own timing check. Preview multiple removals with `vibe_cut_batch { projectId, cuts, dryRun: true }` and verify every join before saving with `dryRun: false`. Or pass `timeBase: "output"` to `vibe_edit_add`.
+Notes use output time; cut tools use source time. For dialogue use `vibe_map_time { projectId, cutSec }` before edits. For plan edits, pass `timeBase: "output"` to `vibe_edit_add` instead of converting. A mix with speed changes or moved clips needs its own timing check. Preview multiple removals with `vibe_cut_batch { projectId, cuts, dryRun: true }` and verify every join before saving with `dryRun: false`.
 
 Change what the notes ask for and the cause behind it. Leave everything else as it was. Before you remove a passage, check that nothing later leans on it, such as a name, a step or "as I said". Never drop spoken words the user asked to keep.
 

@@ -68,7 +68,7 @@ Setup asks your AI to schedule verified updates for **Sunday at 8 a.m. in your t
 
 ## A few things worth knowing
 
-- **First use.** The first download includes a local speech model of about 1.6 GB, so it can take a while on a slow connection. It only happens once. For trims or packaging alone, add “basic setup” to the line and get speech later.
+- **First use.** The first download includes a local speech model, about 1.6 GB on an Apple silicon Mac and about 0.5 GB on other computers, so it can take a while on a slow connection. It only happens once. For trims or packaging alone, add “basic setup” to the line and get speech later.
 - **Access.** Your AI needs to read your footage and write to its project folder. [Permission options](docs/SETUP.md#permissions)
 - **Model and effort.** Use the best model your plan includes, with thinking effort on high if there is a setting for it. Taste shows up in the edit.
 - **Privacy.** The local engine processes your files on your machine. Your AI provider may receive text, frames or audio you share with it. Check your host's settings for sensitive projects.

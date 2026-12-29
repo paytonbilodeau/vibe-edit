@@ -13,13 +13,13 @@ List every camera and microphone file. Keep the originals.
 
 - **One camera** is a normal case. Skip to step 2.
 - **Separate sound:** pass it as `audioPath` in `vibe_create_project`. A project reads one voice track. If each person has their own file, mix them into one new file with FFmpeg first.
-- **Several cameras:** measure each with `vibe_sync_audio { projectId, referencePath, secondaryPath }`. Match color to the main camera with `vibe_match_color`. Then switch angles with `vibe-edit-multicam` **before** cutting the talk, and start a new project from that export.
+- **Several cameras:** measure each with `vibe_sync_audio { projectId, referencePath, secondaryPath }`. To correct a camera, make a project from that camera's file, run `vibe_match_color` with the main camera as `referencePath`, render the returned look or LUT with `vibe_apply_grade`, and use that output path in `cameraPaths`. Then switch angles with `vibe-edit-multicam` **before** cutting the talk, and start a new project from that export.
 
 **Never invent an angle.** With one camera, hold the shot. A closer crop on a real turn is fine when the recording has the pixels (`vibe-edit-punch-in`). Do not borrow a nod from another minute, repeat a listener shot or generate one.
 
 ## 2. Find the opening
 
-Read the whole transcript first. `vibe_find_hooks { projectId, count: 10 }` helps, but it scores wording and cannot tell what matters. Pick 15 to 40 seconds where:
+Run `vibe_run_first_cut { projectId, cutLevel: "conservative" }` and wait for it, since a new project has no transcript. Then read all of `vibe_get_transcript { projectId, scope: "all" }`. `vibe_find_hooks { projectId, count: 10 }` helps, but it scores wording and cannot tell what matters. Pick 15 to 40 seconds where:
 
 - a stranger can follow it and knows who is talking,
 - something is at stake: a disagreement, a confession, a surprising result,
@@ -29,11 +29,11 @@ Then one line on who the guest is and why they know this. Then the talk. Leave o
 
 ## 3. Cut the conversation
 
-Start with `vibe_run_first_cut { projectId, cutLevel: "conservative" }`. Use `balanced` if both speakers are slow.
+Work from the first cut in step 2. Run it again with `balanced` only if both speakers are slow and you have made no other cuts.
 
 **Cut:** logistics, a question asked three ways, a story told twice, detours that never return.
 
-**Keep:** the silence after a hard question, someone thinking, a changed mind, the beat before a joke.
+**Keep:** the silence after a hard question, someone thinking, a changed mind, the beat before a joke. The first cut shortens every pause over 1 second. Find these moments in `vibe_get_project { projectId, include: ["cutRanges"] }` and bring them back with `vibe_cut_span` and `kept: true`.
 
 - **Meaning.** Never join an answer to another question. Keep "I think", "usually" and "not". If a cut makes someone sound surer than they were, undo it.
 - **Laughter.** Let it rise and fall. Cut when the room settles.

@@ -39,7 +39,7 @@ These six cover one full edit. The other recipes add specific decisions and chec
 | [`vibe-edit-package`](vibe-edit-package/SKILL.md) | The order of work: promise, title, image, hook and opening, before or after filming. |
 | [`vibe-edit-titles`](vibe-edit-titles/SKILL.md) | Find the strongest true promise, draft from different angles and choose with a written reason. |
 | [`vibe-edit-thumbnails`](vibe-edit-thumbnails/SKILL.md) | Pick the moment, stage it like a set, make it and check it at phone size. |
-| [`vibe-edit-package-test`](vibe-edit-package-test/SKILL.md) | Test two different ideas fairly, read the result, repackage a stalled video and keep the lesson. |
+| [`vibe-edit-package-test`](vibe-edit-package-test/SKILL.md) | Test two different ideas fairly, read the result and keep the lesson. |
 
 ## Formats
 
@@ -74,7 +74,7 @@ These six cover one full edit. The other recipes add specific decisions and chec
 | --- | --- |
 | [`vibe-edit-even-levels`](vibe-edit-even-levels/SKILL.md) | Ride each spoken phrase toward one level, with every move in a pause, before the master. |
 | [`vibe-edit-sound-design`](vibe-edit-sound-design/SKILL.md) | Effects, room sound and silence placed on what the viewer sees, without covering a word. |
-| [`vibe-edit-music-duck`](vibe-edit-music-duck/SKILL.md) | A music bed and effects about 27 LU under the voice, checked on the final mix. |
+| [`vibe-edit-music-duck`](vibe-edit-music-duck/SKILL.md) | A music bed 22 to 24 LU and effects 18 to 22 LU under the voice for phone viewing, checked on the final mix. |
 | [`vibe-edit-color-grade`](vibe-edit-color-grade/SKILL.md) | Log conversion, scopes, Look presets, `.cube` LUTs and shot matching, with a light touch on footage that is not log. |
 
 ## Framing, graphics and style

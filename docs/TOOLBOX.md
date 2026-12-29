@@ -29,7 +29,7 @@ For managed tools, pass the returned `preview` to `vibe_call`. For example, prev
 {"name":"vibe_setup_install","arguments":{"toolId":"hyperframes"}}
 ```
 
-Get one clear yes covering the named extras. Only then repeat the approved previews with `confirm: true`, one at a time. Wait for each job and check the result. For `follow-official-docs`, review the linked platform instructions and use an isolated installation. Never pipe a download into a shell. Skip steps that require administrator rights. Ask separately before sign-in, payment or uploading footage. Test a short title or one frame and report what worked. Keep editing if an extra fails.
+Get one clear yes covering the named extras, unless the creator already asked for everything. Only then repeat the approved previews with `confirm: true`, one at a time. Wait for each job and check the result. For `follow-official-docs`, review the linked platform instructions and use an isolated installation. Never pipe a download into a shell. Skip steps that require administrator rights. Ask separately before sign-in, payment or uploading footage. Test a short title or one frame and report what worked. Keep editing if an extra fails.
 
 ## Control the lookup
 

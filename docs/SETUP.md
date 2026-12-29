@@ -20,7 +20,7 @@ sh ./install.sh --client codex
 & .\install.ps1 -Client codex
 ```
 
-The installer verifies the pinned runtime before extracting it. A suitable Node.js and Python installation can be reused. Otherwise it downloads private copies for supported macOS, Linux and Windows systems. Basic setup checks FFmpeg and FFprobe, makes a real cut and returns a stable launcher. Full setup adds a managed speech environment, downloads model weights on first use and verifies spoken words on a second clip. Allow enough time and disk space for the model, about 1.6 GB for the Apple silicon speech weights alone. Tell the creator once that this download is running, then continue. A quiet progress line is normal, not a hang. A slow connection can take longer.
+The installer verifies the pinned runtime before extracting it. A suitable Node.js and Python installation can be reused. Otherwise it downloads private copies for supported macOS, Linux and Windows systems. Basic setup checks FFmpeg and FFprobe, makes a real cut and returns a stable launcher. Full setup adds a managed speech environment, downloads model weights on first use and verifies spoken words on a second clip. Allow enough time and disk space for the model, about 1.6 GB on Apple silicon and about 0.5 GB elsewhere for the speech weights alone. Tell the creator once that this download is running, then continue. A quiet progress line is normal, not a hang. A slow connection can take longer.
 
 The engine lives in `~/.local/share/vibe-edit-agent` on macOS and Linux or `%LOCALAPPDATA%\Vibe Edit Agent` on Windows. Use `VIBE_EDIT_DIR` only for a dedicated installation folder. No Git clone, npm install, shell profile edit or separate editor is required. The host can use the returned `launcher` immediately.
 
@@ -108,7 +108,7 @@ On Windows and Linux renders use the software encoder unless you turn hardware o
 
 Section reuse needs a library, software encoding and decoding, and frame-aligned cuts on constant-rate 8-bit H.264 or HEVC footage in MP4 or MOV. Sound renders in one pass every time. If the picture timing or frame count fails verification, Vibe Edit renders the whole cut.
 
-To see what your computer would use and the measured speeds, run this from the repo folder:
+Contributors with a source checkout can see what a computer would use and the measured speeds by running this from the repository folder:
 
 ```bash
 python3 -m engine.encode_choice 3840 2160 /path/to/recording.mp4

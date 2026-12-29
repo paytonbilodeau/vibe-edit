@@ -15,7 +15,7 @@ Note which file is the wide shot, which are the close shots and which voice each
 
 ## 2. Prove the sync
 
-Run `vibe_sync_audio { projectId, referencePath, secondaryPath }` for each camera against the master. Check `synced`, `offsetSec` and `driftMsPerMinute`. A drift of 15 ms per minute is almost half a second wrong after half an hour. Stop on missing common sound or drift that would pull lips a frame out, and get aligned files. Then compare the angles in the same light with `vibe_analyze_color`. Correct a camera that differs before you switch.
+Run `vibe_sync_audio { projectId, referencePath, secondaryPath }` for each camera against the master. Check `synced`, `offsetSec` and `driftMsPerMinute`. A drift of 15 ms per minute is almost half a second wrong after half an hour. Stop on missing common sound or drift that would pull lips a frame out, and get aligned files. Then compare the angles in the same light with `vibe_analyze_color`. Correct a camera that differs before you switch: to correct a camera, make a project from that camera's file, run `vibe_match_color` with the main camera as `referencePath`, render the returned look or LUT with `vibe_apply_grade`, and use that output path in `cameraPaths`.
 
 ## 3. Make the first pass
 
