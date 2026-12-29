@@ -23,12 +23,14 @@ Run the checks that apply to the brief. For a review alone, inspect and report. 
 6. **Captions.** Check `vibe_check_transcript`, timing coverage, names, numbers and the shortest visible words. A passing median can hide a single unreadable negative.
 7. **Clearance.** On vertical mixes check `safeZonesChecked` and `safeZoneViolations`. Inspect moving text and imported artwork separately. Layout checks cannot see every pixel or collision.
 8. **Framing.** Compare eye height and hand position through reframes. Inspect overlapping cards inside every punch-in, including the entrance and return.
-9. **Motion.** Confirm each layer actually appears on cue, remains readable and clears the next action. Compare figures and outcomes to evidence. Inspect the fastest frames for flashes and clipping.
+9. **Motion.** Confirm each layer actually appears on cue, remains readable and clears the next action. A graphic that ends at a cut stays fully visible through the last frame before it. A half-finished exit there looks like a glitch. Compare figures and outcomes to evidence. Inspect the fastest frames for flashes and clipping.
 10. **Sound.** Check `qa.audioMetrics` against the chosen target, normally -16 LUFS within 1 LU and peak at or below -1 dBTP. For phone mixes, 22 to 24 LU under speech for music and 18 to 22 LU for effects are starting points. Listen for local masking and pumping when possible.
 11. **Picture and file.** Verify dimensions, frame rate, channels, color continuity, blank or flash frames and `lipSyncMaxDriftFrames` within one frame. Track timing cannot prove mouth sync. Compare mouth movements or impacts with the sound near both ends.
 12. **Pace.** Measure actual duration. Retain holds needed to read, react or see a result. Confirm nothing later depends on discarded setup.
 
 ## Hand back the draft
+
+Say it is finished only when the export exists, opens, has the length the edit implies and differs from the source as asked. A returned copy of the original is a failure, whatever the job said.
 
 During an edit, dismiss only a verified false alarm. After listening, use `vibe_dismiss_review_item` with a reason and the join's `atSec` or the repeat's `secondSrcStart` as `atSec`. For a verified transcript false alarm use `vibe_fix_transcript` with `op: "dismiss"`, the reported `index`, `kind` and a reason. Recheck affected moments on the new version after repairs.
 

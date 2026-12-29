@@ -112,6 +112,32 @@ describe("edit plan routes", () => {
     assert.equal(readFileSync(path.join(ctx.store.dir(pid), "review-decisions.md"), "utf8").includes("Plan keep"), true);
   });
 
+  test("freeze, eased speed, split sound and split panels validate their own options", async () => {
+    const { freeze, speed, transition, overlay, graphic } = PARAMS_BY_KIND;
+    assert.ok(freeze.safeParse({ durationSec: 2, audio: "continue" }).success);
+    assert.ok(freeze.safeParse({ durationSec: 0.5, audio: "silence" }).success);
+    for (const invalid of [{}, { durationSec: 0 }, { durationSec: 1, audio: "mute" }]) {
+      assert.ok(!freeze.safeParse(invalid).success);
+    }
+    const bad = await send("POST", `/api/projects/${pid}/plan/edits`,
+      { kind: "freeze", srcStart: 1, srcEnd: 2, params: { durationSec: 1 } });
+    assert.equal(bad.status, 400);
+    assert.match(((await bad.json()) as { error: string }).error, /omit srcEnd/);
+    assert.ok(speed.safeParse({ speed: 0.5, rampSec: 0.3, audio: "pitch" }).success);
+    assert.ok(!speed.safeParse({ speed: 2, rampSec: -1 }).success);
+    for (const type of ["j_cut", "l_cut"]) {
+      assert.ok(transition.safeParse({ type, offsetSec: 0.5 }).success);
+      assert.ok(!transition.safeParse({ type, offsetSec: 0 }).success);
+      assert.ok(!transition.safeParse({ type, durationSec: 1 }).success);
+    }
+    assert.ok(!transition.safeParse({ type: "wipe", offsetSec: 1 }).success);
+    for (const mode of ["split_lr", "split_tb"]) {
+      assert.ok(overlay.safeParse({ mode, path: broll, fit: "contain" }).success);
+      assert.ok(!overlay.safeParse({ mode, path: broll, speakerInset: true }).success);
+      assert.ok(!graphic.safeParse({ mode, path: broll }).success);
+    }
+  });
+
   test("B-roll can keep the speaker in a corner inset", () => {
     const ok = PARAMS_BY_KIND.overlay.safeParse({ path: "/tmp/b.mp4", mode: "full", speakerInset: { position: "corner_tr", scale: 0.25 } });
     assert.equal(ok.success, true);

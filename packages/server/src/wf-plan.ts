@@ -204,6 +204,7 @@ function defaultLabel(kind: PlanEditKind, params: Record<string, unknown>): stri
     case "title": return `Title: ${String(params.text ?? "").slice(0, 40)}`;
     case "transition": return `${String(params.type ?? "dissolve").replace("_", " ")} transition`;
     case "speed": return `${params.speed ?? 2}x speed`;
+    case "freeze": return `Freeze for ${params.durationSec}s`;
     case "music": return `Music ${base(params.path)}`;
     case "sfx": return `Sound ${base(params.path)}`;
     case "move": return params.mode === "copy" ? "Repeat span" : "Move span";
@@ -221,6 +222,7 @@ export function checkEdit(e: Pick<PlanEdit, "kind" | "srcStart" | "srcEnd" | "pa
   const parsed = PARAMS_BY_KIND[e.kind].safeParse(e.params ?? {});
   if (!parsed.success) throw new Error(`${e.kind} edit: ${zodMessage(parsed.error)}`);
   if (SPAN_KINDS.includes(e.kind) && e.srcEnd === undefined) throw new Error(`${e.kind} edit: needs srcEnd.`);
+  if (e.kind === "freeze" && e.srcEnd !== undefined) throw new Error("freeze edit: set durationSec and omit srcEnd.");
   if (e.srcEnd !== undefined && e.srcEnd <= e.srcStart) throw new Error(`${e.kind} edit: srcEnd must be after srcStart.`);
   return parsed.data as Record<string, unknown>;
 }

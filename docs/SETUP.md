@@ -4,8 +4,8 @@ Most people only need [one sentence](../README.md#start-here). The instructions 
 
 ## Install the stable release
 
-1. Identify the host and platform from the active session. Supported configuration targets are `codex`, `claude`, `claude-desktop`, `cursor`, `vscode`, `gemini`, `antigravity`, `grok`, `opencode`, `windsurf` and `zed`. Use `cli` for unknown hosts, locked configuration or terminal-only access. These are file adapters. Verify live tool access separately.
-2. Fetch [latest stable release metadata](https://api.github.com/repos/paytonbilodeau/vibe-edit/releases/latest) over HTTPS. Require a published, non-prerelease `vMAJOR.MINOR.PATCH` tag and the `vibe-edit-runtime.tar.gz` asset. Use the matching `install.sh` or `install.ps1` from that release. Check the downloaded script's SHA-256 against its `digest` in the metadata. Compare it to the same file at `https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/TAG/scripts/FILENAME` with the actual tag and filename substituted. Confirm its version and runtime hash match the release. Inspect the file before execution. If any check fails, keep the current installation untouched. Never pipe downloaded text straight to a shell.
+1. Identify the host and platform from the active session. Supported configuration targets are `codex`, `claude`, `claude-desktop`, `cursor`, `vscode`, `gemini`, `antigravity`, `grok`, `opencode`, `windsurf` and `zed`. Use `cli` for any host that is not on that list, such as T3 Code or the ChatGPT desktop app, and for locked configuration or terminal-only access. Editing works the same way in that chat. These are file adapters. Verify live tool access separately.
+2. Fetch [latest stable release metadata](https://api.github.com/repos/paytonbilodeau/vibe-edit/releases/latest) over HTTPS. Require a published, non-prerelease `vMAJOR.MINOR.PATCH` tag and the `vibe-edit-runtime.tar.gz` asset. Use the matching `install.sh` or `install.ps1` from that release. Check the downloaded script's SHA-256 against its `digest` in the metadata. Compare it to the same file at `https://raw.githubusercontent.com/paytonbilodeau/vibe-edit/TAG/scripts/FILENAME` with the actual tag and filename substituted. Confirm its version and runtime hash match the release. Do these checks yourself and read the file before running it. Do not hand the script to the creator to approve. If any check fails, keep the current installation untouched. Never pipe downloaded text straight to a shell.
 3. In the temporary directory run **one** of the commands below. Replace `codex` with the selected ID. Do not pass `--basic` or `-Basic` unless the request calls for a lightweight setup. Avoid extra options, setup wizards and unrelated tools.
 
 **macOS and Linux**
@@ -20,7 +20,7 @@ sh ./install.sh --client codex
 & .\install.ps1 -Client codex
 ```
 
-The installer verifies the pinned runtime before extracting it. A suitable Node.js and Python installation can be reused. Otherwise it downloads private copies for supported macOS, Linux and Windows systems. Basic setup checks FFmpeg and FFprobe, makes a real cut and returns a stable launcher. Full setup adds a managed speech environment, downloads model weights on first use and verifies spoken words on a second clip. Allow enough time and disk space for the model, about 1.6 GB for the Apple silicon speech weights alone. A slow connection can take longer.
+The installer verifies the pinned runtime before extracting it. A suitable Node.js and Python installation can be reused. Otherwise it downloads private copies for supported macOS, Linux and Windows systems. Basic setup checks FFmpeg and FFprobe, makes a real cut and returns a stable launcher. Full setup adds a managed speech environment, downloads model weights on first use and verifies spoken words on a second clip. Allow enough time and disk space for the model, about 1.6 GB on Apple silicon and about 0.5 GB elsewhere for the speech weights alone. Tell the creator once that this download is running, then continue. A quiet progress line is normal, not a hang. A slow connection can take longer.
 
 The engine lives in `~/.local/share/vibe-edit-agent` on macOS and Linux or `%LOCALAPPDATA%\Vibe Edit Agent` on Windows. Use `VIBE_EDIT_DIR` only for a dedicated installation folder. No Git clone, npm install, shell profile edit or separate editor is required. The host can use the returned `launcher` immediately.
 
@@ -38,7 +38,7 @@ vibe-edit tool vibe_status '{}' --json
 - For full setup require `speech.speechVerified` and `speech.sample.words` above zero. For interrupted speech setup, use `vibe-edit setup --confirm --json` to retry. For a setup report made directly by the CLI the fields are `speechVerified` and `sample.words`. Keep working with the available tools. Read the reported fix before doing anything else.
 - A saved connection may need a fresh agent session. Check `vibe_status` in the host when available. Until then, use `vibe-edit tool NAME JSON --json`. Read a recipe from `skillsPath` or use `vibe_get_skill`. Do not delay the first edit for a restart.
 - Finish the [Sunday update step](WEEKLY.md) now using the same host, model and effort. Check for an existing task first. A returned plan alone means **pending**. Verify the scheduler's own record or clearly report next-use checks.
-- Tell the creator what passed in plain language. If ready, ask them to point you at the footage or proceed with what they already supplied.
+- Tell the creator what passed in plain language and give them one line to send next, as in step 6 of [AGENTS.md](../AGENTS.md). Proceed at once with footage they already supplied.
 
 ## Permissions
 
@@ -52,7 +52,9 @@ Preview `vibe-edit setup-mcp --client codex --all-skills --dry-run --json` for t
 
 ## Optional tools
 
-Read [the setup skill](../skills/vibe-edit-creative-stack/SKILL.md) for install plans. Start with `vibe-edit doctor --all --json`. Preview `vibe-edit setup TOOL` and apply a free, necessary and authorized tool with `--confirm`. Verify with a small local task before using it on the project. Keep missing optional tools out of the initial conversation.
+Use the [toolbox guide](TOOLBOX.md) to check public stars, review risks and get one clear yes for the named extras before installation.
+
+Read [the setup skill](../skills/vibe-edit-creative-stack/SKILL.md) for install plans. Start with `vibe-edit doctor --all --json`. Preview `vibe-edit setup TOOL` and apply a free, necessary and authorized tool with `--confirm`. Verify with a small local task before using it on the project. After the core setup passes, suggest the few that fit this creator with the [toolbox](../skills/vibe-edit-toolbox/SKILL.md). A missing optional tool is never a setup failure.
 
 | Need | Start with | Optional route |
 | --- | --- | --- |
@@ -106,7 +108,7 @@ On Windows and Linux renders use the software encoder unless you turn hardware o
 
 Section reuse needs a library, software encoding and decoding, and frame-aligned cuts on constant-rate 8-bit H.264 or HEVC footage in MP4 or MOV. Sound renders in one pass every time. If the picture timing or frame count fails verification, Vibe Edit renders the whole cut.
 
-To see what your computer would use and the measured speeds, run this from the repo folder:
+Contributors with a source checkout can see what a computer would use and the measured speeds by running this from the repository folder:
 
 ```bash
 python3 -m engine.encode_choice 3840 2160 /path/to/recording.mp4
@@ -129,7 +131,7 @@ Speech and vision packages go into a private virtual environment, never into the
 - pip installs (`setup faster-whisper --confirm` and others) create it first when it is missing.
 - The engine runs with the first of: `VIBE_EDIT_PYTHON`, the managed environment, `python3` on your PATH. After the environment is created, the running server switches to it.
 - Overrides: `VIBE_EDIT_APP_DATA` moves the whole app data folder; `VIBE_EDIT_PYTHON_ENV` points at a different environment.
-- On Debian and Ubuntu, `python3 -m venv` needs `python3-venv` (`sudo apt-get install -y python3-venv`).
+- On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package, which only an administrator can install. Without it, finish basic setup, tell the creator that package name and carry on with everything that does not need speech.
 
 ## Node tools folder
 

@@ -30,13 +30,13 @@ const READ_ONLY = new Set([
   "vibe_analyze_loudness", "vibe_sync_audio", "vibe_detect_beats",
   "vibe_analyze_color",
   "vibe_contact_sheet", "vibe_extract_frame", "vibe_sound_picture", "vibe_detect_faces", "vibe_detect_screen_activity", "vibe_check_lip_sync", "vibe_run_qa",
-  "vibe_setup_check", "vibe_list_skills", "vibe_get_skill",
+  "vibe_setup_check", "vibe_toolbox", "vibe_list_skills", "vibe_get_skill",
   "vibe_version_diff", "vibe_join_strip", "vibe_review_cut", "vibe_find_hooks", "vibe_find_sponsor_segments", "vibe_measure_levels",
   "vibe_assets_list", "vibe_find_images", "vibe_narration_voices", "vibe_export_estimate",
   "vibe_plan_get", "vibe_edits_list", "vibe_mix_list",
 ]);
 const OPEN_WORLD = new Set([
-  "vibe_call",
+  "vibe_call", "vibe_toolbox",
   "vibe_setup_install", "vibe_render_starter", "vibe_import_url", "vibe_web_capture", "vibe_find_images", "vibe_asset_download", "vibe_brand_icon", "vibe_fetch_video_clip", "vibe_narration_voices",
 ]);
 const DESTRUCTIVE = new Set(["vibe_call", "vibe_delete_project", "vibe_asset_remove", "vibe_mix_delete"]);

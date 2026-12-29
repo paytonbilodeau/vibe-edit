@@ -38,8 +38,8 @@ Use this example as the shape of the `style` argument. Its values illustrate a p
   "pacingRules": {
     "maxConsecutiveAnimations": 2,
     "minHoldSec": 1.8,
-    "maxSfxPer30s": 2,
-    "sfxLevelLuUnderVoice": [-28, -25]
+    "maxSfxPer30s": 4,
+    "sfxLevelLuUnderVoice": [-22, -18]
   }
 }
 ```

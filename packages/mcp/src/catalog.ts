@@ -12,7 +12,7 @@ export const LEAN_TOOLS = new Set([
 function group(name: string): string {
   if (/package|thumbnail/.test(name)) return "Package";
   if (/preference|rule|approve_review|feedback/.test(name)) return "Feedback";
-  if (/skill|setup|agent|starter|diagnostic/.test(name)) return "Setup";
+  if (/skill|setup|agent|starter|diagnostic|toolbox/.test(name)) return "Setup";
   if (/mix|plan|edit_|preview/.test(name)) return "Plan";
   if (/project|config|version|note|rule/.test(name)) return "Project";
   if (/transcript|cut|range|hook|sponsor|take|repeat|join|length/.test(name)) return "Dialogue";

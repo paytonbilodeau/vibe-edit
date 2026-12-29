@@ -145,6 +145,31 @@ class TimelineMathTests(unittest.TestCase):
         self.assertEqual(tl.locate(1.5), (1.0, True))  # snapped past removed material
         self.assertEqual(tl.span(0.5, 2.5), [(0.5, 1.5)])
 
+    def test_easing_and_caption_map_share_the_same_clock(self) -> None:
+        edits = [edit("a", "speed", 0, 1.5, speed=2, rampSec=0.5),
+                 edit("b", "speed", 1.5, 2.5, speed=0.5, rampSec=1),
+                 edit("c", "speed", 2.5, 4, speed=2, rampSec=0.5)]
+        tl = compose.build_timeline({}, edits, Fraction(60000, 1001), [(0, 5)])
+        self.assertEqual(tl.total, round(4.5 * tl.fps))
+        self.assertEqual(tl.pieces[1].ramp, 0.5)
+        for p in tl.pieces:
+            for i in range(21):
+                t = i / 20 * (p.src1 - p.src0)
+                self.assertAlmostEqual(p.source_elapsed(p.elapsed(t)), t)
+        for src, out in [(0.25, 0.2265625), (1.5, 1), (2, 1.75), (2.5, 2.5), (4, 3.5)]:
+            self.assertAlmostEqual(tl.locate(src)[0], out, delta=1 / tl.fps)
+        words = tl.words([{"word": "there", "start": 2, "end": 2.25}])
+        self.assertAlmostEqual(words[0]["start"], 1.75, delta=1 / tl.fps)
+
+    def test_split_refuses_missing_handles_or_conflicting_joins(self) -> None:
+        j = edit("j", "transition", 2, type="j_cut", offsetSec=0.5)
+        self.assertIn("unused source audio", self.tl([j], [(0, 2), (2.2, 4)]).skipped[0]["reason"])
+        kept = [(0, 2), (3, 5)]
+        self.assertIn("locked master", compose.build_timeline(
+            {"media": "master"}, [j], Fraction(30), kept).skipped[0]["reason"])
+        self.assertIn("already", self.tl([j, edit("x", "transition", 2)], kept).skipped[0]["reason"])
+        self.assertIn("one frame", self.tl([j], [(1.5, 2), (3, 5)]).skipped[0]["reason"])
+
     def test_caption_cues_respect_limits(self) -> None:
         words = [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.25} for i, w in enumerate(
             "the quick brown fox jumps over the lazy dog again and again".split())]
@@ -410,6 +435,85 @@ class ComposeRenderTests(unittest.TestCase):
         samples = pcm(Path(res["wavPath"]))
         self.assertLess(rms_db(samples, 1.1, 1.9), -60)  # muted fast span
         self.assertGreater(rms_db(samples, 2.2, 2.9), -20)  # speech at source 3.2 to 3.9
+
+    def test_freeze_rejoins_picture_and_keeps_sound_layers_on_time(self) -> None:
+        for mode in ("continue", "silence"):
+            doc = {"source": str(self.bands), "edits": [
+                edit("f", "freeze", 0.5, durationSec=2, audio=mode),
+                edit("s", "sfx", 1.5, path=str(self.music), durationSec=0.3, gainDb=-3)]}
+            res = self.render(f"hold_{mode}", doc)
+            self.assertEqual(res["frames"], 90)
+            self.assertEqual(res["edits"][1]["windows"], [[1.5, 1.8]])
+            out = Path(res["outputPath"])
+            self.assertLess(mean_luma(out, 74), 40)
+            self.assertGreater(mean_luma(out, 75), 200)
+            a = pcm(Path(res["wavPath"]))
+            self.assertEqual(rms_db(a, 1.1, 1.3) < -60, mode == "silence")
+            self.assertGreater(tone_db(a, 1.55, 1.75, 200), 50)
+            self.assertGreater(tone_db(a, 2.6, 2.9, 440), 50)
+        doc["cutRanges"] = cuts((0, 1, True), (1.5, 3, True))
+        res = self.render("partial_hold", doc, range_sec=(1.6, 2.1))
+        self.assertLess(mean_luma(Path(res["outputPath"]), 5), 40)
+
+    def test_eased_speed_hits_picture_sound_and_sfx_anchors(self) -> None:
+        src = make_video(self.tmp / "ramp.mp4", 4, fps="60", luma="if(lt(T,1.5),16,235)",
+                         audio="aevalsrc='0.2*sin(2*PI*660*t)*between(t,1.5,2.4)':s=48000:d=4")
+        for speed, frames, at in [(2, 165, 1.125), (0.5, 390, 2.25)]:
+            doc = {"source": str(src), "edits": [
+                edit("r", "speed", 0.5, 3.5, speed=speed, rampSec=0.5, audio="pitch"),
+                edit("s", "sfx", 3.75, path=str(self.music), durationSec=0.2, gainDb=-3)]}
+            res = self.render(f"ease_{speed}", doc)
+            self.assertEqual(res["frames"], frames)
+            self.assertAlmostEqual(res["edits"][1]["windows"][0][0], frames / 60 - 0.25, delta=1 / 60)
+            out = Path(res["outputPath"])
+            self.assertLess(mean_luma(out, round(at * 60) - 2), 40)
+            self.assertGreater(mean_luma(out, round(at * 60) + 1), 200)
+            a = pcm(Path(res["wavPath"]))
+            onset = next(i for i, v in enumerate(a) if abs(v) > 1200) / 48000
+            self.assertAlmostEqual(onset, at, delta=1 / 60)
+            self.assertGreater(tone_db(a, at + 0.05, at + 0.25, 660), 45)
+            self.assertGreater(tone_db(a, frames / 60 - 0.2, frames / 60 - 0.1, 200), 50)
+
+    def test_split_sound_reads_the_gap_once_without_moving_picture(self) -> None:
+        src = make_video(self.tmp / "handles.mp4", 6, luma="if(lt(T,3),16,235)",
+                         audio="aevalsrc='0.2*sin(2*PI*t*if(lt(t,2),220,if(lt(t,3),440,if(lt(t,4),660,880))))':s=48000:d=6")
+        for kind, start, frequency, handle in [("j_cut", 1.5, 660, 3.6), ("l_cut", 2.5, 440, 2.1)]:
+            edits = [edit("split", "transition", 2, type=kind, offsetSec=0.5)]
+            doc = {"source": str(src), "cutRanges": cuts((0, 2, True), (4, 6, True)), "edits": edits}
+            res = self.render(kind, doc)
+            self.assertEqual(res["frames"], 120)
+            self.assertEqual(res["timeline"]["joins"][0]["audioOutSec"], start)
+            self.assertLess(mean_luma(Path(res["outputPath"]), 59), 40)
+            self.assertGreater(mean_luma(Path(res["outputPath"]), 60), 200)
+            a = pcm(Path(res["wavPath"]))
+            t = min(start, 2)
+            self.assertGreater(tone_db(a, t + 0.1, t + 0.4, frequency), 50)
+            self.assertLess(tone_db(a, t + 0.1, t + 0.4, 220 if kind == "j_cut" else 880), 15)
+            self.assertGreater(tone_db(a, 2.6, 2.9, 880), 50)
+            tl = compose.build_timeline(doc, edits, Fraction(30), [(0, 2), (4, 6)])
+            words = tl.words([{"word": str(n), "start": n, "end": n + 0.2} for n in (1.6, 2.1, 3.6, 4.1)])
+            self.assertEqual(len(words), 2)
+            self.assertAlmostEqual(next(w["start"] for w in words if w["word"] == str(handle)), t + 0.1)
+            partial = self.render(kind + "_part", doc, range_sec=(t, t + 0.5))
+            self.assertGreater(tone_db(pcm(Path(partial["wavPath"])), 0.1, 0.4, frequency), 50)
+        doc["source"] = str(self.red)  # no audio
+        doc["cutRanges"] = cuts((0, 1, True), (2, 3, True))
+        self.assertIn("unused source audio", compose.timeline_report(doc)["skipped"][0]["reason"])
+
+    def test_split_panel_placement_and_window(self) -> None:
+        for mode, first, second in [("split_lr", (80, 90), (240, 90)), ("split_tb", (160, 45), (160, 135))]:
+            doc = {"source": str(self.square), "edits": [
+                edit("panels", "overlay", 1, 3, path=str(self.red), mode=mode)]}
+            res = self.render(mode, doc)
+            out = Path(res["outputPath"])
+            data, w, _ = frame(out, 45, "rgb24")
+            i, j = ((y * w + x) * 3 for x, y in (first, second))
+            self.assertGreater(min(data[i:i + 3]), 200)
+            self.assertGreater(data[j], 200)
+            self.assertLess(data[j + 1], 30)
+            self.assertEqual(white_run(out, 29, H // 2)[0], 40)
+            self.assertEqual(white_run(out, 90, H // 2)[0], 40)
+            self.assertGreater(tone_db(pcm(Path(res["wavPath"])), 1.1, 1.6, 440), 50)
 
     def test_ntsc_rate_keeps_sync(self) -> None:
         src = make_video(self.tmp / "ntsc.mp4", 4.0, fps="30000/1001")

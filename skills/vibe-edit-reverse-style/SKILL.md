@@ -9,7 +9,25 @@ Use this when a creator shares an example or asks to learn an editing style. A s
 
 ## Gather evidence
 
-Use `vibe_study_reference { referencePath }` with the absolute path the creator supplied. In a chat with only the core tools, use `vibe_read { name: "vibe_study_reference", arguments: { referencePath } }`. No editor or browser is required. If the creator supplied only a link, request a permitted local copy or work from supplied stills and state the timing and sound limits. Do not fetch the link.
+Use `vibe_study_reference { referencePath }` with the absolute path the creator supplied. In a chat with only the core tools, use `vibe_read { name: "vibe_study_reference", arguments: { referencePath } }`. No editor or browser is required. If all you have is a link, start with the next section.
+
+### When only a link arrives
+
+Keep going. Do not fetch the link, and do not claim you watched it. Send one message:
+
+"I can study the timing from a file on this computer. If you have a copy you are allowed to use, give me its path. If not, send 4 to 8 screenshots with their times, or tell me the three things you like about it. I will start on your footage now."
+
+Then work with what comes back.
+
+| You have | You can study | Say you could not study |
+| --- | --- | --- |
+| A local copy | Cuts, pace, color, layout, levels | What the tool did not sample |
+| Screenshots | Layout, type, color, framing | Pace, movement, transitions, sound |
+| A description | What they value | Everything measured. Treat each point as a request and test it on a short passage |
+
+Start the first cut while you wait. A missing reference delays the style and leaves the edit free to move. For the creator's own video, ask for the original export, which is better than any download.
+
+### When you have the file
 
 The default reply contains measurements. With permission to share frames in this chat and an image-capable model, set `includeImage: true` for an in-memory contact sheet. Read left to right, then down. Match cells to `windows[].visuals[].atSec` in order. No sheet is saved. In a terminal, the same option returns encoded JPEG data, so leave it off for text.
 

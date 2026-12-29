@@ -72,8 +72,30 @@ function mappedFrame(frame: number | undefined, before: number, after: number, o
 }
 
 type Clock = ReturnType<typeof timeline>;
-type Piece = { srcStart: number; srcEnd: number; outStart: number; outEnd: number; speed: number };
+type Piece = { srcStart: number; srcEnd: number; outStart: number; outEnd: number; speed: number; rampSec?: number };
 type Render = NonNullable<Mix["lastRender"]> & { timeline?: { pieces: Piece[] } };
+
+/** Source seconds into a piece to output seconds. Keep in step with Piece.elapsed in engine/compose.py. */
+function elapsed(p: Piece, t: number) {
+  if (!p.rampSec) return t / p.speed;
+  const length = p.srcEnd - p.srcStart;
+  const u = Math.min(1, Math.max(0, Math.min(t, length - t) / p.rampSec));
+  const edge = p.rampSec * (u - u ** 3 * (1 - u / 2));
+  return t / p.speed + (1 - 1 / p.speed) * (t <= length / 2 ? edge : p.rampSec - edge);
+}
+
+/** The inverse, as in Piece.source_elapsed. */
+function sourceElapsed(p: Piece, t: number) {
+  if (!p.rampSec) return t * p.speed;
+  let lo = 0;
+  let hi = p.srcEnd - p.srcStart;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (elapsed(p, mid) < t) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
 
 function changesTiming(mix: Mix, render: Render) {
   if (!render.edits) return false;
@@ -91,7 +113,7 @@ function noteSource(old: Clock, current: Clock, match: { mix: Mix; render: Rende
       const hits = pieces.filter(p => end ? p.outStart < s && s <= p.outEnd : p.outStart <= s && s < p.outEnd);
       if (hits.length !== 1) return;
       const p = hits[0];
-      return Math.min(p.srcEnd, p.srcStart + (s - p.outStart) * p.speed);
+      return Math.min(p.srcEnd, p.srcStart + sourceElapsed(p, s - p.outStart));
     };
     if (Number.isFinite(source(atSec)) && (endSec === undefined || Number.isFinite(source(endSec, true)))
       && (markedAtSec === undefined || Number.isFinite(source(markedAtSec))))
@@ -323,7 +345,7 @@ function mixPlacement(p: ProjectState, n: FeedbackNote, target: Awaited<ReturnTy
     const stop = start + q.frames / media.fps;
     if (source === q.srcStart) return start;
     if (source === q.srcEnd) return stop;
-    const output = start + (src - q.srcStart) / q.speed;
+    const output = start + elapsed(q, src - q.srcStart);
     return output < stop ? output : NaN;
   };
   const atSec = map(n.timestampSec);

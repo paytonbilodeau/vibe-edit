@@ -11,6 +11,7 @@ import {
 } from "./setup-clients.js";
 import { CORE_SKILLS } from "./skills-install.js";
 import * as SW from "./wf-setup.js";
+import { toolbox, toolboxQuery } from "./toolbox.js";
 
 const TOOL_ID = /^[\w-]+$/;
 
@@ -76,6 +77,7 @@ export const register: RouteModule = (app, { ctx, wf, project, body, startJob })
   };
 
   app.get("/api/setup/tools", async (c) => c.json(await SW.setupReport(paths)));
+  app.get("/api/setup/toolbox", async (c) => c.json(await toolbox(paths, toolboxQuery.parse(c.req.query()))));
 
   app.get("/api/setup/tools/:toolId", async (c) => {
     const toolId = c.req.param("toolId");

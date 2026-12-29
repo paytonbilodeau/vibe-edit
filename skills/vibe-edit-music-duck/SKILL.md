@@ -7,6 +7,14 @@ description: Mix licensed music and sound effects under speech without hiding a 
 
 Use this after the cut is locked and the voice is mastered (`vibe_lock_cut_and_master`). Tools that are not in the default MCP list are called through `vibe_call { name, arguments }`.
 
+## Where the music comes from
+
+Vibe Edit supplies a few sound effects and **no songs**. Ask once: "Do you have a music file you may use on the platform where you will post this?" Check that the license covers that platform, paid or sponsored posts if this is one, and any credit line. Buying a song or hearing it in an app's library does not give the right to put the file in an export. Keep the license note with `vibe_call` and `vibe_asset_add { projectId, path, license, attribution }`.
+
+Say what would fit, so they can search: "About 90 beats per minute, no singing, light drums, few high notes, at least 45 seconds, with a clear ending." Singing fights speech. A busy melody fights it too.
+
+**No file? Finish the video without music and say so.** Speech and natural sound are a complete mix. Never download a song from a video page, invent a license or leave the edit waiting.
+
 ## Levels
 
 - On a phone, start the bed 22 to 24 LU under the mastered voice. The default of 27 LU is quiet. Increase the number to lower a busy track.
