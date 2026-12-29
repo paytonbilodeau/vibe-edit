@@ -3,7 +3,7 @@
 param([string]$Client = "cli", [switch]$Basic)
 $ErrorActionPreference = "Stop"
 $RELEASE = "v4.1.0"
-$ARCHIVE_SHA256 = "c46f6644298e9a50de66f1eaef31b652596112276118765b6fb713b11908c52e"
+$ARCHIVE_SHA256 = "14b3b0e243293512375074db71880dbf4116e5548b2f19b6f87badaf161ff0f5"
 $Root = if ($env:VIBE_EDIT_DIR) { $env:VIBE_EDIT_DIR } else { Join-Path $env:LOCALAPPDATA "Vibe Edit Agent" }
 if (![IO.Path]::IsPathRooted($Root)) { throw "Choose an absolute VIBE_EDIT_DIR." }
 $Root = [IO.Path]::GetFullPath($Root)

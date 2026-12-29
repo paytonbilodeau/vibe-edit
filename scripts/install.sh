@@ -4,7 +4,7 @@
 set -eu
 umask 077
 RELEASE="v4.1.0"
-ARCHIVE_SHA256="c46f6644298e9a50de66f1eaef31b652596112276118765b6fb713b11908c52e"
+ARCHIVE_SHA256="14b3b0e243293512375074db71880dbf4116e5548b2f19b6f87badaf161ff0f5"
 DIR="${VIBE_EDIT_DIR:-$HOME/.local/share/vibe-edit-agent}"
 case "$DIR" in /*) ;; *) echo 'Choose an absolute VIBE_EDIT_DIR.' >&2; exit 1;; esac
 if [ -L "$DIR" ]; then echo 'The install folder is a link. Set VIBE_EDIT_DIR to a dedicated local folder.' >&2; exit 1; fi
