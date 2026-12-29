@@ -519,6 +519,42 @@ test("explicit mix export measures the current vertical final and maps the cut, 
   await assert.rejects(explicit(), /current full final/);
 });
 
+test("notes follow the eased clock of a speed ramp in both directions", async () => {
+  const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 0.002, `${actual} is not ${expected}`);
+  for (const [speed, at, on] of [[2, 1.5, 1.125], [0.5, 3.4, 5.896]]) {
+    const projectId = await project();
+    const route = `/api/projects/${projectId}`;
+    await ctx.store.update(projectId, p => {
+      Object.assign(p.mixes![0], { width: 180, height: 320, lastRender: undefined });
+    });
+    await api.request("POST", route + "/notes", { versionId: "v1", tab: "review", timestampSec: at,
+      text: "Watch the ramp", category: "cut", marks: [] });
+    await api.request("POST", route + "/plan/edits", { mixId: "short", kind: "speed", srcStart: 0.5, srcEnd: 3.5,
+      params: { speed, rampSec: 0.5 }, status: "kept" });
+    const { job } = await api.request<{ job: { id: string } }>("POST", route + "/plan/render", { mixId: "short", mode: "final" });
+    const done = await ctx.jobs.wait(job.id);
+    assert.equal(done.status, "succeeded", done.error);
+    const out = await dump.handler(api, { projectId, mixId: "short" }) as { notes: typeof sample[]; unmapped?: unknown[] };
+    assert.equal(out.unmapped?.length ?? 0, 0);
+    near(out.notes[0].atSec, on);
+
+    // Send the same moment back from the mix after the opening is trimmed.
+    const outEnd = 0.5 + 0.5 + 2.5 / speed;
+    await ctx.store.update(projectId, p => {
+      Object.assign(p.mixes![0].lastRender!, { timeline: { pieces: [
+        { srcStart: 0, srcEnd: 0.5, outStart: 0, outEnd: 0.5, speed: 1 },
+        { srcStart: 0.5, srcEnd: 3.5, outStart: 0.5, outEnd, speed, rampSec: 0.5 },
+        { srcStart: 3.5, srcEnd: 10, outStart: outEnd, outEnd: outEnd + 6.5, speed: 1 },
+      ] } });
+    });
+    await trimOpening(projectId);
+    const name = path.basename((done.result as { exportPath: string }).exportPath);
+    await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: { kind: "video", name },
+      notes: [{ id: "back", text: "Same moment", atSec: on }] } });
+    near((await ctx.store.get(projectId))!.notes.find(n => n.text === "Same moment")!.timestampSec, at - 1);
+  }
+});
+
 test("an invalid or missing final never falls back to the active cut for an explicit mix", async () => {
   const projectId = await project();
   for (const suffix of ["short", "missing", "", "short&mixId=other"]) {

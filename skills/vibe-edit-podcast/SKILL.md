@@ -19,7 +19,7 @@ List every camera and microphone file. Keep the originals.
 
 ## 2. Find the opening
 
-Run `vibe_run_first_cut { projectId, cutLevel: "conservative" }` and wait for it, since a new project has no transcript. Then read all of `vibe_get_transcript { projectId, scope: "all" }`. `vibe_find_hooks { projectId, count: 10 }` helps, but it scores wording and cannot tell what matters. Pick 15 to 40 seconds where:
+Run `vibe_run_first_cut { projectId, cutLevel: "conservative" }` and wait for it, since a new project has no transcript. Then read all of `vibe_get_transcript { projectId, scope: "all" }`, passing each `nextOffset` as `offset` until it is null. `vibe_find_hooks { projectId, count: 10 }` helps, but it scores wording and cannot tell what matters. Pick 15 to 40 seconds where:
 
 - a stranger can follow it and knows who is talking,
 - something is at stake: a disagreement, a confession, a surprising result,
