@@ -3,7 +3,7 @@ import type { PlanEditKind } from "@vibe-edit/shared";
 import { colorLook, colorPreset, requestObject } from "./schemas.js";
 
 export const PLAN_KINDS = [
-  "zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "music", "sfx", "move", "grade", "audio_fx",
+  "zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "freeze", "music", "sfx", "move", "grade", "audio_fx",
 ] as const satisfies readonly PlanEditKind[];
 
 /** Kinds that need an end time: they act on a span of the recording. */
@@ -18,7 +18,7 @@ const seconds = z.number().min(0).max(24 * 3600);
 const gainDb = z.number().min(-60).max(24);
 
 export const positions = ["corner_br", "corner_bl", "corner_tr", "corner_tl", "center", "left", "right", "custom"] as const;
-export const transitionTypes = ["dissolve", "dip_black", "dip_white", "push", "slide", "wipe", "zoom", "whip"] as const;
+export const transitionTypes = ["dissolve", "dip_black", "dip_white", "push", "slide", "wipe", "zoom", "whip", "j_cut", "l_cut"] as const;
 /** Caption safe zones. "all" fits one vertical file posted to every app and is the vertical default. */
 export const platforms = ["generic", "youtube", "all", "shorts", "tiktok", "reels"] as const;
 
@@ -61,12 +61,15 @@ export const speakerInset = requestObject({
 export const overlayParams = requestObject({
   path: filePath,
   ...placement,
+  mode: z.enum(["full", "pip", "split_lr", "split_tb"]),
   inSec: seconds,
   audio: z.enum(["mute", "mix", "replace"]),
   gainDb,
   hold: z.boolean(),
   speakerInset: z.union([z.boolean(), speakerInset]),
-}).partial().required({ path: true });
+}).partial().required({ path: true })
+  .refine((p) => !p.mode?.startsWith("split_") || !(p.speakerInset || p.radius || p.fadeSec || p.hold === false),
+    { message: "Split panels use straight edges and hold the last frame. Omit speakerInset, radius, fadeSec and hold." });
 
 export const graphicParams = requestObject({
   path: filePath,
@@ -134,14 +137,24 @@ export const titleParams = requestObject({
 export const transitionParams = requestObject({
   type: z.enum(transitionTypes),
   durationSec: z.number().min(0.04).max(5),
+  offsetSec: z.number().positive().max(5),
   direction: z.enum(["left", "right", "up", "down"]),
   toleranceSec: z.number().min(0.05).max(5),
-}).partial();
+}).partial().refine((p) => p.type === "j_cut" || p.type === "l_cut"
+  ? p.durationSec === undefined && p.direction === undefined
+  : p.offsetSec === undefined,
+  { message: "Use offsetSec for j_cut or l_cut. Use durationSec and direction for picture transitions." });
 
 export const speedParams = requestObject({
   speed: z.number().min(0.1).max(16),
   audio: z.enum(["pitch", "mute"]),
+  rampSec: z.number().min(0).max(60),
 }).partial();
+
+export const freezeParams = requestObject({
+  durationSec: z.number().positive().max(3600),
+  audio: z.enum(["continue", "silence"]).optional(),
+});
 
 /** Level of a music or effect layer under the voice, in LU; used when gainDb is left out (engine default 27). */
 const luUnderVoice = z.number().min(6).max(40);
@@ -200,6 +213,7 @@ export const PARAMS_BY_KIND: Record<PlanEditKind, z.ZodType> = {
   title: titleParams,
   transition: transitionParams,
   speed: speedParams,
+  freeze: freezeParams,
   music: musicParams,
   sfx: sfxParams,
   move: moveParams,

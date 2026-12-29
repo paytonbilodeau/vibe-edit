@@ -1,7 +1,7 @@
 {
   "name": "vibe-edit",
-  "version": "4.0.2",
-  "description": "Vibe Edit gives your AI local video editing, packaging, and feedback with 136 MCP tools and 35 portable skills.",
+  "version": "4.1.0",
+  "description": "Vibe Edit gives your AI local video editing, packaging, and feedback with 137 MCP tools and 45 portable skills.",
   "license": "MIT",
   "type": "module",
   "private": true,

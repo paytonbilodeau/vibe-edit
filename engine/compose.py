@@ -51,7 +51,7 @@ from engine.common import (EngineError, audio_encoder_args, emit, ffmpeg, filter
 from engine.cut_engine import _ffmpeg_major, drop_subframe_keeps
 
 SR = 48000
-KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "music", "sfx", "move",
+KINDS = ("zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "freeze", "music", "sfx", "move",
          "grade", "audio_fx")
 STRUCTURAL = ("move", "speed", "transition")
 EPS = 1e-6
@@ -268,6 +268,29 @@ class Piece:
     out0: int = 0
     media0: float = 0.0
     media1: float = 0.0
+    ramp: float = 0.0
+
+    def elapsed(self, t: float) -> float:
+        """Map local source seconds to output seconds. Integrate smoothstep on each edge."""
+        if not self.ramp:
+            return t / self.speed
+        length = self.src1 - self.src0
+        u = min(1.0, max(0.0, min(t, length - t) / self.ramp))
+        edge = self.ramp * (u - u ** 3 * (1 - u / 2))
+        return t / self.speed + (1 - 1 / self.speed) * (edge if t <= length / 2 else self.ramp - edge)
+
+    def source_elapsed(self, t: float) -> float:
+        """Inverse for caption onset measurement on the original sound."""
+        if not self.ramp:
+            return t * self.speed
+        lo, hi = 0.0, self.src1 - self.src0
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if self.elapsed(mid) < t:
+                lo = mid
+            else:
+                hi = mid
+        return (lo + hi) / 2
 
 
 @dataclass
@@ -278,6 +301,7 @@ class Join:
     direction: str = "left"
     edit: str | None = None
     seamless: bool = False
+    audio_offset: int = 0  # signed frames relative to the picture cut
 
 
 @dataclass
@@ -288,6 +312,7 @@ class Timeline:
     total: int
     skipped: list[dict[str, Any]] = field(default_factory=list)
     notes: list[dict[str, Any]] = field(default_factory=list)
+    audio: Timeline | None = None  # only split edits need a second map
 
     @property
     def fps(self) -> float:
@@ -297,7 +322,7 @@ class Timeline:
         return frames / self.fps
 
     def out_frames(self, piece: Piece, t: float) -> float:
-        return piece.out0 + (t - piece.src0) / piece.speed * self.fps
+        return piece.out0 + piece.elapsed(t - piece.src0) * self.fps
 
     def locate(self, t: float, side: str = "start") -> tuple[float | None, bool]:
         """Output seconds for a source time and whether it had to snap past removed material."""
@@ -344,6 +369,8 @@ class Timeline:
         in the piece that keeps the most of it, if at least MIN_WORD_OVERLAP of it is kept (the same
         rule as delivery, the server and the Studio). A word a piece edge cuts into is marked clipped.
         """
+        if getattr(self, "audio", None):
+            return self.audio.words(words, s, e)
         out = []
         for w in words:
             try:
@@ -380,11 +407,14 @@ class Timeline:
             "durationSec": round(self.sec(self.total), 6),
             "pieces": [{"srcStart": round(p.src0, 6), "srcEnd": round(p.src1, 6), "speed": p.speed,
                         "outStart": round(self.sec(p.out0), 6), "outEnd": round(self.sec(p.out0 + p.frames), 6),
-                        "frames": p.frames, "moved": p.moved, "copy": p.copy, "muted": p.mute}
+                        "frames": p.frames, "moved": p.moved, "copy": p.copy, "muted": p.mute,
+                        **({"rampSec": p.ramp} if p.ramp else {})}
                        for p in self.pieces],
             "joins": [{"index": j.index, "outSec": round(self.sec(self.pieces[j.index + 1].out0), 6),
-                       "frames": j.frames, "kind": j.kind, "editId": j.edit}
-                      for j in self.joins if j.frames > 0],
+                       "frames": j.frames, "kind": j.kind, "editId": j.edit,
+                       **({"audioOutSec": round(self.sec(self.pieces[j.index + 1].out0 + j.audio_offset), 6)}
+                          if j.audio_offset else {})}
+                      for j in self.joins if j.frames > 0 or j.audio_offset],
         }
 
 
@@ -445,6 +475,7 @@ def _apply_speed(pieces: list[Piece], edit: dict[str, Any]) -> tuple[list[Piece]
         return pieces, "A speed change needs an end time after its start."
     params = edit.get("params") or {}
     factor = max(0.1, min(16.0, _num(params.get("speed"), 2.0)))
+    ramp = min(60.0, max(0.0, _num(params.get("rampSec"), 0.0))) if factor != 1 else 0.0
     mute = params.get("audio") == "mute"
     out: list[Piece] = []
     hit = False
@@ -453,9 +484,12 @@ def _apply_speed(pieces: list[Piece], edit: dict[str, Any]) -> tuple[list[Piece]
         if b - a <= EPS:
             out.append(p)
             continue
+        if p.ramp or (ramp and p.speed_edit):
+            return pieces, "A speed ramp cannot overlap another speed change. Use adjacent ranges."
         hit = True
         before, mid, after = _split(p, a, b)
-        out += [x for x in (before, replace(mid, speed=factor, mute=mute, speed_edit=str(edit.get("id"))), after) if x]
+        mid = replace(mid, speed=factor, mute=mute, speed_edit=str(edit.get("id")), ramp=min(ramp, (b - a) / 2))
+        out += [x for x in (before, mid, after) if x]
     return (out, None) if hit else (pieces, "The span to retime is no longer in the cut.")
 
 
@@ -479,7 +513,7 @@ def kept_spans(doc: dict[str, Any], media_fps: float, limit: float) -> list[tupl
 
 
 def build_timeline(doc: dict[str, Any], edits: list[dict[str, Any]], rate: Fraction,
-                   kept: list[tuple[float, float]]) -> Timeline:
+                   kept: list[tuple[float, float]], audio_end: float = math.inf, audio_start: float = 0.0) -> Timeline:
     fps = float(rate)
     pieces = [Piece(a, b) for a, b in kept]
     skipped: list[dict[str, Any]] = []
@@ -489,8 +523,14 @@ def build_timeline(doc: dict[str, Any], edits: list[dict[str, Any]], rate: Fract
             pieces, err = fn(pieces, e)
             if err:
                 skipped.append({"id": e.get("id"), "kind": kind, "reason": err})
+    # Carry rounding across a ramp sequence. Leave the legacy per-piece grid untouched otherwise.
+    carry = 0.0
+    eased = any(p.ramp for p in pieces)
     for p in pieces:
-        p.frames = int(round((p.src1 - p.src0) / p.speed * fps))
+        exact = p.elapsed(p.src1 - p.src0) * fps + carry
+        p.frames = round(exact)
+        if eased:
+            carry = exact - p.frames
     pieces = [p for p in pieces if p.frames >= 1]
     if not pieces:
         raise EngineError("the plan leaves nothing to render")
@@ -514,14 +554,37 @@ def build_timeline(doc: dict[str, Any], edits: list[dict[str, Any]], rate: Fract
         if best is None or dist > tolerance:
             skipped.append({"id": e.get("id"), "kind": "transition", "reason": "No cut join near this time."})
             continue
-        if best.frames > 0:
+        if best.frames > 0 or best.audio_offset:
             skipped.append({"id": e.get("id"), "kind": "transition", "reason": "Another transition already uses this join."})
             continue
         want = max(1, int(round(max(0.04, _num(params.get("durationSec"), 0.5)) * fps)))
         left = pieces[best.index]
         right = pieces[best.index + 1]
-        used_left = joins[best.index - 1].frames if best.index > 0 else 0
-        used_right = joins[best.index + 1].frames if best.index + 1 < len(joins) else 0
+        prev = joins[best.index - 1] if best.index > 0 else None
+        following = joins[best.index + 1] if best.index + 1 < len(joins) else None
+        used_left = max(prev.frames, prev.audio_offset) if prev else 0
+        used_right = max(following.frames, -following.audio_offset) if following else 0
+        kind = str(params.get("type") or params.get("transition") or "dissolve")
+        if kind in ("j_cut", "l_cut"):
+            # Replace part of one side with unused sound from the gap. Never slide a whole track.
+            offset = round(_num(params.get("offsetSec"), 0.5) * fps)
+            reason = None
+            if doc.get("media") == "master":
+                reason = "The locked master has no spare source audio. Apply the split on the original before locking."
+            elif left.speed_edit or right.speed_edit or left.moved or right.moved:
+                reason = "A split needs a normal-speed cut between two original shots."
+            elif offset < 1 or offset >= (left.frames - used_left if kind == "j_cut" else right.frames - used_right):
+                reason = "The split offset must leave at least one frame of sound on each side."
+            elif (right.src0 - left.src1 + EPS < offset / fps or audio_end + EPS < right.src0
+                  or audio_start > left.src1 + EPS
+                  or any(p.src0 < right.src0 - EPS and p.src1 > left.src1 + EPS for p in pieces)):
+                reason = "Not enough unused source audio between the shots. Shorten offsetSec or choose a wider cut."
+            if reason:
+                skipped.append({"id": e.get("id"), "kind": "transition", "reason": reason})
+            else:
+                best.audio_offset = -offset if kind == "j_cut" else offset
+                best.kind, best.edit = kind, str(e.get("id"))
+            continue
         cap = min(int(0.45 * left.frames), left.frames - used_left - 1,
                   int(0.45 * right.frames), right.frames - used_right - 1)
         frames = min(want, cap)
@@ -530,7 +593,6 @@ def build_timeline(doc: dict[str, Any], edits: list[dict[str, Any]], rate: Fract
             continue
         if frames < want:
             notes.append({"id": e.get("id"), "note": f"Transition shortened to {frames} frames to fit the clips."})
-        kind = str(params.get("type") or params.get("transition") or "dissolve")
         if kind not in TRANSITION_KINDS:
             kind = "dissolve"
         best.frames, best.kind, best.edit = frames, kind, str(e.get("id"))
@@ -539,7 +601,19 @@ def build_timeline(doc: dict[str, Any], edits: list[dict[str, Any]], rate: Fract
     for i, p in enumerate(pieces):
         p.out0 = pos
         pos += p.frames - (joins[i].frames if i < len(joins) else 0)
-    return Timeline(rate, pieces, joins, pos, skipped, notes)
+    tl = Timeline(rate, pieces, joins, pos, skipped, notes)
+    if any(j.audio_offset for j in joins):
+        sound = [replace(p) for p in pieces]
+        for j in joins:
+            if j.audio_offset:
+                left, right = sound[j.index:j.index + 2]
+                left.frames += j.audio_offset
+                left.src1 += tl.sec(j.audio_offset)
+                right.frames -= j.audio_offset
+                right.src0 += tl.sec(j.audio_offset)
+                right.out0 += j.audio_offset
+        tl.audio = replace(tl, pieces=sound)
+    return tl
 
 
 # --------------------------------------------------------------------------- context
@@ -888,7 +962,7 @@ def reframe_path(ctx: Ctx, tl: Timeline) -> list[tuple[float, float, float]] | N
             if clipped:
                 clips = ctx.__dict__.setdefault("_face_clips", [])
                 clips.append(round(p.media0 + local, 3))
-            targets.append((tl.sec(p.out0) + local / p.speed, x, y, p.media0 + local,
+            targets.append((tl.sec(p.out0) + p.elapsed(local), x, y, p.media0 + local,
                             tl.sec(p.out0) if first_after_cut else None))
     if not targets:
         x, y = min(max(0.5 * cw - ctx.width / 2.0, 0.0), float(span_x)), min(max(0.42 * ch - 0.38 * ctx.height, 0.0), float(span_y))
@@ -1121,9 +1195,13 @@ def face_fallback_note(reframe: str, crops: bool, edits: list[dict[str, Any]],
 
 
 def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
-    tl = build_timeline(ctx.doc, edits, ctx.rate, ctx.kept)
-    for p in tl.pieces:
-        p.media0, p.media1 = ctx.media_time(p.src0), ctx.media_time(p.src1)
+    audio_start = float(ctx.info.get("audioStart") or 0)
+    tl = build_timeline(ctx.doc, edits, ctx.rate, ctx.kept,
+                        audio_start + float(ctx.info.get("audioDuration") or 0), audio_start)
+    for track in (tl, tl.audio):
+        if track:
+            for p in track.pieces:
+                p.media0, p.media1 = ctx.media_time(p.src0), ctx.media_time(p.src1)
     plan = Plan(ctx, tl, edits, skipped=list(tl.skipped), notes=list(tl.notes))
     src_fps = float(ctx.info.get("fps") or 0.0)
     if ctx.doc.get("fps") and src_fps and abs(src_fps - ctx.fps) > 0.01:
@@ -1149,10 +1227,22 @@ def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
             j = next((j for j in tl.joins if j.edit == eid), None)
             if j:
                 at = tl.sec(tl.pieces[j.index + 1].out0)
-                plan.resolved.append({"id": eid, "kind": kind, "windows": [[round(at, 4), round(at + tl.sec(j.frames), 4)]]})
+                other = at + tl.sec(j.audio_offset or j.frames)
+                plan.resolved.append({"id": eid, "kind": kind, "windows": [sorted([round(at, 4), round(other, 4)])]})
+            continue
+        if kind == "freeze" and (_edit_end(e) is not None or _default_length(ctx, e) <= 0):
+            plan.skipped.append({"id": eid, "kind": kind, "reason": "Give a positive durationSec and omit srcEnd."})
             continue
         whole = kind in ("grade", "captions", "music", "audio_fx")
-        wins, reason, note = _window(ctx, tl, e, _default_length(ctx, e), whole=whole)
+        track = tl.audio if tl.audio and kind in ("sfx", "audio_fx", "captions") else tl
+        wins, reason, note = _window(ctx, track, e, _default_length(ctx, e), whole=whole)
+        if kind == "freeze" and wins:
+            w = wins[0]
+            if any(r["kind"] == "freeze" and round(r["windows"][0][0] * tl.fps) < w.f1
+                   and round(r["windows"][0][1] * tl.fps) > w.f0 for r in plan.resolved):
+                reason = "Another freeze already covers part of this hold."
+            if w.f0 + round(_default_length(ctx, e) * tl.fps) > tl.total:
+                note = "The freeze stops at the end of the timeline."
         if reason:
             plan.skipped.append({"id": eid, "kind": kind, "reason": reason})
             continue
@@ -1165,6 +1255,8 @@ def resolve(ctx: Ctx, edits: list[dict[str, Any]]) -> Plan:
 
 def _default_length(ctx: Ctx, edit: dict[str, Any]) -> float:
     params = edit.get("params") or {}
+    if edit["kind"] == "freeze":
+        return _num(params.get("durationSec"), 0.0)
     if params.get("durationSec") is not None:
         return max(0.1, _num(params.get("durationSec"), 3.0))
     kind = edit["kind"]
@@ -1256,11 +1348,21 @@ def _rounded_mask(ctx: Ctx, w: int, h: int, radius: float) -> Path:
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
 
 
+def _fit_panel(w: int, h: int, fit: str) -> str:
+    if fit == "contain":
+        return f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black"
+    return f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+
+
 def _overlay_box(ctx: Ctx, params: dict[str, Any], src_w: int, src_h: int, default_mode: str) -> tuple[int, int, int, int, str]:
     W, H = ctx.width, ctx.height
     mode = str(params.get("mode") or default_mode)
     if mode == "full":
         return W, H, 0, 0, str(params.get("fit") or "cover")
+    if mode in ("split_lr", "split_tb"):
+        # Keep both panels even, also on canvases whose size is 2 mod 4.
+        x, y = (W // 4 * 2, 0) if mode == "split_lr" else (0, H // 4 * 2)
+        return W - x, H - y, x, y, str(params.get("fit") or "cover")
     scale = max(0.05, min(1.0, _num(params.get("scale"), 0.3)))
     ow = _even(W * scale)
     oh = _even(ow * src_h / max(1, src_w))
@@ -1816,7 +1918,7 @@ def write_ass(ctx: Ctx, cues: list[dict[str, Any]], style: dict[str, Any], out: 
 
 def _hard_joins(tl: Timeline) -> list[float]:
     """Output seconds of every join between pieces that do not continue the same take."""
-    return [tl.sec(tl.pieces[j.index + 1].out0) for j in tl.joins if not j.seamless]
+    return [tl.sec((tl.audio or tl).pieces[j.index + 1].out0) for j in tl.joins if not j.seamless]
 
 
 def _piece_at(tl: Timeline, t: float) -> Piece | None:
@@ -1834,6 +1936,7 @@ def caption_words(ctx: Ctx, tl: Timeline, style: dict[str, Any], s: float = 0.0,
     that play whole always stay, and timings stay as transcribed when the sound gives no reliable
     split between speech and quiet.
     """
+    tl = getattr(tl, "audio", None) or tl
     words = tl.words(ctx.words, s, e)
     if not words or not ctx.info.get("hasAudio"):
         return offset_words(words, style["offsetSec"]), None
@@ -1845,10 +1948,12 @@ def caption_words(ctx: Ctx, tl: Timeline, style: dict[str, Any], s: float = 0.0,
     pieces = [_piece_at(tl, w["start"] + 1e-4) for w in words]
 
     def to_media(p: Piece, t: float) -> float:
-        return p.media0 + (t - tl.sec(p.out0)) * p.speed
+        dt = t - tl.sec(p.out0)
+        return p.media0 + (p.source_elapsed(dt) if getattr(p, "ramp", 0) else dt * p.speed)
 
     def to_out(p: Piece, m: float) -> float:
-        return tl.sec(p.out0) + (m - p.media0) / p.speed
+        dt = m - p.media0
+        return tl.sec(p.out0) + (p.elapsed(dt) if getattr(p, "ramp", 0) else dt / p.speed)
 
     media_words = []
     for w, p in zip(words, pieces):
@@ -2012,7 +2117,14 @@ def _included(tl: Timeline, range_frames: tuple[int, int] | None) -> list[int]:
     if not range_frames:
         return list(range(len(tl.pieces)))
     a, b = range_frames
-    return [i for i, p in enumerate(tl.pieces) if p.out0 < b and p.out0 + p.frames > a]
+    idx = [i for i, p in enumerate(tl.pieces) if p.out0 < b and p.out0 + p.frames > a]
+    # Read both sides so a preview starting in a lead or tail has the right sound.
+    if idx and tl.audio:
+        while idx[0] and tl.joins[idx[0] - 1].audio_offset:
+            idx.insert(0, idx[0] - 1)
+        while idx[-1] < len(tl.joins) and tl.joins[idx[-1]].audio_offset:
+            idx.append(idx[-1] + 1)
+    return idx
 
 
 def _copy_picture(plan: Plan) -> bool:
@@ -2055,7 +2167,15 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
         if b <= a:
             raise EngineError("the range is empty or outside the timeline")
         rf = (a, b)
-    idx = _included(tl, rf)
+    # A preview inside a freeze still needs the original frame, even across a cut.
+    read_range = rf
+    if rf:
+        for r in plan.resolved:
+            if r["kind"] == "freeze":
+                start, end = (round(t * fps) for t in r["windows"][0])
+                if start < rf[0] < end:
+                    read_range = (start, rf[1])
+    idx = _included(tl, read_range)
     if not idx:
         raise EngineError("the range is empty or outside the timeline")
     base = tl.pieces[idx[0]].out0
@@ -2088,18 +2208,25 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
             p = tl.pieces[i]
             s0, s1 = p.media0 - start, p.media1 - start
             vf = [f"trim=start={s0:.6f}:end={s1:.6f}", "setpts=PTS-STARTPTS"]
-            if abs(p.speed - 1.0) > 1e-6:
+            if p.ramp:
+                vf += ["settb=AVTB", _ramp_pts(p)]
+            elif abs(p.speed - 1.0) > 1e-6:
                 vf.append(f"setpts=PTS/{p.speed:.6f}")
             vf += piece_frame_filters(rate, p.frames, _piece_reframe(ctx, p, tl))
             lv = g.label("v")
             g.add(f"[{vlabels[j]}]" + ",".join(vf) + f"[{lv}]")
             seg_v[i] = lv
             la = g.label("a")
+            if tl.audio:
+                p = tl.audio.pieces[i]
+                s0, s1 = p.media0 - start, p.media1 - start
             n_samples = _samples(tl, p.out0 + p.frames) - _samples(tl, p.out0)
             af: list[str]
             if has_audio:
                 af = [f"atrim=start={s0:.6f}:end={s1:.6f}", "asetpts=PTS-STARTPTS"]
-                if abs(p.speed - 1.0) > 1e-6:
+                if p.ramp and not p.mute:
+                    af.append(_ramp_audio(p, i))
+                elif abs(p.speed - 1.0) > 1e-6:
                     af.append(_atempo(p.speed))
                 if p.mute:
                     af.append("volume=0")
@@ -2186,6 +2313,22 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
     layout_boxes: list[dict[str, Any]] = []
     unmeasured: list[dict[str, Any]] = []
 
+    # Freeze only the base picture. The clock, sound and later layers keep running.
+    for e in (x for x in layered if x["kind"] == "freeze"):
+        for w in wins_for(e):
+            require_filter("freezeframes", "Freeze frames")
+            src, ref, held = g.label("src"), g.label("ref"), g.label("held")
+            # freezeframes finishes when either input ends, so both branches run to the end.
+            g.add(f"[{v}]split[{src}][{ref}]")
+            g.add(f"[{src}][{ref}]freezeframes=first={w.f0}:last={w.f1 - 1}:replace={w.f0}[{held}]")
+            v = held
+            if (e.get("params") or {}).get("audio") == "silence":
+                muted = g.label("mute")
+                g.sound(f"[{acc_a}]aeval=exprs='val(ch)*clip(max({w.f0 / fps:.9f}-t,t-{w.f1 / fps:.9f})/0.005,0,1)'"
+                        f":c=same[{muted}]")
+                acc_a = muted
+            used.append(e)
+
     zooms = []
     for e in (x for x in layered if x["kind"] == "zoom"):
         try:
@@ -2266,11 +2409,14 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                 else:
                     k = g.add_input(["-ss", f"{in_sec:.6f}", "-i", str(path)])
                 ow, oh, ox, oy, fit_mode = _overlay_box(ctx, params, sw, sh, "full" if e["kind"] == "overlay" else "full")
-                chain = [f"[{k}:v:0]setpts=PTS-STARTPTS", f"fps={rate}"]
-                if fit_mode == "contain":
-                    chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=decrease,pad={ow}:{oh}:(ow-iw)/2:(oh-ih)/2:color=black")
-                else:
-                    chain.append(f"scale={ow}:{oh}:force_original_aspect_ratio=increase,crop={ow}:{oh}")
+                split = params.get("mode") in ("split_lr", "split_tb")
+                if split:
+                    bg, panel, scaled, base_split = g.label("bg"), g.label("panel"), g.label("scaled"), g.label("base")
+                    g.add(f"[{v}]split[{bg}][{panel}]")
+                    g.add(f"[{panel}]{_fit_panel(ox or W, oy or H, fit_mode)},setsar=1[{scaled}]")
+                    g.add(f"[{bg}][{scaled}]overlay=x=0:y=0:enable='{_between(ctx, w.f0, w.f1)}'[{base_split}]")
+                    v = base_split
+                chain = [f"[{k}:v:0]setpts=PTS-STARTPTS", f"fps={rate}", _fit_panel(ow, oh, fit_mode)]
                 chain += ["setsar=1", "format=yuva420p"]
                 if still or animated:
                     chain.append(f"tpad=stop_mode=clone:stop={frames}")
@@ -2288,7 +2434,7 @@ def _render(plan: Plan, out: Path, wav: Path | None, range_sec: tuple[float, flo
                     lp = g.label("pa")
                     g.add(",".join(chain) + f"[{lp}]")
                     chain = [f"[{lp}][{lm}]alphamerge"]
-                fade = _num(params.get("fadeSec"), 0.2 if (ow < W or oh < H) else 0.0)
+                fade = _num(params.get("fadeSec"), 0.2 if not split and (ow < W or oh < H) else 0.0)
                 fade = max(0.0, min(fade, frames / fps / 3))
                 if fade > 0:
                     chain.append(f"fade=t=in:st=0:d={fade:.3f}:alpha=1,fade=t=out:st={frames / fps - fade:.3f}:d={fade:.3f}:alpha=1")
@@ -2600,6 +2746,44 @@ def _samples(tl: Timeline, frames: int) -> int:
     return int(round(frames * SR / tl.fps))
 
 
+def _ramp_pts(p: Piece) -> str:
+    # Piece.elapsed in FFmpeg. Use a fine time base before snapping to the output frame grid.
+    length = p.src1 - p.src0
+    return (f"setpts='st(0,PTS*TB);st(1,clip(min(ld(0),{length}-ld(0))/{p.ramp},0,1));"
+            f"st(2,{p.ramp}*(ld(1)-pow(ld(1),3)*(1-ld(1)/2)));"
+            f"(ld(0)/{p.speed}+(1-1/{p.speed})*if(lte(ld(0),{length / 2}),ld(2),{p.ramp}-ld(2)))/TB'")
+
+
+def _ramp_audio(p: Piece, index: int) -> str:
+    """Retain pitch with short constant-tempo intervals pinned to cumulative output samples."""
+    length = p.src1 - p.src0
+    if p.ramp < 0.02:
+        return _atempo(length / p.elapsed(length))
+    # The largest error of a chord is bounded by max curvature * step**2 / 8.
+    steps = max(1, math.ceil(math.sqrt(1.5 * abs(1 / p.speed - 1) * p.ramp / (8 * 0.004))))
+    edge = [i * p.ramp / steps for i in range(steps)]
+    points = edge + [p.ramp] + [length - x for x in reversed(edge)]
+    if length - 2 * p.ramp > 0.02:
+        points.insert(steps + 1, length - p.ramp)
+    labels = [f"r{index}_{i}" for i in range(len(points) - 1)]
+    parts = [f"aresample={SR},apad=pad_len={SR // 10},asplit={len(labels)}" + "".join(f"[{k}]" for k in labels)]
+    fade = min(384, min(round((p.elapsed(b) - p.elapsed(a)) * SR / 3) for a, b in zip(points, points[1:])))
+    for i, (a, b) in enumerate(zip(points, points[1:])):
+        start, end = p.elapsed(a), p.elapsed(b)
+        speed = (b - a) / (end - start)
+        count = round(end * SR) - round(start * SR) + (fade if i + 1 < len(labels) else 0)
+        # Give atempo enough input to finish its last window. Only the intended duration survives.
+        # Temporarily tag the samples at a lower rate to shorten atempo's analysis window.
+        # Restore the tag without resampling. This keeps a transient close to its source anchor.
+        parts.append(f"[{labels[i]}]atrim=start={a:.8f}:end={b + 0.1:.8f},asetpts=PTS-STARTPTS,"
+                     f"asetrate={SR // 4},{_atempo(speed)},asetrate={SR},apad=whole_len={count},atrim=end_sample={count}[{labels[i]}a]")
+    prev = labels[0] + "a"
+    for k in labels[1:]:
+        parts.append(f"[{prev}][{k}a]acrossfade=ns={fade}[{k}m]")
+        prev = k + "m"
+    return ";".join(parts) + f";[{prev}]asetpts=N/SR/TB"
+
+
 def _atempo(speed: float) -> str:
     stages, rem = [], speed
     while rem > 2.0:
@@ -2696,7 +2880,8 @@ def preview_edit(doc: dict[str, Any], edit_id: str, before: Path, after: Path, *
             reason = next((s["reason"] for s in with_edit.skipped if s["id"] == edit_id), "It does not render.")
             raise EngineError(f"This edit cannot be previewed: {reason}")
         a0, a1 = r_after["windows"][0][0], r_after["windows"][-1][1]
-        if edit["kind"] == "move":
+        if edit["kind"] == "move" or (edit["kind"] == "transition" and
+                                      (edit.get("params") or {}).get("type") in ("j_cut", "l_cut")):
             b0, b1 = a0, a1
         else:
             s = _num(edit.get("srcStart"), 0.0)
@@ -2884,16 +3069,19 @@ def _export_otio(plan: Plan, edits: list[dict[str, Any]], source: Path, out: Pat
 
     def main_track(kind: str) -> dict[str, Any]:
         children: list[dict[str, Any]] = []
-        for i, p in enumerate(tl.pieces):
+        track = tl.audio if kind == "Audio" and tl.audio else tl
+        for i, p in enumerate(track.pieces):
             left = tl.joins[i - 1].frames if i > 0 else 0
             right = tl.joins[i].frames if i < len(tl.joins) else 0
             trim_l, trim_r = left / 2.0, right / 2.0
-            src_start = p.src0 * rate + trim_l * p.speed
+            # OTIO can carry a constant speed. Keep the length and mark the original curve.
+            scalar = (p.src1 - p.src0) * rate / p.frames if p.ramp else p.speed
+            src_start = p.src0 * rate + trim_l * scalar
             dur = p.frames - trim_l - trim_r
             effects = []
-            if abs(p.speed - 1.0) > 1e-6:
+            if abs(scalar - 1.0) > 1e-6:
                 effects.append({"OTIO_SCHEMA": "LinearTimeWarp.1", "name": "speed", "effect_name": "LinearTimeWarp",
-                                "time_scalar": p.speed, "metadata": {"vibe_edit": {"editId": p.speed_edit, "muted": p.mute}}})
+                                "time_scalar": scalar, "metadata": {"vibe_edit": {"editId": p.speed_edit, "muted": p.mute}}})
             if i > 0 and left:
                 j = tl.joins[i - 1]
                 children.append({"OTIO_SCHEMA": "Transition.1", "name": j.kind, "transition_type": "SMPTE_Dissolve",
@@ -2947,7 +3135,7 @@ def _export_otio(plan: Plan, edits: list[dict[str, Any]], source: Path, out: Pat
             tracks.append(tr)
             represented |= done
     represented |= {str(e.get("id")) for e in edits if e["kind"] in ("move", "speed", "transition")
-                    and (e.get("id") in resolved)}
+                    and (e.get("id") in resolved) and not (e["kind"] == "speed" and (e.get("params") or {}).get("rampSec"))}
     markers = []
     for e in edits:
         if str(e.get("id")) in represented:

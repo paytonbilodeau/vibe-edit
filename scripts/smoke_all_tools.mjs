@@ -43,6 +43,7 @@ Object.assign(process.env, {
 });
 delete process.env.VIBE_EDIT_URL;
 if (opt("fast")) process.env.VIBE_EDIT_TRANSCRIBER = "none";
+if (!opt("network")) process.env.VIBE_EDIT_NO_TOOLBOX_NETWORK = "1";
 mkdirSync(process.env.VIBE_EDIT_USER_HOME, { recursive: true });
 
 const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
@@ -232,6 +233,13 @@ const CASES = [
     assert.equal(r.attachedUrl, live.url);
     assert.equal(r.projectCount, 0);
     return `home and attached URL reported, ${r.projectCount} projects`;
+  }],
+  ["vibe_toolbox", async () => {
+    const r = await call("vibe_toolbox", { goals: ["motion"] });
+    if (!opt("network")) assert.equal(r.source, "bundled");
+    assert.ok(r.installedIds.includes("hyperframes") || r.groups.recommended.some(t => t.id === "hyperframes"));
+    assert.equal(r.installedIds.length, r.counts.installed);
+    return `${r.source} toolbox, ${r.counts.installed} found locally`;
   }],
   ["vibe_setup_check", async () => {
     const r = await call("vibe_setup_check");

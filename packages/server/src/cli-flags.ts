@@ -32,6 +32,7 @@ const flags: Record<string, string> = {
   compose: "source out wav range preview / include-proposed",
   mix: "name aspect width height from reframe platform",
   doctor: "/ all basic", sample: "/ basic",
+  toolbox: "goal name page / refresh include-unrelated",
   setup: "method client / confirm dry-run yes basic skip-installs skip-clients no-skills all-skills skip-sample rebuild",
   "setup-mcp": "client / dry-run repair no-skills all-skills", "repair-mcp": "client / dry-run",
   weekly: "client model effort",

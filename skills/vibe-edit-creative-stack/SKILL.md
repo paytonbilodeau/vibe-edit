@@ -1,16 +1,18 @@
 ---
 name: vibe-edit-creative-stack
-description: Set up Vibe Edit for this AI, check a local tool or repair a missing dependency.
+description: Repair a Vibe Edit setup, connect one more AI app or add one named local tool. For a first install from the GitHub link, follow the repository's AGENTS.md and its release installer.
 ---
 
-# Vibe Edit setup
+# Repair and extend a setup
 
-Start with the requested edit. If the engine already works, skip setup. Leave optional tools alone until the creator requests the feature that needs them. Keep projects local. No API key, paid service, browser window or desktop editor is needed for the core workflow.
+This is for an engine that is already here. For the line "Set up Vibe Edit for me", use the release installer in the repository's `AGENTS.md` with full setup, including speech.
 
-## Set up this computer
+Start with the requested edit. If the engine already works, skip setup. Get the core edit working first. Then use `vibe-edit-toolbox` to suggest the free tools that fit this creator. Keep projects local. No API key, paid service, browser window or desktop editor is needed for the core workflow.
+
+## Check and repair this computer
 
 1. Use `vibe_setup_check` or `vibe-edit doctor --json` to check prerequisites. For a single tool, pass `toolId`. The full report with `detail: true` includes paths, licenses and plans. Missing optional tools do not block a cut.
-2. Preview `vibe_setup_install { toolId: "setup" }` or `vibe-edit setup --dry-run`. The default is CLI only. Setup checks FFmpeg and Node, prepares private Python packages for speech and face framing, and runs a sample cut. Speech verification can download model weights. For a basic cut without those downloads, use `basic: true` or `--basic` in both steps.
+2. Preview `vibe_setup_install { toolId: "setup" }` or `vibe-edit setup --dry-run`. Without a `client`, it leaves every AI app's configuration alone and works through the CLI. Setup checks FFmpeg and Node, prepares private Python packages for speech and face framing, and runs a sample cut. Speech verification can download model weights. Only when the creator asked for a light setup, use `basic: true` or `--basic` in both steps to skip those downloads.
 3. If the creator already authorized setup and the plan fits that permission, proceed with `confirm: true` or `--confirm`. Ask only about a missing permission or a choice that changes the outcome. Never change approval settings, request passwords, retry with sudo, install into system Python or replace another project's environment.
 4. Wait for each job with `vibe_job { action: "wait", jobId }` until it finishes. Check the actual result. `basicVerified` confirms a sample cut. `speechVerified` confirms the sample transcript. A doctor check alone proves neither. If blocked, report the specific step, any `needsUser` or `userCommand`, and what still works.
 

@@ -16,6 +16,7 @@ import {
 } from "./setup-clients.js";
 import { CORE_SKILLS } from "./skills-install.js";
 import * as SW from "./wf-setup.js";
+import { toolboxCommand } from "./cli-toolbox.js";
 
 /** Setup lane CLI: doctor, the one-command setup, installs, starters, AI client connections and skills. */
 
@@ -281,6 +282,7 @@ async function runServe(rest: string[], ctx: CliContext): Promise<void> {
 }
 
 export const SETUP_COMMANDS: Record<string, CliCommand> = {
+  toolbox: toolboxCommand,
   serve: {
     usage: "serve [--port 4173] [--host 127.0.0.1] [--no-open]  start the local API or show its address",
     run: runServe,

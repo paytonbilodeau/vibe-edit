@@ -2,6 +2,32 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [4.1.0] - 2026-12-29
+
+One link now sets up the editor, teaches your AI how to use it well and helps you pick the free tools around it.
+
+### Packaging
+- **Titles, thumbnails and tests each have their own skill.** Your AI drafts from different angles, checks every claim against the footage, designs for phone size and gives a reason for its pick. Image prompts keep the real people and event, and words are drawn as type instead of painted.
+- **Tests that teach something.** Compare a different promise or moment instead of a synonym, read a result without over-reading a tie, and keep a log the next video can use. There is a separate route for an old video that stalled.
+
+### Editing and motion
+- **Decide before you design.** A line-by-line graphics plan marks what needs a picture and what stays on the face. New motion and sound skills cover timing with the voice, reading time, weight, hands and contact, transitions, silence and effects with a visible cause.
+- **Twenty cuts, with the reason to skip each one.** Exact calls for jump, J and L cuts, match cuts, cuts on action, whip pans, split screens, speed ramps, freezes and more.
+- **New in the edit plan.** Hold a frame while the voice continues, ease into and out of a speed change, let the next voice start early or the last one run on, and compare two shots side by side or stacked. Plans that use none of these render as before.
+- **Stronger recipes** for talking-head videos, podcasts, multicam, vlogs, product demos, video essays, commentary, highlight reels, clips, split edits and sponsored sections.
+
+### Feedback and help
+- **Ask "what would you change?"** The critique skill returns a few ranked notes with times, causes and fixes.
+- **Say it the way you feel it.** "It drags" and "make it pop" now lead to the cause, and one note is checked everywhere it applies.
+- **A coach for every step.** Get help choosing a video, filming it with the gear you own, and preparing one pack for upload day.
+
+### Toolbox
+- **The free tools I star, matched to your work.** `vibe_toolbox` and `vibe-edit toolbox` read my public GitHub stars, show what is already installed and point to the few worth adding, with license and safety notes. New stars are marked as not reviewed. Nothing installs without your yes. [How it works](docs/TOOLBOX.md)
+
+### Setup
+- Setup ends with one line you can send right away. Your AI no longer needs to ask you about models, scripts or schedules.
+- 137 MCP tools (24 listed by default) and 45 skills. Skills you edited yourself stay as they are.
+
 ## [4.0.2] - 2026-12-26
 
 - Restoring footage at a cut no longer stretches a review range that ended at that cut. A one-frame note on the last frame stays there. A mark on the next shot follows that shot, including in a mix with a saved timing map.

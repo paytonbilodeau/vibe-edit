@@ -23,17 +23,20 @@ function compact(obj: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
 }
 
-const KINDS = ["zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "music", "sfx", "move", "grade", "audio_fx"] as const;
+const KINDS = ["zoom", "overlay", "graphic", "captions", "title", "transition", "speed", "freeze", "music", "sfx", "move", "grade", "audio_fx"] as const;
 
 const PARAMS_HELP = [
   "Params by kind.",
   "zoom: scale, or from and to, rampSec, anchor {x,y} 0-1, panTo {x,y}, face true to aim at the detected face, easing, keyframes [{at, scale, x, y, ease}] (at = seconds from the edit start).",
   "overlay (B-roll): path, mode full|pip, position corner_br|corner_bl|corner_tr|corner_tl|center|left|right|custom, x, y, scale, margin, radius, fit cover|contain, inSec, audio mute|mix|replace, gainDb, fadeSec, durationSec, speakerInset true or {position corner_br|corner_bl|corner_tr|corner_tl, scale 0.1-0.6 (default 0.3), margin, radius} to keep the whole speaker frame in a rounded corner inset over full-frame B-roll (inside the safe zone; vertical defaults to top right).",
-  "graphic (alpha plate): path of a plate from vibe_render_html_graphic, vibe_render_blender_scene or vibe_render_motion, or htmlPath, or text with subtext; placement as overlay.",
+  "overlay split: mode split_lr or split_tb, path, inSec, fit cover|contain, audio mute|mix|replace. Main picture is left or top.",
+  "graphic (alpha plate): path of a plate from vibe_render_html_graphic, vibe_render_blender_scene or vibe_render_motion, or htmlPath, or text with subtext. Use mode full or pip.",
   "captions: font, size (pixels of a 1080p frame: 1080 wide for vertical, 1080 tall for landscape; scaled to the mix, so the same number looks the same on a 4K mix; default 54 vertical, about 59 landscape), weight regular|bold, color, highlightColor, outlineColor, outline and shadow (same pixels as size), blur, box, boxColor, position bottom|middle|top, maxChars, maxLines, maxWords (portrait 4), highlightWords, uppercase, offsetSec (delay highlights), snapOnsets (start words on their sound, default on), firstCueAtZero (show the first cue from frame 0), holdSec, offsetX (-0.3 to 0.3, 0 centered), offsetY (fraction of height, positive down, clamped to the safe zone, middle + 0.15 centers at 65%), sideMargin, platform all|youtube|shorts|tiktok|reels|generic (vertical default all).",
   "title: text, subtext, style lower_third|card, position left|center|right, color, accent, bg, fontSize, durationSec.",
   "transition (at a cut join near srcStart): type dissolve|dip_black|dip_white|push|slide|wipe|zoom|whip, durationSec, direction left|right|up|down.",
-  "speed (needs srcEnd): speed 0.1-16, audio pitch|mute.",
+  "transition audio only: type j_cut (incoming sound early) or l_cut (outgoing sound late), offsetSec (default 0.5, up to 5). Needs unused original audio at a normal-speed cut before locking.",
+  "speed (needs srcEnd): speed 0.1-16, audio pitch|mute, rampSec 0-60 source seconds to ease at each edge (default 0, capped at half each kept span).",
+  "freeze (omit srcEnd): durationSec in output seconds, audio continue (default) or silence for the main track. Picture resumes in sync. The timeline stays the same length.",
   "music: path, luUnderVoice (22 to 24 LU below the voice for phones, quiet default 27) or gainDb (not both), fadeInSec, fadeOutSec, duck words|sidechain|none, duckDb, attackSec, releaseSec.",
   "sfx: path from vibe_list_sfx or a local file, luUnderVoice (18 to 22 for phones, quiet default 27) or gainDb (not both), durationSec.",
   "move (needs srcEnd): mode move|copy, to start|end|before, toSrc (source seconds, with to before).",
@@ -58,7 +61,7 @@ const editShape = z.strictObject({
   atWord: wordAnchorShape.optional(),
   label: z.string().max(120).optional().describe("Short name shown in review"),
   reason: z.string().max(2000).optional().describe("Why this edit helps, shown to the reviewer"),
-  params: z.record(z.string(), z.unknown()).default({}).describe("By kind, e.g. zoom {scale}, captions {size,position}, overlay {path}, music {path,luUnderVoice}. See vibe_edit_update params for all options."),
+  params: z.record(z.string(), z.unknown()).default({}).describe("By kind, e.g. zoom {scale}, freeze {durationSec,audio}, captions {size,position}, overlay {path}, music {path,luUnderVoice}. See vibe_edit_update params for all options."),
   status: z.enum(["proposed", "kept"]).optional().describe("Default proposed; use kept only when the user already approved it"),
   linkedTo: z.array(z.string()).optional().describe("Edit ids reviewed together with this one"),
   needsReview: z.boolean().optional(),
@@ -284,11 +287,11 @@ function opEdit(op: PlanOp, a: Record<string, unknown>): Record<string, unknown>
     }
     case "pip": {
       const layout = String(a.layout ?? "corner_br");
-      if (layout.startsWith("split")) throw new Error("Split screen has no plan edit yet; leave asPlanEdit off.");
       const audio = { main: "mute", overlay: "replace", both: "mix" }[String(a.audio ?? "main")] ?? "mute";
       return {
         kind: "overlay", srcStart: a.startSec ?? 0, srcEnd: a.endSec,
-        params: compact({ path: a.overlayPath, mode: "pip", position: layout, scale: a.scalePct, margin: a.marginPct, audio }),
+        params: layout.startsWith("split_") ? { path: a.overlayPath, mode: layout, audio }
+          : compact({ path: a.overlayPath, mode: "pip", position: layout, scale: a.scalePct, margin: a.marginPct, audio }),
       };
     }
     case "speed_ramp":

@@ -107,9 +107,14 @@ describe("edit plan tools", () => {
     assert.equal(duck.kind, "music");
     assert.equal(duck.params.duckDb, -18);
 
-    const split = await client.callTool({ name: "vibe_compose_pip", arguments: { projectId: "p1", overlayPath: "/b.mp4", layout: "split_lr", asPlanEdit: true } });
-    assert.ok(split.isError);
-    assert.match(text(split), /Split screen/);
+    for (const layout of ["split_lr", "split_tb"]) {
+      const split = await client.callTool({ name: "vibe_compose_pip", arguments: {
+        projectId: "p1", overlayPath: "/b.mp4", layout, startSec: 1, endSec: 3, audio: "both", asPlanEdit: true,
+      } });
+      assert.match(text(split), /nothing rendered yet/);
+      assert.deepEqual((api.calls.at(-1)!.body as { edits: unknown[] }).edits[0],
+        { kind: "overlay", srcStart: 1, srcEnd: 3, params: { path: "/b.mp4", mode: layout, audio: "mix" }, createdBy: "agent" });
+    }
 
     // Without the option the tool still renders through its own route.
     await client.callTool({ name: "vibe_burn_captions", arguments: { projectId: "p1" } });

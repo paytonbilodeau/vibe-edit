@@ -4,7 +4,7 @@ All HTTP endpoints are served by `@vibe-edit/server` on `http://127.0.0.1:<port>
 
 Use the CLI for installation, updates and scheduling receipts. Editing tools run through these interfaces.
 1. **Local HTTP + WebSocket API** (`@vibe-edit/server`)
-2. **136-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
+2. **137-tool MCP Server** (`vibe-edit mcp` via `@vibe-edit/mcp`)
 3. **Direct CLI** (`vibe-edit <command> --json` or `vibe-edit tool <mcp_tool_name> '<json>'`)
 
 ## Local editing and optional runners
@@ -139,8 +139,8 @@ Full guide: [SETUP.md](SETUP.md). Installs are dry runs unless the body has `con
 - **`VIBE_EDIT_MAX_HEAVY_JOBS`:** how many heavy jobs run at once, a whole number from 1 to 4. Default 1. Any other value means 1 and one warning in the server log.
 - **Status reports:** `vibe-edit doctor` prints one line when a restart interrupted jobs in the last 24 hours ("2 jobs were interrupted by a restart: first cut on demo, render on talk. Start them again."), `doctor --json` adds `interruptedJobs { note, jobs }`, and `vibe_status` adds the same line as `interruptedJobs`.
 
-## 9. MCP Tool Index (136 Tools)
-Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 136 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
+## 9. MCP Tool Index (137 Tools)
+Run `vibe-edit tools` (or `vibe-edit tools --json`) to inspect all 137 MCP tools, or execute any tool directly from the terminal with `vibe-edit tool <tool_name> '<json>'`.
 
 ### Agent calls
 

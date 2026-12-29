@@ -1,6 +1,6 @@
 ---
 name: vibe-edit-feedback
-description: Apply review notes to a cut or mix and verify each correction before resolving it.
+description: Turn review notes, even vague ones, into exact changes on a cut or mix, fix the cause everywhere it appears, and verify each correction before resolving it.
 ---
 
 # Vibe Edit: Apply Review Notes
@@ -27,6 +27,32 @@ For each note, write down:
 
 Use the surrounding words and matching frame to settle ambiguous timing. Ask only if the unresolved choice materially changes the edit.
 
+### Read the feeling, then find the cause
+
+People describe what they felt. Your job is to find the decision that caused it. Look at the moment, plus the 15 seconds before it. The cause is often earlier than the note.
+
+| They say | Check first | Usual fix |
+| --- | --- | --- |
+| "It feels slow" | An idea said twice, a setup that outlives its use, no open question | Cut a whole thought. Shave pauses last. |
+| "It feels rushed" | Missing pause after a question, a reaction or result cut short, text gone before it is read | Restore the beat. Hold the picture until the thought lands. |
+| "It is boring" | The result comes late, nothing is at stake, one framing for minutes | Move proof up. Change the shot when the idea changes. |
+| "It looks cheap" or "it looks like AI made it" | Several styles at once, small type, heavy glow and shadow, icons that repeat the words, everything moving at one speed | Remove the weakest layer, unify type and spacing, show the real thing. |
+| "Too much going on" | Two things asking for attention in the same second | Keep the one that carries the line. Stagger or delete the other. |
+| "Make it pop" | No contrast at the key word | Change scale, framing or silence at that word. Leave the rest calmer. |
+| "That is not how I talk" | Asides, softeners or a laugh removed, a join in the middle of a thought | Restore their words. Keep the rhythm of the full sentence. |
+| "I do not get it" | A term, a step or a view of the object is missing | Show the object when it is named. Add the missing step or line. |
+| "Something is off" | Late captions or graphics, eye line hop, level jump, cut on a blink or a moving hand | Compare frames and levels on both sides of that second. |
+
+State your reading in one line with the change: "You said the middle drags. I removed the second example at 3:12 to 3:41, which made the same point." If two readings lead to different edits, make the one that is easier to undo and name the other.
+
+### Treat one note as a sample
+
+- **Search for the same fault elsewhere.** One caption over a face usually means others. Fix clear repeats of a defect. List repeats of a taste choice and apply them only if the note says "everywhere" or a saved rule covers it.
+- **Protect praise.** Record what they liked with its time, and check that it survived.
+- **A defect is always wrong.** A clipped word, a wrong name, a hidden face. **Taste belongs to this creator.** Never carry one person's taste into another person's video.
+- **Conflicting notes:** follow the newest from the person who owns the video. Tell them what it reverses.
+- **Same note twice** means the last fix missed the cause. Stop adjusting the same number. Try a different approach, or show two options side by side.
+
 ## 3. Apply each kind with its tool
 
 | Note asks for | Tool |
@@ -42,7 +68,7 @@ Use the surrounding words and matching frame to settle ambiguous timing. Ask onl
 
 Notes use output time; cut tools use source time. For dialogue use `vibe_map_time { projectId, cutSec }` before edits. A mix with speed changes or moved clips needs its own timing check. Preview multiple removals with `vibe_cut_batch { projectId, cuts, dryRun: true }` and verify every join before saving with `dryRun: false`. Or pass `timeBase: "output"` to `vibe_edit_add`.
 
-Change only what the notes ask for. Never drop spoken words the user asked to keep.
+Change what the notes ask for and the cause behind it. Leave everything else as it was. Before you remove a passage, check that nothing later leans on it, such as a name, a step or "as I said". Never drop spoken words the user asked to keep.
 
 ## 4. Render once
 
@@ -56,6 +82,10 @@ Change only what the notes ask for. Never drop spoken words the user asked to ke
 - `vibe_review_cut { projectId }` after any cut change.
 - Resolve only notes whose changes you verified: `vibe_call` with `vibe_resolve_note { projectId, noteId }`. Tell the user which notes you changed, which you could not, and why.
 - When the creator wants a review file, use `vibe_export_notes { projectId }` for the active cut. For a vertical or alternate version, render the full final first and use `vibe_export_notes { projectId, mixId }` with the same mix ID. Check the filename, dimensions and time against that export. Report any `unmapped` notes with their reasons. Keep ambiguous drawings and timings on the original. Review the file for sensitive comments before sharing.
+
+Reply in this shape: what changed with times, what you left alone and why, what still needs them. Short enough to read on a phone.
+
+If the creator wants a second opinion before giving notes, use `vibe-edit-critique`. To help a reviewer give better notes, ask for the time, what they felt, and what they expected instead. They do not need to know the fix.
 
 ## 6. Save lasting rules
 

@@ -588,6 +588,7 @@ export type PlanEditKind =
   | "title"
   | "transition"
   | "speed"
+  | "freeze"
   | "music"
   | "sfx"
   | "move"
