@@ -629,6 +629,15 @@ export interface EditPlan {
 
 export type MixAspect = "16:9" | "9:16" | "1:1" | "4:5" | "custom";
 
+export interface RenderPiece {
+  srcStart: number;
+  srcEnd: number;
+  outStart: number;
+  outEnd: number;
+  speed: number;
+  rampSec?: number;
+}
+
 export interface Mix {
   id: string;
   name: string;
@@ -658,6 +667,8 @@ export interface Mix {
     edits: number;
     /** Second in this file where each rendered edit starts, by edit id. */
     editsAt?: Record<string, number>;
+    /** Source and output times for a full retimed mix, even after its plan changes. */
+    timeline?: { fps: number; pieces: RenderPiece[] };
     /** QA result for final renders, checked against the project targets. */
     qa?: QAReport;
     nextStep?: string;
