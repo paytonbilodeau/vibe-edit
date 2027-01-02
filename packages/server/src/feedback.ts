@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   importSummary, keptRangeForWord, parseNotesFile, placeNote, quoteSpans, type FeedbackNote, type Mix, type NoteMedia,
-  type ParsedNote, type ProjectState, type VersionRecord,
+  type ParsedNote, type ProjectState, type RenderPiece as Piece, type VersionRecord,
 } from "@vibe-edit/shared";
 import { feedbackKey, previousImports } from "./feedbackIdentity.js";
 import { runEngine } from "./engine.js";
@@ -30,7 +30,7 @@ function cutSource(cuts: NonNullable<VersionRecord["cutMap"]>["removedSpans"], t
   return t + cuts.reduce((sum, cut) => sum + ((end ? t > cut.outputSec : t >= cut.outputSec) ? cut.removedSec : 0), 0);
 }
 
-function timeline(p: ProjectState, v: VersionRecord) {
+function timeline(p: ProjectState, v: StoredVersion) {
   const cuts = v.cutMap?.removedSpans ?? [];
   const kept: { srcStart: number; srcEnd: number }[] = [];
   let srcStart = 0;
@@ -42,7 +42,14 @@ function timeline(p: ProjectState, v: VersionRecord) {
   const words = p.words.filter(w => keptRangeForWord(kept, w));
   const toOutput = (s: number) => s - cuts.reduce((sum, c) => sum + Math.max(0, Math.min(c.removedSec, s - c.atOriginalSec)), 0);
   const toSource = (s: number, end = false) => cutSource(cuts, s, end);
-  return { words, toOutput, toSource, durationSec: v.durationSec, cutDurationSec: toOutput(p.sourceDurationSec) };
+  const cutDurationSec = toOutput(p.sourceDurationSec);
+  const plainCut = !v.renderedPlan && v.stage !== "final" &&
+    Math.abs(cutDurationSec - v.durationSec) <= Math.max(0.05, 1 / v.fps);
+  // Compare on the cut map's microsecond clock, including sums of adjacent cut lengths.
+  const keptAt = (t: number, end = false) => kept.some(k => end
+    ? seconds(k.srcStart) < seconds(t) && seconds(t) <= seconds(k.srcEnd)
+    : seconds(k.srcStart) <= seconds(t) && seconds(t) < seconds(k.srcEnd));
+  return { words, toOutput, toSource, durationSec: v.durationSec, cutDurationSec, plainCut, keptAt };
 }
 
 function reviewedMix(p: ProjectState, name?: string) {
@@ -72,8 +79,7 @@ function mappedFrame(frame: number | undefined, before: number, after: number, o
 }
 
 type Clock = ReturnType<typeof timeline>;
-type Piece = { srcStart: number; srcEnd: number; outStart: number; outEnd: number; speed: number; rampSec?: number };
-type Render = NonNullable<Mix["lastRender"]> & { timeline?: { pieces: Piece[] } };
+type Render = NonNullable<Mix["lastRender"]>;
 
 /** Source seconds into a piece to output seconds. Keep in step with Piece.elapsed in engine/compose.py. */
 function elapsed(p: Piece, t: number) {
@@ -107,17 +113,42 @@ function changesTiming(mix: Mix, render: Render) {
 /** A mix shares the version ID even when its picture plays at a different speed. */
 function noteSource(old: Clock, current: Clock, match: { mix: Mix; render: Render } | undefined, duration: number | undefined,
                     { atSec, endSec, markedAtSec, quote }: Pick<ParsedNote, "atSec" | "endSec" | "markedAtSec" | "quote">) {
-  const pieces = match?.render.timeline?.pieces;
-  if (pieces?.length) {
+  const timeline = match?.render.timeline;
+  if (timeline?.pieces?.length) {
+    const { pieces, fps } = timeline;
+    if (fps && duration !== undefined && Math.abs(duration - pieces.at(-1)!.outEnd) > Math.max(0.05, 1 / fps))
+      return;
     const source = (s: number, end = false) => {
+      // Restore only exact serialized frame times before a speed change magnifies rounding.
+      if (fps) {
+        const grid = Math.round(s * fps) / fps;
+        if (s === seconds(grid)) s = grid;
+      }
       const hits = pieces.filter(p => end ? p.outStart < s && s <= p.outEnd : p.outStart <= s && s < p.outEnd);
       if (hits.length !== 1) return;
       const p = hits[0];
-      return Math.min(p.srcEnd, p.srcStart + sourceElapsed(p, s - p.outStart));
+      // The rendered length is rounded to whole frames. Use the actual cut at either edge.
+      if (s === p.outStart) return p.srcStart;
+      if (s === p.outEnd) return p.srcEnd;
+      const src = Math.min(p.srcEnd, p.srcStart + sourceElapsed(p, s - p.outStart));
+      // Remove bisection noise at an exact trim without rounding arbitrary subframe marks.
+      return Math.abs(src - seconds(src)) < 1e-9 ? seconds(src) : src;
     };
-    if (Number.isFinite(source(atSec)) && (endSec === undefined || Number.isFinite(source(endSec, true)))
-      && (markedAtSec === undefined || Number.isFinite(source(markedAtSec))))
-      return { toSource: (s: number, end = false) => source(s, end)!, byQuote: false };
+    // A cut map collapses removed time onto a join. Never put a missing mark on its neighbour.
+    if (!current.plainCut) return;
+    const place = (s: number, end = false) => {
+      const src = source(s, end);
+      if (src === undefined || !current.keptAt(src, end)) return;
+      const t = current.toOutput(src);
+      if (end ? seconds(t) <= seconds(current.durationSec) : seconds(t) < seconds(current.durationSec)) return t;
+    };
+    const start = place(atSec);
+    if (start === undefined || (markedAtSec !== undefined && place(markedAtSec) === undefined)) return;
+    if (endSec !== undefined) {
+      const stop = place(endSec, true);
+      if (stop === undefined || seconds(stop) <= seconds(start)) return;
+    }
+    return { toSource: (s: number, end = false) => source(s, end)!, byQuote: false };
   } else if ((duration === undefined || Math.abs(duration - old.durationSec) <= 0.05
     || (!match && Math.abs(duration - old.cutDurationSec) <= 0.05))
     && (!match || !changesTiming(match.mix, match.render))) {
@@ -284,7 +315,7 @@ async function mixTarget(store: ProjectStore, p: ProjectState, mixId: string) {
     if (!hasVideo || width !== mix.width || height !== mix.height || !(fps > 0 && durationSec > 0)) throw again;
     const name = await reviewFilename(store.dir(p.id), p.id, render, sha256);
     const media = { kind: "video" as const, name, label: path.win32.basename(mix.name), width, height, fps, durationSec };
-    // Rebuild the same frame-rounded pieces as compose. The stored render only lists edit starts.
+    // Explicit final export needs frame counts and copy flags, including for older renders.
     const dir = await fs.mkdtemp(path.join(tmpdir(), "vibe-note-"));
     try {
       const doc = path.join(dir, "plan.json");

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { EXPORT_SOURCE_CONFLICT, keptRangeForWord, type Mix, type MixAspect, type PlanEdit, type PlanEditKind, type ProjectState, type QAReport, type VersionRecord } from "@vibe-edit/shared";
+import { EXPORT_SOURCE_CONFLICT, keptRangeForWord, type Mix, type MixAspect, type PlanEdit, type PlanEditKind, type ProjectState, type QAReport, type RenderPiece, type VersionRecord } from "@vibe-edit/shared";
 import type { z } from "zod";
 import { wordIndicesFor } from "./cut-span.js";
 import { runEngine } from "./engine.js";
@@ -42,7 +42,7 @@ interface ComposeResult {
   edits: { id: string; kind: string; windows: [number, number][] }[];
   skipped: { id: string; kind: string; reason: string }[];
   notes: { id: string | null; note: string }[];
-  timeline: { durationSec: number; frames: number };
+  timeline: { durationSec: number; frames: number; fpsRational: string; pieces: (RenderPiece & { copy: boolean; moved: string | null })[] };
   layoutPath?: string | null;
   captionTiming?: VersionRecord["captionTiming"] | null;
   loudness?: { targetLufs: number; integratedLufs: number | null; truePeakDbtp: number | null; passed: boolean } | null;
@@ -880,6 +880,19 @@ async function composePlan(ctx: Ctx, p: ProjectState, mix: Mix, job: JobContext,
   return { res, qa, media, problems, revision, assertCurrent, checkInputs, rememberQA };
 }
 
+// Only transfer a review range if the whole render follows one ordered source clock.
+function reviewTimeline({ fpsRational, pieces }: ComposeResult["timeline"]) {
+  if (!pieces.some(p => p.speed !== 1)) return;
+  if (pieces.some((p, i) => p.copy || p.moved || (i > 0 &&
+    (p.srcStart < pieces[i - 1].srcEnd || p.outStart !== pieces[i - 1].outEnd)))) return;
+  const [num, den] = fpsRational.split("/").map(Number);
+  const fps = num / den;
+  // Compose serializes seconds to six decimals. Keep exact frame boundaries for the inverse.
+  const edge = (t: number) => Math.round(t * fps) / fps;
+  return { fps, pieces: pieces.map(({ srcStart, srcEnd, outStart, outEnd, speed, rampSec }) =>
+    ({ srcStart, srcEnd, outStart: edge(outStart), outEnd: edge(outEnd), speed, rampSec })) };
+}
+
 export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: RenderPlanOptions) {
   const p = await mustGet(ctx, id);
   const mix = findMix(mixesOf(p), opts.mixId);
@@ -927,6 +940,7 @@ export async function renderPlan(ctx: Ctx, id: string, job: JobContext, opts: Re
         versionId: version?.id ?? p.activeVersionId ?? undefined, partial: !!range,
         ...(exportFile ? { downloadName: path.basename(exportFile), sha256: version?.sha256 ?? sha256,
           revision, includeProposed: opts.includeProposed, problems } : {}),
+        timeline: range ? undefined : reviewTimeline(res.timeline),
         editsAt: editStarts(res), ...(qa ? { qa, nextStep: nextStep(qa) } : {}),
         ...(res.captionTiming ? { captionTiming: res.captionTiming } : {}),
       };

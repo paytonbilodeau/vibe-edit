@@ -145,7 +145,7 @@ test("a trim inside a pause moves each note boundary and the marked frame indepe
 async function fasterMix(withMap = false) {
   const id = await project();
   await ctx.store.update(id, p => {
-    p.versions[0].durationSec = 10;
+    p.sourceDurationSec = p.versions[0].durationSec = 10;
     p.words = ["again", "again", "lantern"].map((word, i) => ({ word, start: 4 * i, end: 4 * i + 0.5 }));
     const render = p.mixes![0].lastRender!;
     render.versionId = "v1";
@@ -159,7 +159,7 @@ async function fasterMix(withMap = false) {
 
 async function trimOpening(id: string) {
   await ctx.store.update(id, p => {
-    p.versions.push({ ...p.versions[0], id: "v2", sha256: "shorter", durationSec: 9,
+    p.versions.push({ ...p.versions[0], id: "v2", sha256: "shorter", durationSec: p.versions[0].durationSec - 1,
       cutMap: { removedSpans: [{ atOriginalSec: 0, removedSec: 1, outputSec: 0 }] } });
     p.activeVersionId = "v2";
   });
@@ -225,6 +225,67 @@ test("a rendered speed map moves a range and its marked frame independently with
     notes: [{ text: "Check", atSec: 3.5, markedAtSec: 4, endSec: 4.5 }] } });
   const [n] = (await ctx.store.get(projectId))!.notes;
   assert.deepEqual([n.timestampSec, n.markedAtSec, n.endTimestampSec, n.frame], [6, 7, 8, 210]);
+});
+
+test("a retimed range can end exactly at the end of the shorter cut", async () => {
+  const projectId = await fasterMix();
+  await trimOpening(projectId);
+  await ctx.store.update(projectId, p => {
+    p.sourceDurationSec = p.versions[0].durationSec = 4.4;
+    p.mixes![0].lastRender!.timeline = { fps: 30, pieces: [
+      { srcStart: 0, srcEnd: 4.4, outStart: 0, outEnd: 2.2, speed: 2 },
+    ] };
+    p.versions[1].durationSec = 3.3;
+    p.versions[1].cutMap = { removedSpans: [{ atOriginalSec: 0, removedSec: 1.1, outputSec: 0 }] };
+  });
+  await add.handler(api, { projectId, document: { ...fasterNotes, media: { ...media, durationSec: 2.2 },
+    notes: [{ text: "Through the end", atSec: 1.5, endSec: 2.2 }] } });
+  assert.deepEqual((await ctx.store.get(projectId))!.notes.map(n => [n.timestampSec, n.endTimestampSec]), [[1.9, 3.3]]);
+});
+
+test("a ramp mark exactly on a trim belongs to the incoming shot", async () => {
+  for (const atOriginalSec of [1, 2]) {
+    const projectId = await fasterMix();
+    await trimOpening(projectId);
+    await ctx.store.update(projectId, p => {
+      p.mixes![0].lastRender!.timeline = { fps: 30, pieces: [
+        { srcStart: 0, srcEnd: 4, outStart: 0, outEnd: 2.2, speed: 2, rampSec: 0.4 },
+        { srcStart: 4, srcEnd: 10, outStart: 2.2, outEnd: 8.2, speed: 1 },
+      ] };
+      p.versions[1].cutMap = { removedSpans: [{ atOriginalSec, removedSec: 1, outputSec: atOriginalSec }] };
+    });
+    // Frame 33 maps to source second 2, just inside [2, 3) and just outside [1, 2).
+    const report = await add.handler(api, { projectId, document: { ...fasterNotes, media: { ...media, durationSec: 8.2 },
+      notes: [{ text: "On the join", atSec: 1.1, frame: 33 }] } }) as { otherCut: unknown[] };
+    assert.equal(report.otherCut.length, atOriginalSec === 2 ? 1 : 0);
+    assert.deepEqual((await ctx.store.get(projectId))!.notes.map(n => n.frame), atOriginalSec === 2 ? [] : [30]);
+  }
+});
+
+test("retimed notes stay on the reviewed file when a trim removes their anchors or the target is another final", async () => {
+  for (const final of [false, true]) {
+    const projectId = await fasterMix(true);
+    const document = { ...fasterNotes, notes: [
+      { id: "gone", text: "Opening", atSec: 0.25, quote: "lantern" },
+      { id: "range", text: "Removed", atSec: 0.1, endSec: 0.4 },
+      { id: "kept", text: "First remaining frame", atSec: 0.5 },
+      { id: "later", text: "Closer", atSec: 1.5 },
+    ] };
+    await add.handler(api, { projectId, document });
+    await trimOpening(projectId);
+    await ctx.store.update(projectId, p => {
+      if (final) Object.assign(p.versions[1], { stage: "final", durationSec: 4.5 });
+    });
+    const rejected = final ? ["gone", "range", "kept", "later"] : ["gone", "range"];
+    const out = await dump.handler(api, { projectId }) as { notes: (typeof sample & { sourceCut?: string; unmapped?: boolean })[] };
+    assert.deepEqual(out.notes.filter(n => n.unmapped).map(n => n.id).sort(), rejected.slice().sort());
+    assert.ok(out.notes.filter(n => n.unmapped).every(n => n.sourceCut === media.name));
+    assert.deepEqual(out.notes.filter(n => !n.unmapped).map(n => n.atSec), final ? [] : [0, 2]);
+    await ctx.store.update(projectId, p => { p.notes = []; });
+    const report = await add.handler(api, { projectId, document }) as { otherCut: { id: string }[] };
+    assert.deepEqual(report.otherCut.map(n => n.id), rejected);
+    assert.deepEqual((await ctx.store.get(projectId))!.notes.map(n => n.frame), final ? [] : [0, 60]);
+  }
 });
 
 test("a later cut preserves an exact frame and a supplied frame on a rounded timestamp", async () => {
@@ -519,6 +580,39 @@ test("explicit mix export measures the current vertical final and maps the cut, 
   await assert.rejects(explicit(), /current full final/);
 });
 
+test("a retimed final keeps its own review ranges after a preview and a recut", async () => {
+  const projectId = await project();
+  const route = `/api/projects/${projectId}`;
+  await ctx.store.update(projectId, p => {
+    Object.assign(p.mixes![0], { width: 180, height: 320, lastRender: undefined });
+  });
+  await api.request("POST", route + "/plan/edits", { mixId: "short", kind: "speed", srcStart: 0, srcEnd: 4,
+    params: { speed: 2 }, status: "kept" });
+  const render = async (mode: string, range?: string) => {
+    const { job } = await api.request<{ job: { id: string } }>("POST", route + "/plan/render", { mixId: "short", mode, range });
+    const done = await ctx.jobs.wait(job.id);
+    assert.equal(done.status, "succeeded", done.error);
+    return done.result as { exportPath: string };
+  };
+  const name = path.basename((await render("final")).exportPath);
+  await render("preview", "0-1");
+  const mix = (await ctx.store.get(projectId))!.mixes![0];
+  assert.equal(mix.lastRender!.timeline, undefined);
+  assert.ok(mix.lastFinal!.timeline);
+  await trimOpening(projectId);
+  // Frame 31 on the 30 fps mix is frame 62 before the one-second trim.
+  const document = { format: "vibe-note", version: 1, media: { kind: "video", name, fps: 30 },
+    notes: [{ text: "Hold this shot", atSec: 1, markedAtSec: 1.033333, endSec: 1.5, frame: 31 },
+      { text: "Just before", atSec: 1.033332 }] };
+  await add.handler(api, { projectId, document: { ...document, media: { ...document.media, durationSec: 20 } } });
+  assert.equal((await ctx.store.get(projectId))!.notes.length, 0);
+  await add.handler(api, { projectId, document });
+  await add.handler(api, { projectId, document });
+  const saved = (await ctx.store.get(projectId))!.notes;
+  assert.deepEqual(saved.map(n => [n.timestampSec, n.markedAtSec, n.endTimestampSec, n.frame]),
+    [[1, 1.066667, 2, 32], [1.066664, undefined, undefined, 31]]);
+});
+
 test("notes follow the eased clock of a speed ramp in both directions", async () => {
   const near = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 0.002, `${actual} is not ${expected}`);
   for (const [speed, at, on] of [[2, 1.5, 1.125], [0.5, 3.4, 5.896]]) {
@@ -539,19 +633,13 @@ test("notes follow the eased clock of a speed ramp in both directions", async ()
     near(out.notes[0].atSec, on);
 
     // Send the same moment back from the mix after the opening is trimmed.
-    const outEnd = 0.5 + 0.5 + 2.5 / speed;
-    await ctx.store.update(projectId, p => {
-      Object.assign(p.mixes![0].lastRender!, { timeline: { pieces: [
-        { srcStart: 0, srcEnd: 0.5, outStart: 0, outEnd: 0.5, speed: 1 },
-        { srcStart: 0.5, srcEnd: 3.5, outStart: 0.5, outEnd, speed, rampSec: 0.5 },
-        { srcStart: 3.5, srcEnd: 10, outStart: outEnd, outEnd: outEnd + 6.5, speed: 1 },
-      ] } });
-    });
     await trimOpening(projectId);
     const name = path.basename((done.result as { exportPath: string }).exportPath);
     await add.handler(api, { projectId, document: { format: "vibe-note", version: 1, media: { kind: "video", name },
       notes: [{ id: "back", text: "Same moment", atSec: on }] } });
-    near((await ctx.store.get(projectId))!.notes.find(n => n.text === "Same moment")!.timestampSec, at - 1);
+    const back = (await ctx.store.get(projectId))!.notes.find(n => n.text === "Same moment");
+    assert.ok(back, "the actual render must supply the timing for a note without a quote");
+    near(back.timestampSec, at - 1);
   }
 });
 

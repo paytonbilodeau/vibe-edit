@@ -2,6 +2,12 @@
 
 All notable user-facing releases of Vibe Edit are documented here.
 
+## [4.1.1] - 2027-01-02
+
+### Review notes
+
+- A reviewer can mark a moment or range on a sped-up or slowed-down mix without quoting dialogue. After a trim, Vibe Edit uses the timing saved with that render to place the note on the new cut. This works for new full renders with straight or eased speed changes. Check moved, copied or overlapping shots on the original mix.
+
 ## [4.1.0] - 2026-12-29
 
 One link now sets up the editor, teaches your AI how to use it well and helps you pick the free tools around it.
